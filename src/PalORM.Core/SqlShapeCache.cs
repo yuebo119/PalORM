@@ -53,7 +53,8 @@ internal static class SqlShapeCache
         string TableName,
         string? CteName,
         int TakeLiteral,
-        System.Type EntityType);
+        System.Type EntityType,
+        int ParameterCount = 0);
 
     internal sealed record SqlShapeEntry(
         string[] SqlSequence,

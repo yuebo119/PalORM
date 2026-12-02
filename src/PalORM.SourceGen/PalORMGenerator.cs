@@ -196,7 +196,7 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                 {
                     spc.ReportDiagnostic(Diagnostic.Create(
                         SqlTemplateEmitter.InvalidSqlTemplateDeclaration,
-                        model.DeclarationLocation ?? Location.None,
+                        model.DeclarationLocation?.ToLocation() ?? Location.None,
                         model.MethodIdentity, model.InvalidReason));
                     continue;
                 }
@@ -206,7 +206,7 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                     // 永远不可用且用户不知情（拿错 SQL 族）。
                     spc.ReportDiagnostic(Diagnostic.Create(
                         SqlTemplateEmitter.DuplicateSqlTemplateName,
-                        model.DeclarationLocation ?? Location.None,
+                        model.DeclarationLocation?.ToLocation() ?? Location.None,
                         model.TemplateName, model.Namespace));
                     continue;
                 }

@@ -54,7 +54,7 @@ internal static class AutoTaggingEmitter
             TypeParams: "<T, TKey>",
             Params: "(this global::PalORM.QueryBuilder<T> builder, int pageSize, global::System.Linq.Expressions.Expression<global::System.Func<T, TKey>> orderBy, TKey? lastValue = default, bool descending = true, global::System.Threading.CancellationToken ct = default)",
             ForwardArgs: "pageSize, orderBy, lastValue, descending, ct"),
-        new TerminalMethod("QueryMultipleAsync", "global::System.Threading.Tasks.ValueTask<PalORM.GridReader>",
+        new TerminalMethod("QueryMultipleAsync", "global::System.Threading.Tasks.ValueTask<global::PalORM.GridReader>",
             Params: "(this global::PalORM.QueryBuilder<T> builder, global::System.FormattableString sql, global::System.Threading.CancellationToken ct = default)",
             ForwardArgs: "sql, ct"),
     }.ToImmutableArray();
@@ -151,8 +151,8 @@ internal static class AutoTaggingEmitter
         // 用两个 block namespace（非 file-scoped）避免 CS8954（文件只能含一个 file-scoped namespace）。
         sb.AppendLine("namespace System.Runtime.CompilerServices");
         sb.AppendLine("{");
-        sb.AppendLine("    [System.AttributeUsage(System.AttributeTargets.Method, AllowMultiple = true)]");
-        sb.AppendLine("    internal sealed class InterceptsLocationAttribute : System.Attribute");
+        sb.AppendLine("    [global::System.AttributeUsage(global::System.AttributeTargets.Method, AllowMultiple = true)]");
+        sb.AppendLine("    file sealed class InterceptsLocationAttribute : global::System.Attribute");
         sb.AppendLine("    {");
         sb.AppendLine("        public InterceptsLocationAttribute(int version, string data) { }");
         sb.AppendLine("    }");
@@ -212,14 +212,12 @@ internal static class AutoTaggingEmitter
             .Replace("\u2028", "\\u2028")
             .Replace("\u2029", "\\u2029");
 
-        // ITM-914（r24）：签名逐终态模板化——类型参数/参数列表/约束/转发实参全部来自
-        // TerminalMethod（s_terminals 与 Core 第一真源对齐）；原硬编码 <T> 两参模板对
-        // 多参/双泛型终态（ToPageAsync）静默漏拦截、对转发调用参数不全。
-        sb.AppendLine($"        internal static async {terminal.ReturnType}");
+        // OPT-13（2026-12-03）：直接 return 透传 ValueTask，消除冗余 async/await 状态机分配
+        sb.AppendLine($"        internal static {terminal.ReturnType}");
         sb.AppendLine($"            {target.MethodName}_AutoTag_{index}{terminal.TypeParams}{terminal.Params}");
         sb.AppendLine($"            {terminal.Constraints}");
         sb.AppendLine("        {");
-        sb.AppendLine($"            return await builder.Tag(\"{escapedTag}\").{target.MethodName}({terminal.ForwardArgs}).ConfigureAwait(false);");
+        sb.AppendLine($"            return builder.Tag(\"{escapedTag}\").{target.MethodName}({terminal.ForwardArgs});");
         sb.AppendLine("        }");
     }
 

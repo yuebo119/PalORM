@@ -2082,18 +2082,8 @@ public sealed partial class DataSession<TProvider>
                 out bool prepareUpsert) is { } reusedUpsert)
         {
             await PreparePromotedCommandAsync(reusedUpsert, prepareUpsert, ct).ConfigureAwait(false);
-            try
-            {
-                return TProvider.SupportsReturningClause
-                    ? await UpsertWithReturningAsync(
-                        reusedUpsert, sqls, plan, entity, tenantGuarded: false, ct).ConfigureAwait(false)
-                    : await UpsertWithMySqlAsync(
-                        reusedUpsert, sqls, entity, tenantGuarded: false, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (TProvider.IsUniqueViolation(ex))
-            {
-                throw new UniqueConstraintViolationException(ex);
-            }
+            return await ExecuteUpsertCommandAsync(reusedUpsert, sqls, plan, entity, tenantGuarded: false, ct)
+                .ConfigureAwait(false);
         }
 
         await using DbCommand cmd = CreateCommand(upsertTransaction);
@@ -2106,9 +2096,13 @@ public sealed partial class DataSession<TProvider>
         if (tenantGuarded)
             BindDefaultFilterParameters<T>(cmd);
 
-        // 异常契约对称（2026-10-06，10-05 审计 P2）：InsertAsync 把唯一约束冲突包装为
-        // UniqueConstraintViolationException——UPSERT 分支的 INSERT 段仍可能撞**二级唯一索引**
-        //（冲突目标主键被 ON CONFLICT 吸收，二级索引不吸收），同一公开方法两分支异常类型必须一致。
+        return await ExecuteUpsertCommandAsync(cmd, sqls, plan, entity, tenantGuarded, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<T> ExecuteUpsertCommandAsync<T>(
+        DbCommand cmd, CommandSqlSet sqls, CrudPlan plan, T entity, bool tenantGuarded, CancellationToken ct)
+        where T : class, new()
+    {
         try
         {
             return TProvider.SupportsReturningClause
@@ -2118,6 +2112,12 @@ public sealed partial class DataSession<TProvider>
         catch (Exception ex) when (TProvider.IsUniqueViolation(ex))
         {
             throw new UniqueConstraintViolationException(ex);
+        }
+        catch (Exception ex)
+        {
+            // H10（2026-12-03）：SaveCoreAsync 非默认键 UPSERT 路径补齐连接判死
+            MarkConnectionPoisoned(ex);
+            throw;
         }
     }
 

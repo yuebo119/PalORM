@@ -279,12 +279,31 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>子句最终文本的进程级记忆化（M2.3，2026-10-31）：前缀 + 内层 SQL 都是
     /// 缓存化的稳定串（FormatCached 返回同一实例），同输入恒同输出；命中路径省一次
     /// 插值分配（Where 约 60~80B/子句）。键含方言与 Kind，避免跨方言/跨子句类别串用。</summary>
+    /// <summary>H18①（2026-12-03）：闭合括号前检查尾随行注释（-- 或 MySQL #），
+    /// 若末行存在行注释且未换行则补 <c>\n</c>，防止自动拼接的闭括号被注释吞掉。</summary>
+    internal static string CloseParenthesisSuffix(string sql, SqlDialect dialect)
+    {
+        int lastNewLine = sql.LastIndexOf('\n');
+        ReadOnlySpan<char> lastLine = lastNewLine >= 0 ? sql.AsSpan(lastNewLine + 1) : sql.AsSpan();
+        if (lastLine.Contains("--", StringComparison.Ordinal)
+            || (dialect == SqlDialect.MySql && lastLine.IndexOf('#') >= 0))
+        {
+            return "\n)";
+        }
+        return ")";
+    }
+
     private string GetClauseText(QueryClauseKind kind, string prefix, string sql, bool parenthesized)
     {
         var key = new QueryBuilderShared.ClauseTextKey(_dialect, kind, prefix, sql, parenthesized);
         if (QueryBuilderShared.ClauseText.TryGetValue(key, out string? text))
             return text;
-        text = parenthesized ? $"{prefix}({sql})" : prefix + sql;
+        text = parenthesized
+            ? string.Concat(prefix, "(", sql, CloseParenthesisSuffix(sql, _dialect))
+            : prefix + sql;
+        // M10（2026-12-03）：施加容量上限防止动态格式串场景无界泄漏
+        if (QueryBuilderShared.ClauseText.Count >= SqlShapeCache.MaxEntries)
+            QueryBuilderShared.ClauseText.Clear();
         QueryBuilderShared.ClauseText.TryAdd(key, text);
         return text;
     }
@@ -720,7 +739,7 @@ public struct QueryBuilder<T> where T : class, new()
                 "CTE subquery must not be empty or whitespace.", nameof(subquery));
         _cteName = cteName;
         AddClause(QueryClauseKind.CommonTableExpression,
-            $"{_quoteIdentifier(cteName)} AS ({sql})", parameters);
+            $"{_quoteIdentifier(cteName)} AS ({sql}{CloseParenthesisSuffix(sql, _dialect)}", parameters);
         return this;
     }
 
@@ -1348,22 +1367,11 @@ public struct QueryBuilder<T> where T : class, new()
         // 带显式投影（Select）的预览不走缓存（投影列集由调用方决定）。
         // 方言参与键与哈希（理由见 ShapeFields 文档）。
         int literalTake = LiteralTakeValue;
+        // H14（2026-12-03）：_parameterCount 纳入形状键与哈希，避免带 LIMIT/OFFSET 占位符编号
+        // （从 _parameterCount 起排）的查询因参数数不同而撞同一缓存 SQL。
         var shapeFields = new SqlShapeCache.ShapeFields(
             _dialect, _splitQuery, _take.HasValue, _skip.HasValue, _tableName, _cteName, literalTake,
-            typeof(T));   // ITM-807①：实体类型进键——SELECT 列清单的判别维度
-        // 哈希由形状成分现算（单一真源，规范顺序：表名→子句→CTE→Split→Take形态→Skip形态→字面量take→方言）——
-        // 克隆重建链、ToPageAsync/First 族字段直赋等任意构建路径自动一致（审计 A2 整改：
-        // 原增量维护在克隆路径丢子句成分，同表分页查询全部挤进同一桶）。
-        // 表名必须在内：零子句查询（GetAllAsync 族）不同实体否则共享条目（T5c 实测）。
-        // Take/Skip 进键的默认是<b>形态</b>（有无）而非值（SHAPE-010 参数化根解）：值经 @pN 绑定
-        // 不影响 SQL 文本，动态 OFFSET 分页的形状由此回归有限集；但 take-only/skip-only/
-        // take+skip 产出不同文本形态，形态必须进键防互相复用条目。
-        // 例外：字面量形状把值写进文本，故字面量值本身也必须进键（有界：仅 First/Single 族的 1/2）。
-        // ITM-807①：typeof(T) 进哈希——与 ShapeFields.EntityType 同源（零子句查询的
-        // SELECT 列清单判别；仅表名不够——同表名多实体是合法形态）
-        // 子句成分经 ClauseNode.ClausesHash 一次合并（2026-10-31 极致性能轮）：链不可变使
-        // 追加序哈希随节点构造算定，省去每次 BuildSql 的 O(Σ子句长度) 字符串哈希遍历；
-        // 链为 null（零子句）时并入 0，与原形态等价。
+            typeof(T), _parameterCount);
         int shapeHash = System.HashCode.Combine(17, _tableName, typeof(T));
         shapeHash = System.HashCode.Combine(shapeHash, _clauseChain?.ClausesHash ?? 0);
         if (_cteName is not null) shapeHash = System.HashCode.Combine(shapeHash, _cteName);
@@ -1371,6 +1379,7 @@ public struct QueryBuilder<T> where T : class, new()
         if (_take.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
         if (_skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
         if (literalTake != 0) shapeHash = System.HashCode.Combine(shapeHash, literalTake);
+        if (_parameterCount != 0) shapeHash = System.HashCode.Combine(shapeHash, _parameterCount);
         shapeHash = System.HashCode.Combine(shapeHash, _dialect);
         if (_selectColumns is null)
         {
@@ -1516,7 +1525,7 @@ public struct QueryBuilder<T> where T : class, new()
             throw new ArgumentException(
                 "JOIN ON clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(onClause));
         AddClause(QueryClauseKind.Join,
-            $"{joinType} JOIN {_quoteIdentifier(joinTable)} ON ({sql})", parameters);
+            $"{joinType} JOIN {_quoteIdentifier(joinTable)} ON ({sql}{CloseParenthesisSuffix(sql, _dialect)}", parameters);
         return this;
     }
 

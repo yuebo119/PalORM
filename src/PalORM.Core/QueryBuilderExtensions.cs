@@ -227,7 +227,10 @@ public static class QueryBuilderExtensions
 
     /// <summary>S4：ForEach 单次尝试内核——不物化列表，逐行回调。</summary>
     private static async Task<long> ExecuteForEachCoreAsync<T>(
-        QueryExecutionState<T> state, Func<T, CancellationToken, ValueTask> action, CancellationToken token)
+        QueryExecutionState<T> state,
+        Func<T, CancellationToken, ValueTask> action,
+        CallbackFailureHolder callbackFailure,
+        CancellationToken token)
         where T : class, new()
     {
         DbConnection connection = await AcquireExecutionConnectionAsync(state, token).ConfigureAwait(false);
@@ -248,7 +251,18 @@ public static class QueryBuilderExtensions
             await using DbDataReader reader = await OpenReaderAsync(cmd, state.SyncIo, token).ConfigureAwait(false);
             while (await ReadRow(reader, state.SyncRowRead, token).ConfigureAwait(false))
             {
-                await action(state.Factory(reader), token).ConfigureAwait(false);
+                T row = state.Factory(reader);
+                try
+                {
+                    await action(row, token).ConfigureAwait(false);
+                }
+                catch (Exception callbackException)
+                {
+                    // H16（2026-12-03）：已开始向用户回调交付行后，回调抛出的异常不可触发外层重试
+                    //（重放会重复消费前 N 行）。存入 holder 正常返回以绕过重试循环，外层原栈重抛。
+                    callbackFailure.Failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackException);
+                    return rowCount;
+                }
                 rowCount++;
             }
             NotifyInterceptorsOnAfter(state.Interceptors, state.Context, state.SwStart, (int)rowCount);
@@ -463,6 +477,7 @@ public static class QueryBuilderExtensions
             // 结构性必抛，AuditProbeTests.Probe1 锁定）。
             using SessionOperationState.SessionOperationLease operationStateLease =
                 operationState.EnterReadOnly(operationOwner);
+            var callbackFailure = new CallbackFailureHolder();
             long count = await ExecuteWithResilienceAsync(
                 resilience,
                 static (s, token) =>
@@ -470,12 +485,17 @@ public static class QueryBuilderExtensions
                     long startTimestamp = CommandTimeoutNormalizer.Begin(
                         CommandTimeoutNormalizer.RequiresElapsedCheck(s.State.Dialect, s.State.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
-                        ExecuteForEachCoreAsync(s.State, s.Action, token),
+                        ExecuteForEachCoreAsync(s.State, s.Action, s.CallbackFailure, token),
                         startTimestamp, s.State.CommandTimeoutSeconds);
                 },
-                (State: state, Action: action),
+                (State: state, Action: action, CallbackFailure: callbackFailure),
                 boundTransaction,
                 ct).ConfigureAwait(false);
+            if (callbackFailure.Failure is { } captured)
+            {
+                NotifyInterceptorsOnError(interceptors, context, captured.SourceException);
+                captured.Throw();
+            }
             outcome = "success";
             return count;
         }
@@ -791,7 +811,32 @@ public static class QueryBuilderExtensions
     {
         if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             builder._operationState.PrewarmCurrentOperationOwner();
-        return ToPageEntryAsync(builder, pageSize, orderBy, lastValue, descending, ct);
+        bool hasCursor = lastValue is not null && !EqualityComparer<TKey>.Default.Equals(lastValue, default);
+        return ToPageEntryAsync(builder, pageSize, orderBy, lastValue, hasCursor, descending, ct);
+    }
+
+    /// <summary>H17（2026-12-03）：键集分页的可空值类型游标重载——支持 <c>lastValue = 0</c> 等
+    /// 合法默认值键，消除 <c>EqualityComparer&lt;TKey&gt;.Default.Equals(lastValue, default)</c>
+    /// 将 0 误判为空游标导致的分页死循环。</summary>
+    public static ValueTask<(List<T> Rows, long Total)> ToPageAsync<T, TKey>(
+        this QueryBuilder<T> builder,
+        int pageSize,
+        Expression<Func<T, TKey>> orderBy,
+        TKey? lastValue,
+        bool descending = true,
+        CancellationToken ct = default)
+        where T : class, new()
+        where TKey : struct
+    {
+        if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
+            builder._operationState.PrewarmCurrentOperationOwner();
+        return ToPageEntryAsync(builder, pageSize, orderBy, lastValue.GetValueOrDefault(), lastValue.HasValue, descending, ct);
+    }
+
+    /// <summary>H16：承载 ForEachAsync 用户回调抛出的异常，阻止外层瞬时重试重复交付前 N 行。</summary>
+    private sealed class CallbackFailureHolder
+    {
+        public System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure;
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
@@ -799,7 +844,7 @@ public static class QueryBuilderExtensions
         Justification = "分页事务骨架（自开/复用、提交/回滚/还原/释放）叠加 PG 无事务批路径与 "
             + "MySQL 事务内批路径分支；拆分需跨方法传递事务生命周期与提交标志，状态面更大。")]
     private static async ValueTask<(List<T> Rows, long Total)> ToPageEntryAsync<T, TKey>(QueryBuilder<T> builder,
-        int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue, bool descending, CancellationToken ct) where T : class, new()
+        int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue, bool hasCursor, bool descending, CancellationToken ct) where T : class, new()
     {
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
@@ -835,7 +880,7 @@ public static class QueryBuilderExtensions
         // 价值）走下方经典事务路径；门禁细则见 CanUseBatchedPage。
         if (CanUseBatchedPage(paged, existingTransaction))
         {
-            return await ExecuteBatchedPageAsync(paged, pageSize, orderBy, lastValue, descending, ct)
+            return await ExecuteBatchedPageAsync(paged, pageSize, orderBy, lastValue, hasCursor, descending, ct)
                 .ConfigureAwait(false);
         }
         // ITM-649：自有事务经 PublishTransaction 登记进 SessionOperationState——会话 Dispose
@@ -872,8 +917,8 @@ public static class QueryBuilderExtensions
                 IReadOnlyList<DbParameter> countParameters = paged.GetCountParameters();
                 string pageOperation = descending ? "<" : ">";
                 string pageOrderByColumn = paged.ResolveColumn(orderBy);
-                if (lastValue is not null && !EqualityComparer<TKey>.Default.Equals(lastValue, default))
-                    paged.AddWhereComparison(pageOrderByColumn, pageOperation, lastValue);
+                if (hasCursor)
+                    paged.AddWhereComparison(pageOrderByColumn, pageOperation, lastValue!);
                 paged.AddOrderBy(pageOrderByColumn, descending);
                 int pageTimeoutSeconds = DbOptions.ToCommandTimeoutSeconds(paged._commandTimeout);
                 long pageStartTimestamp = CommandTimeoutNormalizer.Begin(
@@ -902,8 +947,8 @@ public static class QueryBuilderExtensions
                 string operation = descending ? "<" : ">";
                 // C16：orderBy 列解析一次复用（原 AddWhereComparison + AddOrderBy 各解析一次）
                 string orderByColumn = paged.ResolveColumn(orderBy);
-                if (lastValue is not null && !EqualityComparer<TKey>.Default.Equals(lastValue, default))
-                    paged.AddWhereComparison(orderByColumn, operation, lastValue);
+                if (hasCursor)
+                    paged.AddWhereComparison(orderByColumn, operation, lastValue!);
                 // review R3：如果 builder 已有 OrderBy，AddOrderBy 追加为次级排序键。
                 // keyset 续页条件始终锚定 orderBy 参数列——用户预设排序不影响续页正确性。
                 paged.AddOrderBy(orderByColumn, descending);
@@ -999,7 +1044,7 @@ public static class QueryBuilderExtensions
     /// 弹性覆盖，COUNT 原直连——批形态两条语句同享覆盖是收窄而非放松）。</summary>
     private static async ValueTask<(List<T> Rows, long Total)> ExecuteBatchedPageAsync<T, TKey>(
         QueryBuilder<T> paged, int pageSize, Expression<Func<T, TKey>> orderBy,
-        TKey? lastValue, bool descending, CancellationToken ct)
+        TKey? lastValue, bool hasCursor, bool descending, CancellationToken ct)
         where T : class, new()
     {
         // COUNT 先行构建（键集续页条件尚未注入——与经典路径的构建次序逐位一致，
@@ -1009,8 +1054,8 @@ public static class QueryBuilderExtensions
         string operation = descending ? "<" : ">";
         // C16：orderBy 列解析一次复用
         string orderByColumn = paged.ResolveColumn(orderBy);
-        if (lastValue is not null && !EqualityComparer<TKey>.Default.Equals(lastValue, default))
-            paged.AddWhereComparison(orderByColumn, operation, lastValue);
+        if (hasCursor)
+            paged.AddWhereComparison(orderByColumn, operation, lastValue!);
         paged.AddOrderBy(orderByColumn, descending);
         string pageSql = paged.BuildSql();
         IReadOnlyList<DbParameter> pageParameters = paged.GetQueryParameters();

@@ -27,6 +27,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
     private Type?[]? _parameterTypes;
     private DbTransaction? _appliedTransaction;
     private int _appliedTimeoutSeconds = int.MinValue;
+    private bool _disposed;
 
     internal CompiledQuery(DataSession<TProvider> session, string sql, string[] parameterNames)
     {
@@ -63,6 +64,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
     /// <param name="ct">取消令牌。</param>
     public async ValueTask<List<T>> ExecuteAsync(object?[] values, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(values);
         if (values.Length != _parameterNames.Length)
             throw new ArgumentException(
@@ -172,6 +174,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
     /// <summary>释放计划持有的命令。计划不被会话自动释放，须在会话释放前调用。</summary>
     public void Dispose()
     {
+        _disposed = true;
         _command?.Dispose();
         _command = null;
         _parameters = null;

@@ -159,13 +159,9 @@ public sealed class BoundedQueryCache : IQueryCache
         // 与否递减），语义为近似值且无单向漂移累积。
         // 满员时只拒新键：既有键的更新必须放行（原语义——读路径依赖"后写者胜"，且
         // ContainsKey 是 O(1) 查表，比原实现每次付的 Count 全分段锁扫描便宜得多）。
-        if (Volatile.Read(ref _approximateCount) >= _maxEntries && !_cache.ContainsKey(key))
-        {
-            EvictExpired();
-            if (Volatile.Read(ref _approximateCount) >= _maxEntries) return;
-        }
-        TimeSpan effectiveTtl = ttl ?? TimeSpan.FromMinutes(5);
-        var entry = new CacheEntry(value, PalORMClock.Now + (long)effectiveTtl.TotalMilliseconds);
+        if (!TryEnsureCapacityForNewKey(key))
+            return;
+        var entry = new CacheEntry(value, ComputeExpiresAtTicks(ttl ?? TimeSpan.FromMinutes(5)));
         // 计数只在"新键成功入表"时自增。不能用 TryAdd 失败后直接索引器覆盖：
         // 失败与覆盖之间若另一线程移除该键（过期/类型不符），索引器会重新插入但不经过
         // TryAdd 分支，计数漏一次 Increment 且单向向下漂移（2026-10-22 审计 C4）。
@@ -191,19 +187,46 @@ public sealed class BoundedQueryCache : IQueryCache
         Volatile.Write(ref _approximateCount, 0);
     }
 
+    private bool TryEnsureCapacityForNewKey(string key)
+    {
+        if (Volatile.Read(ref _approximateCount) < _maxEntries || _cache.ContainsKey(key))
+            return true;
+        EvictExpired();
+        if (Volatile.Read(ref _approximateCount) < _maxEntries)
+            return true;
+        int exact = _cache.Count;
+        Volatile.Write(ref _approximateCount, exact);
+        return exact < _maxEntries;
+    }
+
+    private static long ComputeExpiresAtTicks(TimeSpan effectiveTtl)
+    {
+        long now = PalORMClock.Now;
+        if (effectiveTtl <= TimeSpan.Zero)
+            return now;
+        long maxDelta = long.MaxValue - now;
+        if (effectiveTtl.TotalMilliseconds >= maxDelta)
+            return long.MaxValue;
+        return now + (long)effectiveTtl.TotalMilliseconds;
+    }
+
     private void EvictExpired()
     {
-        // 物化到 List 后再 TryRemove——避免迭代中修改 ConcurrentDictionary 引发枚举器失效。
+        // H5 + OPT-13（2026-12-03）：ConcurrentDictionary 支持遍历期间安全 TryRemove，
+        // 原地淘汰零 LINQ/List 分配，且按实际移除数上报 _evictions（避免多线程重复计数）。
         long now = PalORMClock.Now;
-        var expired = _cache.Where(p => p.Value.IsExpired(now)).ToList();
-        if (expired.Count > 0)
+        int removed = 0;
+        foreach (KeyValuePair<string, CacheEntry> pair in _cache)
         {
-            _evictions.Add(expired.Count);
-            int removed = 0;
-            foreach (var pair in expired)
-                removed += _cache.TryRemove(pair) ? 1 : 0;
-            if (removed > 0)
-                Interlocked.Add(ref _approximateCount, -removed);
+            if (!pair.Value.IsExpired(now))
+                continue;
+            if (_cache.TryRemove(pair))
+                removed++;
+        }
+        if (removed > 0)
+        {
+            _evictions.Add(removed);
+            Interlocked.Add(ref _approximateCount, -removed);
         }
     }
 

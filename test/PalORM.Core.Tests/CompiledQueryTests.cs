@@ -124,6 +124,20 @@ internal sealed class CompiledQueryTests
         }
     }
 
+    [Test]
+    public async Task Execute_AfterDispose_ThrowsObjectDisposedException()
+    {
+        // H13（2026-12-03）：Dispose 后再调用 ExecuteAsync 必须抛 ObjectDisposedException，不静默重建命令
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedAsync(session);
+        CompiledQuery<CompiledRow, SqliteProvider> plan = session.Compile<CompiledRow>(
+            "SELECT id, name FROM compiled_rows WHERE id = @p0", "@p0");
+        plan.Dispose();
+
+        await Assert.That(async () => await plan.ExecuteAsync([1L]))
+            .Throws<ObjectDisposedException>();
+    }
+
     private static async Task<DataSession<SqliteProvider>> CreateSessionAsync()
         => await DataSession<SqliteProvider>.CreateAsync(new DbOptions
         {

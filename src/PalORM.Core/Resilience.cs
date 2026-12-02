@@ -145,6 +145,10 @@ public sealed class ResilienceExecutor
 
         try
         {
+            // M2（2026-12-03）：ExecuteAfterFirstFailureAsync（startAttempt == 1）进入循环时，
+            // 首次尝试已经失败，必须先执行第 0 次退避再发起第 2 次尝试（不再 0ms 立即重试且退避序号对齐）。
+            if (startAttempt > 0)
+                await DelayBeforeRetryAsync(startAttempt - 1, overall, attemptScope).ConfigureAwait(false);
             for (int attempt = startAttempt; ; attempt++)
             {
                 CancellationTokenSource? timeout = null;
@@ -187,14 +191,12 @@ public sealed class ResilienceExecutor
                 catch (OperationCanceledException) when (timeout is not null
                     && timeout.IsCancellationRequested && attempt < _maxRetries)
                 {
-                    // ITM-630：仅超时 token 触发的 OCE 可重试——operation 内部自取消
-                    // （非调用方 ct、非超时）原样上抛：重试会放大已取消操作的副作用。
-                    await DelayBeforeRetryAsync(attempt - startAttempt, overall, attemptScope).ConfigureAwait(false);
+                    await DelayBeforeRetryAsync(attempt, overall, attemptScope).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException
                     && attempt < _maxRetries && _isTransient(exception))
                 {
-                    await DelayBeforeRetryAsync(attempt - startAttempt, overall, attemptScope).ConfigureAwait(false);
+                    await DelayBeforeRetryAsync(attempt, overall, attemptScope).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException timeoutException) when (timeout is not null
                     && timeout.IsCancellationRequested)
@@ -237,7 +239,11 @@ public sealed class ResilienceExecutor
             // 在此解包，使调用方按超时类型捕获时能同时覆盖连接超时与命令超时两条路径。
             // 熔断计数已按原异常算完，解包不影响判定。
             if (exception is not TimeoutException && exception.InnerException is TimeoutException timeout)
-                throw new TimeoutException(timeout.Message, exception);
+            {
+                var unwrapped = new TimeoutException(timeout.Message, exception);
+                unwrapped.Data["PalORM.InfrastructureTimeout"] = true;
+                throw unwrapped;
+            }
             throw;
         }
     }

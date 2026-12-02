@@ -350,7 +350,7 @@ internal static class SourceGenerationValidation
             foreach (ISymbol member in current.GetMembers())
             {
                 if (member is not IPropertySymbol property) continue;
-                if (property.IsStatic || property.IsIndexer || property.IsImplicitlyDeclared) continue;
+                if (property.IsStatic || property.IsIndexer || property.IsImplicitlyDeclared || !property.CanBeReferencedByName) continue;
                 if (!seen.Add(property.Name)) continue;
                 if (IsNotMapped(property)) continue;
                 yield return property;

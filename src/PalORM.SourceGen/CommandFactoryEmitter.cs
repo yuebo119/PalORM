@@ -995,7 +995,7 @@ internal static class CommandFactoryEmitter
     /// 或 byte[] 列（Binary 确定性契约，S3）。调用方已保证 DbTypeFor 非空（string/int/long/
     /// byte[] 等映射内类型）。</summary>
     private static bool NeedsPoolDbTypeHint(ColumnModel col)
-        => col.IsNullable || IsBinaryColumn(col);
+        => col.IsNullable || col.IsNullabilityUnknown || IsBinaryColumn(col);
 
     // v4.1：MySQL INSERT + SELECT LAST_INSERT_ID() 预构建，消除运行时 string 拼接
     internal static string BuildInsertWithLastInsertIdSql(
@@ -1198,7 +1198,7 @@ internal static class CommandFactoryEmitter
     private static string WrapAsParameterValue(ColumnModel col, string coreExpression)
     {
         string property = $"entity.{col.EscapedPropertyName}";
-        return col.IsNullable
+        return col.IsNullable || col.IsNullabilityUnknown
             ? $"{property} is null ? global::System.DBNull.Value : (object){coreExpression}"
             : $"(object){coreExpression}";
     }
@@ -1297,7 +1297,7 @@ internal static class CommandFactoryEmitter
             if (rawType.EndsWith("?", StringComparison.Ordinal)) rawType = rawType.Substring(0, rawType.Length - 1);
             bool isCharColumn = rawType is "char" or "global::System.Char";
             if (isCharColumn) expr = $"{expr}.ToString()";
-            if (col.IsNullable)
+            if (col.IsNullable || col.IsNullabilityUnknown)
             {
                 string valueArg = NeedsValueUnwrap(col) ? $"{expr}.Value" : expr;
                 sb.AppendLine($"        if (entity.{col.EscapedPropertyName} is null) {{ sink.WriteNull({ordinal}); }} else {{ sink.{method}({ordinal}, {valueArg}); }}");

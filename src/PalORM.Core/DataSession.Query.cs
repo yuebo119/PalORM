@@ -40,7 +40,8 @@ public sealed partial class DataSession<TProvider>
             string prefix = filterSlot == 0
                 ? baseSql + " WHERE ("
                 : (SqlSlots<T>.CountComposed[filterSlot] ??= BuildCountComposed<T>(info, baseSql)).WherePrefix;
-            sql = prefix + FormatSqlWithParameters(where) + ")";
+            string formattedWhere = FormatSqlWithParameters(where);
+            sql = prefix + formattedWhere + QueryBuilder<T>.CloseParenthesisSuffix(formattedWhere, TProvider.Dialect);
         }
         // P1-1（2026-10-12 全量重读）：直查族命令复用（A9 同型，主连接 + 非并行读形态）——
         // 满批 COUNT 的 SQL 文本经组合句缓存恒稳定，晋升后每次调用省命令创建/释放与参数
@@ -139,7 +140,8 @@ public sealed partial class DataSession<TProvider>
             string prefix = filterSlot == 0
                 ? baseSql + " WHERE ("
                 : (SqlSlots<T>.AnyComposed[filterSlot] ??= BuildAnyComposed<T>(info, baseSql)).WherePrefix;
-            sql = prefix + FormatSqlWithParameters(where) + ") LIMIT 1";
+            string formattedWhere = FormatSqlWithParameters(where);
+            sql = prefix + formattedWhere + QueryBuilder<T>.CloseParenthesisSuffix(formattedWhere, TProvider.Dialect) + " LIMIT 1";
         }
         (bool anyHandled, bool reusedAny) = await TryAnyViaReusableCommandAsync(
             sql, where, info, activeTransaction, ct).ConfigureAwait(false);
@@ -802,6 +804,8 @@ public sealed partial class DataSession<TProvider>
         }
         catch (Exception ex) when (CommandTimeoutNormalizer.NormalizeOnce(ex, startTimestamp, _commandTimeoutSeconds) is { } mapped)
         {
+            // H18②（2026-12-03）：超时分支同样须检查连接判死
+            MarkConnectionPoisoned(ex);
             throw mapped;
         }
         catch (Exception ex)

@@ -93,4 +93,32 @@ public sealed class CacheStoreTests
         await Assert.That(originalHit).IsFalse();
         await Assert.That(original).IsNull();
     }
+
+    [Test]
+    public async Task Set_MaxValueTtl_DoesNotOverflowAndImmediatelyExpire()
+    {
+        // H5（2026-12-03）：TimeSpan.MaxValue 毫秒相加不得溢出回绕为负立即过期
+        var cache = new BoundedQueryCache(maxEntries: 8);
+        cache.Set("max-ttl", new List<string> { "ok" }, TimeSpan.MaxValue);
+
+        bool hit = cache.TryGet("max-ttl", out List<string>? value);
+        await Assert.That(hit).IsTrue();
+        await Assert.That(value![0]).IsEqualTo("ok");
+    }
+
+    [Test]
+    public async Task NegativeCapabilityCache_IsBoundedAt256()
+    {
+        // H6（2026-12-03）：NegativeUntil 超过 256 上限时必须清空，不得无界增长
+        CapabilityProbeCache<BoundedNegativeMarker>.Clear();
+        for (int i = 0; i < 300; i++)
+            CapabilityProbeCache<BoundedNegativeMarker>.MarkNegative($"neg-key-{i}", 60_000);
+
+        await Assert.That(CapabilityProbeCache<BoundedNegativeMarker>.NegativeCountForTests)
+            .IsLessThanOrEqualTo(256);
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812",
+        Justification = "Generic type marker for CapabilityProbeCache<T>.")]
+    private sealed record BoundedNegativeMarker;
 }

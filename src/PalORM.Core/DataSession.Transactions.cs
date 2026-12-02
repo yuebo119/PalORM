@@ -163,26 +163,25 @@ public sealed partial class DataSession<TProvider>
             catch (Exception exception)
             {
                 primaryException = exception;
-                // ITM-810③（r23 实修）：COMMIT 超时（带 InfrastructureTimeout 标记）时数据可能
-                // 已提交——按文档承诺重放回填而非丢弃（丢弃会让已插入行的内存 ID 缺失，上层
-                // 重试即重复插入）；其余失败形态维持丢弃（事务必回滚，回填必错）。
-                if (ShouldReplayPostCommitActions(commitAttempted, commitSucceeded, exception))
-                    ReplayPostCommitActions();
-                else
-                    _operationState.DiscardPostCommitBackfills();
                 await _operationState.DisposeTransactionResourcesAsync(exception)
                     .ConfigureAwait(false);
-                // T1（v5.6.0）：提交失败且非 SQLite（服务端已终结事务）时跳过回滚——
-                // 裁决依据与 SQLite 例外见 TransactionCleanup.TrySkipRollbackAfterCommitFailure；
-                // ITM-810①：commitSucceeded 后的异常只能来自回放，不触发回滚。
+                // H2（2026-12-03）：COMMIT 超时时先尝试回滚；若回滚成功说明服务端未提交，丢弃回填
+                //（避免数据库无行但内存实体已被回填无效 ID）；仅回滚失败/跳过且满足重放条件时才重放。
+                bool rollbackAttempted = false;
                 if (!commitAttempted
                     || (!commitSucceeded
                         && !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
                             TProvider.Dialect, exception)))
                 {
+                    rollbackAttempted = true;
                     await RollbackTransactionPreservingAsync(transaction, exception)
                         .ConfigureAwait(false);
                 }
+                bool rollbackSucceeded = DidRollbackSucceed(rollbackAttempted, exception);
+                if (!rollbackSucceeded && ShouldReplayPostCommitActions(commitAttempted, commitSucceeded, exception))
+                    ReplayPostCommitActions();
+                else
+                    _operationState.DiscardPostCommitBackfills();
                 throw;
             }
         }
@@ -345,7 +344,7 @@ public sealed partial class DataSession<TProvider>
     /// <para><b>语义契约</b>: work 仅在成功路径返回；自开事务由本内核提交，异常路径回滚并
     /// 重抛主异常，finally 先还原登记再释放事务（与 WithTransaction 同序，ITM-704 嵌套保证）。
     /// 提交后的收尾动作（如 ITM-556 的 version 批量回填）应在内核返回后执行——仅成功路径可达。</para>
-    /// <para><see cref="QueryBuilderExtensions.ToPageAsync"/> 有意不走本内核：其自开事务需
+    /// <para><c>QueryBuilderExtensions.ToPageAsync</c> 有意不走本内核：其自开事务需
     /// honoring 会话隔离级别并经 PublishTransaction 登记（r9-S2/ITM-649），机制不同，
     /// 强行统一需策略参数化反而劣化可读性。</para>
     /// <para><b>ITM-905 登记（r24）</b>：本内核成功与异常路径均不调 DisposeTransactionResourcesAsync
@@ -391,41 +390,61 @@ public sealed partial class DataSession<TProvider>
         catch (Exception exception)
         {
             primaryException = exception;
-            // ITM-810②（r23 实修）：复用外层事务（owns=false）的内层失败不清外层已登记的
-            // 回填——外层提交成功时应照常回放；丢弃会让外层的 ID/version 回填静默丢失。
-            // ITM-810③：自开事务的 COMMIT 超时按文档承诺重放（同 WithTransaction）。
-            if (ownsTransaction)
-            {
-                if (ShouldReplayPostCommitActions(commitAttempted, commitSucceeded, exception))
-                    ReplayPostCommitActions();
-                else
-                    _operationState.DiscardPostCommitBackfills();
-            }
+            // H1（2026-12-03）：回滚统一传 CancellationToken.None（仅受 RollbackTimeoutSeconds 约束），
+            // 与 WithTransaction 保持一致，防止调用方 ct 已取消时跳过回滚导致服务端事务长期占锁。
+            // H2：COMMIT 超时先尝试回滚，回滚成功则丢弃回填。
+            bool rollbackAttempted = false;
             if (ownsTransaction
                 && (!commitAttempted
                     || (!commitSucceeded
                         && !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
                             TProvider.Dialect, exception))))
             {
+                rollbackAttempted = true;
                 await TransactionCleanup.RollbackPreservingAsync(
-                    transaction, exception, RollbackTimeoutSeconds, TProvider.PreferSynchronousIo, ct)
+                    transaction, exception, RollbackTimeoutSeconds, TProvider.PreferSynchronousIo,
+                    CancellationToken.None)
                     .ConfigureAwait(false);
             }
+            if (ownsTransaction)
+                FinalizeOwnedPostCommitActions(commitAttempted, commitSucceeded, rollbackAttempted, exception);
             ThrowIfUniqueViolation(exception, translateUniqueViolation);
             throw;
         }
         finally
         {
-            // ITM-707(r20)：仅在自开事务时还原登记。非自开路径下 previousTransaction == transaction，
-            // 无条件 RestoreTransaction 会让 ReferenceEquals 成立并把 _externalTransaction 复位为 false
-            // ——外部 UseTransaction 设入的事务从此失效时不抛（ITM-640 保护被静默关闭）。
-            // 与 QueryBuilderExtensions.ToPageAsync 的 ownsTransaction 守卫口径一致。
             if (ownsTransaction)
             {
                 _operationState.DefersPostCommitActions = false;
-                _operationState.RestoreTransaction(transaction, previousTransaction);
-                await TransactionCleanup.DisposeTransactionPreservingAsync(transaction, primaryException).ConfigureAwait(false);
+                try
+                {
+                    _operationState.RestoreTransaction(transaction, previousTransaction);
+                }
+                finally
+                {
+                    await TransactionCleanup.DisposeTransactionPreservingAsync(transaction, primaryException).ConfigureAwait(false);
+                }
             }
+        }
+    }
+
+    private static bool DidRollbackSucceed(bool rollbackAttempted, Exception exception)
+        => rollbackAttempted
+            && !exception.Data.Contains("PalORM.RollbackException")
+            && !exception.Data.Contains("PalORM.RollbackCancelledException")
+            && !exception.Data.Contains("PalORM.RollbackTimeoutException");
+
+    private void FinalizeOwnedPostCommitActions(
+        bool commitAttempted, bool commitSucceeded, bool rollbackAttempted, Exception exception)
+    {
+        if (!DidRollbackSucceed(rollbackAttempted, exception)
+            && ShouldReplayPostCommitActions(commitAttempted, commitSucceeded, exception))
+        {
+            ReplayPostCommitActions();
+        }
+        else
+        {
+            _operationState.DiscardPostCommitBackfills();
         }
     }
 

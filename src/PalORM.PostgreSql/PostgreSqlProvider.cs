@@ -84,14 +84,17 @@ public sealed class PostgreSqlProvider : IDbProvider
         // 形态下不成立（每租户一条连接串 = 无界增长，且值含凭据副本）——上限封顶 + 满清
         // 自愈（FormattableSqlFormatter 同纪律：改写是纯函数，重建成本远低于冻结）。
         // 工厂失败（非法连接串）不缓存，异常照旧传播。
-        if (RewrittenConnectionStringCache.Count >= RewrittenCacheCapacity)
-            RewrittenConnectionStringCache.Clear();
-        string rewritten = RewrittenConnectionStringCache.GetOrAdd(
-            (connectionString, options.MaxPoolSize, options.MinPoolSize,
-                options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes,
-                options.PrepareCacheSize, options.PrepareThreshold),
-            static (key, opts) => RewriteConnectionString(key.ConnectionString, opts),
-            options);
+        var cacheKey = (connectionString, options.MaxPoolSize, options.MinPoolSize,
+            options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes,
+            options.PrepareCacheSize, options.PrepareThreshold);
+        // OPT-3（2026-12-03）：无锁 TryGetValue 快路径，仅未命中时检查容量，消除每次建连的 Count 全桶锁
+        if (!RewrittenConnectionStringCache.TryGetValue(cacheKey, out string? rewritten))
+        {
+            rewritten = RewriteConnectionString(connectionString, options);
+            if (RewrittenConnectionStringCache.Count >= RewrittenCacheCapacity)
+                RewrittenConnectionStringCache.Clear();
+            RewrittenConnectionStringCache.TryAdd(cacheKey, rewritten);
+        }
         return new NpgsqlConnection(rewritten);
     }
 
@@ -243,16 +246,22 @@ public sealed class PostgreSqlProvider : IDbProvider
         return 0;
     }
 
-    /// <summary>DEC-4（ADR-X）：DateTime 归一 UTC——与 timestamptz 列语义一致（Local 转 UTC 时刻，
-    /// Unspecified 按 UTC 标记），避免本地时区静默偏移。</summary>
-    private static object? NormalizeDateTime(object? value)
+    /// <summary>H20（2026-12-03）：无装箱值类型 DateTime 归一，供 Binary COPY WriteDateTime 使用。</summary>
+    private static DateTime NormalizeDateTimeValue(DateTime dt)
     {
-        if (value is not DateTime dt || dt.Kind == DateTimeKind.Utc)
-            return value;
+        if (dt.Kind == DateTimeKind.Utc)
+            return dt;
         return dt.Kind == DateTimeKind.Local
             ? dt.ToUniversalTime()
             : new DateTime(dt.Ticks, DateTimeKind.Utc);
     }
+
+    /// <summary>DEC-4（ADR-X）：DateTime 归一 UTC——与 timestamptz 列语义一致（Local 转 UTC 时刻，
+    /// Unspecified 按 UTC 标记），避免本地时区静默偏移。</summary>
+    private static object? NormalizeDateTime(object? value)
+        => value is DateTime dt && dt.Kind != DateTimeKind.Utc
+            ? NormalizeDateTimeValue(dt)
+            : value;
 
     /// <summary>执行前归一已绑定参数（DEC-4 的兜底面，2026-11-23）：<see cref="IDbProvider.NormalizeCommandParameters"/>。
     /// <para>只处理 <c>DateTime</c>（单值）与 <c>DateTime[]</c>（UNNEST 数组形态的元素），其余原样；
@@ -264,6 +273,20 @@ public sealed class PostgreSqlProvider : IDbProvider
     {
         ArgumentNullException.ThrowIfNull(command);
         NormalizeParameterCollection(command.Parameters);
+    }
+
+    /// <summary>H11（2026-12-03）：复制参数到 DbBatchCommand 时保留 <see cref="NpgsqlDbType"/>
+    /// （如 Jsonb/Array/TimestampTz 等扩展类型），避免通过通用 DbType 丢失类型提示。</summary>
+    public static void CopyParameterValue(DbParameter source, DbParameter target)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(target);
+        target.ParameterName = source.ParameterName;
+        if (source is NpgsqlParameter npgSrc && target is NpgsqlParameter npgDst)
+            npgDst.NpgsqlDbType = npgSrc.NpgsqlDbType;
+        else
+            target.DbType = source.DbType;
+        target.Value = source.Value;
     }
 
     /// <summary><see cref="IDbProvider.NormalizeBatchCommandParameters"/> 的 PG 实现：
@@ -551,7 +574,7 @@ public sealed class PostgreSqlProvider : IDbProvider
         // 固化为"该类型永不再验证/向后续调用者重放故障"。
         if (!metadata.InsertBinderValidated)
         {
-            (Type, SqlDialect) probeKey = (typeof(T), Dialect);
+            (Type, SqlDialect, int) probeKey = (typeof(T), Dialect, PalORM_Runtime.RegistryGeneration);
             Lazy<Task> probe = InsertProbeLazyCache.GetOrAdd(
                 probeKey,
                 static (_, state) => new Lazy<Task>(
@@ -810,15 +833,12 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// <para>B18（2026-10-01 全 API 逐项轮）：值扩为三元组含 COPY 命令文本——原实现每批
     /// 1 个插值字符串（内容只由 Type 决定，恒定）。</para></summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Type EntityType, SqlDialect Dialect),
+        (Type EntityType, SqlDialect Dialect, int Generation),
         Lazy<(string QuotedTable, string QuotedColumns, string CopyCommand)>>
         QuotedInsertTargetCache = new();
 
-    /// <summary>R50（2026-09-26）：INSERT binder 首次探测的每 (Type, Dialect) 单实例化
-    /// （机制与失败摘除语义见 <c>BulkInsertAsync</c> 内注释）。键空间同
-    /// <see cref="QuotedInsertTargetCache"/>（实体数 × 3，天然有限）。</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Type EntityType, SqlDialect Dialect), Lazy<Task>> InsertProbeLazyCache = new();
+        (Type EntityType, SqlDialect Dialect, int Generation), Lazy<Task>> InsertProbeLazyCache = new();
 
     /// <summary>R49 可观测面：COPY 目标引用形态的实际构建次数（缓存未命中且抢到桶锁时 +1）。
     /// 仅测试读（Integration 并发夹具断言首次并发只构建一次）；生产路径每次 BulkInsertAsync
@@ -835,7 +855,9 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// 失败即摘除：Lazy 会缓存已完成的 Task/值（含故障），不摘除会把一次构建失败固化。</para></summary>
     private static (string QuotedTable, string QuotedColumns, string CopyCommand) GetQuotedInsertTarget(Type entityType)
     {
-        (Type EntityType, SqlDialect Dialect) key = (entityType, Dialect);
+        // H21（2026-12-03）：绑定 RegistryGeneration，重注册/热重载后自动失效不返过期 SQL
+        (Type EntityType, SqlDialect Dialect, int Generation) key =
+            (entityType, Dialect, PalORM_Runtime.RegistryGeneration);
         Lazy<(string QuotedTable, string QuotedColumns, string CopyCommand)> lazy = QuotedInsertTargetCache.GetOrAdd(
             key,
             static (k, _) => new Lazy<(string QuotedTable, string QuotedColumns, string CopyCommand)>(
@@ -946,16 +968,17 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// （类型由生成器静态决定，同一进程内恒定；PG-4/S3 的"binder 显式 DbType → 采样"
     /// 真源仅在首次构建时执行一次）。键空间 = 实体数，天然有限。并发首次构建可重复
     /// （纯函数、同值），与 DataSessionCache 的 TryGetValue/TryAdd 纪律一致。</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, NpgsqlDbType[]>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        (Type EntityType, int Generation), NpgsqlDbType[]>
         CopyColumnTypesCache = new();
 
-    /// <summary>B17：取（或首建）列类型数组——未命中时走原"清参 + binder + 参数数校验 +
-    /// 采样"路径（首行实体仅用于本次构建）。</summary>
+    /// <summary>B17 + H21（2026-12-03）：键纳入 RegistryGeneration，且含 Unknown 时不写入缓存防永久毒化。</summary>
     private static NpgsqlDbType[] GetOrBuildColumnTypes<T>(
         DbCommand rowCommand, Action<DbCommand, object, int> binder, T firstEntity, int columnCount)
         where T : class
     {
-        if (CopyColumnTypesCache.TryGetValue(typeof(T), out NpgsqlDbType[]? cached))
+        (Type, int) key = (typeof(T), PalORM_Runtime.RegistryGeneration);
+        if (CopyColumnTypesCache.TryGetValue(key, out NpgsqlDbType[]? cached))
             return cached;
 
         // PARAM-REUSE-OK[carrier] rowCommand 仅用于采样列类型，从不执行（类型按类型缓存）
@@ -966,7 +989,17 @@ public sealed class PostgreSqlProvider : IDbProvider
                 $"Type '{typeof(T).Name}' generated {columnCount} insert columns but " +
                 $"{rowCommand.Parameters.Count} parameters.");
         NpgsqlDbType[] built = SampleColumnTypes(rowCommand, columnCount);
-        CopyColumnTypesCache.TryAdd(typeof(T), built);
+        bool hasUnknown = false;
+        for (int i = 0; i < built.Length; i++)
+        {
+            if (built[i] == NpgsqlDbType.Unknown)
+            {
+                hasUnknown = true;
+                break;
+            }
+        }
+        if (!hasUnknown)
+            CopyColumnTypesCache.TryAdd(key, built);
         return built;
     }
 
@@ -1028,9 +1061,8 @@ public sealed class PostgreSqlProvider : IDbProvider
 
         /// <inheritdoc />
         public void WriteDateTime(int ordinal, DateTime value)
-            // DEC-4 补面（2026-11-24）：O1 定型直写绕过参数对象，必须在此归一（同 WriteRow 兜底）。
-            => _importer.Write(value.Kind == DateTimeKind.Utc ? value : NormalizeDateTime(value),
-                _columnTypes[ordinal]);
+            // H20（2026-12-03）：改走值类型 NormalizeDateTimeValue，彻底消除 UTC/非 UTC 全路径装箱
+            => _importer.Write(NormalizeDateTimeValue(value), _columnTypes[ordinal]);
 
         /// <inheritdoc />
         public void WriteDateTimeOffset(int ordinal, DateTimeOffset value)

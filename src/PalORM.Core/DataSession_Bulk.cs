@@ -316,13 +316,9 @@ public partial class DataSession<TProvider>
         return total;
     }
 
-    /// <summary>F2：类型化直拷的等同性门控（含每 (T, TKey) 一次的双值探针缓存）。
-    /// <para><b>为什么以生成物为真源做运行时探针</b>：直接拷贝的等价条件是"生成物
-    /// BuildDeleteKeyArray 对 TKey 输入的产出恒为 identity"——数值/Guid/string 主键无转换器时
-    /// 恒成立；转换器主键的 <c>ToProvider</c> 有真实转换语义时被探针否决。静态信号（"主键无
-    /// 转换器"）需要 SourceGen 新增真源并改注册链/快照面；运行时探针以既有生成物自身度量，
-    /// 双值（两个不同键值）往返比对后缓存，漏检需要 ToProvider 恰好对两个真实探测值恒等而
-    /// 对其余值不恒等——属对抗性形态，与 R2-A2 的 identity 快路径同一风险量级。</para></summary>
+    /// <summary>F2 + H12（2026-12-03）：类型化直拷的等同性门控——优先使用生成器静态发射的
+    /// <see cref="CrudMetadata.IsIdentityPrimaryKey"/>（彻底消除前两键恰好规范化时的探针误判）；
+    /// 仅在旧生成器未发射静态标志时才保守返回 false 回退对象路径。</summary>
     private static bool CanUseTypedKeyArrayCopy<T, TKey>(IReadOnlyList<TKey> keys)
         where T : class, new()
         where TKey : notnull
@@ -330,16 +326,17 @@ public partial class DataSession<TProvider>
         if (!IsArrayFormSupported<T>(out Func<IReadOnlyList<object>, int, int, Array?>? buildKeyArray)
             || buildKeyArray is null)
             return false;
+        EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
+        if (!info.Crud.IsIdentityPrimaryKey)
+            return false;
         (Type, Type) cacheKey = (typeof(T), typeof(TKey));
         if (DataSessionCache.TypedKeyIdentityCache.TryGetValue(cacheKey, out bool cached))
             return cached;
-        // 双值探针：装箱 2 次 + 2 个短数组，每 (T, TKey) 每进程至多一次
-        Array probe = buildKeyArray([keys[0], keys[1]], 0, 2)
+        // 仅校验数组元素运行时类型是否与 TKey 精确匹配（无转换器已由静态标志保证）
+        Array probe = buildKeyArray([keys[0]], 0, 1)
             ?? throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' generated a null primary-key array during the typed-key probe.");
-        bool identity = probe is TKey[] typed
-            && EqualityComparer<TKey>.Default.Equals(typed[0], keys[0])
-            && EqualityComparer<TKey>.Default.Equals(typed[1], keys[1]);
+        bool identity = probe is TKey[];
         DataSessionCache.TypedKeyIdentityCache.TryAdd(cacheKey, identity);
         return identity;
     }
@@ -1296,10 +1293,7 @@ public partial class DataSession<TProvider>
         for (int c = 0; c < totalParams; c++)
         {
             DbParameter target = batchCommand.CreateParameter();
-            DbParameter source = pool[c];
-            target.ParameterName = source.ParameterName;
-            target.DbType = source.DbType;
-            target.Value = source.Value;
+            TProvider.CopyParameterValue(pool[c], target);
             batchCommand.Parameters.Add(target);
         }
     }

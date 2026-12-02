@@ -78,13 +78,16 @@ public sealed class MySqlProvider : IDbProvider
         // 全额支付。缓存命中后只剩字典查询 + new MySqlConnection（0.04µs）。逻辑零变更。
         // MySQL-6/D21（2026-10-12 审读修复）：多租户逐租户连接串使键空间不再"个位数"——
         // 上限封顶 + 满清自愈（PG-6 同构，值含凭据副本常驻量随之封顶）。工厂失败不缓存。
-        if (RewrittenConnectionStringCache.Count >= RewrittenCacheCapacity)
-            RewrittenConnectionStringCache.Clear();
-        string rewritten = RewrittenConnectionStringCache.GetOrAdd(
-            (connectionString, options.MaxPoolSize, options.MinPoolSize,
-                options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes),
-            static (key, opts) => RewriteConnectionString(key.ConnectionString, opts),
-            options);
+        var cacheKey = (connectionString, options.MaxPoolSize, options.MinPoolSize,
+            options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes);
+        // OPT-3（2026-12-03）：无锁 TryGetValue 快路径，仅未命中时检查容量，消除每次建连的 Count 全桶锁
+        if (!RewrittenConnectionStringCache.TryGetValue(cacheKey, out string? rewritten))
+        {
+            rewritten = RewriteConnectionString(connectionString, options);
+            if (RewrittenConnectionStringCache.Count >= RewrittenCacheCapacity)
+                RewrittenConnectionStringCache.Clear();
+            RewrittenConnectionStringCache.TryAdd(cacheKey, rewritten);
+        }
         return new MySqlConnection(rewritten);
     }
 
@@ -323,7 +326,8 @@ public sealed class MySqlProvider : IDbProvider
         if (entities.Count == 0) return 0;
 
         // local_infile 能力检测：开启走 BulkCopy（对齐 PG 永远 COPY），关闭走多值 INSERT。
-        if (conn is MySqlConnection mySqlConnection)
+        // H19（2026-12-03）：先检查客户端连接串 AllowLoadLocalInfile，显式为 false 时零 RTT 直接走多值 INSERT。
+        if (conn is MySqlConnection mySqlConnection && IsClientLocalInfileAllowed(mySqlConnection.ConnectionString))
         {
             LocalInfileProbeResult probe = await ProbeLocalInfileAsync(
                 mySqlConnection, transaction as MySqlTransaction, ct).ConfigureAwait(false);
@@ -338,11 +342,6 @@ public sealed class MySqlProvider : IDbProvider
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
-                    // ITM-892（r24，真库实证）：探测缓存 60s TTL 内服务端可被关闭——BulkCopy 抛
-                    // "Loading local data is disabled"（协议握手阶段拒绝，零行写入）整批硬失败。
-                    // 2026-10-22 终审 P2-5：重探测只有明确 Disabled **且本次失败零行写入**才回退；
-                    // Enabled（真故障）、ProbeFailed（能力未知）与已写部分行（前几批已落库/入事务）
-                    // 都透传，避免整批重插制造重复。
                     return await FallbackOrRethrowAsync(
                         mySqlConnection, transaction, entities,
                         new BulkExecutionSettings(batchSize, commandTimeoutSeconds, isolationLevel),
@@ -365,11 +364,44 @@ public sealed class MySqlProvider : IDbProvider
             ct).ConfigureAwait(false);
     }
 
-    /// <summary>BulkCopy 失败后的回退判定（P2-5）——仅当本次失败<b>零行写入</b>且重探测明确
-    /// Disabled 时回退多值 INSERT；其余情况抛原始异常（包装层只承载行数，不对外暴露）。
-    /// <para>为什么要看已写行数：重探测 Disabled 只说明"现在服务端关了"，不说明失败发生在
-    /// 第一批。batchSize&gt;1 时前几批可能已写入（外部事务内待回滚，无事务时已提交），
-    /// 整批重插会重复已写行。</para></summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool>
+        ClientLocalInfileAllowedCache = new(StringComparer.Ordinal);
+
+    private static bool IsClientLocalInfileAllowed(string connectionString)
+    {
+        if (ClientLocalInfileAllowedCache.TryGetValue(connectionString, out bool allowed))
+            return allowed;
+        try
+        {
+            allowed = new MySqlConnectionStringBuilder(connectionString).AllowLoadLocalInfile;
+        }
+        catch (ArgumentException)
+        {
+            allowed = false;
+        }
+        if (ClientLocalInfileAllowedCache.Count >= RewrittenCacheCapacity)
+            ClientLocalInfileAllowedCache.Clear();
+        ClientLocalInfileAllowedCache.TryAdd(connectionString, allowed);
+        return allowed;
+    }
+
+    private static bool IsLocalInfileDisabledError(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is MySqlException mysql
+                && (mysql.Number == 1148
+                    || mysql.Number == 3948
+                    || mysql.ErrorCode == MySqlErrorCode.NotAllowedCommand))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>BulkCopy 失败后的回退判定（P2-5 + H19）：仅当零行写入且错误指向 local_infile 禁用
+    /// （如 MySQL 1148/3948）时才失效探测缓存并重探测回退；业务错误（如 1062 主键冲突）不失效全局缓存。</summary>
     private static async Task<long> FallbackOrRethrowAsync<T>(
         MySqlConnection conn, DbTransaction? transaction, IReadOnlyList<T> entities,
         BulkExecutionSettings settings, Exception exception, CancellationToken ct)
@@ -378,23 +410,26 @@ public sealed class MySqlProvider : IDbProvider
         long rowsWritten = exception is MySqlBulkCopyInserter.BulkCopyPartialFailureException partial
             ? partial.RowsWritten
             : 0;
-        CapabilityProbeCache<LocalInfileProbe>.Invalidate(conn.ConnectionString);
-        LocalInfileProbeResult reprobe = await ProbeLocalInfileAsync(
-            conn, transaction as MySqlTransaction, ct).ConfigureAwait(false);
-        if (rowsWritten == 0 && reprobe == LocalInfileProbeResult.Disabled)
-        {
-            return await MultiValueBulkInsert.ExecuteAsync(
-                conn, transaction, entities,
-                new BulkContext(
-                    Math.Min(settings.BatchSize, MySqlMultiValueMaxRowsPerBatch),
-                    MaxParametersPerStatement: SqlLimits.MaxBindParameters,
-                    QuoteIdentifier, CreateParameter, settings.CommandTimeoutSeconds,
-                    IsolationLevel: settings.IsolationLevel),
-                ct).ConfigureAwait(false);
-        }
         Exception original = exception is MySqlBulkCopyInserter.BulkCopyPartialFailureException partialFailure
             ? partialFailure.InnerException!
             : exception;
+        if (rowsWritten == 0 && IsLocalInfileDisabledError(original))
+        {
+            CapabilityProbeCache<LocalInfileProbe>.Invalidate(conn.ConnectionString);
+            LocalInfileProbeResult reprobe = await ProbeLocalInfileAsync(
+                conn, transaction as MySqlTransaction, ct).ConfigureAwait(false);
+            if (reprobe == LocalInfileProbeResult.Disabled)
+            {
+                return await MultiValueBulkInsert.ExecuteAsync(
+                    conn, transaction, entities,
+                    new BulkContext(
+                        Math.Min(settings.BatchSize, MySqlMultiValueMaxRowsPerBatch),
+                        MaxParametersPerStatement: SqlLimits.MaxBindParameters,
+                        QuoteIdentifier, CreateParameter, settings.CommandTimeoutSeconds,
+                        IsolationLevel: settings.IsolationLevel),
+                    ct).ConfigureAwait(false);
+            }
+        }
         System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(original).Throw();
         throw new InvalidOperationException("unreachable: ExceptionDispatchInfo.Throw always throws.");
     }

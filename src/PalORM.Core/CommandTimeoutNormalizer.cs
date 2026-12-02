@@ -83,7 +83,11 @@ internal static class CommandTimeoutNormalizer
         if (ex is TimeoutException)
             return null;
         if (ex.InnerException is TimeoutException timeout)
-            return new TimeoutException(timeout.Message, ex);
+        {
+            var unwrapped = new TimeoutException(timeout.Message, ex);
+            unwrapped.Data["PalORM.InfrastructureTimeout"] = true;
+            return unwrapped;
+        }
         if (IsPastDeadline(startTimestamp, timeoutSeconds))
         {
             // 越过截止线后驱动抛出任何类型都视为超时的表现：截止线已过，命令不可能正常完成。

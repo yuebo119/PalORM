@@ -153,14 +153,16 @@ public sealed class SessionBatch<TProvider> : IDisposable
         if (TProvider.Dialect != SqlDialect.Sqlite || statements.Count <= 1)
             return null;
 
+        // M7（2026-12-03）：无参 FormattableString（ArgumentCount == 0）也允许合并；
+        // 且语句末尾可能含 -- 行注释，先补 \n 再加 ; 防止分号被注释吞掉。
         foreach ((string _, FormattableString? values) in statements)
-            if (values is not null)
+            if (values is not null && values.ArgumentCount > 0)
                 return null;
 
         var mergedSql = new System.Text.StringBuilder();
         for (int i = 0; i < statements.Count; i++)
         {
-            if (i > 0) mergedSql.Append(";\n");
+            if (i > 0) mergedSql.Append("\n;\n");
             mergedSql.Append(statements[i].Sql);
         }
 

@@ -86,9 +86,16 @@ internal static class CapabilityProbeCache<T>
         Justification = "与 Cache 字段同因：按 T 分表是设计语义（类文档第三段）。")]
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> NegativeUntil = new();
 
-    /// <summary>标记探测失败（负结果窗口开始）。</summary>
+    /// <summary>标记探测失败（负结果窗口开始；H6：与正缓存同口径施加 MaxEntries=256 上限防泄漏）。</summary>
     public static void MarkNegative(string key, int negativeTtlMilliseconds)
-        => NegativeUntil[key] = PalORMClock.Now + negativeTtlMilliseconds;
+    {
+        if (!NegativeUntil.ContainsKey(key) && NegativeUntil.Count >= MaxEntries)
+            NegativeUntil.Clear();
+        NegativeUntil[key] = PalORMClock.Now + negativeTtlMilliseconds;
+    }
+
+    /// <summary>负缓存当前条目数（测试观测点）。</summary>
+    internal static int NegativeCountForTests => NegativeUntil.Count;
 
     /// <summary>负结果窗口是否仍在生效（窗口内调用方应跳过探测直接降级）。</summary>
     public static bool IsNegativeFresh(string key)

@@ -49,6 +49,17 @@ public interface IDbProvider
     /// <summary>创建 DbParameter。避免 QueryBuilder.Where() 中 CreateCommand() 资源泄漏。</summary>
     static abstract DbParameter CreateParameter(string name, object? value);
 
+    /// <summary>H11（2026-12-03）：把参数池中的源参数复制到 <see cref="DbBatchCommand"/> 的目标参数，
+    /// 允许 Provider 保留扩展类型（如 PG 的 <c>NpgsqlDbType</c>）。默认复制 Name/DbType/Value。</summary>
+    static virtual void CopyParameterValue(DbParameter source, DbParameter target)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(target);
+        target.ParameterName = source.ParameterName;
+        target.DbType = source.DbType;
+        target.Value = source.Value;
+    }
+
     /// <summary>执行前对<b>已绑定</b>参数做方言归一（值级）。默认无操作。
     /// <para><b>为什么需要它</b>：<see cref="CreateParameter"/> 的归一只在「创建参数时值已知」才生效。
     /// 写入路径有两类情形绕过它：①生成 binder 用 <c>cmd.CreateParameter()</c>（驱动工厂）建参后

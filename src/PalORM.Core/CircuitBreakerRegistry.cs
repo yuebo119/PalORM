@@ -30,13 +30,12 @@ internal static class CircuitBreakerRegistry
             options.CircuitBreakerResetAfter);
         if (Breakers.TryGetValue(key, out CircuitBreaker? existing))
             return existing;
-        // 有界：只在新键路径上做容量检查（命中路径零额外开销）。并发下可能短暂超限，
-        // 下一次插入继续修剪，上界是近似值。
+        // OPT-13（2026-12-03）：直接枚举 Breakers 取首项移除，消除 Breakers.Keys 的全表锁与 >128KB 拷贝
         if (Breakers.Count >= MaxEntries)
         {
-            using System.Collections.Generic.IEnumerator<Key> keys = Breakers.Keys.GetEnumerator();
-            if (keys.MoveNext())
-                Breakers.TryRemove(keys.Current, out _);
+            using IEnumerator<KeyValuePair<Key, CircuitBreaker>> enumerator = Breakers.GetEnumerator();
+            if (enumerator.MoveNext())
+                Breakers.TryRemove(enumerator.Current.Key, out _);
         }
         return Breakers.GetOrAdd(
             key,

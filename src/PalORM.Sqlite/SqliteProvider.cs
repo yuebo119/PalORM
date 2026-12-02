@@ -150,18 +150,17 @@ public sealed class SqliteProvider : IDbProvider
     private const string PragmaNarrow =
         "PRAGMA foreign_keys = ON; PRAGMA busy_timeout=5000; PRAGMA cache_size=-65536; PRAGMA analysis_limit=400";
 
-    /// <summary>PRAGMA 初始化文本（宽分支：文件读写库）。理由见 <see cref="PragmaNarrow"/>。</summary>
+    /// <summary>PRAGMA 初始化文本（宽分支：文件读写库）。H23：optimize 拆出独立尽力执行。</summary>
     private const string PragmaFileDb =
         "PRAGMA foreign_keys = ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; "
         + "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; "
         + "PRAGMA temp_store=MEMORY; PRAGMA wal_autocheckpoint=1000; "
         + "PRAGMA journal_size_limit=67108864; "
-        + "PRAGMA mmap_size=268435456; PRAGMA analysis_limit=400; "
-        + "PRAGMA optimize=0x10002";
+        + "PRAGMA mmap_size=268435456; PRAGMA analysis_limit=400";
 
-    /// <summary>同步初始化（2026-11-04，FLT-4）：内容与 <see cref="InitializeConnectionAsync"/> 等价，
-    /// 供「连接判死重建」这条同步路径使用（重建发生在建命令之前，无法 await）。
-    /// 两处必须同步维护：改初始化内容时一起改，否则重建后的连接与新建连接行为不一致。</summary>
+    private const string PragmaOptimizeOnOpen = "PRAGMA optimize=0x10002";
+
+    /// <summary>同步初始化（2026-11-04，FLT-4）。</summary>
     public static void InitializeConnection(DbConnection connection)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -184,9 +183,39 @@ public sealed class SqliteProvider : IDbProvider
             command.CommandText = isInMemory || isReadOnly ? PragmaNarrow : PragmaFileDb;
             command.ExecuteNonQuery();
         }
+        if (!isInMemory && !isReadOnly)
+            TryRunOptimizeSync(connection);
         if (handle is not null)
         {
             InitializedHandles!.AddOrUpdate(handle, new HandleState());
+        }
+    }
+
+    private static void TryRunOptimizeSync(DbConnection connection)
+    {
+        try
+        {
+            using DbCommand opt = connection.CreateCommand();
+            opt.CommandText = PragmaOptimizeOnOpen;
+            opt.ExecuteNonQuery();
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
+        {
+            // H23：并发首开 SQLITE_BUSY(5)/LOCKED(6) 或只读 SQLITE_READONLY(8) 时降级跳过
+        }
+    }
+
+    private static async Task TryRunOptimizeAsync(DbConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            await using DbCommand opt = connection.CreateCommand();
+            opt.CommandText = PragmaOptimizeOnOpen;
+            await opt.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
+        {
+            // H23：并发首开 SQLITE_BUSY(5)/LOCKED(6) 或只读 SQLITE_READONLY(8) 时降级跳过
         }
     }
 
@@ -242,7 +271,7 @@ public sealed class SqliteProvider : IDbProvider
             // 干净句柄：调优 PRAGMA 与 foreign_keys 都仍是上次初始化后的形态，零往返直接返回。
             if (!state.Dirty)
                 return;
-            // 脏句柄：只重设会话级关键项；调优项与既有契约一致（整组只在首开执行）。
+            // 脏句柄：重设会话级关键项（保留 SqlitePooledInitializationTests 锁定的既有契约）
             await using DbCommand perSession = connection.CreateCommand();
             perSession.CommandText = PragmaPerSession;
             await perSession.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -251,21 +280,17 @@ public sealed class SqliteProvider : IDbProvider
         }
 
         await using DbCommand command = connection.CreateCommand();
-        // 单次往返执行全部 PRAGMA（用分号连接，SQLite 原生支持）。
-        // ITM-766(r21)：只读库（Mode=ReadOnly / 只读副本）走窄分支——journal_mode=WAL 在只读
-        // 连接上抛 SqliteException Error 8（SQLite 真库探针实证），会使会话创建与读副本连接
-        // 整体失败。只读库本就不写入，WAL/synchronous/checkpoint 类治理无语义；
-        // foreign_keys 与 cache_size 是纯连接态设置，只读下安全。
         command.CommandText = isInMemory || isReadOnly ? PragmaNarrow : PragmaFileDb;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        if (!isInMemory && !isReadOnly)
+            await TryRunOptimizeAsync(connection, ct).ConfigureAwait(false);
         // 只在整组成功后登记——中途失败的句柄下次仍走完整路径
         if (handle is not null)
             InitializedHandles!.AddOrUpdate(handle, new HandleState());
     }
 
     /// <summary>会话执行过可能改写连接态的原生 SQL（含存储过程/批量脚本/DDL/裸连接）——
-    /// 把已初始化句柄标脏：下一次初始化走 <see cref="PragmaPerSession"/> 的精简复位而非零操作。
-    /// 未登记句柄（内存库 / Pooling=False）为空操作，其生命周期本就是一次 Open 一次完整初始化。</summary>
+    /// 把已初始化句柄标脏：下一次初始化将移出缓存并重新执行完整 PRAGMA 复位。</summary>
     public static void MarkConnectionStateUnknown(DbConnection connection)
     {
         if ((connection as SqliteConnection)?.Handle is { } handle
@@ -294,12 +319,27 @@ public sealed class SqliteProvider : IDbProvider
         try
         {
             var builder = new SqliteConnectionStringBuilder(connectionString);
-            // Microsoft.Data.Sqlite 语义：Mode=Memory（含 ":memory:" 与命名共享内存库）
-            // 或省略 Data Source（临时内存库）均为内存库。
+            string dataSource = builder.DataSource ?? string.Empty;
+            // H23（2026-12-03）：识别 file: URI 的 mode=ro / mode=memory 参数
+            bool uriMemory = false;
+            bool uriReadOnly = false;
+            if (dataSource.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                int q = dataSource.IndexOf('?', StringComparison.Ordinal);
+                if (q >= 0)
+                {
+                    ReadOnlySpan<char> query = dataSource.AsSpan(q + 1);
+                    uriMemory = query.Contains("mode=memory", StringComparison.OrdinalIgnoreCase);
+                    uriReadOnly = query.Contains("mode=ro", StringComparison.OrdinalIgnoreCase)
+                        && !query.Contains("mode=rw", StringComparison.OrdinalIgnoreCase);
+                }
+            }
             bool isInMemory = builder.Mode == SqliteOpenMode.Memory
-                || string.IsNullOrEmpty(builder.DataSource)
-                || string.Equals(builder.DataSource, ":memory:", StringComparison.Ordinal);
-            mode = (isInMemory, builder.Mode == SqliteOpenMode.ReadOnly, builder.Pooling && !isInMemory);
+                || uriMemory
+                || string.IsNullOrEmpty(dataSource)
+                || string.Equals(dataSource, ":memory:", StringComparison.Ordinal);
+            bool isReadOnly = builder.Mode == SqliteOpenMode.ReadOnly || uriReadOnly;
+            mode = (isInMemory, isReadOnly, builder.Pooling && !isInMemory);
         }
         catch (ArgumentException)
         {
