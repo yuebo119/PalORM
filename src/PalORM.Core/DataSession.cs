@@ -794,6 +794,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 是池化的核心收益）。由 <see cref="DataSessionPool{TProvider}"/> 在创建后立即注入。</summary>
     internal DataSessionPool<TProvider>? _pool;
     internal DbOptions? _poolBaseOptions;
+    internal IQueryInterceptor[]? _poolBaseInterceptors;
     internal ResilienceExecutor? _poolBaseResilience;
 
     /// <summary>池标记注入（池创建会话后、首次租出前调用）——记录基准 options/resilience
@@ -802,8 +803,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     {
         _pool = pool;
         _poolBaseOptions = _options;
-        // W3：强制物化基准执行器——池语义要求基准实例跨租期存活（租用期 WithResilience
-        // 覆写经 ReturnToPoolAsync 复位回本实例，熔断状态不因归还重置）；池创建一次的成本。
+        // OPT-8（2026-12-03）：池基准拦截器在 MarkPooled 时一次性预排为数组，归还复位零 LINQ 拷贝
+        _poolBaseInterceptors = _options.Interceptors is { Count: > 0 } baseInterceptors
+            ? [.. baseInterceptors.OrderBy(static i => i.Priority)]
+            : [];
         _poolBaseResilience = Resilience;
     }
 
@@ -915,10 +918,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private void ResetInterceptorsToPoolBase()
     {
         _interceptors.Clear();
-        if (_poolBaseOptions!.Interceptors is { Count: > 0 } baseInterceptors)
+        if (_poolBaseInterceptors is { Length: > 0 } sorted)
         {
-            foreach (IQueryInterceptor interceptor in baseInterceptors.OrderBy(static i => i.Priority))
-                _interceptors.Add(interceptor);
+            for (int i = 0; i < sorted.Length; i++)
+                _interceptors.Add(sorted[i]);
         }
     }
 

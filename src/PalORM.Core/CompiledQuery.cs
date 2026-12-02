@@ -22,6 +22,8 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
     private readonly DataSession<TProvider> _session;
     private readonly string _sql;
     private readonly string[] _parameterNames;
+    // OPT-9（2026-12-03）：构造期缓存行工厂，ExecuteAsync 零重复查找
+    private readonly Func<DbDataReader, T> _rowFactory;
     private DbCommand? _command;
     private DbParameter[]? _parameters;
     private Type?[]? _parameterTypes;
@@ -53,6 +55,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         _session = session;
         _sql = sql;
         _parameterNames = (string[])parameterNames.Clone();
+        _rowFactory = DataSession<TProvider>.GetRowFactory<T>();
     }
 
     /// <summary>计划执行的 SQL 文本（逐字）。</summary>
@@ -99,7 +102,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         await using DbDataReader reader =
             await _session.ExecuteReaderWithPoisonAsync(command, ct).ConfigureAwait(false);
         List<T> list = await ResultListReader.ReadAllAsync(
-            reader, DataSession<TProvider>.GetRowFactory<T>(), _session.CompiledCapacity<T>(), ct,
+            reader, _rowFactory, _session.CompiledCapacity<T>(), ct,
             syncRead: _session.CompiledSyncRowRead).ConfigureAwait(false);
         _session.CompiledRecordCount<T>(list.Count);
         return list;

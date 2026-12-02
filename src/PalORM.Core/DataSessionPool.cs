@@ -21,7 +21,8 @@ public sealed class DataSessionPool<TProvider> : IAsyncDisposable
     private readonly DbOptions _options;
     private readonly int _maxIdleSize;
     private readonly Lock _sync = new();
-    private readonly Queue<DataSession<TProvider>> _idle = new();
+    // OPT-8（2026-12-03）：LIFO Stack 优先复用最近刚归还的热会话，降低空闲探活命中率
+    private readonly Stack<DataSession<TProvider>> _idle = new();
     private bool _disposed;
 
     private DataSessionPool(DbOptions options, int maxIdleSize)
@@ -62,7 +63,7 @@ public sealed class DataSessionPool<TProvider> : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             while (_idle.Count > 0 && rented is null)
             {
-                DataSession<TProvider> candidate = _idle.Dequeue();
+                DataSession<TProvider> candidate = _idle.Pop();
                 if (candidate.IsConnectionHealthyForRent)
                     rented = candidate;
                 else
@@ -121,7 +122,7 @@ public sealed class DataSessionPool<TProvider> : IAsyncDisposable
         {
             if (_disposed || _idle.Count >= _maxIdleSize)
                 return false;
-            _idle.Enqueue(session);
+            _idle.Push(session);
             return true;
         }
     }

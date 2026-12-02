@@ -34,6 +34,17 @@ internal ref struct ValueStringBuilder
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Append(scoped ReadOnlySpan<char> s)
+    {
+        if (s.IsEmpty) return;
+        int required = _pos + s.Length;
+        if (required > _buffer.Length)
+            Grow(Math.Max(_buffer.Length < 1024 * 1024 ? _buffer.Length * 2 : _buffer.Length + (_buffer.Length >> 1), required));
+        s.CopyTo(_buffer.Slice(_pos));
+        _pos += s.Length;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Append(string? s)
     {
         if (s is null) return;

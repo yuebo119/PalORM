@@ -64,11 +64,14 @@ public static class PalORMMetrics
     internal static void Record(string operation, string provider, string outcome, TimeSpan duration,
         string? metricName = null)
     {
-        // R3（2026-10-12）：TagList 构造一次贯穿两计数器——原 RecordCount/RecordDuration
-        // 各自 CreateTags，metrics 开启路径的字符串 Add 与结构体拷贝双份。
+        // OPT-13（2026-12-03）：无任何 MeterListener 监听时短路跳过 TagList 构造与指标上报
+        if (!_queryCounter.Enabled && !_queryDuration.Enabled)
+            return;
         TagList tags = CreateTags(operation, provider, outcome, metricName);
-        _queryCounter.Add(1, tags);
-        _queryDuration.Record(duration.TotalSeconds, tags);
+        if (_queryCounter.Enabled)
+            _queryCounter.Add(1, tags);
+        if (_queryDuration.Enabled)
+            _queryDuration.Record(duration.TotalSeconds, tags);
     }
 
     /// <summary>metrics tag 构造。R5（v6.0）：metricName 非空时追加 <c>palorm.query.name</c>

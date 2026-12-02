@@ -59,7 +59,7 @@ public sealed class PoolResetCompletenessTests
         // 新连接跨租期保留；旧连接在替换时释放；_ownsConnection 随重建接管新连接所有权（C7）
         "_conn", "_ownsConnection",
         "_lastReturnedTimestamp",
-        "_pool", "_poolBaseOptions", "_poolBaseResilience",
+        "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseResilience",
         "ResilienceGeneration",
     ];
 

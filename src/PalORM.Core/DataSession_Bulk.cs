@@ -610,46 +610,72 @@ public partial class DataSession<TProvider>
         IReadOnlyList<object> keys, int start, int length,
         Func<object, object?>? convertKey, string typeName)
     {
-        var sb = new System.Text.StringBuilder(length * 8 + 2).Append('[');
-        for (int i = 0; i < length; i++)
+        // OPT-7（2026-12-03）：ValueStringBuilder + Span 数值格式化，消除每键 ToString 临时串分配
+        var sb = new ValueStringBuilder(stackalloc char[256]);
+        try
         {
-            if (i > 0)
+            sb.Append('[');
+            for (int i = 0; i < length; i++)
             {
-                sb.Append(',');
+                if (i > 0)
+                    sb.Append(',');
+
+                object rawKey = keys[start + i]
+                    ?? throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {start + i}.");
+                object key = (convertKey is not null ? convertKey(rawKey) : rawKey)
+                    ?? throw new InvalidOperationException(
+                        $"Type '{typeName}' json_each bulk delete key converter returned null for key #{start + i}.");
+                AppendJsonKeyValue(ref sb, key, typeName, start + i);
             }
-
-            object rawKey = keys[start + i]
-                ?? throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {start + i}.");
-            object key = (convertKey is not null ? convertKey(rawKey) : rawKey)
-                ?? throw new InvalidOperationException(
-                    $"Type '{typeName}' json_each bulk delete key converter returned null for key #{start + i}.");
-            sb.Append(key switch
-            {
-                long v => v.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                int v => v.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                short v => v.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                byte v => v.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                sbyte v => v.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ushort v => v.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                uint v => v.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                // 字符串键：JSON 字符串 + 标准转义。转义正确性是匹配正确性（不是注入安全
-                //——整段 JSON 走单参数）；转义错 → 键匹配错 → 删错/漏删，故敌对键用例锁定
-                string v => ToJsonString(v),
-                _ => throw new InvalidOperationException(
-                    $"Type '{typeName}' json_each bulk delete requires integer or string keys; "
-                    + $"key #{start + i} is '{key.GetType().Name}'."),
-            });
+            sb.Append(']');
+            return sb.ToString();
         }
-
-        return sb.Append(']').ToString();
+        finally
+        {
+            sb.Dispose();
+        }
     }
 
-    /// <summary>JSON 字符串字面量（含双引号）——RFC 8259 最小转义：<c>"</c> 与 <c>\</c>
-    /// 加控制字符（&lt; U+0020）。SQLite 的 JSON 解析器接受标准转义序列；非 ASCII 以
-    /// UTF-8 原样直通（引擎与参数绑定两侧同编码）。</summary>
-    private static string ToJsonString(string value)
+    private static void AppendJsonKeyValue(
+        ref ValueStringBuilder sb, object key, string typeName, int index)
     {
-        var sb = new System.Text.StringBuilder(value.Length + 2).Append('"');
+        Span<char> numBuf = stackalloc char[32];
+        switch (key)
+        {
+            case long v when v.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture):
+                sb.Append(numBuf[..w]);
+                return;
+            case int v when v.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture):
+                sb.Append(numBuf[..w]);
+                return;
+            case short v when v.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture):
+                sb.Append(numBuf[..w]);
+                return;
+            case byte v when v.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture):
+                sb.Append(numBuf[..w]);
+                return;
+            case sbyte v when v.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture):
+                sb.Append(numBuf[..w]);
+                return;
+            case ushort v when v.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture):
+                sb.Append(numBuf[..w]);
+                return;
+            case uint v when v.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture):
+                sb.Append(numBuf[..w]);
+                return;
+            case string v:
+                AppendJsonString(ref sb, v);
+                return;
+            default:
+                throw new InvalidOperationException(
+                    $"Type '{typeName}' json_each bulk delete requires integer or string keys; "
+                    + $"key #{index} is '{key.GetType().Name}'.");
+        }
+    }
+
+    private static void AppendJsonString(ref ValueStringBuilder sb, string value)
+    {
+        sb.Append('"');
         foreach (char c in value)
         {
             switch (c)
@@ -664,18 +690,17 @@ public partial class DataSession<TProvider>
                 default:
                     if (c < ' ')
                     {
-                        sb.Append("\\u").Append(((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+                        sb.Append("\\u");
+                        sb.Append(((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
                     }
                     else
                     {
                         sb.Append(c);
                     }
-
                     break;
             }
         }
-
-        return sb.Append('"').ToString();
+        sb.Append('"');
     }
 
     /// <summary>数组形态的参数名——与 <see cref="IDbProvider.GetParameterPlaceholder"/> 的
@@ -1099,42 +1124,21 @@ public partial class DataSession<TProvider>
             DataSessionCache.UpdateRowParamsCache.TryAdd(rowParamsKey, paramsPerRow);
         }
 
-        await using DbCommand cmd = CreateCommand();
-        cmd.Transaction = tran;
-        cmd.CommandTimeout = _commandTimeoutSeconds;
-        // 生成的 UPDATE 语句：复用 GetCommandSqls 的单一真源（含租户后缀的两形态由缓存提供）。
-        // S1：静态槽命中零注册表读取；未命中才走冷路径解析。
+        // OPT-10（2026-12-03）：SupportsBatchedPooledUpdate 提前至 CreateCommand() 之前，
+        // 避免 PG/MySQL DbBatch 路径每次调用白建并销毁一个从未执行的死 DbCommand。
         string updateSql = GetCommandSqls<T>().Update;
         if (updateSql.Length == 0)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no updatable columns.");
-        // 参数池：一行 paramsPerRow 个 + 可选租户参数（固定名追加末尾）。
-        // M4.4（2026-10-31）：租户判定单次求值——原 SQL 包装与参数池各查一次
-        // FrozenDictionary（同一调用内单活动操作，会话态不变，两次结果恒同）。
         bool hasTenant = HasTenantFilter<T>();
         if (hasTenant)
             updateSql = GetUpdateWithTenantSqlFast<T>(updateSql);
-        cmd.CommandText = updateSql;
 
         DbParameter[] pool = BatchUpdateSqlBuilder.CreateParameterArray(
             paramsPerRow, hasTenant, _tenantParameterName, _tenantId,
             TProvider.CreateParameter);
-        // N4（2026-10-04 全量复读）：可空/byte[] 列的 DbType 提示建池后一次性建立（原由
-        // BindUpdateValues 每行重写；租户槽在 CreateParameterArray 内经 CreateParameter 带值，
-        // 不在 Init 列序内）。旧生成器程序集 Init 委托为 null：不调，其 binder 保持旧形态。
         metadata.InitUpdateParameters?.Invoke(pool, 0);
-        AttachParameters(cmd, pool, paramsPerRow, paramsPerRow, hasTenant ? 1 : 0);
 
-        // MySQL-8/PG-7：MySQL/PG dialect 走 DbBatch 打包——N 条 UPDATE 单次协议往返。
-        // 探针十六实测（真库 100 命令，同连接同事务）：100 命令 1 个 DbBatch = 14.70ms，
-        // 逐条复用命令 = 52.18ms（3.55×）。走 ADO.NET 通用 DbBatch 抽象（.NET 7+
-        // DbConnection.CreateBatch），Core 不依赖任何驱动类型；驱动不支持的方言
-        // 由 dialect 判据留在逐条路径（G31 方言感知）。
-        // PG-7（2026-09-27 移植）：探针二十八实测 PG 远程库同族对照 = **7.85×**
-        // （200 命令逐条 118.7ms vs DbBatch100/批 15.1ms）——PG 远程 RTT（~556µs）
-        // 高于本地 MySQL，打包省得更多。
-        // SQLite 不做：探针二十五实测进程内无 RTT，DbBatch vs 逐条 = 1.02~1.04×
-        // （省不下命令对象/状态机之外的任何成本），平移收益为噪声。
         if (SupportsBatchedPooledUpdate)
         {
             return await ExecuteBulkUpdatePooledWithBatchAsync(
@@ -1142,6 +1146,12 @@ public partial class DataSession<TProvider>
                     entities, metadata, valuesBinder, tran, updateSql, pool, paramsPerRow),
                 increments, ct).ConfigureAwait(false);
         }
+
+        await using DbCommand cmd = CreateCommand();
+        cmd.Transaction = tran;
+        cmd.CommandTimeout = _commandTimeoutSeconds;
+        cmd.CommandText = updateSql;
+        AttachParameters(cmd, pool, paramsPerRow, paramsPerRow, hasTenant ? 1 : 0);
 
         long total = 0;
         for (int i = 0; i < entities.Count; i++)
@@ -2083,23 +2093,40 @@ public partial class DataSession<TProvider>
                     return affected;
                 }
 
-                // B6（2026-10-01 全 API 逐项轮）：惰性分配——全默认键（自增新实体）场景不付
-                // count 容量的引用数组（2 万行约 160KB）；两个批次方法自带空列表短路。
-                // B6 落地（2026-10-12）：默认键行集合化——RETURNING 方言（PG/SQLite）改走
-                // 多行 INSERT..RETURNING 按行序回填（BatchInsertReturningAsync），N 次往返收敛为
-                // N/批；MySQL 保持逐行（LAST_INSERT_ID 多行回填需"批内自增值连续"假设，
-                // auto_increment_increment/触发器/混合分配都会破坏，MySQL 文档只保证首值）。
+                // OPT-14（2026-12-03）：先单遍计数默认键数——纯单向批零拷贝直接透传原集合，
+                // 混合批按精确容量分配，避免 20K 行场景双倍 LOH 列表预分配。
                 bool batchDefaultKeyInserts = TProvider.SupportsReturningClause
                     && mergeMetadata.InsertColumns.Count > 0;
-                List<T>? upsertBatch = null;
-                List<T>? insertBatch = null;
-                foreach (T entity in entities)
+                int defaultKeyCount = 0;
+                for (int i = 0; i < entities.Count; i++)
                 {
+                    if (mergeMetadata.HasDefaultKey(entities[i]))
+                        defaultKeyCount++;
+                }
+
+                if (defaultKeyCount == 0)
+                {
+                    affected += await BatchUpsertAsync(
+                        transaction, entities, mergeMetadata, token).ConfigureAwait(false);
+                    return affected;
+                }
+                if (defaultKeyCount == entities.Count && batchDefaultKeyInserts)
+                {
+                    affected += await BatchInsertReturningAsync(
+                        transaction, entities, mergeMetadata, token).ConfigureAwait(false);
+                    return affected;
+                }
+
+                List<T>? insertBatch = batchDefaultKeyInserts ? new List<T>(defaultKeyCount) : null;
+                List<T> upsertBatch = new(entities.Count - defaultKeyCount);
+                for (int i = 0; i < entities.Count; i++)
+                {
+                    T entity = entities[i];
                     if (mergeMetadata.HasDefaultKey(entity))
                     {
-                        if (batchDefaultKeyInserts)
+                        if (insertBatch is not null)
                         {
-                            (insertBatch ??= new List<T>(entities.Count)).Add(entity);
+                            insertBatch.Add(entity);
                         }
                         else
                         {
@@ -2109,7 +2136,7 @@ public partial class DataSession<TProvider>
                     }
                     else
                     {
-                        (upsertBatch ??= new List<T>(entities.Count)).Add(entity);
+                        upsertBatch.Add(entity);
                     }
                 }
 
@@ -2117,7 +2144,7 @@ public partial class DataSession<TProvider>
                     affected += await BatchInsertReturningAsync(
                         transaction, insertBatch, mergeMetadata, token).ConfigureAwait(false);
                 affected += await BatchUpsertAsync(
-                    transaction, upsertBatch ?? [], mergeMetadata, token).ConfigureAwait(false);
+                    transaction, upsertBatch, mergeMetadata, token).ConfigureAwait(false);
                 return affected;
             },
             ct).ConfigureAwait(false);
@@ -2378,7 +2405,7 @@ public partial class DataSession<TProvider>
 
     private async Task<long> BatchUpsertAsync<T>(
         DbTransaction transaction,
-        List<T> entities,
+        IReadOnlyList<T> entities,
         CrudMetadata metadata,
         CancellationToken ct) where T : class, new()
     {
@@ -2513,7 +2540,7 @@ public partial class DataSession<TProvider>
     /// 绑定后值拷贝进池（<see cref="BindUpsertRowViaScratch"/>），形态与批路径回退一致。</para></summary>
     private async Task<long> ExecuteRowPreparedUpsertAsync<T>(
         DbTransaction transaction,
-        List<T> entities,
+        IReadOnlyList<T> entities,
         CrudMetadata metadata,
         UpsertSqlShape shape,
         bool tenantGuarded,
@@ -2645,7 +2672,7 @@ public partial class DataSession<TProvider>
     /// <para><b>返回值口径与既有形态一致</b>：返回处理的行数（不依赖 affectedRows——
     /// MySQL ODKU 的计数口径与 PG 不同，见 BatchUpsertAsync 文档）。</para></summary>
     private async Task<long> ExecuteUpsertArrayBatchesAsync<T>(
-        List<T> entities,
+        IReadOnlyList<T> entities,
         CrudMetadata metadata,
         UpsertSqlShape shape,
         IReadOnlyList<Type> arrayElementTypes,

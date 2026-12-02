@@ -185,11 +185,12 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         IReadOnlyList<DbParameter> parameters =
             kind == PipelineKind.Count ? builder.GetCountParameters() : builder.GetQueryParameters();
         var context = new QueryContext(sql, parameters, builder._sensitiveMasks);
+        bool syncRead = _session.PreferSynchronousRowRead;
         PipelineItem item = kind switch
         {
-            PipelineKind.List => new PipelineList<T>(builder._factory, _session.PreferSynchronousRowRead),
-            PipelineKind.First => new PipelineFirst<T>(builder._factory),
-            _ => new PipelineCount(),
+            PipelineKind.List => new PipelineList<T>(builder._factory, syncRead, _session.CompiledCapacity<T>()),
+            PipelineKind.First => new PipelineFirst<T>(builder._factory, syncRead),
+            _ => new PipelineCount(syncRead),
         };
         item.Sql = sql;
         item.Parameters = parameters;
@@ -307,14 +308,14 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             DbDataReader reader, CancellationToken ct);
     }
 
-    private sealed class PipelineList<T>(Func<DbDataReader, T> factory, bool syncRead) : PipelineItem
+    private sealed class PipelineList<T>(Func<DbDataReader, T> factory, bool syncRead, int initialCapacity = 16) : PipelineItem
         where T : class, new()
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
         {
             List<T> list = await ResultListReader.ReadAllAsync(
-                reader, factory, 16, ct, syncRead: syncRead).ConfigureAwait(false);
+                reader, factory, initialCapacity, ct, syncRead: syncRead).ConfigureAwait(false);
             return new PipelineMaterialization(list, list.Count);
         }
     }
@@ -331,29 +332,41 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         }
     }
 
-    private sealed class PipelineFirst<T>(Func<DbDataReader, T> factory) : PipelineItem
+    private static bool ReadRowSync(DbDataReader reader, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return reader.Read();
+    }
+
+    private sealed class PipelineFirst<T>(Func<DbDataReader, T> factory, bool syncRead = false) : PipelineItem
         where T : class, new()
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
         {
-            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            bool hasRow = syncRead
+                ? ReadRowSync(reader, ct)
+                : await reader.ReadAsync(ct).ConfigureAwait(false);
+            if (!hasRow)
                 return new PipelineMaterialization(null, 0);
             return new PipelineMaterialization(factory(reader), 1);
         }
     }
 
-    private sealed class PipelineCount : PipelineItem
+    private sealed class PipelineCount(bool syncRead = false) : PipelineItem
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
         {
-            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            bool hasRow = syncRead
+                ? ReadRowSync(reader, ct)
+                : await reader.ReadAsync(ct).ConfigureAwait(false);
+            if (!hasRow)
                 return new PipelineMaterialization(0L, 0);
-            object value = reader.GetValue(0);
-            long count = value is long result
-                ? result
-                : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            // OPT-15（2026-12-03）：优先走定型 GetInt64(0) 避免驱动层 GetValue 装箱
+            long count = reader.GetFieldType(0) == typeof(long)
+                ? reader.GetInt64(0)
+                : Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
             return new PipelineMaterialization(count, 1);
         }
     }
