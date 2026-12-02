@@ -24,6 +24,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
     private readonly string[] _parameterNames;
     private DbCommand? _command;
     private DbParameter[]? _parameters;
+    private Type?[]? _parameterTypes;
     private DbTransaction? _appliedTransaction;
     private int _appliedTimeoutSeconds = int.MinValue;
 
@@ -76,7 +77,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
                 "they cannot execute inside a parallel-read scope. Exit the scope first.");
 
         using SessionOperationState.SessionOperationLease operation = _session.EnterReadOnly();
-        DbCommand command = EnsureCommand();
+        bool freshlyCreated = EnsureCommand(values, out DbCommand command);
         DbTransaction? transaction = _session.CompiledTransaction;
         if (!ReferenceEquals(_appliedTransaction, transaction))
         {
@@ -90,21 +91,8 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
             _appliedTimeoutSeconds = timeoutSeconds;
         }
 
-        DbParameter[] parameters = _parameters!;
-        for (int i = 0; i < values.Length; i++)
-        {
-            object value = values[i] ?? DBNull.Value;
-            object? existing = parameters[i].Value;
-            if (existing is not null and not DBNull && value is not DBNull
-                && existing.GetType() != value.GetType())
-            {
-                throw new InvalidOperationException(
-                    $"Compiled query parameter '{_parameterNames[i]}' was first bound as " +
-                    $"'{existing.GetType().Name}' and cannot be rebound as '{value.GetType().Name}'. " +
-                    "Compile a separate plan for each runtime parameter type.");
-            }
-            parameters[i].Value = value;
-        }
+        if (!freshlyCreated)
+            BindValuesInPlace(values);
 
         await using DbDataReader reader =
             await _session.ExecuteReaderWithPoisonAsync(command, ct).ConfigureAwait(false);
@@ -115,30 +103,70 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         return list;
     }
 
-    private DbCommand EnsureCommand()
+    private void BindValuesInPlace(object?[] values)
+    {
+        DbParameter[] parameters = _parameters!;
+        Type?[] parameterTypes = _parameterTypes!;
+        for (int i = 0; i < values.Length; i++)
+        {
+            object value = values[i] ?? DBNull.Value;
+            if (value is not DBNull)
+            {
+                Type valueType = value.GetType();
+                if (parameterTypes[i] is { } expected)
+                {
+                    if (expected != valueType)
+                    {
+                        throw new InvalidOperationException(
+                            $"Compiled query parameter '{_parameterNames[i]}' was first bound as " +
+                            $"'{expected.Name}' and cannot be rebound as '{valueType.Name}'. " +
+                            "Compile a separate plan for each runtime parameter type.");
+                    }
+                }
+                else
+                {
+                    parameters[i].ResetDbType();
+                    parameterTypes[i] = valueType;
+                }
+            }
+            parameters[i].Value = value;
+        }
+    }
+
+    private bool EnsureCommand(object?[] initialValues, out DbCommand result)
     {
         if (_command is not null)
         {
             // C1：连接重建后旧命令绑定在已释放的连接上，必须失效重建
             if (ReferenceEquals(_command.Connection, _session.BatchConnection))
-                return _command;
+            {
+                result = _command;
+                return false;
+            }
             _command.Dispose();
             _command = null;
             _parameters = null;
+            _parameterTypes = null;
         }
 
         DbCommand command = _session.CreateCompiledCommand();
         command.CommandText = _sql;
         var parameters = new DbParameter[_parameterNames.Length];
+        var parameterTypes = new Type?[_parameterNames.Length];
         for (int i = 0; i < _parameterNames.Length; i++)
         {
-            DbParameter parameter = TProvider.CreateParameter(_parameterNames[i], DBNull.Value);
+            object? initialValue = initialValues[i];
+            if (initialValue is not null and not DBNull)
+                parameterTypes[i] = initialValue.GetType();
+            DbParameter parameter = TProvider.CreateParameter(_parameterNames[i], initialValue);
             command.Parameters.Add(parameter);
             parameters[i] = parameter;
         }
         _command = command;
         _parameters = parameters;
-        return command;
+        _parameterTypes = parameterTypes;
+        result = command;
+        return true;
     }
 
     /// <summary>释放计划持有的命令。计划不被会话自动释放，须在会话释放前调用。</summary>
@@ -147,6 +175,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         _command?.Dispose();
         _command = null;
         _parameters = null;
+        _parameterTypes = null;
         GC.SuppressFinalize(this);
     }
 }

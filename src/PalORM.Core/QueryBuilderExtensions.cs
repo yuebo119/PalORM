@@ -170,7 +170,7 @@ public static class QueryBuilderExtensions
             bool parametersBound;
             bool usingReusable;
             if (reusable is null
-                || (reusable.Parameters.Count > 0 && !TryCopyParameterValues(reusable, state.Parameters)))
+                || (reusable.Parameters.Count > 0 && !TryCopyParameterValues(state.QuerySlot, reusable, state.Parameters)))
             {
                 cmd = connection.CreateCommand();
                 ownedCommand = cmd;
@@ -189,7 +189,9 @@ public static class QueryBuilderExtensions
                 cmd.CommandText = state.Sql;
             cmd.CommandTimeout = state.CommandTimeoutSeconds;
             cmd.Transaction = state.BoundTransaction;
-            if (!parametersBound) AddParameters(cmd, state.Parameters, state.ParamFactory);
+            if (!parametersBound)
+                BindInitialParameters(cmd, state.Parameters, state.ParamFactory, state.QuerySlot, usingReusable);
+            state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             NotifyInterceptorsOnBefore(state.Interceptors, state.Context);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
@@ -239,6 +241,7 @@ public static class QueryBuilderExtensions
             cmd.CommandTimeout = state.CommandTimeoutSeconds;
             cmd.Transaction = state.BoundTransaction;
             AddParameters(cmd, state.Parameters, state.ParamFactory);
+            state.Session?.NormalizeCommandParameters(cmd);
             NotifyInterceptorsOnBefore(state.Interceptors, state.Context);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
             long rowCount = 0;
@@ -278,7 +281,7 @@ public static class QueryBuilderExtensions
             bool parametersBound;
             bool usingReusable;
             if (reusable is null
-                || (reusable.Parameters.Count > 0 && !TryCopyParameterValues(reusable, state.Parameters)))
+                || (reusable.Parameters.Count > 0 && !TryCopyParameterValues(state.QuerySlot, reusable, state.Parameters)))
             {
                 cmd = connection.CreateCommand();
                 ownedCommand = cmd;
@@ -297,7 +300,9 @@ public static class QueryBuilderExtensions
                 cmd.CommandText = state.Sql;
             cmd.CommandTimeout = state.CommandTimeoutSeconds;
             cmd.Transaction = state.BoundTransaction;
-            if (!parametersBound) AddParameters(cmd, state.Parameters, state.ParamFactory);
+            if (!parametersBound)
+                BindInitialParameters(cmd, state.Parameters, state.ParamFactory, state.QuerySlot, usingReusable);
+            state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             NotifyInterceptorsOnBefore(state.Interceptors, state.Context);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
@@ -1139,6 +1144,7 @@ public static class QueryBuilderExtensions
                 "Call it on a bare From<T>() (no Where/OrderBy/etc.), or embed conditions in the SQL itself.");
         const string operation = "query_multiple";
         QueryObservation? observation = StartObservation(builder, operation);
+        DbConnection? connection = null;
         DbCommand? command = null;
         GridReader? grid = null;
         SessionOperationState.SessionOperationLease operationLease =
@@ -1146,7 +1152,7 @@ public static class QueryBuilderExtensions
         bool operationTransferred = false;
         try
         {
-            DbConnection connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
+            connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
             // 调用方提供的完整 SQL——可能含多语句/状态改写。走会话级标脏：PG/MySQL 的
             // Provider 钩子默认是空操作，只有会话标记能让池化租出路径复位连接态。
             if (builder._session is { } session)
@@ -1159,32 +1165,53 @@ public static class QueryBuilderExtensions
             command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout);
             for (int i = 0; i < sql.ArgumentCount; i++)
                 command.Parameters.Add(builder._paramFactory(QueryBuilder<T>.GetParameterName(i), sql.GetArgument(i)));
+            builder._session?.NormalizeCommandParameters(command);
             await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
             DbDataReader reader = await OpenReaderAsync(command, builder._syncIo, ct).ConfigureAwait(false);
             grid = new GridReader(
-                reader, command, observation, operationLease,
-                builder._validateColumnOrder, builder._operationState, builder._syncRowRead);
+                reader, command, new GridReader.GridReaderContext(
+                    observation, operationLease,
+                    builder._validateColumnOrder, builder._operationState, builder._syncRowRead,
+                    connection, builder._readConnReturner, builder._session));
             operationTransferred = true;
             builder._operationState.RegisterTransactionResource(grid);
             return grid;
         }
         catch (Exception exception)
         {
-            observation?.Complete(exception is OperationCanceledException && ct.IsCancellationRequested
-                ? "cancelled"
-                : "error");
-            // FLT-5（2026-11-23）：QueryMultiple 的 reader 打开失败同样要置判死（不经 CreateCommand）。
-            builder._session?.MarkConnectionPoisoned(exception);
-            // READ-001（2026-09-23）：同 SELECT 管线——读路由瞬时故障丢弃会话缓存的读连接
-            if (builder.GetResilience().IsTransient(exception))
-                await builder.InvalidateReadConnectionAsync().ConfigureAwait(false);
-            await CleanupQueryResourcesAsync(grid, command, exception).ConfigureAwait(false);
+            await HandleQueryMultipleFailureAsync(
+                builder, observation, grid, command, operationTransferred ? null : connection, exception, ct)
+                .ConfigureAwait(false);
             throw;
         }
         finally
         {
             if (!operationTransferred)
                 await operationLease.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async ValueTask HandleQueryMultipleFailureAsync<T>(
+        QueryBuilder<T> builder,
+        QueryObservation? observation,
+        GridReader? grid,
+        DbCommand? command,
+        DbConnection? unreturnedConnection,
+        Exception exception,
+        CancellationToken ct)
+        where T : class, new()
+    {
+        observation?.Complete(exception is OperationCanceledException && ct.IsCancellationRequested
+            ? "cancelled"
+            : "error");
+        builder._session?.MarkConnectionPoisoned(exception);
+        if (builder.GetResilience().IsTransient(exception))
+            await builder.InvalidateReadConnectionAsync().ConfigureAwait(false);
+        await CleanupQueryResourcesAsync(grid, command, exception).ConfigureAwait(false);
+        if (unreturnedConnection is not null && builder._readConnReturner is not null)
+        {
+            try { await builder._readConnReturner(unreturnedConnection, false).ConfigureAwait(false); }
+            catch (Exception returnEx) { exception.Data["PalORM.ConnectionReturnCleanupException"] = returnEx; }
         }
     }
 
@@ -1280,7 +1307,7 @@ public static class QueryBuilderExtensions
             bool ownsCommand;
             bool parametersBound;
             if (reusable is not null
-                && (reusable.Parameters.Count == 0 || TryCopyParameterValues(reusable, updateParameters)))
+                && (reusable.Parameters.Count == 0 || TryCopyParameterValues(builder._querySlot, reusable, updateParameters)))
             {
                 command = reusable;
                 ownsCommand = false;
@@ -1300,8 +1327,14 @@ public static class QueryBuilderExtensions
                     command.CommandTimeout = timeoutSeconds;
                 if (!string.Equals(command.CommandText, sql, StringComparison.Ordinal))
                     command.CommandText = sql;
-                if (!parametersBound) AddParameters(command, updateParameters, builder._paramFactory);
-                await EnsureReusablePreparedAsync(builder._querySlot, reusable is not null, ct)
+                if (!parametersBound)
+                {
+                    AddParameters(command, updateParameters, builder._paramFactory);
+                    if (!ownsCommand)
+                        builder._querySlot?.CaptureParameterTypes(command);
+                }
+                builder._session?.NormalizeCommandParameters(command);
+                await EnsureReusablePreparedAsync(builder._querySlot, !ownsCommand, ct)
                     .ConfigureAwait(false);
                 NotifyInterceptorsOnBefore(interceptors, context);
                 await PrepareCommandAsync(command, prepared, ct).ConfigureAwait(false);
@@ -1349,6 +1382,7 @@ public static class QueryBuilderExtensions
             : null;
         try
         {
+            builder._session?.NormalizeCommandParameters(command);
             await PrepareCommandAsync(command, builder._prepared, cancellationToken).ConfigureAwait(false);
             // D7：分页 COUNT 与页 SELECT 同属查询管线，超时判定同口径
             int timeoutSeconds = DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout);
@@ -1392,17 +1426,28 @@ public static class QueryBuilderExtensions
         }
     }
 
-    /// <summary>R-UNNESTB（2026-10-02）：复用命令的就地参数赋值——逐位置把本次查询的
-    /// Value 写进持久持有的参数实例（<b>不 Clear、不 Add 新实例</b>：PG 连接的 auto-prepare
-    /// 调优下「Clear + Add 新实例」会让驱动沿用 prepare 时的绑定值，探针 mergearray 实测）。
-    /// <para>形状守卫：个数不一致、eager 参数 DbType 不同或标量运行时类型变化 → 返回 false，
-    /// 调用方回退新建命令。同型循环（同一查询形状、值不同——晋升的主要受益场景）恒走就地写。</para></summary>
-    private static bool TryCopyParameterValues(DbCommand command,
+    private static void BindInitialParameters(
+        DbCommand command,
+        IReadOnlyList<ParameterBinding> parameters,
+        Func<string, object?, DbParameter> factory,
+        ReusableQuerySlot? slot,
+        bool usingReusable)
+    {
+        AddParameters(command, parameters, factory);
+        if (usingReusable)
+            slot?.CaptureParameterTypes(command);
+    }
+
+    /// <summary>R-UNNESTB + C4（2026-12-03）：复用命令的就地参数赋值——比对槽内持久类型快照
+    /// 封堵 <c>string -&gt; null -&gt; int</c> 穿透与 Eager 数组异类型碰撞（<c>int[]</c> vs <c>long[]</c>）。</summary>
+    private static bool TryCopyParameterValues(
+        ReusableQuerySlot? slot,
+        DbCommand command,
         IReadOnlyList<ParameterBinding> parameters)
     {
         if (command.Parameters.Count != parameters.Count)
             return false;
-        // 先全量校验形状再写值——半写状态对中断的复用尝试无害但不整洁
+        Type?[]? expectedTypes = slot?.EnsureParameterTypes(command);
         for (int i = 0; i < parameters.Count; i++)
         {
             ParameterBinding binding = parameters[i];
@@ -1410,10 +1455,7 @@ public static class QueryBuilderExtensions
             if (binding.Eager is { } eager && existing.DbType != eager.DbType)
                 return false;
             object? value = binding.Eager?.Value ?? binding.Value;
-            object? current = existing.Value;
-            if (value is null or DBNull || current is null or DBNull)
-                continue;
-            if (value.GetType() != current.GetType())
+            if (!ReusableQuerySlot.MatchesExpectedType(expectedTypes, existing, i, value))
                 return false;
         }
         for (int i = 0; i < parameters.Count; i++)

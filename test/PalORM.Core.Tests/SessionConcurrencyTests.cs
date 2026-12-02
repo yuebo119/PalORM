@@ -250,18 +250,14 @@ public sealed class SessionConcurrencyTests
         }
     }
 
-    /// <summary>反射读私有 _disposing（仅测试用；产品代码禁反射）。
-    /// S3011 抑止理由：这是测试断言内部状态机标志，非生产越权访问——字段与会话实例均在本进程内，
-    /// 无用户输入、无反序列化、无安全边界。</summary>
+    /// <summary>反射读生命周期状态（0=Active；仅测试用，产品代码禁反射）。</summary>
 #pragma warning disable S3011
     private static int ReadDisposingFlag(DataSession<SqliteProvider> session)
     {
         var stateField = typeof(DataSession<SqliteProvider>)
             .GetField("_operationState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        object state = stateField.GetValue(session)!;
-        var disposingField = state.GetType()
-            .GetField("_disposing", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        return (int)disposingField.GetValue(state)!;
+        var state = (SessionOperationState)stateField.GetValue(session)!;
+        return state.LifecycleStateForTests;
     }
 #pragma warning restore S3011
 

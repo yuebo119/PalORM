@@ -27,8 +27,11 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             + "因连接判死后会整体替换字段（RebuildConnectionIfNeeded），分析器无法跟踪该赋值，故显式说明")]
     private DbConnection _conn;
     /// <summary>是否拥有主连接（默认 true）。测试/基准的"共享已打开连接 + 每操作一个会话"形态
-    /// 传 false：会话 Dispose 释放复用槽与读侧资源，但不关闭/释放调用方的连接。</summary>
-    private readonly bool _ownsConnection;
+    /// 传 false：会话 Dispose 释放复用槽与读侧资源，但不关闭/释放调用方的连接。
+    /// C7（2026-12-03）：改为可变字段——外部连接判死重建出新连接后接管新连接所有权，防物理连接泄漏。</summary>
+    private bool _ownsConnection;
+    /// <summary>C7（2026-12-03）：连接判死重建互斥锁，防止并发重试同时重建相互覆写。</summary>
+    private readonly Lock _rebuildLock = new();
     /// <summary>连接判死标记（2026-11-04，FLT-4）：外部终止连接后驱动 <c>State</c> 可能仍报 Open，
     /// 旧连接不可复用。命中 <see cref="IDbProvider.IsConnectionFailure"/> 后置位，
     /// 下次建命令前重建物理连接——单条命令失败一次，后续自动恢复。</summary>
@@ -709,6 +712,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         => MarkConnectionStateUnknownForRawSql(connection);
     void IQuerySessionResilience.MarkConnectionPoisoned(Exception exception)
         => MarkConnectionPoisoned(exception);
+    void IQuerySessionResilience.NormalizeCommandParameters(DbCommand command)
+        => TProvider.NormalizeCommandParameters(command);
     DbConnection IQuerySessionResilience.GetPrimaryConnectionForExecution()
     {
         // FLT-5（2026-11-23）：LINQ 栈的判死重建。此前重建只挂在 CreateCommand 上，而 LINQ 栈
@@ -1409,65 +1414,54 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// <summary>刀2：事务由调用方单次取用后传入（每操作省一次 GetActiveTransaction 的锁往返）。</summary>
     private DbCommand CreateCommand(DbTransaction? transaction)
     {
-        // 连接判死重建：所有建命令路径都经过这里，重建必须在建命令之前
-        //（命令一旦从旧连接创建，后续再换连接也救不回来）
-        RebuildConnectionIfNeeded();
+        // C7（2026-12-03）：活动事务中禁止静默重建——新连接无法承载旧连接的 transaction。
+        if (transaction is null)
+            RebuildConnectionIfNeeded();
         DbCommand command = _conn.CreateCommand();
         command.Transaction = transaction;
-        // ITM-557 根治：超时在工厂集中设置——新调用点在结构上不可能漏（ValidateSchemaAsync 即漏网实例）。
-        // ITM-597: 部分路径（HealthCheck/Scalar/Execute/Migrate/Bulk 等）显式重复赋同值——
-        // 这是<b>防御冗余</b>而非死代码：万一未来 CreateCommand 被重构不再设超时，这些路径仍自洽。
-        // 删除冗余会削弱回归防御；保留并在此声明 CreateCommand 是<b>权威源</b>。
         command.CommandTimeout = _commandTimeoutSeconds;
         return command;
     }
 
-    /// <summary>连接判死后重建（2026-11-04，FLT-4）：外部终止连接（<c>pg_terminate_backend</c> /
-    /// <c>KILL</c>）或 socket 断开旧连接后，驱动的 <c>State</c> 可能仍报 Open，旧连接不可复用。
-    /// 命中 <see cref="IDbProvider.IsConnectionFailure"/> 的执行路径会置位 <see cref="_connectionPoisoned"/>，
-    /// 这里在下次建命令前按会话既有配方重建物理连接：CreateConnection → Open → Provider 初始化
-    /// （SQLite PRAGMA）→ 会话级 SQL。重建失败时保留判死标记并抛出，不静默无限重建。
-    /// <para><b>覆盖范围</b>：置位发生在标量读（<c>ExecuteReadScalarAsync</c> 与 <c>ScalarEntryAsync</c>
-    /// 的兜底 catch）与写路径（<c>ExecuteWriteRowsAsync</c>）；重建有两个入口——直查/CRUD/批量/DDL
-    /// 经 <see cref="CreateCommand(System.Data.Common.DbTransaction?)"/>，LINQ 栈经
-    /// <see cref="IQuerySessionResilience.GetPrimaryConnectionForExecution"/>（FLT-5，2026-11-23：
-    /// 该栈用裸连接建命令，不经 CreateCommand，此前两条路都断，判死标记恒 0 且重建永不触发）。
-    /// 重建走 <see cref="IDbProvider.InitializeConnection"/>（同步初始化钩子，与异步版内容等价，
-    /// 两处必须同步维护）——同步路径由 G20/G24 把守，不允许在库里阻塞异步调用。</para></summary>
     private void RebuildConnectionIfNeeded()
     {
         if (Volatile.Read(ref _connectionPoisoned) == 0) return;
+        // C7：活动事务期间禁止静默重建，保留判死标记待事务结束后再自愈
+        if (_operationState.HasUsableTransaction) return;
 
-        DbConnection old = _conn;
-        DbConnection created = TProvider.CreateConnection(_options.ResolveConnectionString(), _options);
-        try
+        lock (_rebuildLock)
         {
-            created.Open();
-            TProvider.InitializeConnection(created);
-            if (!string.IsNullOrWhiteSpace(_options.SessionSetupSql))
+            if (Volatile.Read(ref _connectionPoisoned) == 0) return;
+            if (_operationState.HasUsableTransaction) return;
+
+            DbConnection old = _conn;
+            bool ownedOld = _ownsConnection;
+            DbConnection created = TProvider.CreateConnection(_options.ResolveConnectionString(), _options);
+            try
             {
-                TProvider.InvalidateConnectionInitialization(created);
-                using DbCommand setup = created.CreateCommand();
-                setup.CommandTimeout = _commandTimeoutSeconds;
-                setup.CommandText = _options.SessionSetupSql;
-                setup.ExecuteNonQuery();
+                created.Open();
+                TProvider.InitializeConnection(created);
+                if (!string.IsNullOrWhiteSpace(_options.SessionSetupSql))
+                {
+                    TProvider.InvalidateConnectionInitialization(created);
+                    using DbCommand setup = created.CreateCommand();
+                    setup.CommandTimeout = _commandTimeoutSeconds;
+                    setup.CommandText = _options.SessionSetupSql;
+                    setup.ExecuteNonQuery();
+                }
+                InvalidateReusableCommands();
+                _conn = created;
+                // C7：新建的物理连接由本会话接管所有权，DisposeAsync 必须释放它（不泄漏）
+                _ownsConnection = true;
+                Volatile.Write(ref _connectionPoisoned, 0);
+                if (ownedOld)
+                    old.Dispose();
             }
-            // FIX-5（2026-11-09）：先清空复用命令再换 _conn——清空失败时 _conn 仍指向 old
-            // （有效连接），不出现「_conn 已换但复用命令未清空」或「old 泄漏」的中间态。
-            // C1：连接已换，旧连接上的复用命令全部失效——清空避免后续操作复用旧命令
-            InvalidateReusableCommands();
-            _conn = created;
-            Volatile.Write(ref _connectionPoisoned, 0);
-            // DIG-E5（2026-11-24）：ownsConnection=false 时 old 是调用方持有的共享连接，
-            // 判死重建只换会话引用，不替调用方释放物理连接——与 DisposeConnectionIfOwnedAsync
-            // 及关闭路径的所有权判据同口径。
-            if (_ownsConnection)
-                old.Dispose();
-        }
-        catch
-        {
-            try { created.Dispose(); } catch { /* 重建失败，主异常优先，不掩盖 */ }
-            throw;
+            catch
+            {
+                try { created.Dispose(); } catch { /* 重建失败，主异常优先，不掩盖 */ }
+                throw;
+            }
         }
     }
 
@@ -1495,6 +1489,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             try { command.Dispose(); } catch { /* 单槽失败不阻塞其余清空 */ }
             _querySlot.Command = null;
             _querySlot.Connection = null;
+            _querySlot.ParameterTypes = null;
         }
     }
 
@@ -1966,14 +1961,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         if (sql is not null)
             BindFormattableParameters(command, sql);
         BindDefaultFilterParameters(command, features);
+        _querySlot?.CaptureParameterTypes(command);
     }
 
     /// <summary>无默认过滤形态的重载（原始 SQL 入口：QueryAsync/Scalar/Execute/流式）。</summary>
-    private static void EnsureReusableDirectParameters(DbCommand command, FormattableString? sql)
+    private void EnsureReusableDirectParameters(DbCommand command, FormattableString? sql)
     {
         if (command.Parameters.Count != 0 || sql is null)
             return;
         BindFormattableParameters(command, sql);
+        _querySlot?.CaptureParameterTypes(command);
     }
 
     /// <summary>P1-1（2026-10-12 全量重读）：直查族（QueryAsync/Scalar/Count/聚合/
@@ -1992,14 +1989,11 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return slot.TryAcquire(_conn, sql);
     }
 
-    /// <summary>P1-1：把 FormattableString 参数值就地写进复用命令的既有参数集合
-    ///（<b>不 Clear、不 Add 新实例</b>——R-UNNESTB：PG auto-prepare 下 Clear+Add 会让驱动
-    /// 沿用 prepare 时的绑定值）。同 SQL 文本恒同参数个数（FormatCached 的输出文本唯一决定
-    /// 占位符集）；<paramref name="extraSlots"/> 是随命令持久存在的附加参数槽数
-    ///（如租户过滤 @__tenant0，值由调用方就地刷新）。非空值的运行时类型与前值不一致时返回
-    /// false（PG 的 DbType 在池存续期恒定，同位异类型会让驱动按陈旧类型错绑——调用方回退
-    /// 新建命令，槽保留其命令）。</summary>
-    private static bool TryBindFormattableValuesInPlace(
+    /// <summary>P1-1 + C4（2026-12-03）：把 FormattableString 参数值就地写进复用命令的既有参数集合
+    ///（<b>不 Clear、不 Add 新实例</b>）。比对槽内持久 <see cref="ReusableQuerySlot.ParameterTypes"/>
+    /// 快照封堵 <c>string -&gt; null -&gt; int</c> 穿透，写值后由执行叶子统一经
+    /// <see cref="IDbProvider.NormalizeCommandParameters"/> 归一。</summary>
+    private bool TryBindFormattableValuesInPlace(
         DbCommand cmd, FormattableString? sql, int extraSlots = 0)
     {
         if (sql is null)
@@ -2007,15 +2001,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         int argumentCount = sql.ArgumentCount;
         if (cmd.Parameters.Count != argumentCount + extraSlots)
             return false;
-        // 先全量校验形态再写值（半写状态无害但不整洁；A9 TryCopyParameterValues 同口径）
+        Type?[]? expectedTypes = _querySlot?.EnsureParameterTypes(cmd);
         for (int i = 0; i < argumentCount; i++)
         {
-            object? value = sql.GetArgument(i);
-            object? existing = cmd.Parameters[i].Value;
-            // null/DBNull 任一侧不参与类型校验：DBNull 期间 DbType 恒定不失（PG-4 单一来源）
-            if (value is null or DBNull || existing is null or DBNull)
-                continue;
-            if (value.GetType() != existing.GetType())
+            if (!ReusableQuerySlot.MatchesExpectedType(expectedTypes, cmd.Parameters[i], i, sql.GetArgument(i)))
                 return false;
         }
         for (int i = 0; i < argumentCount; i++)
@@ -2043,6 +2032,10 @@ internal sealed class ReusableQuerySlot
     /// <summary>最近一次被计数的 SQL 文本——形状切换时清零 ServedOps 的判据（C15，2026-10-12）：
     /// 计数按形状后，交替形状永不晋升（原计数全体未命中使交替形态反复 Dispose+重建晋升命令）。</summary>
     public string? LastCountedSql;
+
+    /// <summary>C4（2026-12-03）：复用命令各参数位的首次非空运行时类型快照，
+    /// 封堵 <c>string -&gt; null -&gt; int</c> 经由 DBNull 穿透类型锁。</summary>
+    public Type?[]? ParameterTypes;
 
     /// <summary>晋升时是否请求服务端预编译（由 Provider 能力位决定）。</summary>
     private readonly bool _prepareOnPromotion;
@@ -2120,7 +2113,41 @@ internal sealed class ReusableQuerySlot
         Sql = sql;
         Connection = connection;
         Command = promoted;
+        ParameterTypes = null;
         _needsPrepare = _prepareOnPromotion;
         return promoted;
+    }
+
+    internal void CaptureParameterTypes(DbCommand command)
+    {
+        int count = command.Parameters.Count;
+        var types = new Type?[count];
+        for (int i = 0; i < count; i++)
+        {
+            object? value = command.Parameters[i].Value;
+            types[i] = value is not null and not DBNull ? value.GetType() : null;
+        }
+        ParameterTypes = types;
+    }
+
+    internal Type?[] EnsureParameterTypes(DbCommand command)
+    {
+        if (ParameterTypes is { } existing && existing.Length == command.Parameters.Count)
+            return existing;
+        CaptureParameterTypes(command);
+        return ParameterTypes!;
+    }
+
+    internal static bool MatchesExpectedType(
+        Type?[]? expectedTypes, DbParameter parameter, int index, object? value)
+    {
+        if (value is null or DBNull)
+            return true;
+        Type? expected = null;
+        if (expectedTypes is not null && index < expectedTypes.Length)
+            expected = expectedTypes[index];
+        else if (parameter.Value is { } existing and not DBNull)
+            expected = existing.GetType();
+        return expected is not null && value.GetType() == expected;
     }
 }

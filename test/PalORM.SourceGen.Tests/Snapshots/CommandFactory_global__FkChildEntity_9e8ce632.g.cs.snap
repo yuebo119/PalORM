@@ -149,6 +149,10 @@ internal static class CommandFactory_global__FkChildEntity_9e8ce632
                 {
                     column2[i] = v2;
                 }
+                else
+                {
+                    column2[i] = default;
+                }
                 column3[i] = entity.Id;
             }
         }
@@ -185,6 +189,10 @@ internal static class CommandFactory_global__FkChildEntity_9e8ce632
                 if (entity.SetNullRef is { } v3)
                 {
                     column3[i] = v3;
+                }
+                else
+                {
+                    column3[i] = default;
                 }
             }
         }

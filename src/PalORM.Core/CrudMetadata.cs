@@ -108,6 +108,15 @@ public readonly struct CrudBindings
     /// <c>parameterOffset</c> 起连续编号。旧版生成器程序集为 null（回退路径）。</summary>
     public readonly Action<object, DbCommand, int>? BindUpdateWhere;
 
+    /// <summary>C5（2026-12-03）：生成器静态判定——单列主键 CLR 类型为 <c>long</c> 且无
+    /// <see cref="ConverterAttribute"/>。仅此时单键复用槽可对 <c>key is long</c> 跳过
+    /// <see cref="ConvertDeleteKey"/>；旧生成器缺省 false（保守走转换器）。</summary>
+    public readonly bool IsIdentityLongKey;
+
+    /// <summary>H12（2026-12-03）：生成器静态判定——单列主键无 <see cref="ConverterAttribute"/>
+    /// （键值直接透传给驱动无需转换）。用于 <c>BulkDeleteAsync&lt;T, TKey&gt;</c> 替代运行时样本探针。</summary>
+    public readonly bool IsIdentityPrimaryKey;
+
     /// <summary>C3（2026-10-11 执行流程复核）：单键标量转换委托 <c>ConvertDeleteKey(key)</c>——
     /// 主键值归一化产出，与 <c>BindDelete</c> 的 @p0 参数值同一生成真源（两条路径逐位一致，
     /// 契约由 KeyConversionTests 锁定）。消费方：GetByKey 复用槽（TryAcquireGetByKeyCommand）
@@ -118,12 +127,11 @@ public readonly struct CrudBindings
     /// （与 <see cref="BindUpdateValues"/> 的旧程序集回退判定同模式）。</para></summary>
     public readonly Func<object, object?>? ConvertDeleteKey;
 
-    /// <summary>构造 CRUD 委托聚合。</summary>
+    /// <summary>构造 CRUD 委托聚合（23 参二进制兼容签名）。</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S107:Constructor should not have more than 7 parameters",
         Justification = "本聚合存在的目的就是把 CRUD 绑定打包为单参数（避免 CrudMetadata 的 20+ 参列表）；"
-            + "成员随版本演进只会增加，拆分聚合会把参数列表问题转移回消费方。末位三参均有默认值，"
-            + "位置参数调用点不受影响。")]
+            + "成员随版本演进只会增加，拆分聚合会把参数列表问题转移回消费方。保留原 23 参签名保证二进制兼容。")]
     public CrudBindings(
         Action<DbCommand, object, int> bindInsert,
         Action<DbParameter[], object, int>? bindInsertValues,
@@ -148,6 +156,47 @@ public readonly struct CrudBindings
         Func<object, object?>? convertDeleteKey = null,
         Action<object, DbParameter, int>? bindUpdateColumn = null,
         Action<object, DbCommand, int>? bindUpdateWhere = null)
+        : this(
+            bindInsert, bindInsertValues, bindUpsert, bindUpdate, rowFactory,
+            bindUpdateValues, insertReturningKeyOnly, insertNoReturning, bindUpsertValues,
+            copyWriteRow, initInsertParameters, buildDeleteKeyArray, fillUpdateColumnArrays,
+            updateColumnArrayElementTypes, createUpdateColumnArrays, fillUpsertColumnArrays,
+            upsertColumnArrayElementTypes, createUpsertColumnArrays, initUpsertParameters,
+            initUpdateParameters, convertDeleteKey, bindUpdateColumn, bindUpdateWhere,
+            isIdentityLongKey: false, isIdentityPrimaryKey: false)
+    {
+    }
+
+    /// <summary>构造 CRUD 委托聚合（含静态主键恒等标志，C5/H12）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S107:Constructor should not have more than 7 parameters",
+        Justification = "本聚合承载生成代码的 CRUD 委托与静态标志；新增重载保持旧 23 参二进制兼容。")]
+    public CrudBindings(
+        Action<DbCommand, object, int> bindInsert,
+        Action<DbParameter[], object, int>? bindInsertValues,
+        Action<DbCommand, object> bindUpsert,
+        Action<DbCommand, object> bindUpdate,
+        object rowFactory,
+        Action<DbParameter[], object, int>? bindUpdateValues,
+        bool insertReturningKeyOnly,
+        bool insertNoReturning,
+        Action<DbParameter[], object, int>? bindUpsertValues,
+        Action<IBinaryRowSink, object>? copyWriteRow,
+        Action<DbParameter[], int>? initInsertParameters,
+        Func<IReadOnlyList<object>, int, int, Array?>? buildDeleteKeyArray,
+        Action<IReadOnlyList<object>, int, int, Array[], int>? fillUpdateColumnArrays,
+        IReadOnlyList<Type>? updateColumnArrayElementTypes,
+        Func<int, Array[]>? createUpdateColumnArrays,
+        Action<IReadOnlyList<object>, int, int, Array[], int>? fillUpsertColumnArrays,
+        IReadOnlyList<Type>? upsertColumnArrayElementTypes,
+        Func<int, Array[]>? createUpsertColumnArrays,
+        Action<DbParameter[], int>? initUpsertParameters,
+        Action<DbParameter[], int>? initUpdateParameters,
+        Func<object, object?>? convertDeleteKey,
+        Action<object, DbParameter, int>? bindUpdateColumn,
+        Action<object, DbCommand, int>? bindUpdateWhere,
+        bool isIdentityLongKey,
+        bool isIdentityPrimaryKey)
     {
         BindInsert = bindInsert;
         BindInsertValues = bindInsertValues;
@@ -172,6 +221,8 @@ public readonly struct CrudBindings
         ConvertDeleteKey = convertDeleteKey;
         BindUpdateColumn = bindUpdateColumn;
         BindUpdateWhere = bindUpdateWhere;
+        IsIdentityLongKey = isIdentityLongKey;
+        IsIdentityPrimaryKey = isIdentityPrimaryKey;
     }
 
     /// <summary>P3-15：v4.6 之前的生成器模型程序集二进制兼容 overload——当时的 ctor 是
@@ -260,6 +311,8 @@ internal sealed class CrudPlan
     internal readonly Func<object, object?>? ConvertDeleteKey;
     internal readonly Action<object, DbParameter, int>? BindUpdateColumn;
     internal readonly Action<object, DbCommand, int>? BindUpdateWhere;
+    internal readonly bool IsIdentityLongKey;
+    internal readonly bool IsIdentityPrimaryKey;
 
     internal CrudPlan(CrudMetadata metadata, int pkOrdinal = -1)
     {
@@ -292,6 +345,8 @@ internal sealed class CrudPlan
         ConvertDeleteKey = metadata.ConvertDeleteKey;
         BindUpdateColumn = metadata.BindUpdateColumn;
         BindUpdateWhere = metadata.BindUpdateWhere;
+        IsIdentityLongKey = metadata.IsIdentityLongKey;
+        IsIdentityPrimaryKey = metadata.IsIdentityPrimaryKey;
     }
 }
 
@@ -371,6 +426,12 @@ public readonly struct CrudMetadata
     /// <summary>2026-10-22：列子集更新的 WHERE 绑定委托（见 CrudBindings.BindUpdateWhere）。</summary>
     public readonly Action<object, DbCommand, int>? BindUpdateWhere;
 
+    /// <summary>C5（2026-12-03）：单列主键 CLR 类型为 <c>long</c> 且无转换器（见 CrudBindings.IsIdentityLongKey）。</summary>
+    public readonly bool IsIdentityLongKey;
+
+    /// <summary>H12（2026-12-03）：单列主键无转换器（见 CrudBindings.IsIdentityPrimaryKey）。</summary>
+    public readonly bool IsIdentityPrimaryKey;
+
     /// <summary>推荐构造——接受聚合对象，避免参数列表过长（S107）。
     /// 评审 2026-09-02 收敛后的新形态：不含 legacy 无方言 SQL 载荷。</summary>
     /// <param name="bindings">CRUD 委托聚合（BindInsert/BindUpsert/BindUpdate/RowFactory）。</param>
@@ -417,6 +478,8 @@ public readonly struct CrudMetadata
         ConvertDeleteKey = bindings.ConvertDeleteKey;
         BindUpdateColumn = bindings.BindUpdateColumn;
         BindUpdateWhere = bindings.BindUpdateWhere;
+        IsIdentityLongKey = bindings.IsIdentityLongKey;
+        IsIdentityPrimaryKey = bindings.IsIdentityPrimaryKey;
     }
 
     /// <summary>旧版生成器兼容构造——与新版生成的注册代码保持二进制兼容（旧模型程序集的
@@ -457,7 +520,7 @@ public readonly struct CrudMetadata
                 BuildDeleteKeyArray, FillUpdateColumnArrays, UpdateColumnArrayElementTypes,
                 CreateUpdateColumnArrays, FillUpsertColumnArrays, UpsertColumnArrayElementTypes,
                 CreateUpsertColumnArrays, InitUpsertParameters, InitUpdateParameters, ConvertDeleteKey,
-                BindUpdateColumn, BindUpdateWhere),
+                BindUpdateColumn, BindUpdateWhere, IsIdentityLongKey, IsIdentityPrimaryKey),
             new CrudColumns(InsertColumns, UpsertColumns, UpdateColumns),
             IncrementVersion, HasDefaultKey, InsertBinderValidated);
 #pragma warning restore CS0618

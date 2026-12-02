@@ -280,7 +280,11 @@ public sealed partial class DataSession<TProvider>
     /// <para><see cref="KeyConverter"/> 仅 GetByKey 槽使用：生成器发射的单键转换委托
     /// （<c>ConvertDeleteKey</c>，与 BindDelete 的 @p0 值同一真源），命中时经它就地写键参数
     /// Value（C3，2026-10-11——原 keyProbe 探针命令形态退役，每调用省一次 CreateParameter）。</para></summary>
-    private sealed record ReusableCrudCommand(Type EntityType, DbCommand Command, DbParameter[] Pool, Func<object, object?>? KeyConverter = null)
+    private sealed record ReusableCrudCommand(
+        Type EntityType,
+        DbCommand Command,
+        DbParameter[] Pool,
+        Func<object, object?>? KeyConverter = null)
     {
         /// <summary>该命令当前已应用的事务/超时/文本。命中路径据此跳过驱动属性读取；
         /// 三者的唯一写入口是 <see cref="ApplyReusableCommandState(ReusableCrudCommand, DbTransaction?, string)"/>
@@ -288,6 +292,8 @@ public sealed partial class DataSession<TProvider>
         internal DbTransaction? AppliedTransaction;
         internal int AppliedTimeoutSeconds = int.MinValue;
         internal string? AppliedCommandText;
+        /// <summary>C5（2026-12-03）：主键编译期是否为无转换器的 long。</summary>
+        internal bool IsIdentityLongKey;
     }
 
     /// <summary>从已按原路径绑定的命令摘出参数对象池。</summary>
@@ -539,10 +545,8 @@ public sealed partial class DataSession<TProvider>
             // C3（2026-10-11）：键值换算不再经从不执行的探针命令中转——生成器发射的
             // ConvertDeleteKey 与 BindDelete 的 @p0 值同一真源（DeleteKeyValueExpression），
             // 就地写入 Pool[0]（与命令参数集合持有同一参数实例）。
-            // P1-4（2026-10-12 全量重读）：long 键走 identity 快路径——long 主键的
-            // ConvertDeleteKey 恒为 Convert.ToInt64（恒等映射），复用调用方已装箱的实例
-            // 省去换算产出的第二个 24B 装箱；非 long 键照走委托（语义同一真源不变）。
-            pooledKey.Value = key is long ? key : convertKey(key);
+            // C5（2026-12-03）：仅当生成器静态确认主键为无转换器的 long 时跳过 ConvertDeleteKey
+            pooledKey.Value = reusable.IsIdentityLongKey && key is long ? key : convertKey(key);
             return reused;
         }
 
@@ -582,11 +586,13 @@ public sealed partial class DataSession<TProvider>
             cmd.Dispose();
             throw;
         }
-        _reusableGetByKey = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
+        _reusableGetByKey = new ReusableCrudCommand(
+            typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
         {
             AppliedTransaction = activeTransaction,
             AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText
+            AppliedCommandText = commandText,
+            IsIdentityLongKey = plan.IsIdentityLongKey
         };
         needsPrepare = TProvider.PrepareReusedCommands;
         return cmd;
@@ -611,8 +617,8 @@ public sealed partial class DataSession<TProvider>
             DbCommand reused = reusable.Command;
             ApplyReusableCommandState(reusable, activeTransaction, commandText);
             // R-UNNESTB：不触碰参数集合，就地写同一实例的 Value
-            // P1-4：long 键 identity 快路径（同 GetByKey 槽——省换算的第二个装箱）
-            pooledKey.Value = key is long ? key : convertKey(key);
+            // C5（2026-12-03）：仅当生成器静态确认主键为无转换器的 long 时跳过 ConvertDeleteKey
+            pooledKey.Value = reusable.IsIdentityLongKey && key is long ? key : convertKey(key);
             return reused;
         }
 
@@ -648,11 +654,13 @@ public sealed partial class DataSession<TProvider>
             cmd.Dispose();
             throw;
         }
-        _reusableDelete = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
+        _reusableDelete = new ReusableCrudCommand(
+            typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
         {
             AppliedTransaction = activeTransaction,
             AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText
+            AppliedCommandText = commandText,
+            IsIdentityLongKey = plan.IsIdentityLongKey
         };
         needsPrepare = TProvider.PrepareReusedCommands;
         return cmd;
@@ -673,7 +681,7 @@ public sealed partial class DataSession<TProvider>
             && reusable.KeyConverter is { } convertKey && reusable.Pool is [var pooledKey])
         {
             ApplyReusableCommandState(reusable, activeTransaction, commandText);
-            pooledKey.Value = key is long ? key : convertKey(key);
+            pooledKey.Value = reusable.IsIdentityLongKey && key is long ? key : convertKey(key);
             return reusable.Command;
         }
 
@@ -711,7 +719,8 @@ public sealed partial class DataSession<TProvider>
         {
             AppliedTransaction = activeTransaction,
             AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText
+            AppliedCommandText = commandText,
+            IsIdentityLongKey = plan.IsIdentityLongKey
         };
         needsPrepare = TProvider.PrepareReusedCommands;
         return cmd;

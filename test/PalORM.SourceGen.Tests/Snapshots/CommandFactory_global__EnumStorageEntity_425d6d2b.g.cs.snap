@@ -160,6 +160,10 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
                 {
                     column3[i] = EnumStr_FallbackStatus((global::SnapshotOrderStatus)v3);
                 }
+                else
+                {
+                    column3[i] = default!;
+                }
                 column4[i] = entity.Id;
             }
         }
@@ -199,6 +203,10 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
                 if (entity.FallbackStatus is { } v4)
                 {
                     column4[i] = EnumStr_FallbackStatus((global::SnapshotOrderStatus)v4);
+                }
+                else
+                {
+                    column4[i] = default!;
                 }
             }
         }

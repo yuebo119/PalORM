@@ -268,10 +268,9 @@ public static class MultiValueBulkInsert
                             batchCmd.Parameters.Add(p);
                             paramPool[i] = p;
                         }
-                        // B21（2026-10-01 全 API 逐项轮）：池 DbType 一次性初始化——新生成器
-                        // 形态下 BindInsertValues 只写 Value（DbType 在此建立，池存续期内恒定）；
+                        // B21（2026-10-01）+ C1（2026-12-03）：按行步长一次性初始化整池所有行的 DbType；
                         // null（旧生成器程序集）时其 BindInsertValues 自写 DbType 的旧形态。
-                        initInsertParameters?.Invoke(paramPool, 0);
+                        InitializeParameterPoolRows(initInsertParameters, paramPool, effectiveBatchSize, columnCount);
                     }
                     // B12（2026-10-01 全 API 逐项轮）：末批复用池前缀——集合裁剪到本批需要数
                     // （池前缀位序恒与 @pN 对齐，池容量 ≥ 本批需要数；ITM-785：短批恒为末次
@@ -318,6 +317,15 @@ public static class MultiValueBulkInsert
                 "PalORM.CommandCleanupException").ConfigureAwait(false);
         }
         return total;
+    }
+
+    /// <summary>C1（2026-12-03）：按行步长初始化多行参数池全部行的 DbType 提示。</summary>
+    internal static void InitializeParameterPoolRows(
+        Action<DbParameter[], int>? initRow, DbParameter[] pool, int rowCount, int paramsPerRow)
+    {
+        if (initRow is null) return;
+        for (int r = 0; r < rowCount; r++)
+            initRow(pool, r * paramsPerRow);
     }
 }
 

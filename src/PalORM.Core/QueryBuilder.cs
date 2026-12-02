@@ -25,6 +25,9 @@ internal interface IQuerySessionResilience
     /// 与直查栈/批量/裸连接族的既有实现同一入口。</para></summary>
     void MarkConnectionPoisoned(Exception exception);
 
+    /// <summary>执行前按方言归一已绑定参数（C4，2026-12-03：封堵复用命令绕过 CreateParameter 归一）。</summary>
+    void NormalizeCommandParameters(DbCommand command);
+
     /// <summary>取执行用主连接：已判死则<b>先重建再返回会话当前的连接</b>。
     /// <para><b>为什么不能直接用 builder 快照</b>：<see cref="QueryBuilder{T}"/> 在
     /// <c>From&lt;T&gt;()</c> 时缓存连接快照，判死重建会整体替换会话的 <c>_conn</c>——

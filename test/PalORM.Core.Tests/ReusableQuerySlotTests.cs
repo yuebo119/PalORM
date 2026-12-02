@@ -117,6 +117,81 @@ public sealed class ReusableQuerySlotTests
     }
 
     [Test]
+    public async Task DirectAndBuilderReuse_StringNullIntSequence_DoesNotBypassTypeGuard()
+    {
+        // C4（2026-12-03）：string -> null -> int 序列不得穿透 ReusableQuerySlot 类型守卫
+        await using var conn = await NewConnWithRowsAsync();
+        await using var session = NewSession(conn);
+
+        // 先晋升 Builder 复用槽（第 3 次起晋升并绑定 string 参数）
+        for (int i = 0; i < 4; i++)
+        {
+#pragma warning disable PALORM005
+            _ = await session.From<RqsProbeRow>().Where($"name = {"a"}").ToListAsync();
+#pragma warning restore PALORM005
+        }
+        await Assert.That(session._querySlot!.Command).IsNotNull();
+        // 传入 null 擦除参数 Value
+        _ = await session.From<RqsProbeRow>().Where($"name = {(string?)null}").ToListAsync();
+        // 传入 int：必须触发类型快照失配并回退新建命令，槽内旧命令参数不能被覆写为 int
+        _ = await session.From<RqsProbeRow>().Where($"name = {123}").ToListAsync();
+        await Assert.That(session._querySlot!.Command!.Parameters[0].Value).IsEqualTo(DBNull.Value);
+
+        // 直查路径同款验证
+        for (int i = 0; i < 4; i++)
+        {
+#pragma warning disable PALORM005
+            _ = await session.QueryAsync<RqsProbeRow>($"SELECT id, name, qty FROM rqs_rows WHERE name = {"a"}");
+#pragma warning restore PALORM005
+        }
+        await Assert.That(session._querySlot!.Command).IsNotNull();
+        _ = await session.QueryAsync<RqsProbeRow>($"SELECT id, name, qty FROM rqs_rows WHERE name = {(string?)null}");
+        _ = await session.QueryAsync<RqsProbeRow>($"SELECT id, name, qty FROM rqs_rows WHERE name = {456}");
+        await Assert.That(session._querySlot!.Command!.Parameters[0].Value).IsEqualTo(DBNull.Value);
+    }
+
+    [Test]
+    public async Task SingleKeyReuse_IntKeyAndConverterLongKey_NeverSkipConverterAfterPromotion()
+    {
+        // C5（2026-12-03）：int 主键实体或带 ValueConverter 的 long 主键实体，
+        // 传 long 键连续调用 5 次（跨第 3 次晋升阈值），第 4-5 次仍须执行转换与溢出检查。
+        await using var conn = new SqliteConnection($"Data Source=c5_{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await conn.OpenAsync();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                CREATE TABLE c5_int_pk(id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+                INSERT INTO c5_int_pk(id, label) VALUES (1, 'one');
+                CREATE TABLE c5_conv_long_pk(id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+                INSERT INTO c5_conv_long_pk(id, label) VALUES (1001, 'shifted');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await using var session = NewSession(conn);
+
+        // 1) int 主键实体：前 4 次传 1L 触发晋升，第 5 次传超 int 范围的 long 必须仍抛 OverflowException
+        for (int i = 0; i < 4; i++)
+        {
+#pragma warning disable PALORM005
+            C5IntPkRow? found = await session.GetAsync<C5IntPkRow>(1L);
+#pragma warning restore PALORM005
+            await Assert.That(found).IsNotNull();
+        }
+        await Assert.ThrowsAsync<OverflowException>(async () =>
+            await session.GetAsync<C5IntPkRow>((long)int.MaxValue + 10L));
+
+        // 2) 带 ValueConverter(+1000) 的 long 主键实体：传 1L 连续 5 次，第 4-5 次必须仍加 1000 命中 id=1001
+        for (int i = 0; i < 5; i++)
+        {
+#pragma warning disable PALORM005
+            C5ConvLongPkRow? found = await session.GetAsync<C5ConvLongPkRow>(1L);
+#pragma warning restore PALORM005
+            await Assert.That(found).IsNotNull();
+            await Assert.That(found!.Label).IsEqualTo("shifted");
+        }
+    }
+
+    [Test]
     public async Task ParallelReadScope_DisablesPromotion()
     {
         await using var conn = await NewConnWithRowsAsync();
@@ -177,4 +252,33 @@ internal sealed partial class RqsProbeRow
 
     [Column("qty")]
     public int Qty { get; set; }
+}
+
+[Table("c5_int_pk")]
+internal sealed partial class C5IntPkRow
+{
+    [Key(AutoIncrement = false)]
+    [Column("id")]
+    public int Id { get; set; }
+
+    [Column("label")]
+    public string Label { get; set; } = "";
+}
+
+internal sealed class C5ShiftLongConverter : IValueConverter<long, long>
+{
+    public long ToProvider(long value) => value + 1000L;
+    public long FromProvider(long value) => value - 1000L;
+}
+
+[Table("c5_conv_long_pk")]
+internal sealed partial class C5ConvLongPkRow
+{
+    [Key(AutoIncrement = false)]
+    [Column("id")]
+    [Converter(typeof(C5ShiftLongConverter))]
+    public long Id { get; set; }
+
+    [Column("label")]
+    public string Label { get; set; } = "";
 }

@@ -394,12 +394,16 @@ internal static class CommandFactoryEmitter
             string property = $"entity.{col.EscapedPropertyName}";
             if (NeedsNullGuard(col))
             {
-                // 可空**值类型**（含可空枚举）：模式匹配让编译器知道 v 非 null。可空枚举的
-                // `(E)x` 转换在 x 为 null 时抛，且裸 `.Value` 访问触发 CS8629；null 走数组默认值
-                //（= SQL NULL）。
+                // 可空值类型（含可空枚举）、可空对象型 OwnedJson 或可空转换器列：模式匹配让编译器
+                // 知道 v 非 null。C2（2026-12-03）：数组跨批复用，null 必须显式写回 default 覆写上一批残留值。
+                string defaultExpr = IsReferenceElementType(ArrayElementProviderTypeName(col)) ? "default!" : "default";
                 sb.AppendLine($"                if ({property} is {{ }} v{index})");
                 sb.AppendLine($"                {{");
                 sb.AppendLine($"                    column{index}[i] = {ArrayElementValueExpression(col, $"v{index}")};");
+                sb.AppendLine($"                }}");
+                sb.AppendLine($"                else");
+                sb.AppendLine($"                {{");
+                sb.AppendLine($"                    column{index}[i] = {defaultExpr};");
                 sb.AppendLine($"                }}");
             }
             else

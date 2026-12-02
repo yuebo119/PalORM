@@ -177,9 +177,7 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
         try
         {
             await started.Task.ConfigureAwait(false);
-            // ITM-761(r21)：新一次启动成功——上一次运行期的 LastError 清零，
-            // 避免已恢复的监听器被读为故障态。
-            LastError = null;
+            // H22：入口锁内已清零 LastError，此处不再重复清零（避免擦除启动后瞬间发生的运行期异常）
         }
         catch
         {
@@ -256,41 +254,16 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
                     // 复用单 CTS + CancelAfter 重臂，CTS 一经取消不可复用，空闲通道静默死亡——
                     // 与 DbBatch 探针实锤的驱动绑定清理同族）。周期 = 通知到达或心跳间隔（默认
                     // 30s），按事件率计费；无高频 LISTEN 负载证据，EPSL 触发条件不满足，不做。
+                    // C8（2026-12-03）：使用原生 WaitAsync(timeout, ct)——socket 读超时安全返回 false，
+                    // 不再取消 WaitAsync 打断健康连接，且零每轮 linked CTS 分配。
                     while (!owner.IsCancellationRequested)
                     {
-                        using var beat = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
-                        Task waitTask = connection.WaitAsync(beat.Token);
-                        try
-                        {
-                            // 超时是本分支唯一的取消源：owner 取消经 beat 联动 waitTask 传播，
-                            // 由外层 catch filter（owner.IsCancellationRequested）收口。
-                            await waitTask.WaitAsync(_keepaliveInterval, CancellationToken.None)
-                                .ConfigureAwait(false);
-                            continue;  // 通知到达
-                        }
-                        catch (TimeoutException)
-                        {
-                            // 心跳到期：取消悬挂的 wait，避免下一轮对同一连接并发等待
-                            await beat.CancelAsync().ConfigureAwait(false);
-                            // ITM-855（v6.1）：观测被取消的 waitTask——正常形态是 OCE（beat 取消）；
-                            // 若以非 OCE 失败（连接在取消竞态窗口内故障），不观测会成为
-                            // UnobservedTaskException 噪音。静默观测即可：探测分支随后判定连接死活。
-                            try
-                            {
-                                await waitTask.ConfigureAwait(false);
-                            }
-                            catch (OperationCanceledException)
-                            {
-                                // 预期形态：beat 取消传播
-                            }
-                            catch (Exception observeException) when (observeException is not OperationCanceledException)
-                            {
-                                // 非预期失败形态：观测吞掉（防 UnobservedTaskException 噪音），
-                                // 连接死活交由紧随的 ProbeConnectionAsync 判定
-                            }
-                        }
+                        bool received = await connection.WaitAsync(_keepaliveInterval, owner.Token)
+                            .ConfigureAwait(false);
+                        if (received)
+                            continue;
 
-                        // 探测连接是否仍活着（静默断线的唯一可靠信号）
+                        // 心跳超时无通知：探测连接是否仍活着（静默断线的唯一可靠信号）
                         if (!await ProbeConnectionAsync(connection, owner.Token).ConfigureAwait(false))
                             throw CreateKeepaliveFailure();
                     }

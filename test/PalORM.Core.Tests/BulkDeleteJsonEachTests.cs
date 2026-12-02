@@ -211,6 +211,27 @@ internal sealed class BulkDeleteJsonEachTests
             .IsEqualTo(0);
         await Assert.That((await session.GetAllAsync<JsonDelRow>()).Count).IsEqualTo(10);
     }
+
+    [Test]
+    public async Task NullKeyInList_ThrowsArgumentNullException_AndPreservesZeroIdRow()
+    {
+        // C3（2026-12-03）：BulkDeleteAsync 必须拦截集合中的 null 键，
+        // 防止 json_each 路径 Convert.ToInt64(null) == 0L 静默误删 id = 0 行。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await session.BulkInsertAsync(new List<JsonDelRow>
+        {
+            new() { Id = 0, V = 100 },
+            new() { Id = 1, V = 200 },
+        });
+
+        await Assert.ThrowsAsync<ArgumentNullException>(async () =>
+            await session.BulkDeleteAsync<JsonDelRow>(new object[] { 1L, null! }));
+
+        List<JsonDelRow> remaining = await session.From<JsonDelRow>().OrderBy(r => r.Id).ToListAsync();
+        await Assert.That(remaining.Count).IsEqualTo(2);
+        await Assert.That(remaining[0].Id).IsEqualTo(0L);
+        await Assert.That(remaining[1].Id).IsEqualTo(1L);
+    }
 }
 
 [Table("json_del_rows")]

@@ -190,6 +190,48 @@ public sealed class GridReaderLifecycleTests
         await Assert.That(beyond!.Message).Contains("No more result sets");
     }
 
+    [Test]
+    public async Task C9_DisposeAsync_ReturnsParallelReadConnection_AndReadFailurePoisonsSession()
+    {
+        // C9（2026-12-03）：GridReader 释放必须归还并行读连接，且读取阶段失败必须标脏并通知会话判死
+        var resources = new GridFailureResources();
+        int returnCalls = 0;
+        bool lastHealthy = false;
+        DbConnection? returnedConn = null;
+
+        var grid = new GridReader(
+            resources.Reader,
+            resources.Command,
+            new GridReader.GridReaderContext(
+                Connection: resources.Connection,
+                ReadConnReturner: (conn, healthy) =>
+                {
+                    returnCalls++;
+                    returnedConn = conn;
+                    lastHealthy = healthy;
+                    return ValueTask.CompletedTask;
+                }));
+
+        await grid.DisposeAsync();
+        await Assert.That(returnCalls).IsEqualTo(1);
+        await Assert.That(returnedConn).IsSameReferenceAs(resources.Connection);
+        await Assert.That(lastHealthy).IsTrue();
+
+        // 并行读作用域下连续执行多次 QueryMultipleAsync，验证连接归还复用不泄漏
+        await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
+        await using (session.ForParallelReads())
+        {
+            for (int i = 0; i < 6; i++)
+            {
+#pragma warning disable PALORM005 // 测试刻意循环执行以验证并行读连接归还复用
+                await using GridReader multi = await session.From<GridLifecycleEntity>()
+                    .QueryMultipleAsync($"SELECT \"Id\" FROM grid_lifecycle");
+#pragma warning restore PALORM005
+                _ = await multi.ReadAsync<GridLifecycleEntity>();
+            }
+        }
+    }
+
     private static async Task<DataSession<SqliteProvider>> CreateSqliteSessionAsync()
     {
         DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(

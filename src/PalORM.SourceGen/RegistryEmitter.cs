@@ -298,8 +298,17 @@ internal static class RegistryEmitter
         sb.AppendLine($"                    convertDeleteKey: {convertKeyArg},");
         // 2026-10-22：列子集更新——逐 SET 列绑定 + WHERE（主键/版本）绑定；旧生成器程序集
         // 无此二委托，运行时回退全量 BindUpdate + 裁剪参数的兼容路径。
+        ColumnModel? singlePk = hasSingleColumnPrimaryKey ? columns.FirstOrDefault(static c => c.IsPrimaryKey) : null;
+        bool isIdentityPrimaryKey = singlePk is not null
+            && singlePk.ConverterTypeName is null
+            && singlePk.EnumStorage == EnumStorageKind.None
+            && !singlePk.IsOwnedJson;
+        bool isIdentityLongKey = isIdentityPrimaryKey
+            && singlePk!.ClrTypeName is "long" or "global::System.Int64";
         sb.AppendLine($"                    bindUpdateColumn: (obj, parameter, columnIndex) => CommandFactory_{m.GeneratedTypeSuffix}.BindUpdateColumn(obj, parameter, columnIndex),");
-        sb.AppendLine($"                    bindUpdateWhere: (obj, cmd, parameterOffset) => CommandFactory_{m.GeneratedTypeSuffix}.BindUpdateWhere(obj, cmd, parameterOffset)),");
+        sb.AppendLine($"                    bindUpdateWhere: (obj, cmd, parameterOffset) => CommandFactory_{m.GeneratedTypeSuffix}.BindUpdateWhere(obj, cmd, parameterOffset),");
+        sb.AppendLine($"                    isIdentityLongKey: {(isIdentityLongKey ? "true" : "false")},");
+        sb.AppendLine($"                    isIdentityPrimaryKey: {(isIdentityPrimaryKey ? "true" : "false")}),");
         string insertColumns = BuildStringArrayLiteral(
             columns.Where(static column => column.IsInsertable)
                 .Select(static column => column.ColumnName));

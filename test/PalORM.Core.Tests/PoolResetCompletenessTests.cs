@@ -56,8 +56,8 @@ public sealed class PoolResetCompletenessTests
         // 判死标记必须活到下一次建命令才能触发重建
         "_connectionPoisoned",
         // _conn（FLT-4，2026-11-04 起非 readonly）：连接判死后整体替换，
-        // 新连接跨租期保留；旧连接在替换时释放
-        "_conn",
+        // 新连接跨租期保留；旧连接在替换时释放；_ownsConnection 随重建接管新连接所有权（C7）
+        "_conn", "_ownsConnection",
         "_lastReturnedTimestamp",
         "_pool", "_poolBaseOptions", "_poolBaseResilience",
         "ResilienceGeneration",
@@ -79,17 +79,17 @@ public sealed class PoolResetCompletenessTests
     private static readonly HashSet<string> OperationStateClassified =
     [
         // Park 收口复位
-        "_transaction", "_transactionOperationOwner", "_externalTransaction", "_state",
+        "_transaction", "_transactionOperationOwner", "_externalTransaction",
         // Exit/事务流退出归零（Park 前置校验兜底）
-        "_isActive", "_activeOperation", "_activeOperationOwner", "_activeTransaction",
+        "_activeOperation", "_activeOperationOwner", "_activeTransaction",
         "_transactionOwner", "_transactionResources", "_transactionCompleting",
-        "_parallelReadScopes", "_activeReadLeases", "_readLeasesDrained",
+        "_readLeasesDrained",
         // 归还复位（ReturnToPoolAsync）
         "DefersPostCommitActions", "_postCommitBackfills",
-        // 无锁门禁镜像（Park/Unpark/Exit 收口）
-        "_fastState", "_disposing", "_prewarmed",
+        // C6/OPT-2 单字原子门禁状态机与预热标志（Park/Unpark/Exit 收口）
+        "_packedState", "_prewarmed",
         // 生命周期终态
-        "_disposeTask",
+        "_disposeTask", "_fastDisposeRunning", "_fastDisposeReady",
         // 跨租期保留
         "CompletedOps", "DisposeWaitTimeout",
         // 跨租期保留（M4.6：物化容量启发是"上次行数"近似量，不随租期复位；

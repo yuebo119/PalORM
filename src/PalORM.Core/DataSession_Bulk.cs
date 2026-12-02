@@ -126,6 +126,13 @@ public partial class DataSession<TProvider>
             throw new InvalidOperationException($"Type '{typeof(T).Name}' has no generated CRUD.");
         // r13-S1（r12 声称未交付第四例——本批真交付）：空短路后置同族口径
         if (keys.Count == 0) return 0;
+        // C3（2026-12-03）：入口拦截集合中的 null 键（与 GetByKeyManyAsync 同口径），
+        // 防止 json_each 路径 Convert.ToInt64(null) == 0L 静默误删 id = 0 行或抛 NRE。
+        for (int i = 0; i < keys.Count; i++)
+        {
+            if (keys[i] is null)
+                throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
+        }
 
         string tableName = info.TableName;
         bool isSoftDelete = (info.Features & EntityFeatures.SoftDelete) != 0;
@@ -614,7 +621,11 @@ public partial class DataSession<TProvider>
                 sb.Append(',');
             }
 
-            object key = convertKey?.Invoke(keys[start + i]) ?? keys[start + i];
+            object rawKey = keys[start + i]
+                ?? throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {start + i}.");
+            object key = (convertKey is not null ? convertKey(rawKey) : rawKey)
+                ?? throw new InvalidOperationException(
+                    $"Type '{typeName}' json_each bulk delete key converter returned null for key #{start + i}.");
             sb.Append(key switch
             {
                 long v => v.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -1497,9 +1508,8 @@ public partial class DataSession<TProvider>
         DbParameter[] pool = BatchUpdateSqlBuilder.CreateParameterArray(
             poolRowParamCount, ctx.HasTenantFilter, _tenantParameterName, _tenantId,
             TProvider.CreateParameter);
-        // N4（2026-10-04 全量复读）：同 ExecuteBulkUpdatePooledAsync——可空/byte[] 列的 DbType
-        // 提示一次性建立（原由 BindUpdateValues 每行每列重写恒定值）。
-        metadata.InitUpdateParameters?.Invoke(pool, 0);
+        // N4（2026-10-04 全量复读）+ C1（2026-12-03）：按行步长初始化整池所有行的可空/byte[] DbType
+        MultiValueBulkInsert.InitializeParameterPoolRows(metadata.InitUpdateParameters, pool, poolRows, paramsPerRow);
         AttachParameters(cmd, pool, poolRowParamCount, poolRowParamCount, tenantParams);
 
         Action<DbParameter[], object, int>? valuesBinder = metadata.BindUpdateValues;
@@ -2192,8 +2202,8 @@ public partial class DataSession<TProvider>
                             pooledCmd.Parameters.Add(pooled);
                             pool[i] = pooled;
                         }
-                        // B21 同款：池 DbType 一次性建立（BindInsertValues 池存续期内只写 Value）
-                        metadata.InitInsertParameters?.Invoke(pool, 0);
+                        // B21 同款 + C1（2026-12-03）：按行步长一次性建立整池所有行的 DbType
+                        MultiValueBulkInsert.InitializeParameterPoolRows(metadata.InitInsertParameters, pool, fullBatchRows, columnCount);
                     }
                     int neededParameters = rowCount * columnCount;
                     // PARAM-REUSE-OK[pool:pool] 末批裁剪只移除池尾实例，保留前缀实例不变（valuesBinder 只改其 Value）
@@ -2460,10 +2470,9 @@ public partial class DataSession<TProvider>
         int fullRowCount = Math.Min(batchSize, entities.Count);
         int tenantParams = CountTenantParams(tenantGuarded);
         var pool = CreateUpsertParameterPool<T>(fullRowCount, columnCount, tenantGuarded);
-        // N4（2026-10-04 全量复读）：可空/byte[] 列的 DbType 提示建池后一次性建立——原由
-        // BindUpsertValues 每行重写（池存续期内恒定，纯冗余）。旧生成器程序集 Init 委托为
-        // null：不调，其 BindUpsertValues 保持自写 DbType 的旧形态（B21 对 INSERT 池的同款契约）。
-        metadata.InitUpsertParameters?.Invoke(pool, 0);
+        // N4（2026-10-04 全量复读）+ C1（2026-12-03）：按行步长初始化整池所有行的可空/byte[] DbType。
+        // 旧生成器程序集 Init 委托为 null：不调，其 BindUpsertValues 保持自写 DbType 的旧形态。
+        MultiValueBulkInsert.InitializeParameterPoolRows(metadata.InitUpsertParameters, pool, fullRowCount, columnCount);
 
         string? lastSql = null;
         int lastRowCount = -1;

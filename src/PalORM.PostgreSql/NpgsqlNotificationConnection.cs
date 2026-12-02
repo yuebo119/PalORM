@@ -21,13 +21,23 @@ internal interface IPgNotificationConnection : IAsyncDisposable
     /// <summary>A2：保活探测——LISTEN 连接绝大部分时间静默，是 dead-peer 检测的最典型受害者。</summary>
     Task ProbeAsync(CancellationToken cancellationToken);
     Task WaitAsync(CancellationToken cancellationToken);
+
+    /// <summary>C8（2026-12-03）：带原生读超时的等待——超时返回 false 且不破坏底层连接。</summary>
+    Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken);
 }
 
 /// <summary>Npgsql 的 IPgNotificationConnection 实现——Open/Listen/Wait 统一包装 NpgsqlException
 /// 为带 PalORM.IsTransient 标记的 InvalidOperationException（与 DataSession 重试链路对齐）。</summary>
-internal sealed class NpgsqlNotificationConnection(string connectionString) : IPgNotificationConnection
+internal sealed class NpgsqlNotificationConnection : IPgNotificationConnection
 {
-    private readonly NpgsqlConnection _connection = new(connectionString);
+    private readonly NpgsqlConnection _connection;
+
+    internal NpgsqlNotificationConnection(string connectionString)
+    {
+        // H22（2026-12-03）：LISTEN 专属连接强制禁用连接池，防止归还池时在 NoResetOnClose=true 下泄漏幽灵通知
+        var builder = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false };
+        _connection = new NpgsqlConnection(builder.ConnectionString);
+    }
 
     public event Action<string, string>? Notification;
 
@@ -156,11 +166,26 @@ internal sealed class NpgsqlNotificationConnection(string connectionString) : IP
         {
             throw WrapConnectionException(exception);
         }
-        // ITM-840（v6.1）：空闲期连接被切断时，Npgsql 除 NpgsqlException 外还可能向上抛
-        // 未包装的 IOException / EndOfStreamException / ObjectDisposedException（形态随
-        // 断线阶段与驱动版本变化）。监听器的重连判定只认 PalORM.IsTransient 标记——裸异常
-        // 直达外层 catch 即"监听器永久终止不重连"，与 A2 断线重连意图相反。同标记包装，
-        // IO 族一律按 transient 处理（断线本就是瞬时故障的典型形态）。
+        catch (System.IO.IOException exception)
+        {
+            throw WrapTransientIoException(exception);
+        }
+        catch (ObjectDisposedException exception)
+        {
+            throw WrapTransientIoException(exception);
+        }
+    }
+
+    public async Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _connection.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (NpgsqlException exception)
+        {
+            throw WrapConnectionException(exception);
+        }
         catch (System.IO.IOException exception)
         {
             throw WrapTransientIoException(exception);

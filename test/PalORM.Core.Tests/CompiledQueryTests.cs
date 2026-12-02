@@ -67,6 +67,21 @@ internal sealed class CompiledQueryTests
     }
 
     [Test]
+    public async Task Execute_TypeChangeViaNull_StillThrows()
+    {
+        // C4（2026-12-03）：string -> null -> int 不能穿透类型守卫
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedAsync(session);
+        using CompiledQuery<CompiledRow, SqliteProvider> plan = session.Compile<CompiledRow>(
+            "SELECT id, name FROM compiled_rows WHERE name = @p0", "@p0");
+
+        _ = await plan.ExecuteAsync(["n1"]);
+        _ = await plan.ExecuteAsync([null]);
+        await Assert.That(async () => await plan.ExecuteAsync([123]))
+            .Throws<InvalidOperationException>();
+    }
+
+    [Test]
     public async Task Execute_BindsSessionTransaction()
     {
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
