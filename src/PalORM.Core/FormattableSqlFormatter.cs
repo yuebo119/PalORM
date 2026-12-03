@@ -41,6 +41,12 @@ internal static class FormattableSqlFormatter
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
         (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode), string> ShapeCache = new();
 
+    /// <summary>PT-4（2026-12-03）：容量近似计数——替代每次未命中调用的 <c>ShapeCache.Count</c>
+    /// （ConcurrentDictionary 的全分段锁扫描）。满员拒写替代整体清空：清空会让临界状态下
+    /// 全部形状反复重建（抖动），而拒写只让新形状逐次重建、既有条目继续命中（与
+    /// <c>SqlShapeCache</c> 同纪律）。并发窗口下可略超上限，偏差量为并发 Add 数，无害。</summary>
+    private static int _shapeCacheCount;
+
     /// <summary>带形状缓存的格式化入口——QueryBuilder 热路径经此调用。
     /// P2-11：方言进键（MySQL 反斜杠转义改变引号状态机输出）。</summary>
     internal static string FormatCached(string format, int baseIndex, int argumentCount, SqlDialect dialect)
@@ -52,24 +58,32 @@ internal static class FormattableSqlFormatter
     {
         var key = (format, baseIndex, argumentCount, dialect, clauseMode);
         if (ShapeCache.TryGetValue(key, out string? cached)) return cached;
-        if (ShapeCache.Count >= MaxEntries) ShapeCache.Clear();
-        return ShapeCache.GetOrAdd(key, static k =>
+        string built = BuildClauseValue(key);
+        if (System.Threading.Volatile.Read(ref _shapeCacheCount) >= MaxEntries)
+            return built;   // 满员拒写：此后逐次重建，正确性不受影响
+        if (ShapeCache.TryAdd(key, built))
+            System.Threading.Interlocked.Increment(ref _shapeCacheCount);
+        return built;
+    }
+
+    /// <summary>PT-4：格式化与子句模式包装的纯函数体（缓存未命中与满员拒写路径共用）。</summary>
+    private static string BuildClauseValue(
+        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode) k)
+    {
+        string formatted = Format(k.Format, k.BaseIndex, k.ArgumentCount, k.Dialect);
+        if (k.ClauseMode == ClauseModeNone)
+            return formatted;
+        if (string.IsNullOrWhiteSpace(formatted))
+            return string.Empty;
+        return k.ClauseMode switch
         {
-            string formatted = Format(k.Format, k.BaseIndex, k.ArgumentCount, k.Dialect);
-            if (k.ClauseMode == ClauseModeNone)
-                return formatted;
-            if (string.IsNullOrWhiteSpace(formatted))
-                return string.Empty;
-            return k.ClauseMode switch
-            {
-                ClauseModeParen => string.Concat("(", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
-                ClauseModeAndParen => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
-                ClauseModeOrParen => string.Concat("OR (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
-                ClauseModeHaving => "HAVING " + formatted,
-                ClauseModeHavingAnd => "AND " + formatted,
-                _ => formatted,
-            };
-        });
+            ClauseModeParen => string.Concat("(", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeAndParen => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeOrParen => string.Concat("OR (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeHaving => "HAVING " + formatted,
+            ClauseModeHavingAnd => "AND " + formatted,
+            _ => formatted,
+        };
     }
 
     /// <summary>H18①（2026-12-03）：闭合括号前检查尾随行注释（-- 或 MySQL #），

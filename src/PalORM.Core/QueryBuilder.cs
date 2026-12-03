@@ -76,6 +76,11 @@ public struct QueryBuilder<T> where T : class, new()
     internal readonly Func<DbDataReader, T> _factory;
     internal readonly List<IQueryInterceptor> _interceptors;
     internal readonly Func<string, object?, DbParameter> _paramFactory;
+    /// <summary>D1（2026-12-03）：Provider 的参数拷贝委托（保留 <c>NpgsqlDbType</c> 等扩展类型）——
+    /// 批分页 COUNT 命令的参数拷贝经此进行，替代手写 Name/DbType/Value 三件套（后者会把
+    /// PG 数组参数的 <c>NpgsqlDbType.Array|X</c> 退化为 <c>Unknown</c>，COUNT 与页查询过滤不一致）。
+    /// null 时回退三件套（第三方 Provider 未覆写 <see cref="IDbProvider.CopyParameterValue"/> 的默认实现）。</summary>
+    internal readonly Action<DbParameter, DbParameter>? _copyParameter;
     internal readonly string _tableName;
     internal readonly IReadOnlyList<string> _columnNames;
     internal readonly SessionOperationState _operationState;
@@ -168,6 +173,7 @@ public struct QueryBuilder<T> where T : class, new()
         _factory = ctx.Services.Factory;
         _interceptors = ctx.Services.Interceptors;
         _paramFactory = ctx.Services.ParamFactory;
+        _copyParameter = ctx.Services.CopyParameter;
         _tableName = ctx.TableName;
         _columnNames = ctx.ColumnNames;
         _operationState = ctx.Services.OperationState;
@@ -621,7 +627,10 @@ public struct QueryBuilder<T> where T : class, new()
     /// 与表达式重载同一参数化与敏感列掩码登记。</summary>
     public QueryBuilder<T> Set<TValue>(string propertyName, TValue value)
     {
-        _markStateUnknown?.Invoke(_conn);
+        // PT-1（2026-12-03）：不再标脏连接态。UPDATE 的 SET 值全部经 @pN 参数化、列名经
+        // [Column] 映射校验，语句结构由构建器生成，无法改写连接级会话状态；原标脏让池化会话
+        // 每次 QueryBuilder 写之后的下一次租出多付一次 RESET ALL / COM_RESET_CONNECTION 往返。
+        // 真正可能改写连接态的片段入口（Raw）在各自方法内标脏。
         ParameterBinding parameter = CreateBinding(value);
         string columnName = MemberResolver.GetColumnName<T>(propertyName);
         // ITM-763(r21)：敏感列掩码登记——执行管线经 QueryContext.SensitiveParameterMasks
@@ -1017,7 +1026,8 @@ public struct QueryBuilder<T> where T : class, new()
                 ProviderType: _providerType,
                 MarkConnectionStateUnknown: _markStateUnknown,
                 SyncRowRead: _syncRowRead,  // S3b：克隆透传会话引用与配置快照
-                SyncIo: _syncIo),
+                SyncIo: _syncIo,
+                CopyParameter: _copyParameter),
             _tableName, _columnNames, _readConnProvider, _queryCache, _validateColumnOrder,
             _readConnInvalidator, _readConnReturner, _querySlot))
         {
@@ -2113,7 +2123,8 @@ internal readonly record struct QueryBuilderServices<T>(
     Type? ProviderType = null,
     Action<DbConnection>? MarkConnectionStateUnknown = null,
     bool SyncRowRead = false,
-    bool SyncIo = false)
+    bool SyncIo = false,
+    Action<DbParameter, DbParameter>? CopyParameter = null)
     where T : class, new();
 
 /// <summary>QueryBuilder 构造上下文——把 Services + 连接 + 表元数据 + 读路由 + 缓存全部聚合。

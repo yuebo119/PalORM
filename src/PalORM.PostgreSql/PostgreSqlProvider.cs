@@ -849,7 +849,11 @@ public sealed class PostgreSqlProvider : IDbProvider
                 && (!commitAttempted
                     || !BulkOperationFramework.TrySkipRollbackAfterCommitFailure(thrown)))
             {
-                await BulkOperationFramework.RollbackPreservingAsync(bulkTransaction, thrown, commandTimeoutSeconds, ct)
+                // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
+                // H1 修复同口径）——调用方取消触发的批失败不得让回滚自身被取消，否则服务端
+                // 事务悬置到连接归还并持续持锁。
+                await BulkOperationFramework.RollbackPreservingAsync(
+                    bulkTransaction, thrown, commandTimeoutSeconds, CancellationToken.None)
                     .ConfigureAwait(false);
             }
             throw thrown;

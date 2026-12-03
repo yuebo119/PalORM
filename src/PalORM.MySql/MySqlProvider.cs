@@ -602,8 +602,11 @@ public sealed class MySqlProvider : IDbProvider
                 && (!commitAttempted
                     || !BulkOperationFramework.TrySkipRollbackAfterCommitFailure(ex)))
             {
+                // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
+                // H1 修复同口径）——调用方取消触发的批失败不得让回滚自身被取消。
                 await BulkOperationFramework.RollbackPreservingAsync(
-                    mySqlTransaction, ex, settings.CommandTimeoutSeconds, ct).ConfigureAwait(false);
+                    mySqlTransaction, ex, settings.CommandTimeoutSeconds, CancellationToken.None)
+                    .ConfigureAwait(false);
             }
             throw;
         }

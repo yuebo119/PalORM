@@ -70,11 +70,17 @@ internal static class DataSessionCache
     /// 彻底消除 SortedSet 与 string.Join 键分配。</summary>
     internal static readonly ConcurrentDictionary<(Type, SqlDialect, ulong, bool), string> PartialUpdateMaskSqlCache = new();
 
+    /// <summary>PT-5（2026-12-03）：掩码缓存的近似计数——与相邻 <see cref="PartialUpdateSqlCache"/>
+    /// 同一容量纪律（满员拒写，被拒形状逐次重建）。原实现满员整体清空，临界状态下两条
+    /// PartialUpdate 入口（≤64 列走掩码、更宽走列名键）行为不一致且掩码路径反复抖动。</summary>
+    private static int _partialUpdateMaskSqlCacheCount;
+
     internal static void TryAddPartialUpdateMaskSql((Type, SqlDialect, ulong, bool) key, string sql)
     {
-        if (PartialUpdateMaskSqlCache.Count >= PartialUpdateSqlCacheMaxEntries)
-            PartialUpdateMaskSqlCache.Clear();
-        PartialUpdateMaskSqlCache.TryAdd(key, sql);
+        if (Volatile.Read(ref _partialUpdateMaskSqlCacheCount) >= PartialUpdateSqlCacheMaxEntries)
+            return;
+        if (PartialUpdateMaskSqlCache.TryAdd(key, sql))
+            Interlocked.Increment(ref _partialUpdateMaskSqlCacheCount);
     }
 
     /// <summary>实体级列子集更新的 SQL 缓存——键 = (实体, 方言, 选中列索引串, 是否租户)。
@@ -117,6 +123,8 @@ internal static class DataSessionCache
         TypedKeyIdentityCache.Clear();
         PartialUpdateSqlCache.Clear();
         Interlocked.Exchange(ref _partialUpdateSqlCacheCount, 0);
+        PartialUpdateMaskSqlCache.Clear();
+        Interlocked.Exchange(ref _partialUpdateMaskSqlCacheCount, 0);
         QueryBuilderShared.ClearOrderByClauseText();
     }
 }

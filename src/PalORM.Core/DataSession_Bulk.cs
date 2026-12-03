@@ -52,7 +52,11 @@ public partial class DataSession<TProvider>
         }
         try
         {
-            return await TProvider.BulkInsertAsync(_conn, GetActiveTransaction(), entities, batchSize,
+            // D2（2026-12-03）：经 BatchConnection 取会话现值（判死时先重建）——原直传 _conn
+            // 让批量插入成为判死自愈的盲区：外部断线后仅用 BulkInsertAsync 的会话持续失败，
+            // 直到出现单行操作或 SessionBatch 才恢复。与单行 CreateCommand/批删/批更新的
+            // 自愈路径对齐（FLT-5 同口径）。
+            return await TProvider.BulkInsertAsync(BatchConnection, GetActiveTransaction(), entities, batchSize,
                 _commandTimeoutSeconds, ct, _isolationLevel).ConfigureAwait(false);  // r6-N2
         }
         catch (Exception ex)
@@ -2614,9 +2618,11 @@ public partial class DataSession<TProvider>
         // ITM-884（r24，ITM-809 族第 4 处）：参数上限扣租户参数——租户守卫（ApplyTenantGuardToShape）
         // 每语句追加 1 个租户参数（PG/SQLite 冲突子句 WHERE 后；MySQL 各赋值项引用同名 @p，
         // 参数集合内仍只占 1 个对象）。行数上限分支（maxRowsPerBatch * columnCount）不含租户参数，
-        // 不扣——两分支语义各自正确，Math.Min 取较小者。此处 tenantGuarded（1347 行）尚未声明，
-        // HasTenantFilter 现算无缓存（同 818 行注释口径），两处调用等值。
-        int upsertTenantParams = HasTenantFilter<T>() ? 1 : 0;
+        // 不扣——两分支语义各自正确，Math.Min 取较小者。
+        // D11（2026-12-03）：租户过滤判定单次计算——原实现三处调用 HasTenantFilter<T>()
+        //（批宽、shape 构建后、ApplyTenantGuardToShape 内部），每次一次特性字典查找。
+        bool tenantGuarded = HasTenantFilter<T>();
+        int upsertTenantParams = tenantGuarded ? 1 : 0;
         int batchSize = BatchPlan.RowsPerStatement(
             TProvider.Dialect, upsertTenantParams, columnCount, maxRowsPerBatch);
 
@@ -2632,8 +2638,8 @@ public partial class DataSession<TProvider>
         // 实体能力是 T 的编译期常量，缓存键因此完备。
         bool excludeTenantColumn = (info.Features & EntityFeatures.TenantAware) != 0;
         UpsertSqlShape shape = ApplyTenantGuardToShape<T>(
-            BuildUpsertSqlShape(typeof(T), tableName, metadata, pkColumn, excludeTenantColumn));
-        bool tenantGuarded = HasTenantFilter<T>();
+            BuildUpsertSqlShape(typeof(T), tableName, metadata, pkColumn, excludeTenantColumn),
+            tenantGuarded);
 
         // B 方案（2026-10-25）：SQLite 行预编译形态——单行 INSERT … ON CONFLICT 语句
         // 恒定复用（命中连接级语句缓存），每行只写 Value。探针实测 2.4~4.3µs/行，对
@@ -2779,9 +2785,9 @@ public partial class DataSession<TProvider>
     /// <summary>租户护栏形态（2026-10-06）：带租户会话时冲突子句带守卫——PG/SQLite 冲突子句后
     /// 追加 WHERE 表名限定的租户条件，MySQL 逐赋值项包 IF(tenant_id = @p, …)（ODKU 无 WHERE）。
     /// values 与 UNNEST 两路共用同一 shape。</summary>
-    private UpsertSqlShape ApplyTenantGuardToShape<T>(UpsertSqlShape shape) where T : class, new()
+    private static UpsertSqlShape ApplyTenantGuardToShape<T>(UpsertSqlShape shape, bool tenantGuarded) where T : class, new()
     {
-        if (!HasTenantFilter<T>())
+        if (!tenantGuarded)
             return shape;
         string qualifiedTenantColumn = $"{shape.QuotedTable}.{TProvider.QuoteIdentifier("tenant_id")}";
         // S1：守卫后的冲突子句由 (TProvider, T) 唯一决定；MySQL 的 IF(...) 正则包装只跑一次。

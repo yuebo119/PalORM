@@ -67,17 +67,17 @@ internal sealed record TableModel(
             string columnName = columnAttr?.ConstructorArguments.FirstOrDefault().Value as string
                 ?? prop.Name;
             // R3（v6.0）：[Column] 架构参数（Length/Precision/Scale/TypeName）——参与 DDL 类型细化
-            //（MigrationEmitter.GetDbType 拦截消费）；StoreAs 不解析（ITM-553 读写双路径，
-            // 留待专门迭代，PALORM017 继续告警）。
+            //（MigrationEmitter.GetDbType 拦截消费）；StoreAs 由下方 TryResolveEnumStorage 解析
+            //（v6.1 起读写双路径已实现，PALORM053 拦截非法组合）。
             int? columnLength = GetNamedInt(columnAttr, "Length");
             int? columnPrecision = GetNamedInt(columnAttr, "Precision");
             int? columnScale = GetNamedInt(columnAttr, "Scale");
             string? columnTypeName = columnAttr?.NamedArguments
                 .FirstOrDefault(static na => na.Key == "TypeName").Value.Value as string;
-            // ITM-553 待实现：[Column(StoreAs=...)] 的枚举存储策略（AsInt32/AsInt64/AsString）在此未被读取，
-            // enum 列恒走默认 TEXT 存储。用户已由 PALORM017（PalORMAnalyzer.cs AnnotationNotAppliedToDdl，
-            // 谓词含 "StoreAs"）在编译期告警"标注但静默无效"，故无静默错误风险。完整接入需扩展类型映射
-            // （provider 类型选择 + 读/写表达式 + DDL 列类型）面较大，留待专门迭代，此处仅记录限制。
+            // ITM-553（v6.1 已实现，D4 2026-12-03 订正过时注释）：[Column(StoreAs=...)] 的枚举存储策略
+            // 在下方 TryResolveEnumStorage 解析——provider 类型覆写为 int/long/string，读写双路径
+            //（RowFactoryEmitter/CommandFactoryEmitter 的 EnumStorage 分支）与 DDL 列类型均按 StoreAs
+            // 映射；非枚举属性带 StoreAs 或与 [Converter] 并存由 PALORM053 在编译期拦截。
 
             // [Unique] → 单列唯一索引（ADR-B：属性级 Unique 升为唯一索引）
             if (prop.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Unique)))

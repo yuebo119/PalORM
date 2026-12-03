@@ -124,8 +124,10 @@ public static class RowPreparedBulkInsert
                     || !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
                         SqlDialect.Sqlite, exception)))
             {
+                // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
+                // H1 修复同口径）——调用方取消时不得让回滚自身被取消，否则事务悬置到连接归还。
                 await TransactionCleanup.RollbackPreservingAsync(
-                    tran, exception, ctx.CommandTimeoutSeconds, ct: ct).ConfigureAwait(false);
+                    tran, exception, ctx.CommandTimeoutSeconds, ct: CancellationToken.None).ConfigureAwait(false);
             }
             throw;
         }

@@ -1137,16 +1137,26 @@ internal sealed class SessionOperationState
     }
 
     /// <summary>C6 / OPT-2（2026-12-03）：热路径单条 CAS 释放 ActiveBit（零锁）；
-    /// 仅当存在等待者（HasWaiterBit）或非零并发位时回落锁路径唤醒 TCS。</summary>
+    /// 仅当存在等待者（HasWaiterBit）或非零并发位时回落锁路径唤醒 TCS。
+    /// <para><b>PT-2（2026-12-03）</b>：快路径按位 CAS 的保留集加入 HasTxFlowBit——事务流内
+    /// 逐行操作（TxHundredInserts/TxRollback 等）此前因 HasTxFlowBit 常驻而每行必经锁路径。
+    /// HasTxFlowBit 不参与 Exit 语义（事务收口由 <see cref="ExitTransactionFlow"/> 完成），
+    /// 原位保留即可；等待者、读租约、并行作用域与生命周期迁移仍交慢路径（TCS 唤醒与收口不可跳过）。</para></summary>
     private void Exit(object owner)
     {
         if (ReferenceEquals(Volatile.Read(ref _activeOperationOwner), owner))
         {
             // 先清空 owner 引用再释放 ActiveBit，避免并发新进入后被旧释放误清空
             _activeOperationOwner = null;
-            if (Interlocked.CompareExchange(ref _packedState, 0, ActiveBit) == ActiveBit)
+            // 快路径：仅 ActiveBit 与 HasTxFlowBit 可同时存在（无等待者/读租约/并行作用域/
+            // 生命周期迁移）时按位 CAS 清 ActiveBit，事务流位原位保留。
+            int observed = Volatile.Read(ref _packedState);
+            if ((observed & ~(ActiveBit | HasTxFlowBit)) == 0
+                && Interlocked.CompareExchange(ref _packedState, observed & ~ActiveBit, observed) == observed)
+            {
                 return;
-            // 慢路径：存在等待者/事务流/释放中/并行作用域，走锁内收口并恢复 owner 校验语义
+            }
+            // 慢路径：存在等待者/读租约/并行作用域/释放中，走锁内收口并恢复 owner 校验语义
             TaskCompletionSource? tcs;
             lock (_sync)
             {

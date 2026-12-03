@@ -1120,7 +1120,7 @@ public static class QueryBuilderExtensions
         DbBatchCommand countCommand = batch.CreateBatchCommand();
         // P0-1：MySQL 下批命令文本加尾随空格，保持单包拼接（见 BatchCommandText）。
         countCommand.CommandText = BatchCommandText.For(paged._dialect, countSql);
-        AddBatchParameterCopies(countCommand, countParameters);
+        AddBatchParameterCopies(countCommand, countParameters, paged._copyParameter);
         batch.BatchCommands.Add(countCommand);
 
         DbBatchCommand pageCommand = batch.CreateBatchCommand();
@@ -1158,17 +1158,31 @@ public static class QueryBuilderExtensions
         }
     }
 
-    /// <summary>P0-1：把参数拷贝进 COUNT 批命令（名称/类型/值三件套；源对象归页命令或子句所有，
-    /// 不得共享实例——DbBatchCommand.Parameters 是每命令独立集合）。</summary>
-    private static void AddBatchParameterCopies(DbBatchCommand command, IReadOnlyList<DbParameter> source)
+    /// <summary>P0-1：把参数拷贝进 COUNT 批命令（源对象归页命令或子句所有，不得共享实例，
+    /// DbBatchCommand.Parameters 是每命令独立集合）。
+    /// <para><b>D1（2026-12-03）</b>：拷贝经 Provider 的 <see cref="IDbProvider.CopyParameterValue"/>
+    /// （<paramref name="copyParameter"/> 非 null 时）——原手写 Name/DbType/Value 三件套会把 PG
+    /// 数组参数的 <c>NpgsqlDbType.Array|X</c> 退化为 <c>Unknown</c>（探针实测），COUNT 语句的
+    /// 数组参数因此无法绑定或按错误线类型发送，与页查询过滤结果不一致。委托为 null 的第三方
+    /// Provider 回退三件套（接口默认实现即此形态）。</para></summary>
+    private static void AddBatchParameterCopies(
+        DbBatchCommand command, IReadOnlyList<DbParameter> source,
+        Action<DbParameter, DbParameter>? copyParameter)
     {
         for (int i = 0; i < source.Count; i++)
         {
             DbParameter original = source[i];
             DbParameter copy = command.CreateParameter();
-            copy.ParameterName = original.ParameterName;
-            copy.DbType = original.DbType;
-            copy.Value = original.Value;
+            if (copyParameter is not null)
+            {
+                copyParameter(original, copy);
+            }
+            else
+            {
+                copy.ParameterName = original.ParameterName;
+                copy.DbType = original.DbType;
+                copy.Value = original.Value;
+            }
             command.Parameters.Add(copy);
         }
     }
@@ -1348,7 +1362,10 @@ public static class QueryBuilderExtensions
             using SessionOperationState.SessionOperationLease operationLease =
                 builder._operationState.Enter();
             DbConnection connection = await builder.AcquireExecutionConnectionAsync(true, ct).ConfigureAwait(false);
-            builder._markStateUnknown?.Invoke(connection);
+            // PT-1（2026-12-03）：移除执行前无条件标脏——UPDATE/DELETE 的 SQL 由构建器生成
+            // （SET 值参数化、WHERE 参数化），不改变连接级会话状态；可能改写连接态的 Raw 片段
+            // 已在 QueryBuilder.Raw 调用时标脏。原形态让池化会话每次写之后的下一次租出多付
+            // 一次 RESET ALL / COM_RESET_CONNECTION 往返。
             DbTransaction? transaction = builder.GetActiveTransaction();
             // S5：写形态接查询槽复用。槽晋升时命令参数集合为空，本次 AddParameters 后
             // 集合持久持有；后续同形状只就地写 Value（R-UNNESTB 同纪律）。

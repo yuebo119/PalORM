@@ -19,6 +19,9 @@ namespace PalORM.Integration.Tests;
 [NotInParallel("ExtBulkTable")]
 public sealed class PagedBatchIntegrationTests
 {
+    /// <summary>D1 用例的 WhereIn 键集（static readonly 避免 CA1861 的常量数组参数告警）。</summary>
+    private static readonly long[] WhereInSeqs = [20L, 40L, 60L];
+
     [Test]
     [Property("Category", "ExternalDatabase")]
     public async Task PG_ToPage_BatchedPath_KeysetWalkMatchesClassicPath()
@@ -65,6 +68,35 @@ public sealed class PagedBatchIntegrationTests
                 .ToPageAsync(10, o => o.Seq, descending: true);
             await Assert.That(total).IsEqualTo(0);
             await Assert.That(rows.Count).IsEqualTo(0);
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_page_batch");
+            await db.DisposeAsync();
+        }
+    }
+
+    /// <summary>D1（2026-12-03）：批分页的 COUNT 参数经 Provider 拷贝（AddBatchParameterCopies）——
+    /// 原手写 Name/DbType/Value 三件套把 PG 数组参数的 <c>NpgsqlDbType.Array|Bigint</c> 退化为
+    /// <c>Unknown</c>（探针实证），COUNT 语句无法按正确线类型绑定数组参数，与页查询过滤结果
+    /// 不一致或直接抛异常。本用例让 WhereIn 的数组参数同时进入 COUNT 与页 SELECT。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PG_ToPage_BatchedPath_WhereInArrayParameter_BindsCountAndPageAlike()
+    {
+        await using DataSession<PostgreSqlProvider> db = await TestDb.PostgreSqlAsync();
+        try
+        {
+            await CreateRowsAsync(db, 10);
+
+            // 默认形态（PG + 默认隔离 + 无拦截器）走批路径；WhereIn 的 PG 数组形态是 Eager 参数
+            (List<PageBatchEntity> rows, long total) = await db.From<PageBatchEntity>()
+                .WhereIn(o => o.Seq, WhereInSeqs)
+                .ToPageAsync(10, o => o.Seq, descending: true);
+
+            await Assert.That(total).IsEqualTo(3);
+            await Assert.That(rows.Count).IsEqualTo(3);
+            await Assert.That(string.Join(",", rows.Select(static r => r.Seq))).IsEqualTo("60,40,20");
         }
         finally
         {
@@ -131,6 +163,44 @@ public sealed class PagedBatchIntegrationTests
         finally
         {
             await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_page_batch");
+        }
+    }
+
+    /// <summary>D2（2026-12-03）：批量插入的连接判死自愈——原 DataSession.BulkInsertAsync 直传
+    /// 会话字段 <c>_conn</c>，判死后没有重建入口（单行路径经 CreateCommand 有、批删/批更新经
+    /// CreateCommand 同样有）。修复后经 BatchConnection 取会话现值：单次失败标脏后，下一次
+    /// 批量插入自动重建连接。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    [Property("Category", "FaultInjection")]
+    public async Task PG_BulkInsert_ConnectionFault_NextBulkInsertSelfHeals()
+    {
+        await using DataSession<PostgreSqlProvider> db = await TestDb.PostgreSqlAsync();
+        try
+        {
+            await CreateRowsAsync(db, 3);
+
+            long backendPid = await db.ScalarAsync<long>($"SELECT pg_backend_pid()");
+            await using (var killer = await TestDb.PostgreSqlAsync())
+                await killer.ExecuteAsync($"SELECT pg_terminate_backend(({backendPid})::int)");
+
+            Exception? first = null;
+            try
+            {
+                _ = await db.BulkInsertAsync([new PageBatchEntity { Id = 100, Seq = 100 }]);
+            }
+            catch (Exception ex) { first = ex; }
+            await Assert.That(first).IsNotNull();
+
+            // 判死标记置位后，下一次批量插入经 BatchConnection 重建并成功（修复前持续失败）
+            long inserted = await db.BulkInsertAsync([new PageBatchEntity { Id = 101, Seq = 101 }]);
+            await Assert.That(inserted).IsEqualTo(1);
+            await Assert.That(await db.CountAsync<PageBatchEntity>()).IsEqualTo(4);
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_page_batch");
+            await db.DisposeAsync();
         }
     }
 

@@ -86,7 +86,10 @@ public sealed partial class DataSession<TProvider>
                 ProviderType: typeof(TProvider),
                 MarkConnectionStateUnknown: ProviderDelegates.MarkStateUnknown,
                 SyncRowRead: PreferSynchronousRowRead,
-                SyncIo: TProvider.PreferSynchronousIo),
+                SyncIo: TProvider.PreferSynchronousIo,
+                // D1（2026-12-03）：批分页 COUNT 参数拷贝走 Provider 特化（保留 NpgsqlDbType 等
+                // 扩展类型）——默认三件套会把 PG 数组参数退化为 Unknown，COUNT 与页查询过滤不一致。
+                CopyParameter: TProvider.CopyParameterValue),
             tableName, columnNames, _readConnProvider,
             _options.QueryCache, _options.ValidateQueryColumnOrder, _readConnInvalidator,
             _readConnReturner, _querySlot));
@@ -1286,6 +1289,14 @@ public sealed partial class DataSession<TProvider>
         /// 读写方向无关）。</summary>
         public static bool? JsonEachDeleteSupported;
 
+        /// <summary>PT-3（2026-12-03）：多键点读 SQL 的 4 槽静态缓存（bit1=hasSoftDelete，
+        /// bit0=hasTenant）——SQL 由 (T, 方言, 过滤位, 形态) 唯一决定，命中路径零
+        /// QuoteIdentifier 与零字符串拼接（原每次调用构造语句成分并插值）。</summary>
+        public static readonly string?[] GetByKeyManyJsonEach = new string?[4];
+
+        /// <summary>PT-3：多键点读 SQL 的 <c>= ANY(数组)</c> 形态 4 槽（布局同 json_each 槽）。</summary>
+        public static readonly string?[] GetByKeyManyArray = new string?[4];
+
         /// <summary>S1：多行 INSERT ... RETURNING 的引用列清单（(TProvider, T) 恒定）。</summary>
         public static string? InsertReturningQuotedColumns;
 
@@ -1724,6 +1735,33 @@ public sealed partial class DataSession<TProvider>
     private readonly record struct ReadManyIdentifiers(
         string SelectColumns, string QuotedTable, string QuotedPk, string Filter);
 
+    /// <summary>PT-3（2026-12-03）：多键点读语句成分的唯一构建点（静态槽取用器与 IN 回退共用）。
+    /// 成分本身多数来自 (Type, 方言) 缓存；一次构建供两种形态与 IN 分批复用。</summary>
+    private ReadManyIdentifiers BuildReadManyIdentifiers<T>(EntityRuntimeInfo info)
+        where T : class, new()
+        => new(
+            GetSelectColumns<T>(info.ColumnNames),
+            SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName),
+            TProvider.QuoteIdentifier(info.PkColumn!),
+            GetDefaultFilterFragment<T>(info.Features));
+
+    /// <summary>PT-3：多键点读 SQL 的 4 槽静态取用——<paramref name="jsonEachForm"/> 选
+    /// json_each 或 <c>= ANY</c> 形态。SQL 由 (T, 方言, 过滤位, 形态) 唯一决定（语句文本与
+    /// 键数无关，单参数名恒定），命中路径零 QuoteIdentifier 与零拼接；未命中构建一次，
+    /// 并发重复构建同输入恒同输出（与 MigrateAsync 同族的良性竞态）。</summary>
+    private string GetGetByKeyManySql<T>(EntityRuntimeInfo info, bool jsonEachForm)
+        where T : class, new()
+    {
+        int slot = FilterSlotBits(info.Features);
+        string?[] slots = jsonEachForm ? SqlSlots<T>.GetByKeyManyJsonEach : SqlSlots<T>.GetByKeyManyArray;
+        if (slots[slot] is { } cached)
+            return cached;
+        ReadManyIdentifiers ids = BuildReadManyIdentifiers<T>(info);
+        string built = jsonEachForm ? BuildJsonEachReadSql(ids) : BuildArrayReadSql(ids);
+        slots[slot] = built;
+        return built;
+    }
+
     /// <summary>按主键集合批量读取（多键点读）。方言分流：SQLite 走单参数
     /// <c>json_each</c> 展开（ReadProbe 实测 0.85µs/键，对参数化 IN 快约 4.9 倍、
     /// 分配省约 2.5 倍）；PostgreSQL 走原生 <c>= ANY(数组)</c>；MySQL 与其余回退形态走
@@ -1821,7 +1859,7 @@ public sealed partial class DataSession<TProvider>
         {
             using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
             EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
-            if (info.PkColumn is not { } pkColumn)
+            if (info.PkColumn is null)
                 throw new InvalidOperationException(
                     $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
                     + "use GetAsync per key for composite primary keys.");
@@ -1832,11 +1870,8 @@ public sealed partial class DataSession<TProvider>
                 return await GetByKeyManyCoreAsync<T>(info, GetActiveTransaction(), boxed, ct).ConfigureAwait(false);
             }
             DbTransaction? activeTransaction = GetActiveTransaction();
-            ReadManyIdentifiers ids = new(
-                GetSelectColumns<T>(info.ColumnNames),
-                SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName),
-                TProvider.QuoteIdentifier(pkColumn),
-                GetDefaultFilterFragment<T>(info.Features));
+            // PT-3（2026-12-03）：语句文本走 (T, 方言, 过滤位) 静态槽——命中路径零 QuoteIdentifier 与零拼接
+            string jsonEachSql = GetGetByKeyManySql<T>(info, jsonEachForm: true);
             // M9（2026-12-03）：超大键集按 UnnestArraysMaxRowsPerBatch 分批，避免单条 JSON/数组参数过大
             const int maxPerBatch = 20_000;
             if (keys.Count <= maxPerBatch)
@@ -1844,7 +1879,7 @@ public sealed partial class DataSession<TProvider>
                 await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
                     readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
                 DbCommand cmd = lease.Command;
-                cmd.CommandText = BuildJsonEachReadSql(ids);
+                cmd.CommandText = jsonEachSql;
                 cmd.CommandTimeout = _commandTimeoutSeconds;
                 cmd.Parameters.Add(TProvider.CreateParameter(
                     ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, 0, keys.Count)));
@@ -1852,14 +1887,13 @@ public sealed partial class DataSession<TProvider>
                 return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
             }
             var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
-            string jsonSql = BuildJsonEachReadSql(ids);
             for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
             {
                 int count = Math.Min(maxPerBatch, keys.Count - offset);
                 await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
                     readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
                 DbCommand cmd = lease.Command;
-                cmd.CommandText = jsonSql;
+                cmd.CommandText = jsonEachSql;
                 cmd.CommandTimeout = _commandTimeoutSeconds;
                 cmd.Parameters.Add(TProvider.CreateParameter(
                     ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, offset, count)));
@@ -1885,16 +1919,13 @@ public sealed partial class DataSession<TProvider>
         {
             using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
             EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
-            if (info.PkColumn is not { } pkColumn)
+            if (info.PkColumn is null)
                 throw new InvalidOperationException(
                     $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
                     + "use GetAsync per key for composite primary keys.");
             DbTransaction? activeTransaction = GetActiveTransaction();
-            ReadManyIdentifiers ids = new(
-                GetSelectColumns<T>(info.ColumnNames),
-                SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName),
-                TProvider.QuoteIdentifier(pkColumn),
-                GetDefaultFilterFragment<T>(info.Features));
+            // PT-3（2026-12-03）：语句文本走 (T, 方言, 过滤位) 静态槽——命中路径零 QuoteIdentifier 与零拼接
+            string pgArraySql = GetGetByKeyManySql<T>(info, jsonEachForm: false);
             const int maxPerBatch = 20_000;
             if (keys.Count <= maxPerBatch)
             {
@@ -1902,7 +1933,7 @@ public sealed partial class DataSession<TProvider>
                 await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
                     readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
                 DbCommand cmd = lease.Command;
-                cmd.CommandText = BuildArrayReadSql(ids);
+                cmd.CommandText = pgArraySql;
                 cmd.CommandTimeout = _commandTimeoutSeconds;
                 DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, keyArray)
                     ?? throw new InvalidOperationException(
@@ -1912,7 +1943,6 @@ public sealed partial class DataSession<TProvider>
                 return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
             }
             var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
-            string arraySql = BuildArrayReadSql(ids);
             for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
             {
                 int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -1921,7 +1951,7 @@ public sealed partial class DataSession<TProvider>
                 await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
                     readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
                 DbCommand cmd = lease.Command;
-                cmd.CommandText = arraySql;
+                cmd.CommandText = pgArraySql;
                 cmd.CommandTimeout = _commandTimeoutSeconds;
                 DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, slice)
                     ?? throw new InvalidOperationException(
@@ -2006,30 +2036,29 @@ public sealed partial class DataSession<TProvider>
             CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
         try
         {
-            if (info.PkColumn is not { } pkColumn)
+            if (info.PkColumn is null)
             {
                 throw new InvalidOperationException(
                     $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
                     + "use GetAsync per key for composite primary keys.");
             }
 
-            string selectColumns = GetSelectColumns<T>(info.ColumnNames);
-            string quotedTable = SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName);
-            string quotedPk = TProvider.QuoteIdentifier(pkColumn);
-            string filter = GetDefaultFilterFragment<T>(info.Features);
+            // PT-3（2026-12-03）：json_each / = ANY 两条单语句形态的文本走 (T, 方言, 过滤位)
+            // 静态槽，命中路径零 QuoteIdentifier 与零拼接；IN 回退的语句成分在进入回退前构建，
+            // 单语句形态不再为回退面白付一次成分构造。
             Func<object, object?>? convertKey = info.Crud.ConvertDeleteKey;
-            ReadManyIdentifiers ids = new(selectColumns, quotedTable, quotedPk, filter);
 
             // ① SQLite：json_each 单参数（键形态与引擎能力双门控，见 UseJsonEachReadForm）
             const int maxPerBatch = 20_000;
             if (await UseJsonEachReadForm<T>(info, keys, token).ConfigureAwait(false))
             {
+                string jsonEachSql = GetGetByKeyManySql<T>(info, jsonEachForm: true);
                 if (keys.Count <= maxPerBatch)
                 {
                     await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
                         readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
                     DbCommand cmd = lease.Command;
-                    cmd.CommandText = BuildJsonEachReadSql(ids);
+                    cmd.CommandText = jsonEachSql;
                     cmd.CommandTimeout = _commandTimeoutSeconds;
                     cmd.Parameters.Add(TProvider.CreateParameter(
                         ArrayParameterName, BuildJsonKeyArrayText(keys, 0, keys.Count, convertKey, typeof(T).Name)));
@@ -2038,14 +2067,13 @@ public sealed partial class DataSession<TProvider>
                     return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
                 }
                 var combinedJson = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
-                string jsonSql = BuildJsonEachReadSql(ids);
                 for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
                 {
                     int count = Math.Min(maxPerBatch, keys.Count - offset);
                     await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
                         readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
                     DbCommand cmd = lease.Command;
-                    cmd.CommandText = jsonSql;
+                    cmd.CommandText = jsonEachSql;
                     cmd.CommandTimeout = _commandTimeoutSeconds;
                     cmd.Parameters.Add(TProvider.CreateParameter(
                         ArrayParameterName, BuildJsonKeyArrayText(keys, offset, count, convertKey, typeof(T).Name)));
@@ -2061,6 +2089,7 @@ public sealed partial class DataSession<TProvider>
                 && IsArrayFormSupported<T>(out Func<IReadOnlyList<object>, int, int, Array?>? buildKeyArray)
                 && buildKeyArray is { } builder)
             {
+                string pgArraySql = GetGetByKeyManySql<T>(info, jsonEachForm: false);
                 if (keys.Count <= maxPerBatch)
                 {
                     Array values = builder(keys, 0, keys.Count)
@@ -2069,7 +2098,7 @@ public sealed partial class DataSession<TProvider>
                     await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
                         readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
                     DbCommand cmd = lease.Command;
-                    cmd.CommandText = BuildArrayReadSql(ids);
+                    cmd.CommandText = pgArraySql;
                     cmd.CommandTimeout = _commandTimeoutSeconds;
                     DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, values)
                         ?? throw new InvalidOperationException(
@@ -2080,7 +2109,6 @@ public sealed partial class DataSession<TProvider>
                     return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
                 }
                 var combinedPg = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
-                string pgSql = BuildArrayReadSql(ids);
                 for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
                 {
                     int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -2090,7 +2118,7 @@ public sealed partial class DataSession<TProvider>
                     await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
                         readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
                     DbCommand cmd = lease.Command;
-                    cmd.CommandText = pgSql;
+                    cmd.CommandText = pgArraySql;
                     cmd.CommandTimeout = _commandTimeoutSeconds;
                     DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, values)
                         ?? throw new InvalidOperationException(
@@ -2104,7 +2132,8 @@ public sealed partial class DataSession<TProvider>
             }
 
             // ③ 回退：分批 IN 占位符（MySQL 与 SQLite/PG 的能力不足形态）
-            List<T> list = await ExecuteInFormReadAsync<T>(info, activeTransaction, keys, convertKey, ids, token)
+            List<T> list = await ExecuteInFormReadAsync<T>(
+                    info, activeTransaction, keys, convertKey, BuildReadManyIdentifiers<T>(info), token)
                 .ConfigureAwait(false);
             return CommandTimeoutNormalizer.Complete(list, startTimestamp, _commandTimeoutSeconds);
         }

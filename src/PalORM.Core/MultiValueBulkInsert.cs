@@ -131,8 +131,12 @@ public static class MultiValueBulkInsert
                     || !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
                         SqlDialect.MySql, exception)))
             {
+                // D3（2026-12-03）：回滚传 CancellationToken.None——与 DataSession 事务路径的
+                // H1 修复同口径。原传调用方 ct，取消触发的批失败会让回滚自身被取消（记
+                // RollbackCancelledException 后即弃），服务端事务悬置到连接归还并持续持锁。
+                // 回滚只受秒级超时约束，不受调用方取消影响。
                 await TransactionCleanup.RollbackPreservingAsync(
-                    tran, exception, commandTimeoutSeconds, ct: ct).ConfigureAwait(false);
+                    tran, exception, commandTimeoutSeconds, ct: CancellationToken.None).ConfigureAwait(false);
             }
             throw;
         }
