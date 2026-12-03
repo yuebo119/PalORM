@@ -234,10 +234,18 @@ public partial class DataSession<TProvider>
         // 否则未注册/投影类型且键数 >=2 时，IsArrayFormSupported 内的 GetEntityInfo<T>()
         // 会先抛 "not registered"，与对象重载的 "has no generated CRUD" 不一致。
         _ = GetEntityInfoForCrud<T>();
+        if (keys.Count == 0)
+            return ValueTask.FromResult(0L);
         if (keys.Count >= 2
             && CanUseTypedKeyArrayCopy<T, TKey>(keys))
         {
             return BulkDeleteTypedArrayAsync<T, TKey>(keys, ct);
+        }
+        // OPT-7（2026-12-03）：SQLite json_each 泛型无装箱直通——免 20K 键 object[] 装箱与拆箱
+        if (TProvider.Dialect == SqlDialect.Sqlite
+            && CanUseTypedJsonEach<T, TKey>())
+        {
+            return BulkDeleteTypedJsonEachAsync<T, TKey>(keys, ct);
         }
         // 回退：装箱后委托既有对象路径（单键/空列表/类型不匹配/数组形态不可用——
         // 单键装箱只 1 次，探针成本反高于收益；空列表保持对象路径的守卫次序语义）
@@ -245,6 +253,173 @@ public partial class DataSession<TProvider>
         for (int i = 0; i < boxed.Length; i++)
             boxed[i] = keys[i];
         return BulkDeleteAsync<T>(boxed, ct);
+    }
+
+    private static bool IsSupportedJsonEachKeyType<TKey>()
+        => typeof(TKey) == typeof(long)
+            || typeof(TKey) == typeof(int)
+            || typeof(TKey) == typeof(short)
+            || typeof(TKey) == typeof(byte)
+            || typeof(TKey) == typeof(sbyte)
+            || typeof(TKey) == typeof(ushort)
+            || typeof(TKey) == typeof(uint)
+            || typeof(TKey) == typeof(string);
+
+    private static bool CanUseTypedJsonEach<T, TKey>()
+        where T : class, new()
+        => SqlSlots<T>.JsonEachDeleteSupported is not false
+            && IsSupportedJsonEachKeyType<TKey>()
+            && GetEntityInfoForCrud<T>().Crud.IsIdentityPrimaryKey;
+
+    private async ValueTask<long> BulkDeleteTypedJsonEachAsync<T, TKey>(
+        IReadOnlyList<TKey> keys, CancellationToken ct)
+        where T : class, new()
+        where TKey : notnull
+    {
+        if (!typeof(TKey).IsValueType)
+        {
+            for (int i = 0; i < keys.Count; i++)
+            {
+                if (keys[i] is null)
+                    throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
+            }
+        }
+        using SessionOperationState.SessionOperationLease operation = EnterOperation();
+        EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
+        if (info.PkColumn is not { } pkCol)
+            throw new InvalidOperationException($"Type '{typeof(T).Name}' has no generated CRUD.");
+        if (!await EnsureJsonEachEngineSupportedAsync<T>(ct).ConfigureAwait(false))
+        {
+            object[] boxed = new object[keys.Count];
+            for (int i = 0; i < boxed.Length; i++)
+                boxed[i] = keys[i];
+            return await ExecuteInFormDeleteScopeAsync<T>(operation.Owner, info, boxed, ct).ConfigureAwait(false);
+        }
+
+        bool isSoftDelete = (info.Features & EntityFeatures.SoftDelete) != 0;
+        DeleteIdentifiers identifiers = new(
+            TProvider.QuoteIdentifier(info.TableName), TProvider.QuoteIdentifier(pkCol),
+            TProvider.QuoteIdentifier("deleted_at"), TProvider.CurrentTimestampExpression,
+            HasTenantFilter(info.Features) ? GetTenantAppendFragment() : "");
+        return await RunInTransactionScopeAsync(
+            operation.Owner,
+            (tran, token) => ExecuteTypedJsonEachDeleteCoreAsync<T, TKey>(
+                tran, keys, identifiers, isSoftDelete, token),
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<long> ExecuteInFormDeleteScopeAsync<T>(
+        object? operationOwner, EntityRuntimeInfo info, object[] boxed, CancellationToken ct)
+        where T : class, new()
+    {
+        bool isSoftDelete = (info.Features & EntityFeatures.SoftDelete) != 0;
+        bool hasTenant = HasTenantFilter(info.Features);
+        DeleteIdentifiers identifiers = new(
+            TProvider.QuoteIdentifier(info.TableName), TProvider.QuoteIdentifier(info.PkColumn!),
+            TProvider.QuoteIdentifier("deleted_at"), TProvider.CurrentTimestampExpression,
+            hasTenant ? GetTenantAppendFragment() : "");
+        int batchSize = BatchPlan.RowsPerStatement(
+            TProvider.Dialect, hasTenant ? 1 : 0, parametersPerRow: 1, rowCap: SqlLimits.MaxRowsPerBatch);
+        InFormKeyBinding keyBinding = new(info.BindDelete!, info.Crud.ConvertDeleteKey);
+        return await RunInTransactionScopeAsync(
+            operationOwner,
+            (tran, token) => ExecuteInFormDeleteAsync<T>(
+                tran, keyBinding, boxed, batchSize, identifiers, isSoftDelete, token),
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<long> ExecuteTypedJsonEachDeleteCoreAsync<T, TKey>(
+        DbTransaction? tran,
+        IReadOnlyList<TKey> keys,
+        DeleteIdentifiers identifiers,
+        bool isSoftDelete,
+        CancellationToken ct)
+        where T : class, new()
+        where TKey : notnull
+    {
+        await using DbCommand cmd = CreateCommand();
+        cmd.Transaction = tran;
+        cmd.CommandText = BuildBulkDeleteJsonEachSql(identifiers, isSoftDelete);
+        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
+        cmd.Parameters.Add(idsParameter);
+        BindDefaultFilterParameters<T>(cmd);
+
+        long total = 0;
+        for (int start = 0; start < keys.Count; start += UnnestArraysMaxRowsPerBatch)
+        {
+            int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);
+            idsParameter.Value = BuildJsonKeyArrayTextTyped(keys, start, batchLen);
+            total += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+        }
+        return total;
+    }
+
+    /// <summary>OPT-7（2026-12-03）：泛型零装箱 JSON 数组序列化——编译期按 typeof(TKey) 折叠分支，
+    /// 配合 ValueStringBuilder + TryFormat 彻底消除 object 装箱与每键临时字符串。</summary>
+    private static string BuildJsonKeyArrayTextTyped<TKey>(
+        IReadOnlyList<TKey> keys, int start, int length)
+        where TKey : notnull
+    {
+        var sb = new ValueStringBuilder(stackalloc char[256]);
+        Span<char> numBuf = stackalloc char[32];
+        try
+        {
+            sb.Append('[');
+            for (int i = 0; i < length; i++)
+            {
+                if (i > 0)
+                    sb.Append(',');
+                TKey key = keys[start + i];
+                if (typeof(TKey) == typeof(long))
+                {
+                    long v = System.Runtime.CompilerServices.Unsafe.As<TKey, long>(ref key);
+                    if (v.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture))
+                        sb.Append(numBuf[..w]);
+                }
+                else if (typeof(TKey) == typeof(int))
+                {
+                    int v = System.Runtime.CompilerServices.Unsafe.As<TKey, int>(ref key);
+                    if (v.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture))
+                        sb.Append(numBuf[..w]);
+                }
+                else if (typeof(TKey) == typeof(string))
+                {
+                    string v = System.Runtime.CompilerServices.Unsafe.As<TKey, string>(ref key);
+                    AppendJsonString(ref sb, v);
+                }
+                else
+                {
+                    AppendOtherTypedJsonKey(ref sb, ref key, numBuf);
+                }
+            }
+            sb.Append(']');
+            return sb.ToString();
+        }
+        finally
+        {
+            sb.Dispose();
+        }
+    }
+
+    private static void AppendOtherTypedJsonKey<TKey>(
+        ref ValueStringBuilder sb, ref TKey key, Span<char> numBuf)
+    {
+        long normalized;
+        if (typeof(TKey) == typeof(short))
+            normalized = System.Runtime.CompilerServices.Unsafe.As<TKey, short>(ref key);
+        else if (typeof(TKey) == typeof(byte))
+            normalized = System.Runtime.CompilerServices.Unsafe.As<TKey, byte>(ref key);
+        else if (typeof(TKey) == typeof(sbyte))
+            normalized = System.Runtime.CompilerServices.Unsafe.As<TKey, sbyte>(ref key);
+        else if (typeof(TKey) == typeof(ushort))
+            normalized = System.Runtime.CompilerServices.Unsafe.As<TKey, ushort>(ref key);
+        else if (typeof(TKey) == typeof(uint))
+            normalized = System.Runtime.CompilerServices.Unsafe.As<TKey, uint>(ref key);
+        else
+            return;
+
+        if (normalized.TryFormat(numBuf, out int w, provider: System.Globalization.CultureInfo.InvariantCulture))
+            sb.Append(numBuf[..w]);
     }
 
     /// <summary>F2：类型化数组删除主体——与 <see cref="ExecuteArrayFormDeleteAsync{T}"/> 同构，

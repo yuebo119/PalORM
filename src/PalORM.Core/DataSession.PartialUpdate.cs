@@ -25,10 +25,51 @@ public sealed partial class DataSession<TProvider>
     /// 至少一个；重复项自动去重。</param>
     /// <param name="ct">取消令牌（可选）。</param>
     /// <returns>受影响行数（带并发令牌时恒为 1，0/非 1 抛并发冲突）。</returns>
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
     public ValueTask<int> UpdateColumnsAsync<T>(
         T entity, ReadOnlySpan<Expression<Func<T, object?>>> columns, CancellationToken ct = default)
         where T : class, new()
-        => UpdateColumnsEntryAsync(entity, columns.ToArray(), ct);
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        if (columns.IsEmpty)
+            throw new ArgumentException("At least one updatable column must be specified.", nameof(columns));
+        EntityRuntimeInfo info = GetEntityInfo<T>();
+        CrudPlan plan = GetCrudPlan<T>(info);
+        EnsureUpdatablePlan<T>(plan);
+        // OPT-11（2026-12-03）：≤64 列实体在同步入口消费 Span 生成 ulong 位掩码，
+        // 零 ToArray()、零 SortedSet<int>、零 string.Join 分配。
+        if (plan.UpdateColumns.Count <= 64)
+        {
+            ulong mask = ResolveUpdateColumnMask<T>(plan, columns);
+            return UpdateColumnsMaskEntryAsync(entity, info, plan, mask, ct);
+        }
+        return UpdateColumnsEntryAsync(entity, info, plan, ResolveUpdateColumnSelection<T>(plan, columns), ct);
+    }
+
+    /// <summary>OPT-11（2026-12-03）：按属性名或列名子集更新实体——跳过调用点表达式树构造，
+    /// ≤64 列实体全程零额外堆分配。</summary>
+    /// <typeparam name="T">实体类型。</typeparam>
+    /// <param name="entity">携带新值与主键/版本值的实体。</param>
+    /// <param name="columnOrPropertyNames">要更新的 C# 属性名或数据库列名（至少一个；重复项自动去重）。</param>
+    /// <param name="ct">取消令牌（可选）。</param>
+    /// <returns>受影响行数。</returns>
+    public ValueTask<int> UpdateColumnsAsync<T>(
+        T entity, ReadOnlySpan<string> columnOrPropertyNames, CancellationToken ct = default)
+        where T : class, new()
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        if (columnOrPropertyNames.IsEmpty)
+            throw new ArgumentException("At least one updatable column must be specified.", nameof(columnOrPropertyNames));
+        EntityRuntimeInfo info = GetEntityInfo<T>();
+        CrudPlan plan = GetCrudPlan<T>(info);
+        EnsureUpdatablePlan<T>(plan);
+        if (plan.UpdateColumns.Count <= 64)
+        {
+            ulong mask = ResolveUpdateColumnMaskByName<T>(plan, columnOrPropertyNames);
+            return UpdateColumnsMaskEntryAsync(entity, info, plan, mask, ct);
+        }
+        return UpdateColumnsEntryAsync(entity, info, plan, ResolveUpdateColumnSelectionByName<T>(plan, columnOrPropertyNames), ct);
+    }
 
     /// <summary>单列快捷重载——等价于 <see cref="UpdateColumnsAsync{T}(T, ReadOnlySpan{Expression{Func{T, object?}}}, CancellationToken)"/>
     /// 传入单元素集合。</summary>
@@ -40,32 +81,152 @@ public sealed partial class DataSession<TProvider>
     public ValueTask<int> UpdateColumnsAsync<T>(
         T entity, Expression<Func<T, object?>> column, CancellationToken ct = default)
         where T : class, new()
-        => UpdateColumnsEntryAsync(entity, [column], ct);
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        return UpdateColumnsAsync(entity, [column], ct);
+    }
 
-    private async ValueTask<int> UpdateColumnsEntryAsync<T>(
-        T entity, Expression<Func<T, object?>>[] columns, CancellationToken ct)
+    private static void EnsureUpdatablePlan<T>(CrudPlan plan)
         where T : class, new()
     {
-        ArgumentNullException.ThrowIfNull(entity);
-        ArgumentNullException.ThrowIfNull(columns);
-        if (columns.Length == 0)
-            throw new ArgumentException("At least one updatable column must be specified.", nameof(columns));
-
-        EntityRuntimeInfo info = GetEntityInfo<T>();
-        CrudPlan plan = GetCrudPlan<T>(info);
-        Action<DbCommand, object> bindUpdate = plan.BindUpdate
-            ?? throw new InvalidOperationException(
+        if (plan.BindUpdate is null)
+            throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no generated update binder; recompile the model assembly against the current PalORM version.");
         if (plan.UpdateColumns.Count == 0)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no updatable columns.");
+    }
 
-        SortedSet<int> selected = ResolveUpdateColumnSelection<T>(plan, columns);
+    private static int FindUpdateColumnIndex<T>(CrudPlan plan, string columnName, string paramName)
+        where T : class, new()
+    {
+        for (int i = 0; i < plan.UpdateColumns.Count; i++)
+        {
+            if (string.Equals(plan.UpdateColumns[i], columnName, StringComparison.Ordinal))
+                return i;
+        }
+        throw new ArgumentException(
+            $"Column '{columnName}' of '{typeof(T).Name}' is not updatable (primary key, concurrency token, tenant, computed or non-mapped columns cannot be selected).",
+            paramName);
+    }
 
+    private static int ResolveNameToUpdateColumnIndex<T>(CrudPlan plan, string name, string paramName)
+        where T : class, new()
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
+        // 先按列名直匹配，再按 C# 属性名映射（支持传 nameof(Entity.Prop) 或 DB 列名）
+        for (int i = 0; i < plan.UpdateColumns.Count; i++)
+        {
+            if (string.Equals(plan.UpdateColumns[i], name, StringComparison.Ordinal))
+                return i;
+        }
+        string mapped = MemberResolver.GetColumnName<T>(name);
+        return FindUpdateColumnIndex<T>(plan, mapped, paramName);
+    }
+
+    private static ulong ResolveUpdateColumnMask<T>(
+        CrudPlan plan, ReadOnlySpan<Expression<Func<T, object?>>> columns)
+        where T : class, new()
+    {
+        ulong mask = 0;
+        for (int i = 0; i < columns.Length; i++)
+        {
+            Expression<Func<T, object?>> column = columns[i];
+            ArgumentNullException.ThrowIfNull(column, nameof(columns));
+            int index = FindUpdateColumnIndex<T>(plan, MemberResolver.GetColumnName(column), nameof(columns));
+            mask |= 1UL << index;
+        }
+        return mask;
+    }
+
+    private static ulong ResolveUpdateColumnMaskByName<T>(
+        CrudPlan plan, ReadOnlySpan<string> names)
+        where T : class, new()
+    {
+        ulong mask = 0;
+        for (int i = 0; i < names.Length; i++)
+        {
+            int index = ResolveNameToUpdateColumnIndex<T>(plan, names[i], nameof(names));
+            mask |= 1UL << index;
+        }
+        return mask;
+    }
+
+    private async ValueTask<int> UpdateColumnsMaskEntryAsync<T>(
+        T entity, EntityRuntimeInfo info, CrudPlan plan, ulong mask, CancellationToken ct)
+        where T : class, new()
+    {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
-        // 2026-10-22 终审：租户判别式必须在操作租约内读取——HasTenantFilter 读 live 会话态，
-        // 若在 EnterOperation 之前读，并发 WithTenant 可在读后、进租约前完成，生成无租户谓词
-        // 的 UPDATE（与其余写入口"先租约后读判别式"对齐）。
+        bool tenantFiltered = HasTenantFilter(info.Features);
+        DbTransaction? transaction = GetActiveTransaction();
+        string sql = GetPartialUpdateSqlByMask<T>(info, plan, mask, tenantFiltered);
+
+        await using DbCommand cmd = CreateCommand(transaction);
+        cmd.CommandText = sql;
+        cmd.CommandTimeout = _commandTimeoutSeconds;
+        if (plan.BindUpdateColumn is { } bindColumn && plan.BindUpdateWhere is { } bindWhere)
+        {
+            int parameterIndex = 0;
+            ulong remaining = mask;
+            while (remaining != 0)
+            {
+                int oldIndex = System.Numerics.BitOperations.TrailingZeroCount(remaining);
+                remaining &= remaining - 1;
+                DbParameter parameter = TProvider.CreateParameter(
+                    ParameterNameCache.GetName(parameterIndex), DBNull.Value);
+                bindColumn(entity, parameter, oldIndex);
+                cmd.Parameters.Add(parameter);
+                parameterIndex++;
+            }
+            bindWhere(entity, cmd, parameterIndex);
+        }
+        else
+        {
+            plan.BindUpdate(cmd, entity);
+            // PARAM-REUSE-OK[fresh] 本命令每次操作新建，参数集合仅本次绑定后裁剪一次，不跨执行复用
+            for (int index = plan.UpdateColumns.Count - 1; index >= 0; index--)
+            {
+                if ((mask & (1UL << index)) == 0)
+                    cmd.Parameters.RemoveAt(index);
+            }
+            for (int index = 0; index < cmd.Parameters.Count; index++)
+                cmd.Parameters[index].ParameterName = ParameterNameCache.GetName(index);
+        }
+        if (tenantFiltered)
+            BindDefaultFilterParameters(cmd, info.Features);
+
+        int affectedRows = await ExecuteWriteRowsAsync(cmd, transaction, ct).ConfigureAwait(false);
+        return ApplyUpdateOutcome(plan, entity, affectedRows, deferredVersionIncrements: null);
+    }
+
+    private static string GetPartialUpdateSqlByMask<T>(
+        EntityRuntimeInfo info, CrudPlan plan, ulong mask, bool tenantFiltered)
+        where T : class, new()
+    {
+        (Type, SqlDialect, ulong, bool) cacheKey = (typeof(T), TProvider.Dialect, mask, tenantFiltered);
+        if (DataSessionCache.PartialUpdateMaskSqlCache.TryGetValue(cacheKey, out string? cached))
+            return cached;
+
+        var selected = new SortedSet<int>();
+        ulong remaining = mask;
+        while (remaining != 0)
+        {
+            int bit = System.Numerics.BitOperations.TrailingZeroCount(remaining);
+            remaining &= remaining - 1;
+            selected.Add(bit);
+        }
+        string built = TryBuildStructuredPartialUpdate(info, plan, selected, tenantFiltered, out string structured)
+            ? structured
+            : BuildLegacyPartialUpdateSql<T>(info, plan, selected, tenantFiltered);
+        DataSessionCache.TryAddPartialUpdateMaskSql(cacheKey, built);
+        return built;
+    }
+
+    private async ValueTask<int> UpdateColumnsEntryAsync<T>(
+        T entity, EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected, CancellationToken ct)
+        where T : class, new()
+    {
+        using SessionOperationState.SessionOperationLease operation = EnterOperation();
         bool tenantFiltered = HasTenantFilter(info.Features);
         DbTransaction? transaction = GetActiveTransaction();
         string sql = GetPartialUpdateSql<T>(info, plan, selected, tenantFiltered);
@@ -75,8 +236,6 @@ public sealed partial class DataSession<TProvider>
         cmd.CommandTimeout = _commandTimeoutSeconds;
         if (plan.BindUpdateColumn is { } bindColumn && plan.BindUpdateWhere is { } bindWhere)
         {
-            // 新生成器：只为选中 SET 列 + 主键/版本建参（客户端分配降到子集量级）；
-            // 值表达式与全量 BindUpdate 同一生成真源（转换器/OwnedJson/枚举/类型提示）。
             int parameterIndex = 0;
             foreach (int oldIndex in selected)
             {
@@ -90,8 +249,7 @@ public sealed partial class DataSession<TProvider>
         }
         else
         {
-            // 旧生成器兼容：按完整 SET 列序建参后裁掉未选中项，再把保留参数重编号为 @p0…。
-            bindUpdate(cmd, entity);
+            plan.BindUpdate(cmd, entity);
             // PARAM-REUSE-OK[fresh] 本命令每次操作新建，参数集合仅本次绑定后裁剪一次，不跨执行复用
             for (int index = plan.UpdateColumns.Count - 1; index >= 0; index--)
             {
@@ -115,29 +273,26 @@ public sealed partial class DataSession<TProvider>
     /// <summary>解析列选择：属性表达式 → 列名 → <see cref="CrudPlan.UpdateColumns"/> 索引；
     /// 去重后按原列序返回（参数顺序 = SET 子句顺序）。</summary>
     private static SortedSet<int> ResolveUpdateColumnSelection<T>(
-        CrudPlan plan, Expression<Func<T, object?>>[] columns)
+        CrudPlan plan, ReadOnlySpan<Expression<Func<T, object?>>> columns)
         where T : class, new()
     {
         var selected = new SortedSet<int>();
-        foreach (Expression<Func<T, object?>> column in columns)
+        for (int i = 0; i < columns.Length; i++)
         {
+            Expression<Func<T, object?>> column = columns[i];
             ArgumentNullException.ThrowIfNull(column, nameof(columns));
-            string columnName = MemberResolver.GetColumnName(column);
-            int index = -1;
-            for (int i = 0; i < plan.UpdateColumns.Count; i++)
-            {
-                if (string.Equals(plan.UpdateColumns[i], columnName, StringComparison.Ordinal))
-                {
-                    index = i;
-                    break;
-                }
-            }
-            if (index < 0)
-                throw new ArgumentException(
-                    $"Column '{columnName}' of '{typeof(T).Name}' is not updatable (primary key, concurrency token, tenant, computed or non-mapped columns cannot be selected).",
-                    nameof(columns));
-            selected.Add(index);
+            selected.Add(FindUpdateColumnIndex<T>(plan, MemberResolver.GetColumnName(column), nameof(columns)));
         }
+        return selected;
+    }
+
+    private static SortedSet<int> ResolveUpdateColumnSelectionByName<T>(
+        CrudPlan plan, ReadOnlySpan<string> names)
+        where T : class, new()
+    {
+        var selected = new SortedSet<int>();
+        for (int i = 0; i < names.Length; i++)
+            selected.Add(ResolveNameToUpdateColumnIndex<T>(plan, names[i], nameof(names)));
         return selected;
     }
 

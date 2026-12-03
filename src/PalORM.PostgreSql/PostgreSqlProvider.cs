@@ -275,6 +275,47 @@ public sealed class PostgreSqlProvider : IDbProvider
         NormalizeParameterCollection(command.Parameters);
     }
 
+    /// <summary>OPT-9（2026-12-03）：PG 零装箱强类型参数创建（JIT 编译期按 typeof(T) 折叠分支）。</summary>
+    public static DbParameter? CreateTypedParameter<T>(string name, T value)
+    {
+        if (typeof(T) == typeof(DateTime))
+        {
+            DateTime dt = System.Runtime.CompilerServices.Unsafe.As<T, DateTime>(ref value);
+            return new NpgsqlParameter<DateTime>(name, NormalizeDateTimeValue(dt));
+        }
+        if (typeof(T) == typeof(DateTime?))
+        {
+            DateTime? ndt = System.Runtime.CompilerServices.Unsafe.As<T, DateTime?>(ref value);
+            return ndt.HasValue
+                ? new NpgsqlParameter<DateTime>(name, NormalizeDateTimeValue(ndt.Value))
+                : new NpgsqlParameter(name, DBNull.Value);
+        }
+        if (value is null)
+            return new NpgsqlParameter(name, DBNull.Value);
+        return new NpgsqlParameter<T>(name, value);
+    }
+
+    /// <summary>OPT-9（2026-12-03）：PG 零装箱强类型参数就地更新。</summary>
+    public static void SetParameterValue<T>(DbParameter parameter, T value)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        if (typeof(T) == typeof(DateTime))
+        {
+            DateTime dt = NormalizeDateTimeValue(System.Runtime.CompilerServices.Unsafe.As<T, DateTime>(ref value));
+            if (parameter is NpgsqlParameter<DateTime> typedDt)
+                typedDt.TypedValue = dt;
+            else
+                parameter.Value = dt;
+            return;
+        }
+        if (parameter is NpgsqlParameter<T> typed && value is not null)
+        {
+            typed.TypedValue = value;
+            return;
+        }
+        parameter.Value = value is null ? DBNull.Value : NormalizeDateTime(value);
+    }
+
     /// <summary>H11（2026-12-03）：复制参数到 DbBatchCommand 时保留 <see cref="NpgsqlDbType"/>
     /// （如 Jsonb/Array/TimestampTz 等扩展类型），避免通过通用 DbType 丢失类型提示。</summary>
     public static void CopyParameterValue(DbParameter source, DbParameter target)
@@ -608,10 +649,8 @@ public sealed class PostgreSqlProvider : IDbProvider
         //（服务端已终止事务，回滚只会得到 "already completed" 噪音 + 一次徒劳往返），
         // 与 Core MultiValueBulkInsert 的 TrySkip 裁决同语义（经 BulkOperationFramework 共享）。
         bool commitAttempted = false;
-        // ITM-760(r21)：超时判定线索提升到方法级——catch 原本拿不到循环内的 timeoutCts，
-        // 只能用 "!ct.IsCancellationRequested && timeout>0" 近似，驱动自抛 OCE 会被误标
-        // InfrastructureTimeout。现以方法级标志记录"本批超时 CTS 确已触发"。
-        bool[] timeoutFlag = [false];  // ITM-760：数组包装供 Register 回调写
+        // OPT-6（2026-12-03）：commandTimeoutSeconds <= 0 时不会创建超时 CTS，跳过 timeoutFlag 分配与注册
+        bool[]? timeoutFlag = commandTimeoutSeconds > 0 ? [false] : null;
 
         try
         {
@@ -661,9 +700,12 @@ public sealed class PostgreSqlProvider : IDbProvider
                     try
                     {
                         CancellationToken commandCt = timeoutCts?.Token ?? ct;
-                        // ITM-760：注册回调记录超时触发（回调先于 OCE 抛出点的传播）
-                        using CancellationTokenRegistration reg = commandCt.Register(
-                            static state => ((bool[])state!)[0] = true, timeoutFlag);
+                        // M13 + OPT-6：每批重置 timeoutFlag；仅实际存在超时 CTS 时注册回调
+                        if (timeoutFlag is not null)
+                            Volatile.Write(ref timeoutFlag[0], false);
+                        using CancellationTokenRegistration reg = timeoutCts is not null && timeoutFlag is not null
+                            ? timeoutCts.Token.Register(static state => Volatile.Write(ref ((bool[])state!)[0], true), timeoutFlag)
+                            : default;
                         NpgsqlBinaryImporter importer = await npgsqlConnection.BeginBinaryImportAsync(
                             copyCommand, commandCt)
                             .ConfigureAwait(false);
@@ -736,11 +778,8 @@ public sealed class PostgreSqlProvider : IDbProvider
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested
                         && timeoutCts is not null && timeoutCts.IsCancellationRequested)
                     {
-                        // ITM-869（r23）：超时触发的状态补记——Cancel() 先置 token 状态再执行注册回调，
-                        // WriteRow 行边界的轮询检查可在回调执行前抛 OCE（timeoutFlag 仍 false），
-                        // 外层 wrapAsTimeout 判定随之失守（超时以裸 OCE 逃逸，熔断/超时分类 miss）。
-                        // 本 filter 在 timeoutCts.Dispose() 前执行，状态读取时序安全。
-                        timeoutFlag[0] = true;
+                        if (timeoutFlag is not null)
+                            Volatile.Write(ref timeoutFlag[0], true);
                         throw;
                     }
                     finally
@@ -787,7 +826,7 @@ public sealed class PostgreSqlProvider : IDbProvider
             // 先判定是否包装，再以最终抛出对象为主异常挂载。
             bool wrapAsTimeout = exception is OperationCanceledException
                 && !ct.IsCancellationRequested
-                && timeoutFlag[0];  // ITM-760：本批超时 CTS 确已触发（驱动自抛 OCE 不会置位）
+                && timeoutFlag is not null && Volatile.Read(ref timeoutFlag[0]);
             Exception thrown = exception;
             if (wrapAsTimeout)
             {

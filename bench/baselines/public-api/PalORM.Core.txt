@@ -21,6 +21,8 @@ F:PalORM.CrudBindings|InitUpdateParameters|System.Action`2[[System.Data.Common.D
 F:PalORM.CrudBindings|InitUpsertParameters|System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]]
 F:PalORM.CrudBindings|InsertNoReturning|System.Boolean
 F:PalORM.CrudBindings|InsertReturningKeyOnly|System.Boolean
+F:PalORM.CrudBindings|IsIdentityLongKey|System.Boolean
+F:PalORM.CrudBindings|IsIdentityPrimaryKey|System.Boolean
 F:PalORM.CrudBindings|RowFactory|System.Object
 F:PalORM.CrudBindings|UpdateColumnArrayElementTypes|System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]]
 F:PalORM.CrudBindings|UpsertColumnArrayElementTypes|System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]]
@@ -51,6 +53,8 @@ F:PalORM.CrudMetadata|InsertBinderValidated|System.Boolean
 F:PalORM.CrudMetadata|InsertColumns|System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]
 F:PalORM.CrudMetadata|InsertNoReturning|System.Boolean
 F:PalORM.CrudMetadata|InsertReturningKeyOnly|System.Boolean
+F:PalORM.CrudMetadata|IsIdentityLongKey|System.Boolean
+F:PalORM.CrudMetadata|IsIdentityPrimaryKey|System.Boolean
 F:PalORM.CrudMetadata|RowFactory|System.Object
 F:PalORM.CrudMetadata|Sqls|PalORM.CommandSqlSet
 F:PalORM.CrudMetadata|UpdateColumnArrayElementTypes|System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]]
@@ -172,6 +176,11 @@ M:PalORM.CommandSqlSet|GetHashCode()|System.Int32|instance
 M:PalORM.CommandSqlSet|ToString()|System.String|instance
 M:PalORM.CompiledQuery`2|Dispose()|System.Void|instance
 M:PalORM.CompiledQuery`2|ExecuteAsync(System.Object[], System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.CompiledQuery`2|ExecuteAsync(System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.CompiledQuery`2|ExecuteAsync<1>(T1, System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.CompiledQuery`2|ExecuteAsync<2>(T1, T2, System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.CompiledQuery`2|ExecuteAsync<3>(T1, T2, T3, System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.CompiledQuery`2|ExecuteAsync<4>(T1, T2, T3, T4, System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.ComputedAttribute|.ctor(System.String)
 M:PalORM.ConcurrencyCheckAttribute|.ctor()
 M:PalORM.ConcurrencyConflictException|.ctor(System.String)
@@ -192,6 +201,7 @@ M:PalORM.CreateTableSqlSet|GetHashCode()|System.Int32|instance
 M:PalORM.CreateTableSqlSet|ToString()|System.String|instance
 M:PalORM.CrudBindings|.ctor(System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Object)
 M:PalORM.CrudBindings|.ctor(System.Action`3[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Object, System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Boolean, System.Boolean, System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Action`2[[PalORM.IBinaryRowSink, PalORM.Core],[System.Object, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Func`4[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array, System.Private.CoreLib]], System.Action`5[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]], System.Func`2[[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib]], System.Action`5[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]], System.Func`2[[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Func`2[[System.Object, System.Private.CoreLib],[System.Object, System.Private.CoreLib]], System.Action`3[[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Action`3[[System.Object, System.Private.CoreLib],[System.Data.Common.DbCommand, System.Data.Common],[System.Int32, System.Private.CoreLib]])
+M:PalORM.CrudBindings|.ctor(System.Action`3[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Object, System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Boolean, System.Boolean, System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Action`2[[PalORM.IBinaryRowSink, PalORM.Core],[System.Object, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Func`4[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array, System.Private.CoreLib]], System.Action`5[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]], System.Func`2[[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib]], System.Action`5[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]], System.Func`2[[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Func`2[[System.Object, System.Private.CoreLib],[System.Object, System.Private.CoreLib]], System.Action`3[[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Action`3[[System.Object, System.Private.CoreLib],[System.Data.Common.DbCommand, System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Boolean, System.Boolean)
 M:PalORM.CrudColumns|.ctor(System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]])
 M:PalORM.CrudMetadata|.ctor(PalORM.CommandSqlSet, PalORM.CrudBindings, PalORM.CrudColumns, System.Action`1[[System.Object, System.Private.CoreLib]], System.Func`2[[System.Object, System.Private.CoreLib],[System.Boolean, System.Private.CoreLib]], System.Boolean)
 M:PalORM.CrudMetadata|.ctor(PalORM.CrudBindings, PalORM.CrudColumns, System.Action`1[[System.Object, System.Private.CoreLib]], System.Func`2[[System.Object, System.Private.CoreLib],[System.Boolean, System.Private.CoreLib]], System.Boolean)
@@ -231,6 +241,7 @@ M:PalORM.DataSession`1|From<1>()|QueryBuilder`1|instance
 M:PalORM.DataSession`1|GetAllAsync<1>(System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSession`1|GetAsync<1>(System.Object, System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSession`1|GetByKeyManyAsync<1>(System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.DataSession`1|GetByKeyManyAsync<2>(IReadOnlyList`1, System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSession`1|GetRawConnection()|System.Data.Common.DbConnection|instance
 M:PalORM.DataSession`1|HardDeleteAsync<1>(System.Object, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|HealthCheckAsync(System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[PalORM.HealthResult, PalORM.Core]]|instance
@@ -257,6 +268,7 @@ M:PalORM.DataSession`1|SumAsync<1>(System.FormattableString, System.Threading.Ca
 M:PalORM.DataSession`1|UpdateAsync<1>(T, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|UpdateColumnsAsync<1>(T, Expression`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|UpdateColumnsAsync<1>(T, ReadOnlySpan`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
+M:PalORM.DataSession`1|UpdateColumnsAsync<1>(T, System.ReadOnlySpan`1[[System.String, System.Private.CoreLib]], System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|UseTransaction(System.Data.Common.DbTransaction)|PalORM.DataSession`1|instance
 M:PalORM.DataSession`1|ValidateSchemaAsync<1>(System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Collections.Generic.List`1[[System.String, System.Private.CoreLib]], System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|WithCircuitBreaker(System.Int32, System.TimeSpan)|PalORM.DataSession`1|instance
@@ -320,10 +332,12 @@ M:PalORM.IBinaryRowSink|WriteTimeOnly(System.Int32, System.TimeOnly)|System.Void
 M:PalORM.IDataSessionFactory`1|RentAsync(System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.IDbProvider|BulkInsertAsync<1>(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, IReadOnlyList`1, System.Int32, System.Int32, System.Threading.CancellationToken, System.Data.IsolationLevel)|System.Threading.Tasks.Task`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.IDbProvider|ConfigureSchemaCommand(System.Data.Common.DbCommand, System.String, System.String)|System.Int32|static
+M:PalORM.IDbProvider|CopyParameterValue(System.Data.Common.DbParameter, System.Data.Common.DbParameter)|System.Void|static
 M:PalORM.IDbProvider|CreateArrayParameter(System.String, System.Array)|System.Data.Common.DbParameter|static
 M:PalORM.IDbProvider|CreateConnection(System.String, PalORM.DbOptions)|System.Data.Common.DbConnection|static
 M:PalORM.IDbProvider|CreateParameter(System.String, System.Object)|System.Data.Common.DbParameter|static
 M:PalORM.IDbProvider|CreateTypedArrayParameter(System.String, System.Array, System.Type)|System.Data.Common.DbParameter|static
+M:PalORM.IDbProvider|CreateTypedParameter<1>(System.String, T)|System.Data.Common.DbParameter|static
 M:PalORM.IDbProvider|GetParameterPlaceholder(System.Int32)|System.String|static
 M:PalORM.IDbProvider|InitializeConnection(System.Data.Common.DbConnection)|System.Void|static
 M:PalORM.IDbProvider|InitializeConnectionAsync(System.Data.Common.DbConnection, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
@@ -338,6 +352,7 @@ M:PalORM.IDbProvider|NormalizeCommandParameters(System.Data.Common.DbCommand)|Sy
 M:PalORM.IDbProvider|QuoteIdentifier(System.String)|System.String|static
 M:PalORM.IDbProvider|QuoteQualifiedIdentifier(System.String, System.String)|System.String|static
 M:PalORM.IDbProvider|ResetConnectionStateAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
+M:PalORM.IDbProvider|SetParameterValue<1>(System.Data.Common.DbParameter, T)|System.Void|static
 M:PalORM.IDbProvider|ValidateConnectionAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.IQueryCache|Clear()|System.Void|instance
 M:PalORM.IQueryCache|Set<1>(System.String, T, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]])|System.Void|instance
@@ -384,6 +399,7 @@ M:PalORM.QueryBuilderExtensions|QueryMultipleAsync<1>(QueryBuilder`1, System.For
 M:PalORM.QueryBuilderExtensions|SingleAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|SingleOrDefaultAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToListAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
+M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, Nullable`1, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, TKey, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilder`1|AsDryRun()|PalORM.DryRunResult|instance
 M:PalORM.QueryBuilder`1|AsPrepared()|PalORM.QueryBuilder`1|instance

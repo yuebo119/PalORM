@@ -66,6 +66,17 @@ internal static class DataSessionCache
     /// 每组合每进程探测一次后定态。</summary>
     internal static readonly ConcurrentDictionary<(Type EntityType, Type KeyType), bool> TypedKeyIdentityCache = new();
 
+    /// <summary>OPT-11（2026-12-03）：≤64 列实体的位掩码级 PartialUpdate SQL 缓存，
+    /// 彻底消除 SortedSet 与 string.Join 键分配。</summary>
+    internal static readonly ConcurrentDictionary<(Type, SqlDialect, ulong, bool), string> PartialUpdateMaskSqlCache = new();
+
+    internal static void TryAddPartialUpdateMaskSql((Type, SqlDialect, ulong, bool) key, string sql)
+    {
+        if (PartialUpdateMaskSqlCache.Count >= PartialUpdateSqlCacheMaxEntries)
+            PartialUpdateMaskSqlCache.Clear();
+        PartialUpdateMaskSqlCache.TryAdd(key, sql);
+    }
+
     /// <summary>实体级列子集更新的 SQL 缓存——键 = (实体, 方言, 选中列索引串, 是否租户)。
     /// <para><b>容量纪律（PERF-3.2，2026-11-05）</b>：总量上限 <see cref="PartialUpdateSqlCacheMaxEntries"/>，
     /// 满则拒写（与 <c>SqlShapeCache</c> 同纪律）。原注释只按"宽表也通常只有少数几种更新形状"

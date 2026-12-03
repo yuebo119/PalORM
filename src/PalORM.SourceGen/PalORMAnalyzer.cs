@@ -746,18 +746,23 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        // OPT-16（2026-12-03）：入口单次物化实体可映射属性列表，复用到所有子检查，
+        // 消除每个实体 8+ 次重复沿基类链遍历与 HashSet 分配。
+        ImmutableArray<IPropertySymbol> mappedProperties =
+            SourceGenerationValidation.EnumerateMappedProperties(type).ToImmutableArray();
+
         CheckQualifiedTable(ctx, type);
         CheckIdentifierSafety(ctx, type);     // PALORM043（ITM-640 收口）
-        CheckSoftDeleteColumn(ctx, type);     // PALORM014
-        CheckTenantColumn(ctx, type);         // PALORM018
-        CheckTenantColumnNullable(ctx, type); // PALORM040
+        CheckSoftDeleteColumn(ctx, type, mappedProperties);     // PALORM014
+        CheckTenantColumn(ctx, type, mappedProperties);         // PALORM018
+        CheckTenantColumnNullable(ctx, type, mappedProperties); // PALORM040
         ValidateIndexDeclarations(ctx, type, identifierComparer); // PALORM020
-        CheckColumnUniqueness(ctx, type);     // PALORM021
-        CheckConcurrencyTokens(ctx, type);    // PALORM013/012
-        CheckInsertableColumns(ctx, type);    // PALORM023
-        CheckUpdatableColumns(ctx, type);     // PALORM024
-        CheckNullableContext(ctx, type);      // PALORM036
-        CheckPropertyLevelDiagnostics(ctx, type, ref assemblyTables, identifierComparer); // PALORM002/003/004/017/019/025/026/027/034/035/037
+        CheckColumnUniqueness(ctx, type, mappedProperties);     // PALORM021
+        CheckConcurrencyTokens(ctx, type, mappedProperties);    // PALORM013/012
+        CheckInsertableColumns(ctx, type, mappedProperties);    // PALORM023
+        CheckUpdatableColumns(ctx, type, mappedProperties);     // PALORM024
+        CheckNullableContext(ctx, type, mappedProperties);      // PALORM036
+        CheckPropertyLevelDiagnostics(ctx, type, mappedProperties, ref assemblyTables, identifierComparer); // PALORM002/003/004/017/019/025/026/027/034/035/037
     }
 
     /// <summary>PALORM011：带 Schema/Database 限定符的 [Table] 不被支持。</summary>
@@ -778,29 +783,26 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// AuditBase 把 deleted_at 放基类时，type.GetMembers() 只查声明类型会误报。
     /// ITM-659：有效列名 = [Column] 值 ?? 属性名（与 TableModel.cs:52-53 同口径）——
     /// 属性名恰为 deleted_at 且无 [Column] 时同样满足运行时硬编码契约，不得误报。</summary>
-    private static void CheckSoftDeleteColumn(SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    private static void CheckSoftDeleteColumn(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
         bool isSoftDelete = type.GetAttributes().Any(attribute =>
-            SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.SoftDelete));  // ITM-512
+            SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.SoftDelete));
         if (!isSoftDelete) return;
 
-        bool hasSoftDeleteColumn = SourceGenerationValidation.EnumerateMappedProperties(type)
-            .Any(property => HasColumnNamed(property, "deleted_at"));
+        bool hasSoftDeleteColumn = mappedProperties.Any(property => HasColumnNamed(property, "deleted_at"));
         if (!hasSoftDeleteColumn)
             ctx.ReportDiagnostic(Diagnostic.Create(MissingSoftDeleteColumn, type.Locations[0], type.Name));
     }
 
-    /// <summary>PALORM018：[TenantAware] 实体必须映射 tenant_id 列。
-    /// ITM-588：同 ITM-587——走基类链覆盖 TenantBase 放 tenant_id 的派生类。
-    /// ITM-659：同 ITM-659——默认列名（属性名）同口径。</summary>
-    private static void CheckTenantColumn(SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    private static void CheckTenantColumn(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
         bool isTenantAware = type.GetAttributes().Any(attribute =>
-            SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.TenantAware));  // ITM-512
+            SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.TenantAware));
         if (!isTenantAware) return;
 
-        bool hasTenantColumn = SourceGenerationValidation.EnumerateMappedProperties(type)
-            .Any(property => HasColumnNamed(property, "tenant_id"));
+        bool hasTenantColumn = mappedProperties.Any(property => HasColumnNamed(property, "tenant_id"));
         if (!hasTenantColumn)
             ctx.ReportDiagnostic(Diagnostic.Create(MissingTenantColumn, type.Locations[0], type.Name));
     }
@@ -825,13 +827,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// <c>[Required]</c> 的可空列均落地 NOT NULL，DB 层不可能写入 NULL。原判据
     /// <c>可空注解 || (引用类型 &amp;&amp; 无 [Required])</c> 对"非可空 string 无 [Required]"
     /// 报 Error，与本方法注释及 MigrationEmitter 事实均矛盾（阻断合法代码）。</para></summary>
-    private static void CheckTenantColumnNullable(SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    private static void CheckTenantColumnNullable(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
         bool isTenantAware = type.GetAttributes().Any(attribute =>
             SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.TenantAware));
         if (!isTenantAware) return;
 
-        foreach (IPropertySymbol property in SourceGenerationValidation.EnumerateMappedProperties(type))
+        foreach (IPropertySymbol property in mappedProperties)
         {
             // ITM-659：有效列名回退属性名——无 [Column] 的属性名 tenant_id 同样命中
             // PALORM040 判据，可空形态不得借"无显式 [Column]"绕过安全守卫。
@@ -858,34 +861,24 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// 检测策略：编译期 Options.NullableContextOptions 未启用 Annotations 时报告（项目级注解上下文缺失）。
     /// 文件级 #nullable enable 在 SymbolAction 中无法可靠检测，退而检测项目级——绝大多数场景
     /// 项目级 NRT 状态决定文件级行为。</summary>
-    private static void CheckNullableContext(SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    private static void CheckNullableContext(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
         if (ctx.Compilation is not CSharpCompilation csc) return;
-        // NullableContextOptions 是 [Flags]：Disable=0, Warnings=1, Annotations=2, Enable=3（= Warnings|Annotations）
-        // IsDBNull 守卫的生成取决于 NullableAnnotation，而注解上下文仅在 Annotations 位启用时准确。
-        // ITM-648(r4)：Annotations-only 配置下 NullableAnnotation.Annotated 仍生效、守卫仍生成——须豁免。
-        // ITM-706(r20)：原判据 `& (Enable | Annotations)` 的值就是 Enable(3)——Warnings-only(1) 对 3
-        // 取与非 0 被误豁免；而 Warnings-only 下注解上下文未启用、string 属性 NullableAnnotation 为
-        // None、RowFactory 不生成守卫（正是本诊断要报的场景）却漏报。判据收敛为 Annotations 位：
-        // Disable(0)/Warnings(1) 不豁免，Annotations(2)/Enable(3) 豁免。
         if ((csc.Options.NullableContextOptions & NullableContextOptions.Annotations) != 0) return;
 
-        // ITM-634：纯值类型实体不受 NRT 语义影响（IsDBNull 守卫只对可空引用/值类型生成）——
-        // 无引用类型属性时报告只是噪音。string 属引用类型（可空 string 同样受影响），保留判定。
-        bool hasReferenceTypeProperty = SourceGenerationValidation.EnumerateMappedProperties(type)
-            .Any(static p => p.Type.IsReferenceType);
+        bool hasReferenceTypeProperty = mappedProperties.Any(static p => p.Type.IsReferenceType);
         if (!hasReferenceTypeProperty) return;
 
         ctx.ReportDiagnostic(Diagnostic.Create(NullableContextDisabled,
             type.Locations[0], type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
     }
 
-    /// <summary>PALORM023：实体无可插入列——InsertAsync/BulkInsertAsync 运行期必崩。
-    /// IsInsertable 等价 TableModel.cs IsInsertable（单一真源，见现文件）：!IgnoreOnInsert and !IsAutoIncrement and ComputedExpression is null and !IsTimestamp</summary>
-    private static void CheckInsertableColumns(SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    private static void CheckInsertableColumns(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
         bool hasInsertable = false;
-        foreach (IPropertySymbol property in SourceGenerationValidation.EnumerateMappedProperties(type))
+        foreach (IPropertySymbol property in mappedProperties)
         {
             if (IsPropertyInsertable(property))
             {
@@ -900,16 +893,13 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    /// <summary>PALORM024：实体无可更新列——UpdateAsync/BulkUpdateAsync 运行期必崩。
-    /// 等价 CommandFactoryEmitter.IsUpdatableColumn 单一真源（r8-D-A 修正：!Key/!Concurrency/!Computed/!Timestamp；
-    /// 2026-10-21：!TenantColumn——租户列是作用域键，不进 UPDATE SET）
-    /// 注：非主键属性——主键在 UPDATE 中是 WHERE 条件，不计入 SET 列。</summary>
-    private static void CheckUpdatableColumns(SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    private static void CheckUpdatableColumns(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
         bool isTenantAware = type.GetAttributes().Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.TenantAware));
         bool hasUpdatable = false;
-        foreach (IPropertySymbol property in SourceGenerationValidation.EnumerateMappedProperties(type))
+        foreach (IPropertySymbol property in mappedProperties)
         {
             if (IsPrimaryKey(property)) continue;  // PK 是 WHERE 条件非 SET
             if (isTenantAware && HasColumnNamed(property, "tenant_id")) continue;  // 租户列只读
@@ -973,10 +963,11 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// ITM-585 决策登记：大小写不敏感取最严方言口径（同 ITM-510 索引名）。
     /// ITM-601：走基类链（同 PALORM014/018）——派生类用 new 隐藏基类同名属性时，
     /// EnumerateMappedProperties 的 seen HashSet 会按"派生优先"自动跳过基类版本。</summary>
-    private static void CheckColumnUniqueness(SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    private static void CheckColumnUniqueness(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
         var columnOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var member in SourceGenerationValidation.EnumerateMappedProperties(type))
+        foreach (var member in mappedProperties)
         {
             var colAttr = member.GetAttributes().FirstOrDefault(a =>
                 SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));  // ITM-512
@@ -997,11 +988,12 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// <summary>PALORM022：[ConcurrencyCheck] 多令牌拒绝 + 类型/可空性校验。
     /// ITM-607：走基类链——派生类继承 AuditBase.Version（基类 [ConcurrencyCheck]）+ 自身
     /// RowVer 时，type.GetMembers() 只查声明类型会漏掉基类令牌。</summary>
-    private static void CheckConcurrencyTokens(SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    private static void CheckConcurrencyTokens(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
-        var concurrencyTokens = SourceGenerationValidation.EnumerateMappedProperties(type)
+        var concurrencyTokens = mappedProperties
             .Where(member => member.GetAttributes().Any(attribute =>
-                SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.ConcurrencyCheck)))  // ITM-512
+                SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.ConcurrencyCheck)))
             .ToArray();
         if (concurrencyTokens.Length > 1)
             ctx.ReportDiagnostic(Diagnostic.Create(MultipleConcurrencyTokens, type.Locations[0], type.Name));
@@ -1041,14 +1033,12 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// v5.0：PALORM025/026/027/034/035/037 同遍加入，PALORM026 用 type.GetMembers() 在
     /// EnumerateMappedProperties 过滤前扫一遍（否则 [NotMapped] 被滤掉检测不到）。</summary>
     private static void CheckPropertyLevelDiagnostics(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, ref HashSet<string>? assemblyTables,
-        StringComparer identifierComparer)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties,
+        ref HashSet<string>? assemblyTables, StringComparer identifierComparer)
     {
-        // PALORM026 必须用 type.GetMembers() 而非 EnumerateMappedProperties——
-        // 后者跳过 [NotMapped]，检测不到 [NotMapped]+[Key] 冲突。
         CheckNotMappedConflicts(ctx, type);
 
-        foreach (var member in SourceGenerationValidation.EnumerateMappedProperties(type))
+        foreach (var member in mappedProperties)
         {
             var memberLocation = member.Locations.FirstOrDefault() ?? type.Locations[0];
 

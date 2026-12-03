@@ -49,6 +49,20 @@ public interface IDbProvider
     /// <summary>创建 DbParameter。避免 QueryBuilder.Where() 中 CreateCommand() 资源泄漏。</summary>
     static abstract DbParameter CreateParameter(string name, object? value);
 
+    /// <summary>OPT-9（2026-12-03）：强类型泛型参数工厂——默认返回 null（由调用方回退
+    /// <see cref="CreateParameter(string, object?)"/>），PostgreSQL 等强类型驱动覆写为
+    /// <c>new NpgsqlParameter&lt;T&gt;(name, value)</c> 实现零装箱参数创建。</summary>
+    static virtual DbParameter? CreateTypedParameter<T>(string name, T value)
+        => null;
+
+    /// <summary>OPT-9（2026-12-03）：强类型就地赋值——若驱动参数支持泛型 <c>TypedValue</c> 则零装箱写入，
+    /// 否则回退 <see cref="DbParameter.Value"/>。</summary>
+    static virtual void SetParameterValue<T>(DbParameter parameter, T value)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        parameter.Value = (object?)value ?? DBNull.Value;
+    }
+
     /// <summary>H11（2026-12-03）：把参数池中的源参数复制到 <see cref="DbBatchCommand"/> 的目标参数，
     /// 允许 Provider 保留扩展类型（如 PG 的 <c>NpgsqlDbType</c>）。默认复制 Name/DbType/Value。</summary>
     static virtual void CopyParameterValue(DbParameter source, DbParameter target)

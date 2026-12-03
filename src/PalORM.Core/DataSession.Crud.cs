@@ -1737,6 +1737,46 @@ public sealed partial class DataSession<TProvider>
     ///（与 <see cref="GetAsync{T}"/> 同语义——否则批量形态会成为越权或读已软删数据的缺口）。</para>
     /// <para><b>复合主键</b>：不支持，抛 <see cref="InvalidOperationException"/>
     ///（批量键集合需单一主键列；复合主键请逐键 GetAsync）。</para></summary>
+    /// <summary>OPT-7（2026-12-03）：多键点读的<b>类型化键重载</b>——在 SQLite <c>json_each</c>
+    /// 与 PostgreSQL <c>= ANY(@ids)</c> 路径全程零装箱（消除 <c>IReadOnlyList&lt;object&gt;</c>
+    /// 的每键装箱开销）；其余方言或带转换器主键自动回退对象重载。</summary>
+    /// <typeparam name="T">实体类型（需有单列主键）。</typeparam>
+    /// <typeparam name="TKey">主键 CLR 类型。</typeparam>
+    /// <param name="keys">主键值集合（不得为 null，引用类型元素不得为 null）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>命中实体的列表，行数 ≤ <paramref name="keys"/> 的数量；顺序不承诺。</returns>
+    public ValueTask<List<T>> GetByKeyManyAsync<T, TKey>(
+        IReadOnlyList<TKey> keys, CancellationToken ct = default)
+        where T : class, new()
+        where TKey : notnull
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        if (keys.Count == 0)
+            return new ValueTask<List<T>>(new List<T>());
+        if (!typeof(TKey).IsValueType)
+        {
+            for (int i = 0; i < keys.Count; i++)
+            {
+                if (keys[i] is null)
+                    throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
+            }
+        }
+        if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
+            _operationState.PrewarmCurrentOperationOwner();
+
+        if (TProvider.Dialect == SqlDialect.Sqlite && CanUseTypedJsonEach<T, TKey>())
+            return GetByKeyManyTypedJsonEachEntryAsync<T, TKey>(keys, ct);
+        if (TProvider.Dialect == SqlDialect.PostgreSql && CanUseTypedKeyArrayCopy<T, TKey>(keys))
+            return GetByKeyManyTypedPgArrayEntryAsync<T, TKey>(keys, ct);
+
+        object[] boxed = new object[keys.Count];
+        for (int i = 0; i < boxed.Length; i++)
+            boxed[i] = keys[i];
+        return GetByKeyManyEntryAsync<T>(boxed, ct);
+    }
+
+    /// <summary>按主键集合批量点读实体——SQLite 走 <c>json_each</c> 单参数，PostgreSQL 走
+    /// <c>= ANY(@ids)</c> 数组，其余方言或能力不足回退分批 <c>IN</c>。</summary>
     /// <param name="keys">主键值集合（可装箱的整型/字符串等；<b>不得含 null</b>）。</param>
     /// <param name="ct">取消令牌。</param>
     /// <returns>命中实体的列表，行数 ≤ <paramref name="keys"/> 的数量；顺序不承诺。</returns>
@@ -1748,8 +1788,6 @@ public sealed partial class DataSession<TProvider>
         {
             return new ValueTask<List<T>>(new List<T>());
         }
-        // null 键必须在入口拒绝：json_each 形态的键经 ConvertDeleteKey 归一，null 会被
-        // Convert.ToInt64 静默折成 0（读错行且无异常）；IN 形态则在绑定期才抛。统一前置。
         for (int i = 0; i < keys.Count; i++)
         {
             if (keys[i] is null)
@@ -1760,6 +1798,87 @@ public sealed partial class DataSession<TProvider>
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
         return GetByKeyManyEntryAsync<T>(keys, ct);
+    }
+
+    private async ValueTask<List<T>> GetByKeyManyTypedJsonEachEntryAsync<T, TKey>(
+        IReadOnlyList<TKey> keys, CancellationToken ct)
+        where T : class, new()
+        where TKey : notnull
+    {
+        try
+        {
+            using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
+            EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
+            if (info.PkColumn is not { } pkColumn)
+                throw new InvalidOperationException(
+                    $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
+                    + "use GetAsync per key for composite primary keys.");
+            if (!await EnsureJsonEachEngineSupportedAsync<T>(ct).ConfigureAwait(false))
+            {
+                object[] boxed = new object[keys.Count];
+                for (int i = 0; i < boxed.Length; i++) boxed[i] = keys[i];
+                return await GetByKeyManyCoreAsync<T>(info, GetActiveTransaction(), boxed, ct).ConfigureAwait(false);
+            }
+            DbTransaction? activeTransaction = GetActiveTransaction();
+            ReadManyIdentifiers ids = new(
+                GetSelectColumns<T>(info.ColumnNames),
+                SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName),
+                TProvider.QuoteIdentifier(pkColumn),
+                GetDefaultFilterFragment<T>(info.Features));
+            await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+            DbCommand cmd = lease.Command;
+            cmd.CommandText = BuildJsonEachReadSql(ids);
+            cmd.CommandTimeout = _commandTimeoutSeconds;
+            cmd.Parameters.Add(TProvider.CreateParameter(
+                ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, 0, keys.Count)));
+            BindDefaultFilterParameters(cmd, info.Features);
+            return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            MarkConnectionPoisoned(ex);
+            throw;
+        }
+    }
+
+    private async ValueTask<List<T>> GetByKeyManyTypedPgArrayEntryAsync<T, TKey>(
+        IReadOnlyList<TKey> keys, CancellationToken ct)
+        where T : class, new()
+        where TKey : notnull
+    {
+        try
+        {
+            using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
+            EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
+            if (info.PkColumn is not { } pkColumn)
+                throw new InvalidOperationException(
+                    $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
+                    + "use GetAsync per key for composite primary keys.");
+            TKey[] keyArray = keys is TKey[] direct ? direct : [.. keys];
+            DbTransaction? activeTransaction = GetActiveTransaction();
+            ReadManyIdentifiers ids = new(
+                GetSelectColumns<T>(info.ColumnNames),
+                SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName),
+                TProvider.QuoteIdentifier(pkColumn),
+                GetDefaultFilterFragment<T>(info.Features));
+            await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+            DbCommand cmd = lease.Command;
+            cmd.CommandText = BuildArrayReadSql(ids);
+            cmd.CommandTimeout = _commandTimeoutSeconds;
+            DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, keyArray)
+                ?? throw new InvalidOperationException(
+                    $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
+            cmd.Parameters.Add(idsParameter);
+            BindDefaultFilterParameters(cmd, info.Features);
+            return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            MarkConnectionPoisoned(ex);
+            throw;
+        }
     }
 
     /// <summary>多键点读入口（GetAllEntryAsync 同型：租约 + 成功路径零弹性的弹性编排）。</summary>

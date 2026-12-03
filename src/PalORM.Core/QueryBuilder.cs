@@ -1383,7 +1383,8 @@ public struct QueryBuilder<T> where T : class, new()
         shapeHash = System.HashCode.Combine(shapeHash, _dialect);
         if (_selectColumns is null)
         {
-            string? cachedSql = SqlShapeCache.FindMatch(shapeHash, MaterializeClauses(), shapeFields);
+            // OPT-4（2026-12-03）：直接沿 _clauseChain 链表查表，命中路径零 MaterializeClauses() 数组分配
+            string? cachedSql = SqlShapeCache.FindMatch(shapeHash, _clauseChain, shapeFields);
             if (cachedSql is not null)
                 return cachedSql;
         }
