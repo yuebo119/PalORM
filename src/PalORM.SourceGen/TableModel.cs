@@ -62,8 +62,11 @@ internal sealed record TableModel(
 
         foreach (IPropertySymbol prop in SourceGenerationValidation.EnumerateMappedProperties(typeSymbol))
         {
+            // G-01（2026-12-04）：每属性特性集单次物化——此前本循环对同一属性约 14 次
+            // GetAttributes()（每次构造新的 ImmutableArray 视图），现取一次向下复用。
+            ImmutableArray<AttributeData> propertyAttributes = prop.GetAttributes();
 
-            var columnAttr = prop.GetAttributes().FirstOrDefault(a =>
+            var columnAttr = propertyAttributes.FirstOrDefault(a =>
                 SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
             string columnName = columnAttr?.ConstructorArguments.FirstOrDefault().Value as string
                 ?? prop.Name;
@@ -75,13 +78,20 @@ internal sealed record TableModel(
             int? columnScale = GetNamedInt(columnAttr, "Scale");
             string? columnTypeName = columnAttr?.NamedArguments
                 .FirstOrDefault(static na => na.Key == "TypeName").Value.Value as string;
+            // G-06（2026-12-04）：[Column(TypeName)] 会原样直通 DDL 类型位——控制字符/空白会
+            // 生成非法或不可控的 DDL。分析器 PALORM051 定位报错；分析器被降级时生成器自守卫
+            // 跳过，不得把该文本写进 CREATE TABLE。
+            if (columnTypeName is not null
+                && SourceGenerationValidation.HasUnsafeSqlIdentifier(columnTypeName))
+                return EntityModelResult.Skipped(typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    $"[Column(TypeName)] on property '{prop.Name}' is empty or contains a control character (PALORM051)");
             // ITM-553（v6.1 已实现，D4 2026-12-03 订正过时注释）：[Column(StoreAs=...)] 的枚举存储策略
             // 在下方 TryResolveEnumStorage 解析——provider 类型覆写为 int/long/string，读写双路径
             //（RowFactoryEmitter/CommandFactoryEmitter 的 EnumStorage 分支）与 DDL 列类型均按 StoreAs
             // 映射；非枚举属性带 StoreAs 或与 [Converter] 并存由 PALORM053 在编译期拦截。
 
             // [Unique] → 单列唯一索引（ADR-B：属性级 Unique 升为唯一索引）
-            if (prop.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Unique)))
+            if (propertyAttributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Unique)))
             {
                 indexes.Add(new IndexModel(
                     $"ux_{tableName}_{columnName}",
@@ -89,9 +99,9 @@ internal sealed record TableModel(
                     Unique: true));
             }
 
-            bool isKey = prop.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key));
+            bool isKey = propertyAttributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key));
             // [Key(AutoIncrement = false)] 关闭数值主键的自增推断（雪花 ID 等应用侧赋值主键）
-            bool autoIncrementEnabled = prop.GetAttributes()
+            bool autoIncrementEnabled = propertyAttributes
                 .FirstOrDefault(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key))?
                 .NamedArguments.FirstOrDefault(na => na.Key == "AutoIncrement").Value.Value is not false;
             bool isAutoIncrement = isKey && autoIncrementEnabled
@@ -99,19 +109,19 @@ internal sealed record TableModel(
             // P1-2（2026-11-26）：[Key(PreventIdReuse = true)] 让 SQLite 自增主键生成 AUTOINCREMENT
             // （禁止 ROWID 复用）。默认 false：官方文档称该关键字有额外 CPU/内存/磁盘开销，
             // 本仓实测 20 万行顺序插入慢 43%。仅对 isAutoIncrement 为真的列有意义。
-            bool preventIdReuse = isAutoIncrement && prop.GetAttributes()
+            bool preventIdReuse = isAutoIncrement && propertyAttributes
                 .FirstOrDefault(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key))?
                 .NamedArguments.FirstOrDefault(na => na.Key == "PreventIdReuse").Value.Value is true;
-            bool ignoreOnInsert = prop.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.IgnoreOnInsert));
-            bool isConcurrencyToken = prop.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.ConcurrencyCheck));
-            bool isTimestamp = prop.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Timestamp));
-            bool isRequired = prop.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Required));
+            bool ignoreOnInsert = propertyAttributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.IgnoreOnInsert));
+            bool isConcurrencyToken = propertyAttributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.ConcurrencyCheck));
+            bool isTimestamp = propertyAttributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Timestamp));
+            bool isRequired = propertyAttributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Required));
             // ITM-713(r20)：[SensitiveData] 的掩码随生成物携带，标注在参数的 SourceColumn 上供
             // 审计拦截器脱敏——无需运行时解析 SQL 文本反查列（与 ITM-642 同一取向）。
             // ITM-751(r21)：空/空白 Mask 归一为默认值——若放行 `Mask = ""`，生成物写出
             // `p.SourceColumn = "";`，而读侧用 IsNullOrEmpty 判"无掩码"→ 回落输出真实值，
             // 把脱敏静默关成明文（安全洞）。此处收敛：空白即视为未指定，取默认掩码。
-            var sensitiveAttr = prop.GetAttributes()
+            var sensitiveAttr = propertyAttributes
                 .FirstOrDefault(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.SensitiveData));
             string? sensitiveMask = null;
             if (sensitiveAttr is not null)
@@ -121,7 +131,7 @@ internal sealed record TableModel(
                 sensitiveMask = string.IsNullOrWhiteSpace(declaredMask) ? "***MASKED***" : declaredMask;
             }
             // ITM-554：改用本文件 helper（ITM-512 引入），与其余注解判定一致，避免裸串命名空间比对
-            string? computedExpression = prop.GetAttributes()
+            string? computedExpression = propertyAttributes
                 .FirstOrDefault(static attribute =>
                     SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Computed))?
                 .ConstructorArguments.FirstOrDefault().Value as string;
@@ -135,10 +145,16 @@ internal sealed record TableModel(
                     || !SourceGenerationValidation.IsBalancedParentheses(computedExpression)))
                 return EntityModelResult.Skipped(typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                     $"[Computed] expression on property '{prop.Name}' is empty, contains a NUL character, or has unbalanced parentheses (PALORM044)");
+            // G-07（2026-12-04）：[Computed]（GENERATED ALWAYS AS）与自增 [Key]
+            //（AUTO_INCREMENT/IDENTITY/AUTOINCREMENT）互斥——两者同时出现在同一列时三方言
+            // 均拒绝该 DDL。分析器 PALORM057 定位报错；分析器被降级时生成器自守卫跳过。
+            if (computedExpression is not null && isAutoIncrement)
+                return EntityModelResult.Skipped(typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    $"[Computed] on property '{prop.Name}' conflicts with an auto-increment [Key] (PALORM057)");
             // R2（v6.0）：[DefaultValue] 表达式——原样直通三方言 DDL 的 DEFAULT 子句（与 [Computed]
             // ITM-541 同契约：不经转义、不做方言翻译，合法性由调用方负责）。NUL/未配对括号快检
             // 与 [Computed]（ITM-584）同型：PALORM048 在编译期定位报错，此处防御性跳过。
-            string? defaultValueExpression = prop.GetAttributes()
+            string? defaultValueExpression = propertyAttributes
                 .FirstOrDefault(static attribute =>
                     SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.DefaultValue))?
                 .ConstructorArguments.FirstOrDefault().Value as string;
@@ -157,13 +173,13 @@ internal sealed record TableModel(
                 && (computedExpression is not null || isTimestamp || isAutoIncrement))
                 return EntityModelResult.Skipped(typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                     $"[DefaultValue] on property '{prop.Name}' conflicts with [Computed]/[Timestamp]/auto-increment [Key] (PALORM047)");
-            var ownedJsonAttr = prop.GetAttributes().FirstOrDefault(a =>
+            var ownedJsonAttr = propertyAttributes.FirstOrDefault(a =>
                 SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.OwnedJson));
             bool isOwnedJson = ownedJsonAttr is not null;
             string? ownedJsonContextTypeName = ownedJsonAttr?.ConstructorArguments.FirstOrDefault().Value is INamedTypeSymbol contextType
                 ? contextType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : null;
 
-            AttributeData? converterAttr = SourceGenerationValidation.GetConverterAttribute(prop);
+            AttributeData? converterAttr = SourceGenerationValidation.GetConverterAttribute(propertyAttributes);
             INamedTypeSymbol? converterType = null;
             ITypeSymbol providerType =
                 SourceGenerationValidation.UnwrapNullable(prop.Type);
@@ -201,7 +217,7 @@ internal sealed record TableModel(
                 return EntityModelResult.Skipped(typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                     $"[Timestamp] and [Computed] conflict on property '{prop.Name}' (PALORM042)");
 
-            var fkAttr = prop.GetAttributes().FirstOrDefault(a =>
+            var fkAttr = propertyAttributes.FirstOrDefault(a =>
                 SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.ForeignKey));  // ITM-512
             if (fkAttr is not null && fkAttr.ConstructorArguments.Length >= 2)
             {
@@ -266,6 +282,36 @@ internal sealed record TableModel(
         }
 
         string entityTypeName = typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+        // G-05（2026-12-04）：生成器自守卫——PALORM020/021/052 在分析器被 .editorconfig/ruleset
+        // 降级或未加载时不得产出非法 DDL（重复列/重复索引/引用不存在列会在 MigrateAsync 期炸）。
+        // 判定口径与分析器一致：列名/索引名大小写不敏感；索引列存在性取宽匹配
+        //（OrdinalIgnoreCase）——PG 大小写敏感形态仍由 PALORM020 定位，避免误跳过
+        // SQLite/MySQL 合法实体。
+        var seenColumnNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ColumnModel column in columns)
+        {
+            if (!seenColumnNames.Add(column.ColumnName))
+                return EntityModelResult.Skipped(entityTypeName,
+                    $"multiple properties map to column '{column.ColumnName}'; INSERT/UPDATE would reference it twice (PALORM021)");
+        }
+        var seenIndexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (IndexModel index in indexes)
+        {
+            if (index.Name.Length > SourceGenerationValidation.MaxIndexNameLength)
+                return EntityModelResult.Skipped(entityTypeName,
+                    $"index name '{index.Name}' exceeds the strictest supported limit of "
+                    + $"{SourceGenerationValidation.MaxIndexNameLength} characters (PALORM052)");
+            if (!seenIndexNames.Add(index.Name))
+                return EntityModelResult.Skipped(entityTypeName,
+                    $"index name '{index.Name}' is declared more than once on this entity (PALORM020)");
+            foreach (string indexColumn in index.Columns.AsSpan())
+            {
+                if (!seenColumnNames.Contains(indexColumn))
+                    return EntityModelResult.Skipped(entityTypeName,
+                        $"index '{index.Name}' references column '{indexColumn}' which does not exist on the entity (PALORM020)");
+            }
+        }
 
         // ITM-618/ITM-640 收口：进入 SQL 的标识符在发射前统一快检（控制字符/空串）——
         // 此前深藏在 SqlGeneration.QuoteIdentifier 的 throw 会让用户收到 CS8785 生成器崩溃；

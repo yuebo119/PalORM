@@ -186,7 +186,7 @@ internal static class SqlTemplateEmitter
 // 改为文件级 using System 避免 global using 污染消费程序集全局命名空间。
 using System;
 
-namespace {model.Namespace};
+namespace {CSharpNaming.EscapeKeywordIdentifiers(model.Namespace)};
 
 /// <summary>编译期 SQL 模板——与 QueryBuilder.AsPrepared() 配合调用 DbCommand.PrepareAsync。</summary>
 public static partial class SqlTemplates

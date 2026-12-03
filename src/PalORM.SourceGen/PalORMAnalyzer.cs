@@ -296,8 +296,9 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         "PALORM052", "Index name exceeds the identifier length limit",
         "Index name '{0}' ({1} characters) on type '{2}' exceeds the strictest supported limit of {3} characters (PostgreSQL 63, MySQL 64) and CREATE INDEX fails at migration time on those dialects; use a shorter explicit [Index] name or shorter table/column names", "PalORM", DiagnosticSeverity.Warning, true);
 
-    /// <summary>索引名长度上限——最严方言口径（PG NAMEDATALEN-1）。ITM-874（r23）。</summary>
-    internal const int MaxIndexNameLength = 63;
+    /// <summary>索引名长度上限——最严方言口径（PG NAMEDATALEN-1）。ITM-874（r23）。
+    /// 单一真源在 <see cref="SourceGenerationValidation.MaxIndexNameLength"/>（生成器自守卫共用，G-05）。</summary>
+    internal const int MaxIndexNameLength = SourceGenerationValidation.MaxIndexNameLength;
 
     // PALORM053：[Column(StoreAs=…)] 适用面（ITM-553，v6.1）——StoreAs 参与读写双路径后，
     // 误用形态须编译期定位：非枚举属性（无从映射）、×[Converter]（converter 已独占 provider
@@ -305,6 +306,24 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     public static readonly DiagnosticDescriptor StoreAsMisuse = new(
         "PALORM053", "[Column(StoreAs = ...)] is invalid on this property",
         "[Column(StoreAs = ...)] on property '{0}' of type '{1}' is invalid: {2}", "PalORM", DiagnosticSeverity.Error, true);
+
+    // PALORM056（G-06，2026-12-04）：MySQL utf8mb4 单列索引键上限 3072 字节——[Column(Length)]
+    // 使字符串列落 VARCHAR(n) 且被 [Index]/[Unique] 引用时，n×4 > 3072 的 CREATE INDEX 在迁移期
+    // 报 1071（Specified key was too long）。仅当目标方言含 MySQL 时报告（PG/SQLite 无此限制）。
+    public static readonly DiagnosticDescriptor MySqlIndexColumnTooLong = new(
+        "PALORM056", "Indexed string column exceeds the MySQL index key limit",
+        "Column '{0}' on type '{1}' is indexed with [Column(Length = {2})]; MySQL utf8mb4 limits an index key to 3072 bytes "
+        + "(4 × {2} = {3}), so CREATE INDEX fails with error 1071. Reduce Length to 768 or less, or exclude the long column from the index.",
+        "PalORM", DiagnosticSeverity.Error, true);
+
+    // PALORM057（G-07，2026-12-04）：[Computed]（GENERATED ALWAYS AS）与自增 [Key]
+    //（AUTO_INCREMENT/IDENTITY/AUTOINCREMENT）同标——同一列不能既是生成列又是自增列，
+    // 三方言均拒绝该 DDL。生成器侧（TableModel.FromContext）防御性跳过，此处定位报错。
+    public static readonly DiagnosticDescriptor ComputedAutoIncrementConflict = new(
+        "PALORM057", "[Computed] conflicts with an auto-increment [Key]",
+        "[Computed] property '{0}' on type '{1}' is also an auto-increment [Key]; a column cannot be both "
+        + "GENERATED ALWAYS AS and auto-increment/IDENTITY",
+        "PalORM", DiagnosticSeverity.Error, true);
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
         [MissingPrimaryKey, ColumnNameMismatch, UnknownTable, MissingForeignKey,
@@ -324,7 +343,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
          DefaultValueConflicts, InvalidDefaultValueExpression,
          ProjectionTableConflict, ProjectionOwnedJsonUnsupported,
          InvalidColumnSchemaArgs,
-         IndexNameTooLong, StoreAsMisuse, KeyPreventIdReuseWithoutAutoIncrement];
+         IndexNameTooLong, StoreAsMisuse, KeyPreventIdReuseWithoutAutoIncrement,
+         MySqlIndexColumnTooLong, ComputedAutoIncrementConflict];
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -336,18 +356,11 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
 
-        // PALORM001: Missing primary key
-        // E26（2026-10-12 审读重排）：[Table] 判定前置——IsSupportedEntity 做全量属性枚举
-        //（每属性 GetAttributes），全项目每个 class 都要付；[Table] 命名检查远廉，先筛掉
-        // 非实体（类型的绝大多数）。两条件为合取，交换不影响行为。
-        context.RegisterSymbolAction(ctx =>
-        {
-            if (ctx.Symbol is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type
-                || !type.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Table))  // ITM-512
-                || !SourceGenerationValidation.IsSupportedEntity(type))
-                return;
-            AnalyzePrimaryKey(ctx, type);
-        }, SymbolKind.NamedType);
+        // G-03（2026-12-04）：实体诊断的两个 NamedType 回调合并为单次遍历——原先
+        // PALORM001 的独立 RegisterSymbolAction 与 CompilationStartAction 内的实体诊断
+        // 各跑一遍类型检查（各取一次 [Table] 特性、各做一次 IsSupportedEntity）。
+        // 现统一在下方 CompilationStartAction 回调内先分派类型级（PALORM001/019/022）
+        // 再分派实体级诊断；诊断集合与严重度逐条不变。
 
         // R1（v6.0）：[Projection] 类型专属检查——PALORM049（×[Table] 互斥）与
         // PALORM050（属性 [OwnedJson] 禁止）。与实体诊断分离注册（投影无 [Table]，
@@ -363,7 +376,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             CheckProjectionDiagnostics(ctx, type);
         }, SymbolKind.NamedType);
 
-        // PALORM002 + PALORM003 + PALORM004: 表级验证
+        // PALORM001/002/003/004/...：实体级验证
         // ITM-590: 通过 CompilationStartAction 注册，让 assemblyTables 缓存跨类型复用
         // （此前每类型 SymbolAction 各自 lazy 收集一次，O(N) 实体 × O(N) 扫描 = O(N²)）。
         context.RegisterCompilationStartAction(startContext =>
@@ -383,7 +396,13 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 if (ctx.Symbol is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type) return;
                 var tableAttribute = type.GetAttributes().FirstOrDefault(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Table));
                 if (tableAttribute is null) return;
-                AnalyzeEntityDiagnostics(ctx, type, ref assemblyTables, identifierComparer);
+                // G-03：单次遍历——类型级诊断先行（原独立回调只对 IsSupportedEntity 为真的
+                // 实体执行 AnalyzePrimaryKey，此处保持同一门控），随后实体级诊断（含
+                // PALORM015 不支持声明的上报）。
+                bool isSupported = SourceGenerationValidation.IsSupportedEntity(type);
+                if (isSupported)
+                    AnalyzePrimaryKey(ctx, type);
+                AnalyzeEntityDiagnostics(ctx, type, isSupported, ref assemblyTables, identifierComparer, dialects);
             }, SymbolKind.NamedType);
         });
 
@@ -737,10 +756,11 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// 子方法均为 static、各自处理一类诊断（PALORM002/003/004/014/017/018/019/020/021/022），
     /// 主方法只负责按"实体级 → 属性级"顺序调度。</summary>
     private static void AnalyzeEntityDiagnostics(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, ref HashSet<string>? assemblyTables,
-        StringComparer identifierComparer)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, bool isSupportedEntity,
+        ref HashSet<string>? assemblyTables, StringComparer identifierComparer,
+        DialectSelection dialects)
     {
-        if (!SourceGenerationValidation.IsSupportedEntity(type))
+        if (!isSupportedEntity)
         {
             ctx.ReportDiagnostic(Diagnostic.Create(
                 UnsupportedEntityDeclaration,
@@ -759,7 +779,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         CheckSoftDeleteColumn(ctx, type, mappedProperties);     // PALORM014
         CheckTenantColumn(ctx, type, mappedProperties);         // PALORM018
         CheckTenantColumnNullable(ctx, type, mappedProperties); // PALORM040
-        ValidateIndexDeclarations(ctx, type, identifierComparer); // PALORM020
+        ValidateIndexDeclarations(ctx, type, identifierComparer, dialects); // PALORM020/056
         CheckColumnUniqueness(ctx, type, mappedProperties);     // PALORM021
         CheckConcurrencyTokens(ctx, type, mappedProperties);    // PALORM013/012
         CheckInsertableColumns(ctx, type, mappedProperties);    // PALORM023
@@ -1051,23 +1071,27 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         foreach (var member in mappedProperties)
         {
             var memberLocation = member.Locations.FirstOrDefault() ?? type.Locations[0];
+            // G-01（2026-12-04）：每属性特性集单次物化并向下传参——此前下面 17 个 Check
+            // 各自调用 member.GetAttributes()（合计 20 余次），每次都会重建特性数组视图。
+            ImmutableArray<AttributeData> memberAttributes = member.GetAttributes();
 
-            CheckOwnedJson(ctx, type, member);                                    // PALORM008/009/010（r11.5-D2 订正：019 是复合主键）
-            CheckValueMapping(ctx, member);                                       // 值映射
-            CheckColumnNameMismatch(ctx, member, type);                           // PALORM002
-            CheckForeignKey(ctx, member, type, memberLocation, ref assemblyTables, identifierComparer); // PALORM003/004
-            CheckTimestampType(ctx, type, member);                                // PALORM025
-            CheckTimestampComputedConflict(ctx, type, member);                    // PALORM042（ITM-640 收口）
-            CheckComputedExpressionValidity(ctx, type, member);                   // PALORM044（ITM-640 收口）
-            CheckDefaultValueConflicts(ctx, type, member);                        // PALORM047（R2，v6.0）
-            CheckStoreAsUsage(ctx, type, member);                        // PALORM053（v6.1，ITM-553）
-            CheckDefaultValueExpressionValidity(ctx, type, member);               // PALORM048（R2，v6.0）
-            CheckColumnSchemaArgValidity(ctx, type, member);                      // PALORM051（R3，v6.0）
-            CheckConverterOwnedJsonConflict(ctx, type, member);                   // PALORM027
-            CheckKeyNonDefaultValue(ctx, type, member);                           // PALORM034
-            CheckKeyPreventIdReuseConflict(ctx, type, member);                    // PALORM055（P1-2）
-            CheckConcurrencyCheckWithIgnoreOnInsert(ctx, type, member);           // PALORM035
-            CheckRequiredWithNullableAnnotation(ctx, type, member);               // PALORM037
+            CheckOwnedJson(ctx, type, member, memberAttributes);                  // PALORM008/009/010（r11.5-D2 订正：019 是复合主键）
+            CheckValueMapping(ctx, member, memberAttributes);                     // 值映射
+            CheckColumnNameMismatch(ctx, member, type, memberAttributes);         // PALORM002
+            CheckForeignKey(ctx, member, type, memberLocation, memberAttributes, ref assemblyTables, identifierComparer); // PALORM003/004
+            CheckTimestampType(ctx, type, member, memberAttributes);              // PALORM025
+            CheckTimestampComputedConflict(ctx, type, member, memberAttributes);  // PALORM042（ITM-640 收口）
+            CheckComputedAutoIncrementConflict(ctx, type, member, memberAttributes); // PALORM057（G-07）
+            CheckComputedExpressionValidity(ctx, type, member, memberAttributes); // PALORM044（ITM-640 收口）
+            CheckDefaultValueConflicts(ctx, type, member, memberAttributes);      // PALORM047（R2，v6.0）
+            CheckStoreAsUsage(ctx, type, member, memberAttributes);               // PALORM053（v6.1，ITM-553）
+            CheckDefaultValueExpressionValidity(ctx, type, member, memberAttributes); // PALORM048（R2，v6.0）
+            CheckColumnSchemaArgValidity(ctx, type, member, memberAttributes);    // PALORM051（R3，v6.0）
+            CheckConverterOwnedJsonConflict(ctx, type, member, memberAttributes); // PALORM027
+            CheckKeyNonDefaultValue(ctx, type, member, memberAttributes);         // PALORM034
+            CheckKeyPreventIdReuseConflict(ctx, type, member, memberAttributes);  // PALORM055（P1-2）
+            CheckConcurrencyCheckWithIgnoreOnInsert(ctx, type, member, memberAttributes); // PALORM035
+            CheckRequiredWithNullableAnnotation(ctx, type, member, memberAttributes); // PALORM037
         }
     }
 
@@ -1119,9 +1143,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
     /// <summary>PALORM025：[Timestamp] 标在非时间类型——仅 DateTime/DateTimeOffset 合法。</summary>
     private static void CheckTimestampType(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        bool isTimestamp = member.GetAttributes().Any(a =>
+        bool isTimestamp = attributes.Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Timestamp));
         if (!isTimestamp) return;
 
@@ -1140,12 +1165,13 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// <summary>PALORM042：[Timestamp]+[Computed] 同标——GENERATED 列不得带 DEFAULT。
     /// ITM-640 收口：生成器侧（TableModel.FromContext）静默跳过，此处定位报错（PALORM022 分工）。</summary>
     private static void CheckTimestampComputedConflict(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        bool hasTimestamp = member.GetAttributes().Any(a =>
+        bool hasTimestamp = attributes.Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Timestamp));
         if (!hasTimestamp) return;
-        bool hasComputed = member.GetAttributes().Any(a =>
+        bool hasComputed = attributes.Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Computed));
         if (!hasComputed) return;
 
@@ -1154,13 +1180,31 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             member.Name, type.Name));
     }
 
+    /// <summary>PALORM057（G-07，2026-12-04）：[Computed] 与自增 [Key] 互斥——GENERATED 列
+    /// 不得同时是 AUTO_INCREMENT/IDENTITY 列，三方言均拒绝该 DDL。自增判定复用
+    /// <see cref="IsAutoIncrementKey"/>（与 TableModel.FromContext 的 isAutoIncrement 同口径）。</summary>
+    private static void CheckComputedAutoIncrementConflict(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
+    {
+        bool hasComputed = attributes.Any(a =>
+            SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Computed));
+        if (!hasComputed) return;
+        if (!IsAutoIncrementKey(member, attributes)) return;
+
+        ctx.ReportDiagnostic(Diagnostic.Create(ComputedAutoIncrementConflict,
+            member.Locations.FirstOrDefault() ?? type.Locations[0],
+            member.Name, type.Name));
+    }
+
     /// <summary>PALORM044：[Computed] 表达式含 NUL 或括号不平衡。
     /// 判定与 TableModel 发射前快检共用 SourceGenerationValidation.IsBalancedParentheses
     /// （单一真源）——生成器静默跳过实体，此处补编译期定位。</summary>
     private static void CheckComputedExpressionValidity(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        var computedAttr = member.GetAttributes().FirstOrDefault(a =>
+        var computedAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Computed));
         if (computedAttr is null) return;
         if (computedAttr.ConstructorArguments.FirstOrDefault().Value is not string expression) return;
@@ -1181,16 +1225,17 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// [Key(AutoIncrement = false)] 与 Guid 主键允许 DEFAULT（应用侧默认值主键是合法用法）。
     /// 生成器侧防御性跳过，此处定位报错（PALORM022 分工）。</summary>
     private static void CheckDefaultValueConflicts(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        var defaultValueAttr = member.GetAttributes().FirstOrDefault(a =>
+        var defaultValueAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.DefaultValue));
         if (defaultValueAttr is null) return;
 
         string? conflict =
-            member.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Computed)) ? "[Computed]"
-            : member.GetAttributes().Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Timestamp)) ? "[Timestamp]"
-            : IsAutoIncrementKey(member) ? "an auto-increment [Key]"
+            attributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Computed)) ? "[Computed]"
+            : attributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Timestamp)) ? "[Timestamp]"
+            : IsAutoIncrementKey(member, attributes) ? "an auto-increment [Key]"
             : null;
         if (conflict is null) return;
 
@@ -1200,9 +1245,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>PALORM047 辅助：自增主键判定（[Key] + AutoIncrement 非 false + int/long）。</summary>
-    private static bool IsAutoIncrementKey(IPropertySymbol member)
+    private static bool IsAutoIncrementKey(
+        IPropertySymbol member, ImmutableArray<AttributeData> attributes)
     {
-        var keyAttr = member.GetAttributes().FirstOrDefault(a =>
+        var keyAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key));
         if (keyAttr is null) return false;
         if (keyAttr.NamedArguments.FirstOrDefault(static na => na.Key == "AutoIncrement").Value.Value is false)
@@ -1216,9 +1262,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// <para>只查「两者都显式给出」的形态：<c>PreventIdReuse</c> 单写在 short/byte 主键上
     /// （类型本就不自增）由 PALORM022 的显式 <c>AutoIncrement = false</c> 要求覆盖，不在此重复报。</para></summary>
     private static void CheckKeyPreventIdReuseConflict(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        var keyAttr = member.GetAttributes().FirstOrDefault(a =>
+        var keyAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key));
         if (keyAttr is null) return;
         if (keyAttr.NamedArguments.FirstOrDefault(static na => na.Key == "PreventIdReuse").Value.Value is not true)
@@ -1233,9 +1280,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
     /// <summary>PALORM048：[DefaultValue] 表达式含 NUL 或括号不平衡（R2，v6.0）——与 PALORM044 同型。</summary>
     private static void CheckDefaultValueExpressionValidity(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        var defaultValueAttr = member.GetAttributes().FirstOrDefault(a =>
+        var defaultValueAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.DefaultValue));
         if (defaultValueAttr is null) return;
         if (defaultValueAttr.ConstructorArguments.FirstOrDefault().Value is not string expression) return;
@@ -1351,11 +1399,12 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
     /// <summary>PALORM027：[Converter] 与 [OwnedJson] 互斥。</summary>
     private static void CheckConverterOwnedJsonConflict(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        bool hasConverter = member.GetAttributes().Any(a =>
+        bool hasConverter = attributes.Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Converter));
-        bool hasOwnedJson = member.GetAttributes().Any(a =>
+        bool hasOwnedJson = attributes.Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.OwnedJson));
         if (hasConverter && hasOwnedJson)
         {
@@ -1367,9 +1416,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// <summary>PALORM034：[Key] 属性有非默认初始值——SaveAsync 永远走 Update 分支。
     /// 例外：[Key(AutoIncrement = false)]（雪花 ID/string key）允许任意初值，不报告。</summary>
     private static void CheckKeyNonDefaultValue(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        var keyAttr = member.GetAttributes().FirstOrDefault(a =>
+        var keyAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key));
         if (keyAttr is null) return;
 
@@ -1442,11 +1492,12 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
     /// <summary>PALORM035：[ConcurrencyCheck] + [IgnoreOnInsert]——乐观锁基线为 0。</summary>
     private static void CheckConcurrencyCheckWithIgnoreOnInsert(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        bool hasConcurrency = member.GetAttributes().Any(a =>
+        bool hasConcurrency = attributes.Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.ConcurrencyCheck));
-        bool hasIgnoreOnInsert = member.GetAttributes().Any(a =>
+        bool hasIgnoreOnInsert = attributes.Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.IgnoreOnInsert));
         if (hasConcurrency && hasIgnoreOnInsert)
         {
@@ -1457,9 +1508,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
     /// <summary>PALORM037：[Required] + 可空引用类型注解矛盾。</summary>
     private static void CheckRequiredWithNullableAnnotation(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        bool hasRequired = member.GetAttributes().Any(a =>
+        bool hasRequired = attributes.Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Required));
         if (!hasRequired) return;
 
@@ -1477,9 +1529,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// AsInt32 对底层宽于 int 的枚举（uint/long/ulong，值截断即静默错数据）均 Error 定位报错。
     /// 生成器侧（TableModel.TryResolveEnumStorage）对前两态防御性不覆写，与此处 Error 协同。</summary>
     private static void CheckStoreAsUsage(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        AttributeData? columnAttr = member.GetAttributes().FirstOrDefault(a =>
+        AttributeData? columnAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
         if (columnAttr is null
             || !columnAttr.NamedArguments.Any(static na => na.Key == "StoreAs"))
@@ -1493,7 +1546,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 "it requires an enum property (it selects the integer/string mapping for enum members)"));
             return;
         }
-        if (SourceGenerationValidation.GetConverterAttribute(member) is not null)
+        if (SourceGenerationValidation.GetConverterAttribute(attributes) is not null)
         {
             ctx.ReportDiagnostic(Diagnostic.Create(StoreAsMisuse, location,
                 member.Name, member.Type.ToDisplayString(),
@@ -1513,12 +1566,15 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>PALORM051：[Column] 架构参数值域（R3，v6.0）——负 Length/Precision、负 Scale、
-    /// Scale>Precision、空白 TypeName 会生成非法 DDL，编译期拦截（0 视为未设置，不报）。
-    /// 提取用 is int 模式（int? 属性在 v6.0 前是 CS0655 不可达面，现为 int 默认 0）。</summary>
+    /// Scale>Precision、空白或含控制字符的 TypeName 会生成非法 DDL，编译期拦截
+    /// （0 视为未设置，不报）。提取用 is int 模式（int? 属性在 v6.0 前是 CS0655 不可达面，
+    /// 现为 int 默认 0）。G-06（2026-12-04）：TypeName 判据改用 HasUnsafeSqlIdentifier，
+    /// 与生成器自守卫同一真源（控制字符/纯空白一律拒绝）。</summary>
     private static void CheckColumnSchemaArgValidity(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        var columnAttr = member.GetAttributes().FirstOrDefault(a =>
+        var columnAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
         if (columnAttr is null) return;
 
@@ -1534,32 +1590,15 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         // PALORM051（2026-10-22 终审 P1）：适用面按 provider 类型判定——可空 decimal/char
         // 的 SpecialType 是 Nullable<T>，必须 UnwrapNullable；[Converter] 映射后的 provider
         // 类型才是 DDL 类型（与 TableModel.FromContext 同口径）。
-        ITypeSymbol providerType = SourceGenerationValidation.UnwrapNullable(member.Type);
-        AttributeData? converterAttr = SourceGenerationValidation.GetConverterAttribute(member);
-        if (converterAttr is not null
-            && SourceGenerationValidation.TryGetConverterTypes(
-                member, converterAttr, out _, out ITypeSymbol? mappedProviderType)
-            && mappedProviderType is not null)
-        {
-            providerType = SourceGenerationValidation.UnwrapNullable(mappedProviderType);
-        }
         // E9-01（2026-11-24）：enum 列的 provider 类型由 [Column(StoreAs)] 覆写（AsString→string /
-        // AsInt32→int / AsInt64→long，默认 AsString）。TableModel.FromContext 经 TryResolveEnumStorage
-        // 取该覆写，但本诊断此前只看 member.Type（enum 的 SpecialType 非 String/Char），导致
-        // 默认字符串存储的 enum 列标 Length 被误报。这里复用同一解析入口，避免判据漂移。
-        else if (converterAttr is null
-            && TableModel.TryResolveEnumStorage(member, columnAttr, ctx.Compilation,
-                out ITypeSymbol? enumProviderOverride, out _, out _, out _, out _)
-            && enumProviderOverride is not null)
-        {
-            providerType = SourceGenerationValidation.UnwrapNullable(enumProviderOverride);
-        }
+        // AsInt32→int / AsInt64→long，默认 AsString），解析入口与 TableModel 同源。
+        ITypeSymbol providerType = ResolveProviderType(member, columnAttr, ctx.Compilation);
         bool invalid =
             (length is not null && length < 0)
             || (precision is not null && precision < 0)
             || (scale is not null && scale < 0)
             || (scale is not null && precision is not null && scale > precision)
-            || (typeName is not null && string.IsNullOrWhiteSpace(typeName))
+            || (typeName is not null && SourceGenerationValidation.HasUnsafeSqlIdentifier(typeName))
             // 适用面：Length 仅 string/char（VARCHAR(n)），Precision/Scale 仅 decimal——
             // 其他列类型标注静默无效（如 byte[] + Length），一并拦截
             || (length is not null && providerType.SpecialType
@@ -1573,11 +1612,37 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             member.Name, type.Name));
     }
 
+    /// <summary>G-06（2026-12-04）：属性在 DDL 层的 provider 类型——[Converter] 映射目标优先，
+    /// 其次 enum 的 [Column(StoreAs)] 覆写，否则原属性类型（剥 Nullable）。PALORM051 与
+    /// PALORM056 共用同一解析口径。</summary>
+    private static ITypeSymbol ResolveProviderType(
+        IPropertySymbol member, AttributeData? columnAttr, Compilation compilation)
+    {
+        AttributeData? converterAttr = SourceGenerationValidation.GetConverterAttribute(member);
+        if (converterAttr is not null
+            && SourceGenerationValidation.TryGetConverterTypes(
+                member, converterAttr, out _, out ITypeSymbol? mappedProviderType)
+            && mappedProviderType is not null)
+        {
+            return SourceGenerationValidation.UnwrapNullable(mappedProviderType);
+        }
+        if (converterAttr is null
+            && TableModel.TryResolveEnumStorage(member, columnAttr, compilation,
+                out ITypeSymbol? enumProviderOverride, out _, out _, out _, out _)
+            && enumProviderOverride is not null)
+        {
+            return SourceGenerationValidation.UnwrapNullable(enumProviderOverride);
+        }
+        return SourceGenerationValidation.UnwrapNullable(member.Type);
+    }
+
     /// <summary>PALORM008/009/010：[OwnedJson] 必须是 string 属性（r11.5-D2 订正原 019 错标） + 有效的 JsonSerializerContext。
     /// 三种失败：声明位置不合法（泛型/嵌套）、缺少上下文、上下文无效。</summary>
-    private static void CheckOwnedJson(SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member)
+    private static void CheckOwnedJson(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
+        ImmutableArray<AttributeData> attributes)
     {
-        var ownedJsonAttr = member.GetAttributes().FirstOrDefault(a =>
+        var ownedJsonAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.OwnedJson));  // ITM-512
         if (ownedJsonAttr is null || member.Type.SpecialType == SpecialType.System_String) return;
 
@@ -1608,9 +1673,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>值映射校验：CLR 类型到 provider 类型的映射必须合法。</summary>
-    private static void CheckValueMapping(SymbolAnalysisContext ctx, IPropertySymbol member)
+    private static void CheckValueMapping(
+        SymbolAnalysisContext ctx, IPropertySymbol member, ImmutableArray<AttributeData> attributes)
     {
-        if (SourceGenerationValidation.HasValidValueMapping(member)) return;
+        if (SourceGenerationValidation.HasValidValueMapping(member, attributes)) return;
 
         ctx.ReportDiagnostic(Diagnostic.Create(
             InvalidValueMapping,
@@ -1620,9 +1686,11 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>PALORM002：属性无 [Column] 注解时建议添加（除 Id 主键外）。</summary>
-    private static void CheckColumnNameMismatch(SymbolAnalysisContext ctx, IPropertySymbol member, INamedTypeSymbol type)
+    private static void CheckColumnNameMismatch(
+        SymbolAnalysisContext ctx, IPropertySymbol member, INamedTypeSymbol type,
+        ImmutableArray<AttributeData> attributes)
     {
-        bool hasColumn = member.GetAttributes().Any(a =>
+        bool hasColumn = attributes.Any(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));  // ITM-512
         if (!hasColumn && member.Name != "Id")
         {
@@ -1640,9 +1708,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// 原注释"避免重复调用"的失实表述；扫描幂等无正确性影响，仅并发下重复计算）。</summary>
     private static void CheckForeignKey(
         SymbolAnalysisContext ctx, IPropertySymbol member, INamedTypeSymbol type,
-        Location memberLocation, ref HashSet<string>? assemblyTables, StringComparer identifierComparer)
+        Location memberLocation, ImmutableArray<AttributeData> attributes,
+        ref HashSet<string>? assemblyTables, StringComparer identifierComparer)
     {
-        var fkAttr = member.GetAttributes().FirstOrDefault(a =>
+        var fkAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.ForeignKey));  // ITM-512
         if (fkAttr is null) return;
 
@@ -1675,7 +1744,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// 跨实体同名索引（SQLite/PG schema 级命名空间下 IF NOT EXISTS 静默跳过）由运行时
     /// MigrateAsync 的重复告警日志兜底——Analyzer 按类型增量执行，跨实体聚合不可靠。</summary>
     private static void ValidateIndexDeclarations(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, StringComparer identifierComparer)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, StringComparer identifierComparer,
+        DialectSelection dialects)
     {
         var tableAttr = type.GetAttributes().FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Table));  // ITM-512
@@ -1694,6 +1764,78 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         ReserveUniqueDerivedIndexNames(ctx, type, tableName, seenNames);
 
         ValidateIndexAttributes(ctx, type, seenNames, knownColumns);
+
+        // G-06（2026-12-04）：MySQL utf8mb4 单列索引键 3072 字节上限——仅在目标方言含
+        // MySQL 时报告（PG/SQLite 无此限制，避免对纯 SQLite/PG 项目误报）。
+        if (dialects.MySql)
+            ReportMySqlIndexColumnLength(ctx, type);
+    }
+
+    /// <summary>PALORM056（G-06）：MySQL utf8mb4 索引键上限 3072 字节——字符串/char 列声明
+    /// <c>[Column(Length = n)]</c> 且被 [Index]/[Unique] 引用时，DDL 生成 <c>VARCHAR(n)</c>，
+    /// <c>4×n &gt; 3072</c> 的 CREATE INDEX 在迁移期报 1071。每列最多报一次。</summary>
+    private static void ReportMySqlIndexColumnLength(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    {
+        // 列名 → Length。Length 只在 provider 类型为 string/char 时参与 DDL
+        //（PALORM051 保证），此处用同一 ResolveProviderType 判据，避免枚举/Converter 漂移。
+        var stringLengths = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (IPropertySymbol property in SourceGenerationValidation.EnumerateMappedProperties(type))
+        {
+            var attributes = property.GetAttributes();
+            var columnAttr = attributes.FirstOrDefault(a =>
+                SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
+            if (columnAttr is null) continue;
+            if (columnAttr.NamedArguments.FirstOrDefault(static na => na.Key == "Length").Value.Value
+                is not int length || length <= 0)
+                continue;
+            ITypeSymbol providerType = ResolveProviderType(property, columnAttr, ctx.Compilation);
+            if (providerType.SpecialType is not (SpecialType.System_String or SpecialType.System_Char))
+                continue;
+            string columnName = columnAttr.ConstructorArguments.FirstOrDefault().Value as string
+                ?? property.Name;
+            if (!stringLengths.ContainsKey(columnName))
+                stringLengths.Add(columnName, length);
+        }
+        if (stringLengths.Count == 0) return;
+
+        var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // [Unique] 派生索引（ux_{table}_{column}）同样受 MySQL 索引键长度约束
+        void CheckColumn(string columnName, Location location)
+        {
+            if (!stringLengths.TryGetValue(columnName, out int length)) return;
+            if (!reported.Add(columnName)) return;
+            int bytes = length * 4;
+            if (bytes <= 3072) return;
+            ctx.ReportDiagnostic(Diagnostic.Create(MySqlIndexColumnTooLong,
+                location, columnName, type.Name, length, bytes));
+        }
+
+        foreach (IPropertySymbol property in SourceGenerationValidation.EnumerateMappedProperties(type))
+        {
+            var attributes = property.GetAttributes();
+            if (!attributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Unique)))
+                continue;
+            var columnAttr = attributes.FirstOrDefault(a =>
+                SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
+            CheckColumn(columnAttr?.ConstructorArguments.FirstOrDefault().Value as string ?? property.Name,
+                property.Locations.FirstOrDefault() ?? type.Locations[0]);
+        }
+
+        foreach (var indexAttr in type.GetAttributes().Where(a =>
+            SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Index)))  // ITM-512
+        {
+            if (indexAttr.ConstructorArguments.Length < 2) continue;
+            Location location = indexAttr.ApplicationSyntaxReference?.GetSyntax(ctx.CancellationToken).GetLocation()
+                ?? type.Locations[0];
+            foreach (string? column in indexAttr.ConstructorArguments[1].Values
+                .Select(static v => v.Value as string))
+            {
+                if (column is not null)
+                    CheckColumn(column, location);
+            }
+        }
     }
 
     /// <summary>构建实体已知列名集（含 [Column] 重命名与基类链，ITM-607）。</summary>

@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v6.9.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1764 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 1786 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -20,7 +20,7 @@
 | M4 | `[Unique]` / `[Index]` | `Annotations.cs` | 三方言索引 DDL（ADR-B） |
 | M5 | `[Index(name,cols,unique)]` | `Annotations.cs` | 复合索引 |
 
-### 编译时验证 — 47 条 PALORM 诊断（44 条分析器 + 3 条生成器：PALORM041/045/046）
+### 编译时验证 — 49 条 PALORM 诊断（46 条分析器 + 3 条生成器：PALORM041/045/046）
 > PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）。
 > PALORM017 已删除（r24，ITM-899）：v6.1 起 StoreAs 参与读写双路径后停报，描述符与
 > 空方法为死残留——ID 永不复用（诊断编号历史保留记录）。
@@ -80,10 +80,13 @@
 | **PALORM048** | **[DefaultValue] 表达式 NUL 或括号不平衡（v6.0 R2，与 PALORM044 同型判定）** | **P1** |
 | **PALORM049** | **[Projection] 与 [Table] 同标（v6.0 R1——物化注册与实体注册语义冲突）** | **P0** |
 | **PALORM050** | **[Projection] 属性带 [OwnedJson]（v6.0 R1——对象 OwnedJson 依赖实体 CommandFactory 的 JsonTypeInfo，投影不生成；字符串属性接收原始 JSON 是替代）** | **P0** |
-| **PALORM051** | **[Column] 架构参数值域（v6.0 R3——负 Length/Precision/Scale、Scale>Precision、空白 TypeName 拦截；0 视为未设置）** | **P0** |
+| **PALORM051** | **[Column] 架构参数值域（v6.0 R3——负 Length/Precision/Scale、Scale>Precision、空白或含控制字符的 TypeName 拦截；0 视为未设置）** | **P0** |
 | **PALORM052** | **索引名超最严方言上限（v6.0.1，ITM-874——PG 63 / MySQL 64，超限则迁移期 CREATE INDEX 失败；Warning 提示改短名，不自动截断防撞名）** | **P2** |
 | **PALORM054** | **SaveAsync 对 `[ConcurrencyCheck]` 实体（D5，2026-10-29——UPSERT 无条件覆盖、无法遵守乐观锁，产品在所有方言上显式抛 `NotSupportedException`；改用 InsertAsync 或 UpdateAsync；Error）** | **P1** |
 | **PALORM053** | **[Column(StoreAs)] 适用面三态（v6.1，ITM-553——非枚举属性 / ×[Converter] 双通道 / AsInt32 对底层宽于 int 的枚举（uint/long/ulong 值截断即静默错数据）；Error）** | **P1** |
+| **PALORM055** | **[Key(PreventIdReuse = true)] 与 AutoIncrement = false 并存（P1-2，2026-11-26——应用侧赋值主键不经 ROWID 分配，AUTOINCREMENT 无从生效，配置静默无效；Error）** | **P1** |
+| **PALORM056** | **MySQL 索引键超 3072 字节（G-06——`[Column(Length=n)]` 的字符串列被 [Index]/[Unique] 引用且 4×n>3072 时迁移期 CREATE INDEX 报 1071；仅目标方言含 MySQL 时报告；Error）** | **P0** |
+| **PALORM057** | **[Computed] 与自增 [Key] 同标（G-07——GENERATED ALWAYS AS 列不能同时是 AUTO_INCREMENT/IDENTITY 列，三方言均拒绝该 DDL；Error）** | **P0** |
 
 ### 基础注解 (23 个)
 

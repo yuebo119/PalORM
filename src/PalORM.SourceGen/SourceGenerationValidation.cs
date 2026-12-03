@@ -1,9 +1,17 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 
 namespace PalORM.SourceGen;
 
 internal static class SourceGenerationValidation
 {
+    /// <summary>索引名长度上限——最严方言口径（PG NAMEDATALEN-1 = 63）。
+    /// 单一真源：分析器 PALORM052 与生成器 PALORM020/052 自守卫共用（G-05/G-06）。</summary>
+    internal const int MaxIndexNameLength = 63;
+
+    /// <summary>C# 特性类名后缀——`IsPalORMAttribute` 的短名匹配用它代替字符串拼接（G-02）。</summary>
+    private const string AttributeSuffix = "Attribute";
+
     internal static bool IsSupportedEntity(INamedTypeSymbol type)
     {
         if (type.IsGenericType
@@ -101,11 +109,15 @@ internal static class SourceGenerationValidation
     }
 
     internal static bool HasValidValueMapping(IPropertySymbol property)
+        => HasValidValueMapping(property, property.GetAttributes());
+
+    /// <summary>G-01（2026-12-04）：特性集已由调用方物化时复用，避免重复 GetAttributes()。</summary>
+    internal static bool HasValidValueMapping(
+        IPropertySymbol property, ImmutableArray<AttributeData> attributes)
     {
-        bool isOwnedJson = property.GetAttributes().Any(static attribute =>
-            attribute.AttributeClass?.ToDisplayString()
-                == "PalORM.OwnedJsonAttribute");
-        AttributeData? converter = GetConverterAttribute(property);
+        bool isOwnedJson = attributes.Any(static attribute =>
+            IsPalORMAttribute(attribute, PalORMAttributeNames.OwnedJson));
+        AttributeData? converter = GetConverterAttribute(attributes);
         if (isOwnedJson)
             return converter is null;
 
@@ -180,8 +192,12 @@ internal static class SourceGenerationValidation
     }
 
     internal static AttributeData? GetConverterAttribute(IPropertySymbol property)
-        => property.GetAttributes().FirstOrDefault(static attribute =>
-            attribute.AttributeClass?.ToDisplayString() == "PalORM.ConverterAttribute");
+        => GetConverterAttribute(property.GetAttributes());
+
+    /// <summary>G-01（2026-12-04）：特性集已物化时复用——原先每次调用都重新取 GetAttributes()。</summary>
+    internal static AttributeData? GetConverterAttribute(ImmutableArray<AttributeData> attributes)
+        => attributes.FirstOrDefault(static attribute =>
+            IsPalORMAttribute(attribute, PalORMAttributeNames.Converter));
 
     internal static ITypeSymbol UnwrapNullable(ITypeSymbol type)
         => type is INamedTypeSymbol namedType
@@ -194,10 +210,22 @@ internal static class SourceGenerationValidation
     // ITM-512：注解匹配必须校验命名空间为 PalORM，否则混挂 EF Core/DataAnnotations 的
     // 同名 [Table]/[Column]/[Key]/[ForeignKey]/[Required] 等会被误判为 PalORM 注解。
     // shortName 传短名（如 "Table"）——同时接受 "Table" 与 "TableAttribute" 两种写法。
+    // G-02（2026-12-04）：判据改为符号级命名空间检查（Name + 父级全局），省去
+    // ToDisplayString() 的格式化分配；后缀匹配用长度 + StartsWith/EndsWith 代替
+    // shortName + "Attribute" 的每次拼接。语义与旧实现逐条等价：
+    // ToDisplayString() == "PalORM" 当且仅当 Name == "PalORM" 且其父命名空间为全局。
     internal static bool IsPalORMAttribute(AttributeData? attribute, string shortName)
         => attribute?.AttributeClass is { } cls
-            && (cls.Name == shortName || cls.Name == shortName + "Attribute")
-            && cls.ContainingNamespace?.ToDisplayString() == "PalORM";
+            && IsPalORMNamespace(cls.ContainingNamespace)
+            && (cls.Name == shortName || HasAttributeSuffix(cls.Name, shortName));
+
+    private static bool IsPalORMNamespace(INamespaceSymbol? ns)
+        => ns is { Name: "PalORM" } && ns.ContainingNamespace.IsGlobalNamespace;
+
+    private static bool HasAttributeSuffix(string name, string shortName)
+        => name.Length == shortName.Length + AttributeSuffix.Length
+            && name.StartsWith(shortName, StringComparison.Ordinal)
+            && name.EndsWith(AttributeSuffix, StringComparison.Ordinal);
 
     internal static bool IsNotMapped(IPropertySymbol property)
         => property.GetAttributes().Any(static attribute =>
