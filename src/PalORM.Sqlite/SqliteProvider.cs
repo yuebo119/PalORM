@@ -290,7 +290,8 @@ public sealed class SqliteProvider : IDbProvider
     }
 
     /// <summary>会话执行过可能改写连接态的原生 SQL（含存储过程/批量脚本/DDL/裸连接）——
-    /// 把已初始化句柄标脏：下一次初始化将移出缓存并重新执行完整 PRAGMA 复位。</summary>
+    /// 把已初始化句柄标脏：下一次初始化将重设会话级关键项（<c>PRAGMA foreign_keys = ON</c>），
+    /// 保留池化调优 PRAGMA（由 <c>SqlitePooledInitializationTests</c> 锁定）。</summary>
     public static void MarkConnectionStateUnknown(DbConnection connection)
     {
         if ((connection as SqliteConnection)?.Handle is { } handle

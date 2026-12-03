@@ -98,8 +98,36 @@ internal static class FormattableSqlFormatter
                 }
                 if (activeQuote == '\0' && current == '/' && index + 1 < format.Length && format[index + 1] == '*')
                 {
-                    int closeComment = format.IndexOf("*/", index + 2, StringComparison.Ordinal);
-                    int commentEnd = closeComment < 0 ? format.Length : closeComment + 2;
+                    // M12（2026-12-03）：PG 支持嵌套块注释 /* ... /* ... */ ... */
+                    int commentEnd;
+                    if (dialect == SqlDialect.PostgreSql)
+                    {
+                        int depth = 1;
+                        int scan = index + 2;
+                        while (scan < format.Length && depth > 0)
+                        {
+                            if (scan + 1 < format.Length && format[scan] == '/' && format[scan + 1] == '*')
+                            {
+                                depth++;
+                                scan += 2;
+                            }
+                            else if (scan + 1 < format.Length && format[scan] == '*' && format[scan + 1] == '/')
+                            {
+                                depth--;
+                                scan += 2;
+                            }
+                            else
+                            {
+                                scan++;
+                            }
+                        }
+                        commentEnd = scan;
+                    }
+                    else
+                    {
+                        int closeComment = format.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                        commentEnd = closeComment < 0 ? format.Length : closeComment + 2;
+                    }
                     for (int c = index; c < commentEnd; c++)
                         sb.Append(format[c]);
                     index = commentEnd - 1;
@@ -178,7 +206,8 @@ internal static class FormattableSqlFormatter
                     // "there is no parameter $1"响亮失败，在 Microsoft.Data.Sqlite 上却按未绑定
                     // NULL 静默返回空集（实测复现），同一错输入两方言两形态，故在此统一拦掉。
                     if (current == '@' && index + 2 < format.Length
-                        && format[index + 1] == 'p' && char.IsAsciiDigit(format[index + 2]))
+                        && (format[index + 1] is 'p' or 'P') && char.IsAsciiDigit(format[index + 2])
+                        && (index == 0 || !(char.IsLetterOrDigit(format[index - 1]) || format[index - 1] == '_')))
                         throw new InvalidOperationException(
                             $"Formattable SQL contains the literal text '@p…' at position {index}, " +
                             "which collides with PalORM's reserved parameter naming (@p0..@pN). " +

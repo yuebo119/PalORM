@@ -30,8 +30,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 传 false：会话 Dispose 释放复用槽与读侧资源，但不关闭/释放调用方的连接。
     /// C7（2026-12-03）：改为可变字段——外部连接判死重建出新连接后接管新连接所有权，防物理连接泄漏。</summary>
     private bool _ownsConnection;
-    /// <summary>C7（2026-12-03）：连接判死重建互斥锁，防止并发重试同时重建相互覆写。</summary>
+    /// <summary>C7（2026-12-03）：连接判死重建互斥锁（同步路径）与并发重建标记。</summary>
     private readonly Lock _rebuildLock = new();
+    private int _rebuildingAsync;
     /// <summary>连接判死标记（2026-11-04，FLT-4）：外部终止连接后驱动 <c>State</c> 可能仍报 Open，
     /// 旧连接不可复用。命中 <see cref="IDbProvider.IsConnectionFailure"/> 后置位，
     /// 下次建命令前重建物理连接——单条命令失败一次，后续自动恢复。</summary>
@@ -542,9 +543,18 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         using SessionOperationState.SessionOperationLease operation = _operationState.EnterConfigGate();
         _ignoreFilters = true;
         _tenantScopeEntry = null;  // T6：作用域判别式含 _ignoreFilters，变更即失效单条目缓存
+        _rentDirtyMask |= DirtyIgnoreFilters;
         return this;
     }
     internal bool _ignoreFilters;
+
+    // OPT-8（2026-12-03）：租期脏位掩码，干净归还零写回、零拦截器清空重填、同步零状态机快路径
+    private const uint DirtyIgnoreFilters = 1u << 0;
+    private const uint DirtyTenant = 1u << 1;
+    private const uint DirtyIsolation = 1u << 2;
+    private const uint DirtyOptions = 1u << 3;
+    private const uint DirtyInterceptors = 1u << 4;
+    private uint _rentDirtyMask;
 
     /// <summary>动态添加查询拦截器（日志/缓存/审计），并按 <see cref="IQueryInterceptor.Priority"/> 执行。
     /// 与其他会话操作一样受门禁保护：有查询在飞时调用会明确失败（拦截器列表被执行管线枚举，无锁修改是竞态）。
@@ -558,6 +568,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             _interceptors.Add(interceptor);
         else
             _interceptors.Insert(index, interceptor);
+        _rentDirtyMask |= DirtyInterceptors;
         return this;
     }
 
@@ -604,6 +615,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         using SessionOperationState.SessionOperationLease operation = _operationState.EnterConfigGate();
         _tenantId = tenantId;
         _tenantScopeEntry = null;  // T6：作用域判别式含 _tenantId，切换即失效单条目缓存
+        _rentDirtyMask |= DirtyTenant;
         return this;
     }
 
@@ -648,6 +660,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     {
         using SessionOperationState.SessionOperationLease operation = _operationState.EnterConfigGate();
         _isolationLevel = level;
+        _rentDirtyMask |= DirtyIsolation;
         return this;
     }
     private IsolationLevel _isolationLevel = IsolationLevel.ReadCommitted;
@@ -745,6 +758,19 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return _conn;
     }
 
+    ValueTask<DbConnection> IQuerySessionResilience.GetPrimaryConnectionForExecutionAsync(CancellationToken ct)
+    {
+        if (Volatile.Read(ref _connectionPoisoned) == 0 || _operationState.HasUsableTransaction)
+            return ValueTask.FromResult(_conn);
+        return GetPrimaryConnectionAfterRebuildAsync(ct);
+    }
+
+    private async ValueTask<DbConnection> GetPrimaryConnectionAfterRebuildAsync(CancellationToken ct)
+    {
+        await RebuildConnectionIfNeededAsync(ct).ConfigureAwait(false);
+        return _conn;
+    }
+
     /// <summary>使用会话级弹性策略执行操作（自动重试+熔断）。
     /// <para><b>并发契约（OPS-001，2026-09-23）</b>：本入口<b>不占操作门禁</b>——它是给调用方
     /// 自带编排（并行扇出、自定义批处理）的逃生门，可被多线程并发调用，因此：(1) 不要与会话的
@@ -786,6 +812,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         _commandTimeoutSeconds = options.CommandTimeoutSeconds;
         Volatile.Write(ref _resilience, executor);
         ResilienceGeneration++;
+        _rentDirtyMask |= DirtyOptions;
     }
 
     /// <summary>停止后台操作，释放连接。幂等。</summary>
@@ -884,29 +911,47 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 与非池化 DisposeAsync 的幂等语义对齐；并发双归还由 Park 的锁内状态判定互斥
     /// （先驻留者独占归还路径，后到者拿到 AlreadyParked 返回；会话在入队前不可能被
     /// 租出，不存在"复位与新租期并发"窗口）。</summary>
-    private async ValueTask ReturnToPoolAsync()
+    private ValueTask ReturnToPoolAsync()
     {
         SessionOperationState.ParkResult parkResult = _operationState.Park();
         if (parkResult != SessionOperationState.ParkResult.Parked)
-            return;   // AlreadyParked（重复 Dispose）/ TornDown（池丢弃后的残留 Dispose）
-        // 瞬态复位（已 Park，无并发进入）：过滤/租户/隔离级别/弹性覆写/拦截器加项全部
-        // 回到池的基准形态——上一租期的 WithTenant/IgnoreFilters/WithTimeout/AddInterceptor
-        // 不得串味到下一租期（R3 共享拦截器表教训的池化同款防线）。
-        _ignoreFilters = false;
-        _tenantId = null;
-        _tenantScopeEntry = null;
+            return default;   // AlreadyParked（重复 Dispose）/ TornDown（池丢弃后的残留 Dispose）
+
+        // OPT-8（2026-12-03）：按 _rentDirtyMask 精准复位；无租期加项拦截器且健康归还时同步零状态机快路径返回
+        uint dirty = _rentDirtyMask;
+        if (dirty != 0)
+        {
+            if ((dirty & DirtyIgnoreFilters) != 0) _ignoreFilters = false;
+            if ((dirty & DirtyTenant) != 0) _tenantId = null;
+            if ((dirty & (DirtyIgnoreFilters | DirtyTenant)) != 0) _tenantScopeEntry = null;
+            if ((dirty & DirtyIsolation) != 0) _isolationLevel = System.Data.IsolationLevel.ReadCommitted;
+            if ((dirty & DirtyOptions) != 0)
+            {
+                Volatile.Write(ref _options, _poolBaseOptions!);
+                _commandTimeoutSeconds = _poolBaseOptions!.CommandTimeoutSeconds;
+                Volatile.Write(ref _resilience, _poolBaseResilience!);
+            }
+            _rentDirtyMask = 0;
+        }
         _lastMigrationResult = null;
-        _isolationLevel = System.Data.IsolationLevel.ReadCommitted;
-        Volatile.Write(ref _options, _poolBaseOptions!);
-        _commandTimeoutSeconds = _poolBaseOptions!.CommandTimeoutSeconds;
-        Volatile.Write(ref _resilience, _poolBaseResilience!);
         _operationState.DiscardPostCommitBackfills();
         _operationState.DefersPostCommitActions = false;
+
+        if ((dirty & DirtyInterceptors) != 0)
+            return ReturnToPoolWithAddedInterceptorsAsync();
+
+        Volatile.Write(ref _lastReturnedTimestamp, Environment.TickCount64);
+        // H4（2026-12-03）：已判死或连接非 Open 的会话不入池，直接走真实释放
+        if (IsConnectionHealthyForRent && _pool!.TryReturn(this))
+            return default;
+        return _operationState.DisposeAsync(DisposeCoreAsync, _interceptors.Count == 0);
+    }
+
+    private async ValueTask ReturnToPoolWithAddedInterceptorsAsync()
+    {
         await DisposeSessionAddedInterceptorsAsync().ConfigureAwait(false);
         ResetInterceptorsToPoolBase();
         Volatile.Write(ref _lastReturnedTimestamp, Environment.TickCount64);
-        // H4（2026-12-03）：已判死或连接非 Open 的会话不入池，直接走真实释放；
-        // 且满池/判死路径无需 Unpark()（直接调用 DisposeAsync 即可避免暴露中间态窗口）。
         if (IsConnectionHealthyForRent && _pool!.TryReturn(this))
             return;
         await _operationState.DisposeAsync(DisposeCoreAsync, _interceptors.Count == 0).ConfigureAwait(false);
@@ -1294,19 +1339,19 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     }
 
     [System.Text.RegularExpressions.GeneratedRegex(
-        @"((?:`[^`]+`|\w+)) = (VALUES|LAST_INSERT_ID)\(\1\)",
+        @"((?:`(?:[^`]|``)+`|\w+)) = (VALUES|LAST_INSERT_ID)\(\1\)",
         System.Text.RegularExpressions.RegexOptions.None,
         matchTimeoutMilliseconds: 2000)]
     private static partial System.Text.RegularExpressions.Regex MySqlUpsertAssignmentRegex();
 
     /// <summary>MySQL ODKU 赋值项守卫：`col` = VALUES(`col`) / `pk` = LAST_INSERT_ID(`pk`)
-    /// 逐项包 IF(tenant_id = @p, 原表达式, col)。已知局限：列名内含 " RETURNING " 形态的
-    /// 病态标识符不在本手术假设内（与 UpdateWithTenant 的 WHERE 结尾假设同量级）。</summary>
+    /// 逐项包 IF(tenant_id = @p, 原表达式, col)。M3（2026-12-03）：改用 MatchEvaluator 避免
+    /// 表名含 `$` 时被 Regex.Replace 误展开，且正则支持反引号内 ` `` ` 双反引号转义。</summary>
     private static string WrapMySqlUpsertAssignmentsWithTenantGuard(
         string sql, string qualifiedTenantColumn, string tenantParameterName)
         => MySqlUpsertAssignmentRegex().Replace(
             sql,
-            "$1 = IF(" + qualifiedTenantColumn + " = " + tenantParameterName + ", $2($1), $1)");
+            match => $"{match.Groups[1].Value} = IF({qualifiedTenantColumn} = {tenantParameterName}, {match.Groups[2].Value}({match.Groups[1].Value}), {match.Groups[1].Value})");
 
     private static string InsertTenantGuardBeforeReturning(
         string sql, string qualifiedTenantColumn, string tenantParameterName)
@@ -1473,7 +1518,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 {
                     TProvider.InvalidateConnectionInitialization(created);
                     using DbCommand setup = created.CreateCommand();
-                    setup.CommandTimeout = _commandTimeoutSeconds;
+                    setup.CommandTimeout = Math.Min(_commandTimeoutSeconds, DbOptions.ToCommandTimeoutSeconds(_options.ConnectionTimeout));
                     setup.CommandText = _options.SessionSetupSql;
                     setup.ExecuteNonQuery();
                 }
@@ -1490,6 +1535,81 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 try { created.Dispose(); } catch { /* 重建失败，主异常优先，不掩盖 */ }
                 throw;
             }
+        }
+    }
+
+    /// <summary>C7（2026-12-03）：异步带超时判死重建，接入 <see cref="DbOptions.ConnectionTimeout"/> 与调用方 <paramref name="ct"/>。</summary>
+    internal async ValueTask RebuildConnectionIfNeededAsync(CancellationToken ct = default)
+    {
+        if (Volatile.Read(ref _connectionPoisoned) == 0) return;
+        if (_operationState.HasUsableTransaction) return;
+
+        // 无同步阻塞（遵循 G20）：用 Interlocked 抢占异步重建权，并发调用者异步让出等待首重建完成
+        while (Interlocked.CompareExchange(ref _rebuildingAsync, 1, 0) != 0)
+        {
+            if (Volatile.Read(ref _connectionPoisoned) == 0 || _operationState.HasUsableTransaction)
+                return;
+            await Task.Delay(1, ct).ConfigureAwait(false);
+        }
+        try
+        {
+            if (Volatile.Read(ref _connectionPoisoned) == 0) return;
+            if (_operationState.HasUsableTransaction) return;
+
+            DbConnection old = _conn;
+            bool ownedOld = _ownsConnection;
+            DbConnection created = TProvider.CreateConnection(_options.ResolveConnectionString(), _options);
+            CancellationTokenSource openScope = RentOpenScopeCts(ct);
+            try
+            {
+                long startTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                await AwaitWithRemainingTimeoutAsync(
+                    created.OpenAsync(openScope.Token), openScope, startTimestamp, _options.ConnectionTimeout)
+                    .ConfigureAwait(false);
+                await AwaitWithRemainingTimeoutAsync(
+                    TProvider.InitializeConnectionAsync(created, openScope.Token), openScope, startTimestamp, _options.ConnectionTimeout)
+                    .ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(_options.SessionSetupSql))
+                {
+                    TProvider.InvalidateConnectionInitialization(created);
+                    await using DbCommand setup = created.CreateCommand();
+                    setup.CommandTimeout = Math.Min(_commandTimeoutSeconds, DbOptions.ToCommandTimeoutSeconds(_options.ConnectionTimeout));
+                    setup.CommandText = _options.SessionSetupSql;
+                    await AwaitWithRemainingTimeoutAsync(
+                        setup.ExecuteNonQueryAsync(openScope.Token), openScope, startTimestamp, _options.ConnectionTimeout)
+                        .ConfigureAwait(false);
+                }
+                lock (_rebuildLock)
+                {
+                    InvalidateReusableCommands();
+                    _conn = created;
+                    _ownsConnection = true;
+                    Volatile.Write(ref _connectionPoisoned, 0);
+                }
+                if (ownedOld)
+                    await DisposeConnectionSafelyAsync(old).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+            {
+                await DisposeConnectionSafelyAsync(created).ConfigureAwait(false);
+                var wrapped = new TimeoutException(
+                    $"Connection rebuild timed out after {_options.ConnectionTimeout.TotalSeconds:0.##}s.", ex);
+                wrapped.Data["PalORM.InfrastructureTimeout"] = true;
+                throw wrapped;
+            }
+            catch
+            {
+                await DisposeConnectionSafelyAsync(created).ConfigureAwait(false);
+                throw;
+            }
+            finally
+            {
+                ReturnOpenScopeCts(openScope, ct);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _rebuildingAsync, 0);
         }
     }
 

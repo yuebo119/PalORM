@@ -34,6 +34,8 @@ internal interface IQuerySessionResilience
     /// 快照因此指向已释放连接。本成员返回会话现值，是「单条命令失败一次、下一次操作自愈」
     /// 语义在 LINQ 栈的落点，与直查栈经 <c>CreateCommand</c> 重建同口径。</para></summary>
     DbConnection GetPrimaryConnectionForExecution();
+    /// <summary>C7（2026-12-03）：异步带超时判死重建并取会话当前主连接。</summary>
+    ValueTask<DbConnection> GetPrimaryConnectionForExecutionAsync(CancellationToken ct);
 }
 
 /// <summary>类型安全链式查询构建器——struct（值类型）。
@@ -119,6 +121,8 @@ public struct QueryBuilder<T> where T : class, new()
     /// 子句同时点冻结保证 key 作用域与查询过滤永不漂移。</summary>
     internal string? _cacheTenantScope;
     internal string? _cteName;
+    /// <summary>M11（2026-12-03）：多 CTE 链式调用时记录全部曾定义的 CTE 名称，使中间 CTE 别名也能被重限定。</summary>
+    internal List<string>? _previousCteNames;
     internal bool _prepared;
     internal bool _tracing;
     internal bool _metrics;
@@ -186,6 +190,7 @@ public struct QueryBuilder<T> where T : class, new()
         _cacheKey = null;
         _cacheTtl = null;
         _cteName = null;
+        _previousCteNames = null;
         _prepared = false;
         _tracing = false;
         _metrics = false;
@@ -737,6 +742,10 @@ public struct QueryBuilder<T> where T : class, new()
         if (string.IsNullOrWhiteSpace(sql))
             throw new ArgumentException(
                 "CTE subquery must not be empty or whitespace.", nameof(subquery));
+        if (_cteName is not null && !string.Equals(_cteName, cteName, StringComparison.Ordinal))
+        {
+            _previousCteNames = _previousCteNames is null ? [_cteName] : [.. _previousCteNames, _cteName];
+        }
         _cteName = cteName;
         AddClause(QueryClauseKind.CommonTableExpression,
             $"{_quoteIdentifier(cteName)} AS ({sql}{CloseParenthesisSuffix(sql, _dialect)}", parameters);
@@ -873,7 +882,7 @@ public struct QueryBuilder<T> where T : class, new()
         if (!SessionOperationState.IsTransactionAlive(tran))
             throw new ArgumentException(
                 "Cannot bind the transaction: it has been disposed (its Connection is null).", nameof(tran));
-        if (!ReferenceEquals(tran.Connection, _conn))
+        if (!ReferenceEquals(tran.Connection, _session is { } s ? s.GetPrimaryConnectionForExecution() : _conn))
             throw new ArgumentException(
                 "The transaction must belong to the QueryBuilder's primary connection.", nameof(tran));
         _transaction = tran;
@@ -931,10 +940,10 @@ public struct QueryBuilder<T> where T : class, new()
         if (GetActiveTransaction() is not null || writeOperation
             || (!_useReadRoute && !_operationState.ParallelReadsEnabled))
         {
-            // FLT-5（2026-11-23）：主连接经会话取现值而非用构造期快照——判死重建会替换会话的
-            // _conn，快照随之失效。同步分支零分配语义不变（两条 ValueTask.FromResult）。
+            // FLT-5（2026-11-23）+ C7（2026-12-03）：主连接经会话取现值（若判死则异步带超时重建）。
+            // 健康路径同步返回 ValueTask.FromResult(_conn)，零分配。
             return _session is { } session
-                ? ValueTask.FromResult(session.GetPrimaryConnectionForExecution())
+                ? session.GetPrimaryConnectionForExecutionAsync(cancellationToken)
                 : ValueTask.FromResult(_conn);
         }
 
@@ -1050,6 +1059,7 @@ public struct QueryBuilder<T> where T : class, new()
             _cacheTenantScope = _cacheTenantScope,  // ADR-L：克隆体执行路径消费同一作用域
             _cacheTtl = _cacheTtl,
             _cteName = _cteName,
+            _previousCteNames = _previousCteNames is null ? null : [.. _previousCteNames],
             _prepared = _prepared,
             _tracing = _tracing,
             _metrics = _metrics,
@@ -1405,10 +1415,8 @@ public struct QueryBuilder<T> where T : class, new()
             AppendClauses(ref sb, QueryClauseKind.Having);
             AppendClauses(ref sb, QueryClauseKind.OrderBy);
             AppendClauses(ref sb, QueryClauseKind.Raw);
-            // v4.4：直接写 VSB，消除中间 string 分配。
-            // SHAPE-010 根解：LIMIT/OFFSET 值经 @pN 占位（BuildLimitClause），不再内联——
-            // 文本进形状缓存后动态分页的 OFFSET 值回归有限形态集
-            sb.Append(BuildLimitClause());
+            // OPT-12（2026-12-03）：直接写入外层 VSB，消除 BuildLimitClause 的临时 string 分配
+            AppendLimitClause(ref sb);
             sb.Append(' ');
             AppendClauses(ref sb, QueryClauseKind.Lock);
             // v4.4：先 TrimEnd 再 ToString，省 1 次 string 分配（TrimEnd 前已用 VSB 原地裁剪）
@@ -1803,11 +1811,22 @@ public struct QueryBuilder<T> where T : class, new()
     {
         if (!clause.QualifyColumn || _cteName is not { } cteName)
             return clause.Sql;
-        string from = _quoteIdentifier(_tableName) + ".";
         string to = _quoteIdentifier(cteName) + ".";
-        return clause.Sql.Contains(from, StringComparison.Ordinal)
-            ? clause.Sql.Replace(from, to, StringComparison.Ordinal)
-            : clause.Sql;
+        string sql = clause.Sql;
+        string fromTable = _quoteIdentifier(_tableName) + ".";
+        if (sql.Contains(fromTable, StringComparison.Ordinal))
+            sql = sql.Replace(fromTable, to, StringComparison.Ordinal);
+        // M11（2026-12-03）：多 With(CTE) 链式时，中间 CTE 别名在子句内固化的前缀也需重限定为最终 CTE 名
+        if (_previousCteNames is { Count: > 0 } prevs)
+        {
+            for (int i = 0; i < prevs.Count; i++)
+            {
+                string prevFrom = _quoteIdentifier(prevs[i]) + ".";
+                if (sql.Contains(prevFrom, StringComparison.Ordinal))
+                    sql = sql.Replace(prevFrom, to, StringComparison.Ordinal);
+            }
+        }
+        return sql;
     }
 
     private void AppendClauseKind(
@@ -1856,72 +1875,60 @@ public struct QueryBuilder<T> where T : class, new()
     /// 缓存参数对象会在 Take/Skip 改值后失真）。
     /// <para><b>例外：First/Single 族的字面量形态</b>（见 <see cref="LiteralTakeValue"/>）——
     /// SQLite 上该族发 <c>LIMIT 1</c> 字面量且不带 OFFSET，理由与实测数据记在 LiteralTakeValue。</para></summary>
-    private string BuildLimitClause()
+    private void AppendLimitClause(ref ValueStringBuilder sb)
     {
-        if (!_take.HasValue && !_skip.HasValue) return "";
+        if (!_take.HasValue && !_skip.HasValue) return;
         if (LiteralTakeValue != 0)
         {
-            var literal = new ValueStringBuilder(stackalloc char[24]);
-            try
-            {
-                literal.Append("LIMIT ");
-                literal.Append(LiteralTakeValue.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                return literal.ToString();
-            }
-            finally { literal.Dispose(); }
-        }
-        var sb = new ValueStringBuilder(stackalloc char[64]);
-        try
-        {
-            // SHAPE-010：文本只消费参数名（编号从 _parameterCount 起）——参数对象由
-            // GetQueryParameters 的 CreateLimitParameters 单点创建，本路径不再"建完即弃"。
-            // 编号与 CreateLimitParameters 逐位对齐：skip-only 单参数；take 在场时
-            // MySQL 序为 [skip, take]，其余为 [take, skip]。
-            if (!_take.HasValue)
-            {
-                string skipName = GetParameterName(_parameterCount);
-                switch (_dialect)
-                {
-                    case SqlDialect.MySql:
-                        sb.Append("LIMIT ");
-                        sb.Append(skipName);
-                        sb.Append(", ");
-                        sb.Append(SqlLimits.MySqlOffsetOnlyLimit.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                        break;
-                    case SqlDialect.Sqlite:
-                        sb.Append("LIMIT -1 OFFSET ");
-                        sb.Append(skipName);
-                        break;
-                    default:
-                        sb.Append("OFFSET ");
-                        sb.Append(skipName);
-                        break;
-                }
-            }
+            sb.Append("LIMIT ");
+            Span<char> numBuf = stackalloc char[16];
+            if (LiteralTakeValue.TryFormat(numBuf, out int written, default, System.Globalization.CultureInfo.InvariantCulture))
+                sb.Append(numBuf[..written]);
             else
-            {
-                // CreateLimitParameters 的编号：MySQL 序为 [skip, take]，其余为 [take, skip]。
-                string first = GetParameterName(_parameterCount);
-                string second = GetParameterName(_parameterCount + 1);
-                switch (_dialect)
-                {
-                    case SqlDialect.MySql:
-                        sb.Append("LIMIT ");
-                        sb.Append(first);
-                        sb.Append(", ");
-                        sb.Append(second);
-                        break;
-                    default:
-                        sb.Append("LIMIT ");
-                        sb.Append(first);
-                        sb.Append(" OFFSET ");
-                        sb.Append(second);
-                        break;
-                }
-            }
-            return sb.ToString();
+                sb.Append(LiteralTakeValue.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return;
         }
-        finally { sb.Dispose(); }
+        if (!_take.HasValue)
+        {
+            string skipName = GetParameterName(_parameterCount);
+            switch (_dialect)
+            {
+                case SqlDialect.MySql:
+                    sb.Append("LIMIT ");
+                    sb.Append(skipName);
+                    sb.Append(", ");
+                    sb.Append(SqlLimits.MySqlOffsetOnlyLimit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    break;
+                case SqlDialect.Sqlite:
+                    sb.Append("LIMIT -1 OFFSET ");
+                    sb.Append(skipName);
+                    break;
+                default:
+                    sb.Append("OFFSET ");
+                    sb.Append(skipName);
+                    break;
+            }
+        }
+        else
+        {
+            string first = GetParameterName(_parameterCount);
+            string second = GetParameterName(_parameterCount + 1);
+            switch (_dialect)
+            {
+                case SqlDialect.MySql:
+                    sb.Append("LIMIT ");
+                    sb.Append(first);
+                    sb.Append(", ");
+                    sb.Append(second);
+                    break;
+                default:
+                    sb.Append("LIMIT ");
+                    sb.Append(first);
+                    sb.Append(" OFFSET ");
+                    sb.Append(second);
+                    break;
+            }
+        }
     }
 
     /// <summary>R3（2026-10-12）：LIMIT 参数的单一真源——文本侧只消费参数名，值在

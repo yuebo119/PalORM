@@ -126,13 +126,14 @@ public static class QueryBuilderExtensions
         in QueryExecutionState<T> state, CancellationToken token) where T : class, new()
         => state.BoundTransaction is not null
             || (!state.UseReadRoute && !state.OperationState.ParallelReadsEnabled)
-            ? AcquirePrimaryConnection(state)
+            ? AcquirePrimaryConnectionAsync(state, token)
             : state.ReadConnProvider!(token);
 
-    private static ValueTask<DbConnection> AcquirePrimaryConnection<T>(in QueryExecutionState<T> state)
+    private static ValueTask<DbConnection> AcquirePrimaryConnectionAsync<T>(
+        in QueryExecutionState<T> state, CancellationToken token)
         where T : class, new()
         => state.Session is { } session
-            ? ValueTask.FromResult(session.GetPrimaryConnectionForExecution())
+            ? session.GetPrimaryConnectionForExecutionAsync(token)
             : ValueTask.FromResult(state.PrimaryConnection);
 
     /// <summary>D7：单次尝试的 MySQL 命令超时判定（与 <see cref="CommandTimeoutNormalizer"/> 同口径）。
@@ -155,7 +156,7 @@ public static class QueryBuilderExtensions
         Justification = "单次尝试内核的复用/新建命令分支、参数绑定、物化、缓存与连接归还为顺序语义；"
             + "拆分需跨方法传递命令所有权与连接健康标记，状态面更大。")]
     private static async Task<List<T>> ExecuteListCoreAsync<T>(
-        QueryExecutionState<T> state, string? effectiveCacheKey, CancellationToken token)
+        QueryExecutionState<T> state, CancellationToken token)
         where T : class, new()
     {
         DbConnection connection = await AcquireExecutionConnectionAsync(state, token).ConfigureAwait(false);
@@ -193,7 +194,6 @@ public static class QueryBuilderExtensions
                 BindInitialParameters(cmd, state.Parameters, state.ParamFactory, state.QuerySlot, usingReusable);
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
-            NotifyInterceptorsOnBefore(state.Interceptors, state.Context);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
             await using DbDataReader reader = await OpenReaderAsync(cmd, state.SyncIo, token).ConfigureAwait(false);
             List<T> list = await ResultListReader.ReadAllAsync(
@@ -203,16 +203,6 @@ public static class QueryBuilderExtensions
                     : state.OperationState.GetMaterializedCapacity<T>(),
                 token, syncRead: state.SyncRowRead).ConfigureAwait(false);
             state.OperationState.RecordMaterializedCount<T>(list.Count);
-            NotifyInterceptorsOnAfter(state.Interceptors, state.Context, state.SwStart, list.Count);
-            string? key = effectiveCacheKey;
-            if (key is null && state.CacheKey is not null)
-            {
-                key = state.CacheTenantScope is { } scope
-                    ? $"{scope}:{state.CacheKey}"
-                    : state.CacheKey;
-            }
-            if (key is not null)
-                state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
             healthy = true;
             return list;
         }
@@ -245,7 +235,6 @@ public static class QueryBuilderExtensions
             cmd.Transaction = state.BoundTransaction;
             AddParameters(cmd, state.Parameters, state.ParamFactory);
             state.Session?.NormalizeCommandParameters(cmd);
-            NotifyInterceptorsOnBefore(state.Interceptors, state.Context);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
             long rowCount = 0;
             await using DbDataReader reader = await OpenReaderAsync(cmd, state.SyncIo, token).ConfigureAwait(false);
@@ -265,7 +254,6 @@ public static class QueryBuilderExtensions
                 }
                 rowCount++;
             }
-            NotifyInterceptorsOnAfter(state.Interceptors, state.Context, state.SwStart, (int)rowCount);
             healthy = true;
             return rowCount;
         }
@@ -318,7 +306,6 @@ public static class QueryBuilderExtensions
                 BindInitialParameters(cmd, state.Parameters, state.ParamFactory, state.QuerySlot, usingReusable);
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
-            NotifyInterceptorsOnBefore(state.Interceptors, state.Context);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
             await using DbDataReader reader = await OpenReaderAsync(cmd, state.SyncIo, token).ConfigureAwait(false);
             T? first = null;
@@ -329,7 +316,6 @@ public static class QueryBuilderExtensions
                     first = state.Factory(reader);
                 rows++;
             }
-            NotifyInterceptorsOnAfter(state.Interceptors, state.Context, state.SwStart, rows);
             healthy = true;
             return (first, rows);
         }
@@ -477,6 +463,8 @@ public static class QueryBuilderExtensions
             // 结构性必抛，AuditProbeTests.Probe1 锁定）。
             using SessionOperationState.SessionOperationLease operationStateLease =
                 operationState.EnterReadOnly(operationOwner);
+            // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对 1 次 OnAfter 或 OnError
+            NotifyInterceptorsOnBefore(interceptors, context);
             var callbackFailure = new CallbackFailureHolder();
             long count = await ExecuteWithResilienceAsync(
                 resilience,
@@ -497,9 +485,10 @@ public static class QueryBuilderExtensions
                 captured.Throw();
             }
             outcome = "success";
+            NotifyInterceptorsOnAfter(interceptors, context, swStart, (int)count);
             return count;
         }
-        catch (Exception exception)
+        catch (Exception exception) when (outcome != "success")
         {
             if (exception is OperationCanceledException && ct.IsCancellationRequested)
                 outcome = "cancelled";
@@ -563,24 +552,37 @@ public static class QueryBuilderExtensions
         {
             using SessionOperationState.SessionOperationLease operationLease =
                 operationState.EnterReadOnly(operationOwner);
+            // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对 1 次 OnAfter 或 OnError
+            NotifyInterceptorsOnBefore(interceptors, context);
             // 操作门禁横跨全部重试尝试持有——一次用户操作仍是一次门禁占用。
             List<T> list = await ExecuteWithResilienceAsync(
                 resilience,
                 static (s, token) =>
                 {
                     long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(s.State.Dialect, s.State.CommandTimeoutSeconds));
+                        CommandTimeoutNormalizer.RequiresElapsedCheck(s.Dialect, s.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
-                        ExecuteListCoreAsync(s.State, s.CacheKey, token),
-                        startTimestamp, s.State.CommandTimeoutSeconds);
+                        ExecuteListCoreAsync(s, token),
+                        startTimestamp, s.CommandTimeoutSeconds);
                 },
-                (State: state, CacheKey: effectiveCacheKey),
+                state,
                 boundTransaction,
                 ct).ConfigureAwait(false);
             outcome = "success";
+            // H16：OnAfter 与缓存写入在数据库成功之后执行，异常不再触发 OnError 或误判死连接
+            NotifyInterceptorsOnAfter(interceptors, context, swStart, list.Count);
+            string? key = effectiveCacheKey;
+            if (key is null && state.CacheKey is not null)
+            {
+                key = state.CacheTenantScope is { } scope
+                    ? $"{scope}:{state.CacheKey}"
+                    : state.CacheKey;
+            }
+            if (key is not null)
+                state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
             return list;
         }
-        catch (Exception exception)
+        catch (Exception exception) when (outcome != "success")
         {
             if (exception is OperationCanceledException && ct.IsCancellationRequested)
                 outcome = "cancelled";
@@ -748,6 +750,8 @@ public static class QueryBuilderExtensions
         {
             using SessionOperationState.SessionOperationLease operationLease =
                 operationState.EnterReadOnly(operationOwner);
+            // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对 1 次 OnAfter 或 OnError
+            NotifyInterceptorsOnBefore(interceptors, context);
             (T? row, int rows) result = await ExecuteWithResilienceAsync(
                 resilience,
                 static (s, token) =>
@@ -762,9 +766,10 @@ public static class QueryBuilderExtensions
                 boundTransaction,
                 ct).ConfigureAwait(false);
             outcome = "success";
+            NotifyInterceptorsOnAfter(interceptors, context, swStart, result.rows);
             return result;
         }
-        catch (Exception exception)
+        catch (Exception exception) when (outcome != "success")
         {
             if (exception is OperationCanceledException && ct.IsCancellationRequested)
                 outcome = "cancelled";
@@ -1384,8 +1389,8 @@ public static class QueryBuilderExtensions
                 NotifyInterceptorsOnBefore(interceptors, context);
                 await PrepareCommandAsync(command, prepared, ct).ConfigureAwait(false);
                 int affectedRows = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                NotifyInterceptorsOnAfter(interceptors, context, swStart, affectedRows);
                 outcome = "success";
+                NotifyInterceptorsOnAfter(interceptors, context, swStart, affectedRows);
                 return affectedRows;
             }
             finally
@@ -1393,7 +1398,7 @@ public static class QueryBuilderExtensions
                 if (ownsCommand) await command.DisposeAsync().ConfigureAwait(false);
             }
         }
-        catch (Exception exception)
+        catch (Exception exception) when (outcome != "success")
         {
             // ITM-513: 与 SELECT 管线一致——取消归类 cancelled，任何异常都通知拦截器 OnError
             if (exception is OperationCanceledException && ct.IsCancellationRequested)

@@ -24,6 +24,9 @@ public sealed partial class DataSession<TProvider>
     internal SessionOperationState.SessionOperationLease EnterPipelineRead()
         => _operationState.EnterReadOnly();
 
+    /// <summary>会话拦截器列表——供 QueryPipeline.QueryStructs 接入拦截器三段式（M6）。</summary>
+    internal List<IQueryInterceptor> PipelineInterceptors => _interceptors;
+
     /// <summary>管道顺序回退路径的命令工厂（超时/事务由 CreateCommand 统一设置）。</summary>
     internal DbCommand CreatePipelineCommand() => CreateCommand();
 }

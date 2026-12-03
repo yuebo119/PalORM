@@ -107,24 +107,39 @@ public sealed class StoredProcBuilder
         // GetOutputValue<T> 支持可空泛型，
         // 声明侧 typeof(T)== 链不识别 int?/long? 等会静默不设 DbType（两侧能力不对称）。
         Type effectiveType = typeof(T).GetNullableUnderlyingType() ?? typeof(T);
-        // ITM-893（r24）：补全数值/时间偏移/二进制六类型——原链静默不设 DbType，部分驱动
-        //（如 MySQL Connector）对 Output 参数需要显式类型才能正确回填。
-        if (effectiveType == typeof(int)) p.DbType = DbType.Int32;
-        else if (effectiveType == typeof(long)) p.DbType = DbType.Int64;
-        else if (effectiveType == typeof(short)) p.DbType = DbType.Int16;
-        else if (effectiveType == typeof(byte)) p.DbType = DbType.Byte;
-        else if (effectiveType == typeof(string)) p.DbType = DbType.String;
-        else if (effectiveType == typeof(decimal)) p.DbType = DbType.Decimal;
-        else if (effectiveType == typeof(double)) p.DbType = DbType.Double;
-        else if (effectiveType == typeof(float)) p.DbType = DbType.Single;
-        else if (effectiveType == typeof(bool)) p.DbType = DbType.Boolean;
-        else if (effectiveType == typeof(DateTime)) p.DbType = DbType.DateTime;
-        else if (effectiveType == typeof(DateTimeOffset)) p.DbType = DbType.DateTimeOffset;
-        else if (effectiveType == typeof(Guid)) p.DbType = DbType.Guid;
-        else if (effectiveType == typeof(byte[])) p.DbType = DbType.Binary;
+        ConfigureOutputParamType(p, effectiveType);
         _outputParams.Add(p);
         _parameters.Add(p);
         return this;
+    }
+
+    private static readonly Dictionary<Type, DbType> OutputDbTypes = new()
+    {
+        [typeof(int)] = DbType.Int32,
+        [typeof(long)] = DbType.Int64,
+        [typeof(short)] = DbType.Int16,
+        [typeof(byte)] = DbType.Byte,
+        [typeof(string)] = DbType.String,
+        [typeof(decimal)] = DbType.Decimal,
+        [typeof(double)] = DbType.Double,
+        [typeof(float)] = DbType.Single,
+        [typeof(bool)] = DbType.Boolean,
+        [typeof(DateTime)] = DbType.DateTime,
+        [typeof(DateTimeOffset)] = DbType.DateTimeOffset,
+        [typeof(DateOnly)] = DbType.Date,
+        [typeof(TimeOnly)] = DbType.Time,
+        [typeof(Guid)] = DbType.Guid,
+        [typeof(byte[])] = DbType.Binary,
+    };
+
+    private static void ConfigureOutputParamType(DbParameter p, Type effectiveType)
+    {
+        if (OutputDbTypes.TryGetValue(effectiveType, out DbType dbType))
+        {
+            p.DbType = dbType;
+            if (dbType is DbType.String or DbType.Binary && p.Size == 0)
+                p.Size = 4000;
+        }
     }
 
     /// <summary>执行后读取输出参数值。
@@ -156,14 +171,40 @@ public sealed class StoredProcBuilder
         if (p.Value is null or DBNull) return default;
         if (p.Value is T t) return t;
         Type target = typeof(T).GetNullableUnderlyingType() ?? typeof(T);
-        // ITM-729(r20)：Convert.ChangeType 不支持 Guid（string 回填 Guid 输出参数会抛
-        // InvalidCastException）——显式补 Guid 分支，与"宽容拆箱"文档承诺一致。
+        return (T?)ConvertOutputValue(p.Value, target);
+    }
+
+    private static object ConvertOutputValue(object value, Type target)
+    {
         if (target == typeof(Guid))
-        {
-            object guid = p.Value is Guid g ? g : Guid.Parse(p.Value.ToString()!);
-            return (T)guid;
-        }
-        return (T?)Convert.ChangeType(p.Value, target, System.Globalization.CultureInfo.InvariantCulture);
+            return value is Guid g ? g : Guid.Parse(value.ToString()!);
+        if (target == typeof(DateTimeOffset))
+            return value switch
+            {
+                DateTimeOffset v => v,
+                DateTime dt => new DateTimeOffset(dt),
+                _ => DateTimeOffset.Parse(value.ToString()!, System.Globalization.CultureInfo.InvariantCulture)
+            };
+        if (target == typeof(DateOnly))
+            return value switch
+            {
+                DateOnly v => v,
+                DateTime dt => DateOnly.FromDateTime(dt),
+                _ => DateOnly.Parse(value.ToString()!, System.Globalization.CultureInfo.InvariantCulture)
+            };
+        if (target == typeof(TimeOnly))
+            return value switch
+            {
+                TimeOnly v => v,
+                TimeSpan ts => TimeOnly.FromTimeSpan(ts),
+                DateTime dt => TimeOnly.FromDateTime(dt),
+                _ => TimeOnly.Parse(value.ToString()!, System.Globalization.CultureInfo.InvariantCulture)
+            };
+        if (target.IsEnum)
+            return value is string s
+                ? Enum.Parse(target, s, ignoreCase: true)
+                : Enum.ToObject(target, Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture));
+        return Convert.ChangeType(value, target, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>执行并返回结果集。</summary>
@@ -197,9 +238,18 @@ public sealed class StoredProcBuilder
         }
         await using (reader)
         {
-            ColumnOrderValidator.Validate<T>(reader, _validateColumnOrder);
-            return await ResultListReader.ReadAllAsync(
-                reader, (Func<DbDataReader, T>)factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+            try
+            {
+                ColumnOrderValidator.Validate<T>(reader, _validateColumnOrder);
+                return await ResultListReader.ReadAllAsync(
+                    reader, (Func<DbDataReader, T>)factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // M12（2026-12-03）：补齐读阶段断连判死
+                _connectionFailureHandler?.Invoke(ex);
+                throw;
+            }
         }
     }
 

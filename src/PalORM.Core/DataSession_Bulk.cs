@@ -98,8 +98,18 @@ public partial class DataSession<TProvider>
         DbTransaction? activeTransaction = GetActiveTransaction();
         if (activeTransaction is not null)
         {
-            return await BatchInsertReturningAsync(activeTransaction, entities, metadata, ct)
-                .ConfigureAwait(false);
+            try
+            {
+                return await BatchInsertReturningAsync(activeTransaction, entities, metadata, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                MarkConnectionPoisoned(ex);
+                if (TProvider.IsUniqueViolation(ex))
+                    throw new UniqueConstraintViolationException(ex);
+                throw;
+            }
         }
         return await RunInTransactionScopeAsync(
             operation.Owner,
@@ -1390,6 +1400,8 @@ public partial class DataSession<TProvider>
     {
         long total = 0;
         Action<object>? incrementVersion = input.Metadata.IncrementVersion;
+        // OPT-10（2026-12-03）：批命令文本提升到外层循环外计算一次，避免每千行产生 1000 份字符串副本
+        string batchSql = BatchCommandText.For(TProvider.Dialect, input.UpdateSql);
 
         for (int start = 0; start < input.Entities.Count; start += BatchedUpdateCommandsPerRound)
         {
@@ -1411,9 +1423,7 @@ public partial class DataSession<TProvider>
             for (int i = start; i < end; i++)
             {
                 var batchCommand = batch.CreateBatchCommand();
-                // P0-1：MySQL 下批命令文本加尾随空格，保持驱动的单包拼接
-                //（见 BatchCommandText）。BindIntoBatchCommand 只写参数值，不读文本。
-                batchCommand.CommandText = BatchCommandText.For(TProvider.Dialect, input.UpdateSql);
+                batchCommand.CommandText = batchSql;
                 BindIntoBatchCommand(batchCommand, input.Pool, input.ValuesBinder, input.Entities[i]);
                 batch.BatchCommands.Add(batchCommand);
             }

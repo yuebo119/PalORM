@@ -118,15 +118,12 @@ internal static class SqlFileEmitter
                 $"SqlFile 需要 MSBuild 属性 build_property.ProjectDir（经 PalORM.SourceGen targets " +
                 "或 CompilerVisibleProperty 注入）。自定义 Roslyn 宿主请注入该属性后重试。");
 
-        string fullPath = Path.GetFullPath(Path.Combine(projectDir, model.RelativePath));
+        // M14（2026-12-03）：归一化 projectDir（处理含 ".." 或相对段），避免误判合法路径越界
+        string normalizedRoot = Path.GetFullPath(projectDir);
+        string fullPath = Path.GetFullPath(Path.Combine(normalizedRoot, model.RelativePath));
 
-        // 确保解析后路径仍在项目目录内。前缀比较带尾分隔符（ITM-545 纵深防御）：
-        // 否则 rootDir="/proj/app" 时 "/proj/app-evil/x" 会误判为在内（虽当前被 .. 拒绝挡住）。
-        // ITM-632 登记：OrdinalIgnoreCase 在 Linux 大小写敏感 FS 上可放行大小写异形越界路径，
-        // 内容查找同为不区分大小写（实害低）；GetFullPath 不解析 symlink——指向项目外的 .sql
-        // 符号链接可越界读。两者属受信任项目文件模型的接受面（.csproj 同级威胁）。
-        string rootWithSep = projectDir.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
-            ? projectDir : projectDir + Path.DirectorySeparatorChar;
+        string rootWithSep = normalizedRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+            ? normalizedRoot : normalizedRoot + Path.DirectorySeparatorChar;
         if (!fullPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
             return GenerateError(model, $"SqlFile 路径越界: {model.RelativePath}");
 

@@ -536,18 +536,21 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         string receiverName = varRef.Identifier.Text;
         SyntaxNode? sibling = currentStmt;
         int scanned = 0;
-        ExpressionStatementSyntax? terminalStmt = null;
+        StatementSyntax? terminalStmt = null;
         bool reassignmentCandidate = false;
         while (sibling is not null && scanned < 5)
         {
             scanned++;
             sibling = sibling.Parent?.ChildNodes()
                 .FirstOrDefault(n => n.SpanStart > sibling.SpanStart);
-            if (sibling is not ExpressionStatementSyntax exprStmt) break;
+            if (sibling is null) break;
+            // M14（2026-12-03）：遇 LocalDeclarationStatementSyntax（如 var rows = await q.ToListAsync();）
+            // 同样扫描终端调用与重赋值，不再直接 break 漏报 PALORM033。
+            if (sibling is not ExpressionStatementSyntax and not LocalDeclarationStatementSyntax) break;
 
             if (!reassignmentCandidate)
             {
-                foreach (AssignmentExpressionSyntax assignment in exprStmt.DescendantNodes()
+                foreach (AssignmentExpressionSyntax assignment in sibling.DescendantNodes()
                              .OfType<AssignmentExpressionSyntax>())
                 {
                     if (assignment.Left is IdentifierNameSyntax assigned
@@ -561,14 +564,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
             if (terminalStmt is null)
             {
-                foreach (MemberAccessExpressionSyntax member in exprStmt.DescendantNodes()
+                foreach (MemberAccessExpressionSyntax member in sibling.DescendantNodes()
                              .OfType<MemberAccessExpressionSyntax>())
                 {
                     if (member.Expression is IdentifierNameSyntax id
                         && id.Identifier.Text == receiverName
                         && member.Name.Identifier.Text is "ToListAsync" or "FirstAsync" or "SingleAsync" or "ToPageAsync")
                     {
-                        terminalStmt = exprStmt;
+                        terminalStmt = sibling as StatementSyntax;
                         break;
                     }
                 }
@@ -746,16 +749,16 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // OPT-16（2026-12-03）：入口单次物化实体可映射属性列表，复用到所有子检查，
-        // 消除每个实体 8+ 次重复沿基类链遍历与 HashSet 分配。
+        // OPT-16（2026-12-03）：入口单次物化实体可映射属性列表与实体级特性列表，复用到所有子检查
         ImmutableArray<IPropertySymbol> mappedProperties =
             SourceGenerationValidation.EnumerateMappedProperties(type).ToImmutableArray();
+        ImmutableArray<AttributeData> typeAttributes = type.GetAttributes();
 
-        CheckQualifiedTable(ctx, type);
+        CheckQualifiedTable(ctx, type, typeAttributes);
         CheckIdentifierSafety(ctx, type);     // PALORM043（ITM-640 收口）
-        CheckSoftDeleteColumn(ctx, type, mappedProperties);     // PALORM014
-        CheckTenantColumn(ctx, type, mappedProperties);         // PALORM018
-        CheckTenantColumnNullable(ctx, type, mappedProperties); // PALORM040
+        CheckSoftDeleteColumn(ctx, type, typeAttributes, mappedProperties);     // PALORM014
+        CheckTenantColumn(ctx, type, typeAttributes, mappedProperties);         // PALORM018
+        CheckTenantColumnNullable(ctx, type, typeAttributes, mappedProperties); // PALORM040
         ValidateIndexDeclarations(ctx, type, identifierComparer); // PALORM020
         CheckColumnUniqueness(ctx, type, mappedProperties);     // PALORM021
         CheckConcurrencyTokens(ctx, type, mappedProperties);    // PALORM013/012
@@ -766,12 +769,13 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>PALORM011：带 Schema/Database 限定符的 [Table] 不被支持。</summary>
-    private static void CheckQualifiedTable(SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    private static void CheckQualifiedTable(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<AttributeData> typeAttributes)
     {
-        var tableAttribute = type.GetAttributes().FirstOrDefault(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Table));
+        var tableAttribute = typeAttributes.FirstOrDefault(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Table));
         bool hasQualifiedTable = tableAttribute!.NamedArguments.Any(argument =>
                 argument.Key is "Schema" or "Database" && argument.Value.Value is string)
-            || type.GetAttributes().Any(attribute =>
+            || typeAttributes.Any(attribute =>
                 SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Schema)
                 || SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Database));  // ITM-512
         if (hasQualifiedTable)
@@ -784,9 +788,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// ITM-659：有效列名 = [Column] 值 ?? 属性名（与 TableModel.cs:52-53 同口径）——
     /// 属性名恰为 deleted_at 且无 [Column] 时同样满足运行时硬编码契约，不得误报。</summary>
     private static void CheckSoftDeleteColumn(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type,
+        ImmutableArray<AttributeData> typeAttributes, ImmutableArray<IPropertySymbol> mappedProperties)
     {
-        bool isSoftDelete = type.GetAttributes().Any(attribute =>
+        bool isSoftDelete = typeAttributes.Any(attribute =>
             SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.SoftDelete));
         if (!isSoftDelete) return;
 
@@ -796,9 +801,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     }
 
     private static void CheckTenantColumn(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type,
+        ImmutableArray<AttributeData> typeAttributes, ImmutableArray<IPropertySymbol> mappedProperties)
     {
-        bool isTenantAware = type.GetAttributes().Any(attribute =>
+        bool isTenantAware = typeAttributes.Any(attribute =>
             SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.TenantAware));
         if (!isTenantAware) return;
 
@@ -828,9 +834,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// <c>可空注解 || (引用类型 &amp;&amp; 无 [Required])</c> 对"非可空 string 无 [Required]"
     /// 报 Error，与本方法注释及 MigrationEmitter 事实均矛盾（阻断合法代码）。</para></summary>
     private static void CheckTenantColumnNullable(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type,
+        ImmutableArray<AttributeData> typeAttributes, ImmutableArray<IPropertySymbol> mappedProperties)
     {
-        bool isTenantAware = type.GetAttributes().Any(attribute =>
+        bool isTenantAware = typeAttributes.Any(attribute =>
             SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.TenantAware));
         if (!isTenantAware) return;
 

@@ -92,18 +92,46 @@ internal static class MigrationOrderSorter
             char quote = ddl[index];
             if (quote is '"' or '`')
             {
-                int end = ddl.IndexOf(quote, index + 1);
-                if (end < 0) yield break;
-                yield return ddl[(index + 1)..end];
-                index = end + 1;
+                string? unquoted = ReadQuotedIdentifier(ddl, quote, ref index);
+                if (unquoted is null) yield break;
+                yield return unquoted;
             }
             else
             {
-                int end = ddl.IndexOf(' ', index);
-                if (end < 0) end = ddl.Length;
+                int end = FindUnquotedEnd(ddl, index);
                 yield return ddl[index..end];
                 index = end;
             }
         }
+    }
+
+    private static string? ReadQuotedIdentifier(string ddl, char quote, ref int index)
+    {
+        int pos = index + 1;
+        var sb = new System.Text.StringBuilder();
+        while (pos < ddl.Length)
+        {
+            if (ddl[pos] == quote)
+            {
+                if (pos + 1 < ddl.Length && ddl[pos + 1] == quote)
+                {
+                    sb.Append(quote);
+                    pos += 2;
+                    continue;
+                }
+                index = pos + 1;
+                return sb.ToString();
+            }
+            sb.Append(ddl[pos++]);
+        }
+        return null;
+    }
+
+    private static int FindUnquotedEnd(string ddl, int start)
+    {
+        int end = start;
+        while (end < ddl.Length && ddl[end] is not (' ' or '(' or '\t' or '\r' or '\n'))
+            end++;
+        return end;
     }
 }

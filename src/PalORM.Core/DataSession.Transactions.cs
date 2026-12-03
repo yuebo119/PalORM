@@ -252,7 +252,11 @@ public sealed partial class DataSession<TProvider>
     {
         ArgumentNullException.ThrowIfNull(action);
         ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
+        if (maxRetries > 10)
+            throw new ArgumentOutOfRangeException(
+                nameof(maxRetries), maxRetries, "maxRetries cannot exceed 10.");
         int attempt = 0;
+        Func<int, TimeSpan>? customBackoff = _options.RetryBackoff;
         while (true)
         {
             try
@@ -264,7 +268,11 @@ public sealed partial class DataSession<TProvider>
                 && exception is not OperationCanceledException
                 && TProvider.IsTransient(exception))
             {
-                await Task.Delay(ResilienceExecutor.GetDefaultBackoff(attempt), ct).ConfigureAwait(false);
+                TimeSpan delay = customBackoff is not null
+                    ? customBackoff(attempt)
+                    : ResilienceExecutor.GetDefaultBackoff(attempt);
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
                 attempt++;
             }
         }
@@ -277,7 +285,11 @@ public sealed partial class DataSession<TProvider>
     {
         ArgumentNullException.ThrowIfNull(action);
         ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
+        if (maxRetries > 10)
+            throw new ArgumentOutOfRangeException(
+                nameof(maxRetries), maxRetries, "maxRetries cannot exceed 10.");
         int attempt = 0;
+        Func<int, TimeSpan>? customBackoff = _options.RetryBackoff;
         while (true)
         {
             try
@@ -288,7 +300,11 @@ public sealed partial class DataSession<TProvider>
                 && exception is not OperationCanceledException
                 && TProvider.IsTransient(exception))
             {
-                await Task.Delay(ResilienceExecutor.GetDefaultBackoff(attempt), ct).ConfigureAwait(false);
+                TimeSpan delay = customBackoff is not null
+                    ? customBackoff(attempt)
+                    : ResilienceExecutor.GetDefaultBackoff(attempt);
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
                 attempt++;
             }
         }

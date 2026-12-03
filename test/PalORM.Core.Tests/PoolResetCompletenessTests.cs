@@ -21,7 +21,7 @@ public sealed class PoolResetCompletenessTests
     [
         "_ignoreFilters", "_tenantId", "_tenantScopeEntry", "_isolationLevel",
         "_options", "_resilience", "_commandTimeoutSeconds",
-        "_lastMigrationResult",
+        "_lastMigrationResult", "_rentDirtyMask",
     ];
 
     /// <summary>跨租期保留的字段（含理由）：
@@ -57,7 +57,7 @@ public sealed class PoolResetCompletenessTests
         "_connectionPoisoned",
         // _conn（FLT-4，2026-11-04 起非 readonly）：连接判死后整体替换，
         // 新连接跨租期保留；旧连接在替换时释放；_ownsConnection 随重建接管新连接所有权（C7）
-        "_conn", "_ownsConnection",
+        "_conn", "_ownsConnection", "_rebuildingAsync",
         "_lastReturnedTimestamp",
         "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseResilience",
         "ResilienceGeneration",

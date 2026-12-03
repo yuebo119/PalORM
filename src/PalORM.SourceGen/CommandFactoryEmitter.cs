@@ -1030,7 +1030,7 @@ internal static class CommandFactoryEmitter
         }
         if (cc is not null)
         {
-            sb.AppendLine($"        {{ var p = cmd.CreateParameter(); p.ParameterName = \"@p{pi}\"; p.Value = entity.{cc.EscapedPropertyName}; cmd.Parameters.Add(p); }}");
+            sb.AppendLine($"        {{ var p = cmd.CreateParameter(); p.ParameterName = \"@p{pi}\"; {DbTypeHint(cc)}p.Value = entity.{cc.EscapedPropertyName}; cmd.Parameters.Add(p); }}");
         }
     }
 
@@ -1067,7 +1067,7 @@ internal static class CommandFactoryEmitter
         }
         if (cc is not null)
         {
-            sb.AppendLine($"        {{ var p = cmd.CreateParameter(); p.ParameterName = global::PalORM.ParameterNameCache.GetName(parameterOffset + {pi}); p.Value = entity.{cc.EscapedPropertyName}; cmd.Parameters.Add(p); }}");
+            sb.AppendLine($"        {{ var p = cmd.CreateParameter(); p.ParameterName = global::PalORM.ParameterNameCache.GetName(parameterOffset + {pi}); {DbTypeHint(cc)}p.Value = entity.{cc.EscapedPropertyName}; cmd.Parameters.Add(p); }}");
         }
     }
 

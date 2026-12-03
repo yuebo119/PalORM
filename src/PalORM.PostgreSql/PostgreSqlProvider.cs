@@ -15,10 +15,15 @@ namespace PalORM.PostgreSql;
 /// （P1-8），临时表仍跨池租客可见，需隔离时用独立连接。</para></summary>
 public sealed class PostgreSqlProvider : IDbProvider
 {
-    /// <summary>连接判死（2026-11-04，FLT-4）：57P01/57P02/57P03 = 管理命令终止、后端崩溃、
-    /// 无法连接。这些形态下旧连接不可复用，会话会在下次建命令前重建。</summary>
+    /// <summary>连接判死（2026-11-04，FLT-4；M13 2026-12-03 补全）：57P01/57P02/57P03 = 管理命令终止、
+    /// 后端崩溃、无法连接；另覆盖 SqlState == null 时的底层 IOException/SocketException 断线。</summary>
     public static bool IsConnectionFailure(Exception exception)
         => (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" })
+            || (exception is NpgsqlException { SqlState: null } npg
+                && (npg.InnerException is System.IO.IOException or System.Net.Sockets.SocketException
+                    || npg.Message.Contains("Reading as fast as possible", System.StringComparison.Ordinal)
+                    || npg.Message.Contains("Exception while reading from stream", System.StringComparison.Ordinal)
+                    || npg.Message.Contains("Exception while writing to stream", System.StringComparison.Ordinal)))
             // 连接被外部终止后驱动抛的是普通 InvalidOperationException（非 NpgsqlException）
             || (exception is InvalidOperationException invalid && invalid.Message.Contains("Connection is not open", System.StringComparison.Ordinal));
 

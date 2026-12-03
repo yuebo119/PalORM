@@ -26,7 +26,9 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     private readonly DataSession<TProvider> _session;
     private readonly List<PipelineItem> _items = [];
     private object?[] _results = [];
+    private long[] _scalarResults = [];
     private bool _executed;
+    private bool _executionSucceeded;
     private bool _disposed;
 
     internal QueryPipeline(DataSession<TProvider> session) => _session = session;
@@ -82,13 +84,14 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         for (int i = 0; i < sql.ArgumentCount; i++)
             parameters[i] = TProvider.CreateParameter(
                 ParameterNameCache.GetName(i), sql.GetArgument(i));
+        List<IQueryInterceptor> interceptors = _session.PipelineInterceptors;
         var item = new PipelineStructList<T>(
             DataSession<TProvider>.GetRowFactory<T>(), _session.PreferSynchronousRowRead)
         {
             Sql = text,
             Parameters = parameters,
-            Context = default,
-            Interceptors = [],
+            Context = interceptors.Count > 0 ? new QueryContext(text, parameters) : default,
+            Interceptors = interceptors,
             Timeout = _session.PipelineCommandTimeout,
         };
         _items.Add(item);
@@ -105,29 +108,39 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_executed)
             throw new InvalidOperationException("This query pipeline has already been executed.");
-        _executed = true;
         if (_items.Count == 0)
+        {
+            _executed = true;
+            _executionSucceeded = true;
             return;
+        }
         if (_session.PipelineParallelReadScopeActive)
             throw new InvalidOperationException(
                 "A query pipeline cannot run inside a parallel-read scope; complete that scope first.");
 
+        _executed = true;
         using SessionOperationState.SessionOperationLease lease = _session.EnterPipelineRead();
         DbTransaction? transaction = _session.PipelineTransaction;
         _results = new object?[_items.Count];
-        try
+        _scalarResults = new long[_items.Count];
+        if (TProvider.SupportsQueryPipeline)
         {
-            if (TProvider.SupportsQueryPipeline)
+            try
+            {
                 await ExecuteBatchedAsync(transaction, ct).ConfigureAwait(false);
-            else
-                await ExecuteSequentialAsync(transaction, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                foreach (PipelineItem item in _items)
+                    QueryBuilderExtensions.NotifyInterceptorsOnError(item.Interceptors, item.Context, exception);
+                throw;
+            }
         }
-        catch (Exception exception)
+        else
         {
-            foreach (PipelineItem item in _items)
-                QueryBuilderExtensions.NotifyInterceptorsOnError(item.Interceptors, item.Context, exception);
-            throw;
+            await ExecuteSequentialAsync(transaction, ct).ConfigureAwait(false);
         }
+        _executionSucceeded = true;
     }
 
     /// <inheritdoc />
@@ -138,16 +151,31 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         _disposed = true;
         _items.Clear();
         _results = [];
+        _scalarResults = [];
     }
 
     /// <summary>执行已完成的结果取用（句柄内部使用）。</summary>
     internal object? GetResult(int index)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_executed)
+        if (!_executionSucceeded)
             throw new InvalidOperationException(
-                "ExecuteAsync must complete before reading pipeline results.");
+                _executed
+                    ? "Query pipeline execution failed; results are unavailable."
+                    : "ExecuteAsync must complete before reading pipeline results.");
         return _results[index];
+    }
+
+    /// <summary>OPT-15（2026-12-03）：零装箱标量结果取用。</summary>
+    internal long GetScalarResult(int index)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_executionSucceeded)
+            throw new InvalidOperationException(
+                _executed
+                    ? "Query pipeline execution failed; results are unavailable."
+                    : "ExecuteAsync must complete before reading pipeline results.");
+        return _scalarResults[index];
     }
 
     private void ValidateAdd()
@@ -238,6 +266,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             PipelineMaterialization materialization =
                 await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
             _results[index] = materialization.Payload;
+            _scalarResults[index] = materialization.ScalarValue;
             QueryBuilderExtensions.NotifyInterceptorsOnAfter(
                 item.Interceptors, item.Context, itemStart, materialization.Rows);
         }
@@ -256,14 +285,24 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(item.Timeout);
             foreach (DbParameter parameter in item.Parameters)
                 command.Parameters.Add(parameter);
-            QueryBuilderExtensions.NotifyInterceptorsOnBefore(item.Interceptors, item.Context);
-            await using DbDataReader reader =
-                await _session.ExecuteReaderWithPoisonAsync(command, ct).ConfigureAwait(false);
-            PipelineMaterialization materialization =
-                await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
-            _results[index] = materialization.Payload;
-            QueryBuilderExtensions.NotifyInterceptorsOnAfter(
-                item.Interceptors, item.Context, itemStart, materialization.Rows);
+            try
+            {
+                QueryBuilderExtensions.NotifyInterceptorsOnBefore(item.Interceptors, item.Context);
+                await using DbDataReader reader =
+                    await _session.ExecuteReaderWithPoisonAsync(command, ct).ConfigureAwait(false);
+                PipelineMaterialization materialization =
+                    await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
+                _results[index] = materialization.Payload;
+                _scalarResults[index] = materialization.ScalarValue;
+                QueryBuilderExtensions.NotifyInterceptorsOnAfter(
+                    item.Interceptors, item.Context, itemStart, materialization.Rows);
+            }
+            catch (Exception exception)
+            {
+                // M6（2026-12-03）：顺序回退仅通知当前失败项的拦截器 OnError，不误报已成功项或未执行项
+                QueryBuilderExtensions.NotifyInterceptorsOnError(item.Interceptors, item.Context, exception);
+                throw;
+            }
         }
     }
 
@@ -362,16 +401,16 @@ public sealed class QueryPipeline<TProvider> : IDisposable
                 ? ReadRowSync(reader, ct)
                 : await reader.ReadAsync(ct).ConfigureAwait(false);
             if (!hasRow)
-                return new PipelineMaterialization(0L, 0);
-            // OPT-15（2026-12-03）：优先走定型 GetInt64(0) 避免驱动层 GetValue 装箱
+                return new PipelineMaterialization(null, 0, 0L);
+            // OPT-15（2026-12-03）：优先走定型 GetInt64(0) 并存入值类型 ScalarValue 字段，彻底零装箱
             long count = reader.GetFieldType(0) == typeof(long)
                 ? reader.GetInt64(0)
                 : Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
-            return new PipelineMaterialization(count, 1);
+            return new PipelineMaterialization(null, 1, count);
         }
     }
 
-    private readonly record struct PipelineMaterialization(object? Payload, int Rows);
+    private readonly record struct PipelineMaterialization(object? Payload, int Rows, long ScalarValue = 0L);
 }
 
 /// <summary>管道中"实体列表"查询的结果句柄——<c>ExecuteAsync</c> 完成后读 <see cref="Value"/>。</summary>
@@ -457,5 +496,5 @@ public readonly struct PipelineScalar<TProvider>
     /// <summary>计数值（执行完成前访问会抛 <see cref="InvalidOperationException"/>）。</summary>
     public long Value => _pipeline is null
         ? throw new InvalidOperationException("This pipeline result handle is uninitialized.")
-        : (long)_pipeline.GetResult(_index)!;
+        : _pipeline.GetScalarResult(_index);
 }

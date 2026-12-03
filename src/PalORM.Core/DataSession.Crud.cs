@@ -1751,6 +1751,12 @@ public sealed partial class DataSession<TProvider>
         where TKey : notnull
     {
         ArgumentNullException.ThrowIfNull(keys);
+        // M9（2026-12-03）：空列表同样先校验元数据与单主键约束（与 BulkDeleteAsync 同口径）
+        EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
+        if (info.PkColumn is null)
+            throw new InvalidOperationException(
+                $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
+                + "use GetAsync per key for composite primary keys.");
         if (keys.Count == 0)
             return new ValueTask<List<T>>(new List<T>());
         if (!typeof(TKey).IsValueType)
@@ -1784,6 +1790,12 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
     {
         ArgumentNullException.ThrowIfNull(keys);
+        // M9（2026-12-03）：空列表同样先校验元数据与单主键约束
+        EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
+        if (info.PkColumn is null)
+            throw new InvalidOperationException(
+                $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
+                + "use GetAsync per key for composite primary keys.");
         if (keys.Count == 0)
         {
             return new ValueTask<List<T>>(new List<T>());
@@ -1825,15 +1837,37 @@ public sealed partial class DataSession<TProvider>
                 SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName),
                 TProvider.QuoteIdentifier(pkColumn),
                 GetDefaultFilterFragment<T>(info.Features));
-            await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
-                readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
-            DbCommand cmd = lease.Command;
-            cmd.CommandText = BuildJsonEachReadSql(ids);
-            cmd.CommandTimeout = _commandTimeoutSeconds;
-            cmd.Parameters.Add(TProvider.CreateParameter(
-                ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, 0, keys.Count)));
-            BindDefaultFilterParameters(cmd, info.Features);
-            return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
+            // M9（2026-12-03）：超大键集按 UnnestArraysMaxRowsPerBatch 分批，避免单条 JSON/数组参数过大
+            const int maxPerBatch = 20_000;
+            if (keys.Count <= maxPerBatch)
+            {
+                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                    readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+                DbCommand cmd = lease.Command;
+                cmd.CommandText = BuildJsonEachReadSql(ids);
+                cmd.CommandTimeout = _commandTimeoutSeconds;
+                cmd.Parameters.Add(TProvider.CreateParameter(
+                    ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, 0, keys.Count)));
+                BindDefaultFilterParameters(cmd, info.Features);
+                return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
+            }
+            var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+            string jsonSql = BuildJsonEachReadSql(ids);
+            for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
+            {
+                int count = Math.Min(maxPerBatch, keys.Count - offset);
+                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                    readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+                DbCommand cmd = lease.Command;
+                cmd.CommandText = jsonSql;
+                cmd.CommandTimeout = _commandTimeoutSeconds;
+                cmd.Parameters.Add(TProvider.CreateParameter(
+                    ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, offset, count)));
+                BindDefaultFilterParameters(cmd, info.Features);
+                List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
+                combined.AddRange(chunk);
+            }
+            return combined;
         }
         catch (Exception ex)
         {
@@ -1855,24 +1889,49 @@ public sealed partial class DataSession<TProvider>
                 throw new InvalidOperationException(
                     $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
                     + "use GetAsync per key for composite primary keys.");
-            TKey[] keyArray = keys is TKey[] direct ? direct : [.. keys];
             DbTransaction? activeTransaction = GetActiveTransaction();
             ReadManyIdentifiers ids = new(
                 GetSelectColumns<T>(info.ColumnNames),
                 SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName),
                 TProvider.QuoteIdentifier(pkColumn),
                 GetDefaultFilterFragment<T>(info.Features));
-            await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
-                readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
-            DbCommand cmd = lease.Command;
-            cmd.CommandText = BuildArrayReadSql(ids);
-            cmd.CommandTimeout = _commandTimeoutSeconds;
-            DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, keyArray)
-                ?? throw new InvalidOperationException(
-                    $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
-            cmd.Parameters.Add(idsParameter);
-            BindDefaultFilterParameters(cmd, info.Features);
-            return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
+            const int maxPerBatch = 20_000;
+            if (keys.Count <= maxPerBatch)
+            {
+                TKey[] keyArray = keys is TKey[] direct ? direct : [.. keys];
+                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                    readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+                DbCommand cmd = lease.Command;
+                cmd.CommandText = BuildArrayReadSql(ids);
+                cmd.CommandTimeout = _commandTimeoutSeconds;
+                DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, keyArray)
+                    ?? throw new InvalidOperationException(
+                        $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
+                cmd.Parameters.Add(idsParameter);
+                BindDefaultFilterParameters(cmd, info.Features);
+                return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
+            }
+            var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+            string arraySql = BuildArrayReadSql(ids);
+            for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
+            {
+                int count = Math.Min(maxPerBatch, keys.Count - offset);
+                var slice = new TKey[count];
+                for (int i = 0; i < count; i++) slice[i] = keys[offset + i];
+                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                    readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+                DbCommand cmd = lease.Command;
+                cmd.CommandText = arraySql;
+                cmd.CommandTimeout = _commandTimeoutSeconds;
+                DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, slice)
+                    ?? throw new InvalidOperationException(
+                        $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
+                cmd.Parameters.Add(idsParameter);
+                BindDefaultFilterParameters(cmd, info.Features);
+                List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
+                combined.AddRange(chunk);
+            }
+            return combined;
         }
         catch (Exception ex)
         {
@@ -1962,18 +2021,39 @@ public sealed partial class DataSession<TProvider>
             ReadManyIdentifiers ids = new(selectColumns, quotedTable, quotedPk, filter);
 
             // ① SQLite：json_each 单参数（键形态与引擎能力双门控，见 UseJsonEachReadForm）
+            const int maxPerBatch = 20_000;
             if (await UseJsonEachReadForm<T>(info, keys, token).ConfigureAwait(false))
             {
-                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
-                    readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
-                DbCommand cmd = lease.Command;
-                cmd.CommandText = BuildJsonEachReadSql(ids);
-                cmd.CommandTimeout = _commandTimeoutSeconds;
-                cmd.Parameters.Add(TProvider.CreateParameter(
-                    ArrayParameterName, BuildJsonKeyArrayText(keys, 0, keys.Count, convertKey, typeof(T).Name)));
-                BindDefaultFilterParameters(cmd, info.Features);
-                List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
-                return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
+                if (keys.Count <= maxPerBatch)
+                {
+                    await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                        readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
+                    DbCommand cmd = lease.Command;
+                    cmd.CommandText = BuildJsonEachReadSql(ids);
+                    cmd.CommandTimeout = _commandTimeoutSeconds;
+                    cmd.Parameters.Add(TProvider.CreateParameter(
+                        ArrayParameterName, BuildJsonKeyArrayText(keys, 0, keys.Count, convertKey, typeof(T).Name)));
+                    BindDefaultFilterParameters(cmd, info.Features);
+                    List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
+                    return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
+                }
+                var combinedJson = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+                string jsonSql = BuildJsonEachReadSql(ids);
+                for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
+                {
+                    int count = Math.Min(maxPerBatch, keys.Count - offset);
+                    await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                        readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
+                    DbCommand cmd = lease.Command;
+                    cmd.CommandText = jsonSql;
+                    cmd.CommandTimeout = _commandTimeoutSeconds;
+                    cmd.Parameters.Add(TProvider.CreateParameter(
+                        ArrayParameterName, BuildJsonKeyArrayText(keys, offset, count, convertKey, typeof(T).Name)));
+                    BindDefaultFilterParameters(cmd, info.Features);
+                    List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, token).ConfigureAwait(false);
+                    combinedJson.AddRange(chunk);
+                }
+                return CommandTimeoutNormalizer.Complete(combinedJson, startTimestamp, _commandTimeoutSeconds);
             }
 
             // ② PostgreSQL：原生数组 pk = ANY(@ids)（生成物提供主键数组构造器且 Provider 接受该元素类型）
@@ -1981,21 +2061,46 @@ public sealed partial class DataSession<TProvider>
                 && IsArrayFormSupported<T>(out Func<IReadOnlyList<object>, int, int, Array?>? buildKeyArray)
                 && buildKeyArray is { } builder)
             {
-                Array values = builder(keys, 0, keys.Count)
-                    ?? throw new InvalidOperationException(
-                        $"Type '{typeof(T).Name}' generated a null primary-key array for GetByKeyManyAsync.");
-                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
-                    readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
-                DbCommand cmd = lease.Command;
-                cmd.CommandText = BuildArrayReadSql(ids);
-                cmd.CommandTimeout = _commandTimeoutSeconds;
-                DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, values)
-                    ?? throw new InvalidOperationException(
-                        $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
-                cmd.Parameters.Add(idsParameter);
-                BindDefaultFilterParameters(cmd, info.Features);
-                List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
-                return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
+                if (keys.Count <= maxPerBatch)
+                {
+                    Array values = builder(keys, 0, keys.Count)
+                        ?? throw new InvalidOperationException(
+                            $"Type '{typeof(T).Name}' generated a null primary-key array for GetByKeyManyAsync.");
+                    await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                        readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
+                    DbCommand cmd = lease.Command;
+                    cmd.CommandText = BuildArrayReadSql(ids);
+                    cmd.CommandTimeout = _commandTimeoutSeconds;
+                    DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, values)
+                        ?? throw new InvalidOperationException(
+                            $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
+                    cmd.Parameters.Add(idsParameter);
+                    BindDefaultFilterParameters(cmd, info.Features);
+                    List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
+                    return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
+                }
+                var combinedPg = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+                string pgSql = BuildArrayReadSql(ids);
+                for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
+                {
+                    int count = Math.Min(maxPerBatch, keys.Count - offset);
+                    Array values = builder(keys, offset, count)
+                        ?? throw new InvalidOperationException(
+                            $"Type '{typeof(T).Name}' generated a null primary-key array for GetByKeyManyAsync.");
+                    await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                        readFromReplica: false, activeTransaction, token).ConfigureAwait(false);
+                    DbCommand cmd = lease.Command;
+                    cmd.CommandText = pgSql;
+                    cmd.CommandTimeout = _commandTimeoutSeconds;
+                    DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, values)
+                        ?? throw new InvalidOperationException(
+                            $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
+                    cmd.Parameters.Add(idsParameter);
+                    BindDefaultFilterParameters(cmd, info.Features);
+                    List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, token).ConfigureAwait(false);
+                    combinedPg.AddRange(chunk);
+                }
+                return CommandTimeoutNormalizer.Complete(combinedPg, startTimestamp, _commandTimeoutSeconds);
             }
 
             // ③ 回退：分批 IN 占位符（MySQL 与 SQLite/PG 的能力不足形态）

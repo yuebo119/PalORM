@@ -7,10 +7,10 @@ namespace PalORM.MySql;
 /// <summary>MySQL Provider —— MySqlConnector 适配。</summary>
 public sealed class MySqlProvider : IDbProvider
 {
-    /// <summary>连接判死（2026-11-04，FLT-4）：2006 连接已断、2013 查询中丢失连接、
-    /// 2055 服务器端连接丢失。这些形态下旧连接不可复用，会话会在下次建命令前重建。</summary>
+    /// <summary>连接判死（2026-11-04，FLT-4；M13 2026-12-03 补 1053 ServerShutdown）：
+    /// 1053 服务端关闭、2006 连接已断、2013 查询中丢失连接、2055 服务器端连接丢失。</summary>
     public static bool IsConnectionFailure(Exception exception)
-        => (exception is MySqlException { Number: 2006 or 2013 or 2055 })
+        => (exception is MySqlException { Number: 1053 or 2006 or 2013 or 2055 })
             // 连接被杀后驱动抛的是普通 InvalidOperationException（状态 Broken）
             // 连接被杀后读结果集：驱动抛 Number=0 的 MySqlException（无服务端错误码）
             || (exception is MySqlException mysql && mysql.Number == 0

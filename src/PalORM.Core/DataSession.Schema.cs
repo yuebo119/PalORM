@@ -52,7 +52,7 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandTimeout = ProbeCommandTimeoutSeconds;
             int columnNameOrdinal = TProvider.ConfigureSchemaCommand(cmd, tableName);
             await using DbDataReader reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            var dbColumns = new HashSet<string>();
+            var dbColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 dbColumns.Add(reader.GetString(columnNameOrdinal));
 
@@ -208,6 +208,7 @@ public sealed partial class DataSession<TProvider>
         if (analyzeSql is not null)
         {
             await using DbCommand analyzeCmd = CreateCommand();
+            analyzeCmd.CommandTimeout = ProbeCommandTimeoutSeconds;
             analyzeCmd.CommandText = analyzeSql;
             await analyzeCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
@@ -592,8 +593,16 @@ public sealed partial class DataSession<TProvider>
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                await RollbackIndexSavepointAsync(transaction, useSavepoint, savepoint, ct)
-                    .ConfigureAwait(false);
+                MarkConnectionPoisoned(exception);
+                try
+                {
+                    await RollbackIndexSavepointAsync(transaction, useSavepoint, savepoint, ct)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception rollbackEx)
+                {
+                    exception.Data["PalORM.SavepointRollbackException"] = rollbackEx;
+                }
                 // 失败项进入结构化结果；异常照常抛出，事务路径由上层回滚。
                 accumulator.FailedIndexes.Add(new MigrationFailure(indexDdl, exception.GetType().Name));
                 throw;

@@ -367,25 +367,37 @@ public sealed record DbOptions
         if (readCs is not null)
             options = options with { ReadConnectionString = readCs };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_COMMAND_TIMEOUT"), out int cmdTimeout))
+        if (TryParseEnvInt("PALORM_COMMAND_TIMEOUT") is { } cmdTimeout)
             options = options with { CommandTimeout = TimeSpan.FromSeconds(cmdTimeout) };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_CONNECTION_TIMEOUT"), out int connTimeout))
+        if (TryParseEnvInt("PALORM_CONNECTION_TIMEOUT") is { } connTimeout)
             options = options with { ConnectionTimeout = TimeSpan.FromSeconds(connTimeout) };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_MAX_RETRIES"), out int retries))
+        if (TryParseEnvInt("PALORM_MAX_RETRIES") is { } retries)
             options = options with { MaxRetries = retries };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_CIRCUIT_BREAKER_THRESHOLD"), out int cbThreshold))
+        if (TryParseEnvInt("PALORM_CIRCUIT_BREAKER_THRESHOLD") is { } cbThreshold)
             options = options with { CircuitBreakerThreshold = cbThreshold };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_MAX_POOL_SIZE"), out int poolSize))
+        if (TryParseEnvInt("PALORM_MAX_POOL_SIZE") is { } poolSize)
             options = options with { MaxPoolSize = poolSize };
 
         // ITM-636：环境变量是用户输入面——组装完立即 Validate（非法值在此报，
         // 而非延迟到 CreateAsync）。预设方法为编译期字面量，正确性由代码审查保证。
         options.Validate();
         return options;
+    }
+
+    /// <summary>M5（2026-12-03）：显式解析环境变量整数（InvariantCulture），非法值直接抛出而非静默回退默认。</summary>
+    private static int? TryParseEnvInt(string name)
+    {
+        string? raw = Environment.GetEnvironmentVariable(name);
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (int.TryParse(raw, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out int parsed))
+            return parsed;
+        throw new FormatException($"Environment variable '{name}' must be a valid integer.");
     }
 
     /// <summary>日志工厂。设置后 DataSession 经其创建 ILogger。
