@@ -238,7 +238,7 @@ public sealed class BoundedQueryCache : IQueryCache
         // 且消除 NTP 回拨下条目超期存活（墙钟回退时旧实现 IsExpired 读到更小 Now）。
         // 2026-10-31：时钟经 PalORMClock 注入，测试可推进时间而不真实等待。
         private long ExpiresAtTicks { get; } = expiresAtTicks;
-        public bool IsExpired(long now) => now > ExpiresAtTicks;
+        public bool IsExpired(long now) => now >= ExpiresAtTicks;
     }
 }
 

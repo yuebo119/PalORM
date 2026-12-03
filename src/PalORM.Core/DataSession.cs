@@ -868,8 +868,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         bool connectionStateMayBeDirty, bool needsValidation, CancellationToken ct)
     {
         if (connectionStateMayBeDirty)
+        {
             await TProvider.ResetConnectionStateAsync(
                 _conn, _commandTimeoutSeconds, ct).ConfigureAwait(false);
+            // S-01：读副本连接上的原生 SQL 同样可能改写会话态，租出前一并复位
+            if (_readConnection is { State: ConnectionState.Open } dirtyReadConnection)
+                await TProvider.ResetConnectionStateAsync(
+                    dirtyReadConnection, _commandTimeoutSeconds, ct).ConfigureAwait(false);
+        }
         await TProvider.InitializeConnectionAsync(_conn, ct).ConfigureAwait(false);
         if (connectionStateMayBeDirty)
         {
@@ -1508,6 +1514,13 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return command;
     }
 
+    /// <summary>会话初始化 SQL 的超时：CommandTimeout 零值契约（无限等待）不得架空
+    /// ConnectionTimeout 上限，否则网络黑洞下 SessionSetupSql 永久挂起。</summary>
+    private int ResolveSessionSetupTimeoutSeconds()
+        => _commandTimeoutSeconds > 0
+            ? Math.Min(_commandTimeoutSeconds, DbOptions.ToCommandTimeoutSeconds(_options.ConnectionTimeout))
+            : DbOptions.ToCommandTimeoutSeconds(_options.ConnectionTimeout);
+
     private void RebuildConnectionIfNeeded()
     {
         if (Volatile.Read(ref _connectionPoisoned) == 0) return;
@@ -1530,7 +1543,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 {
                     TProvider.InvalidateConnectionInitialization(created);
                     using DbCommand setup = created.CreateCommand();
-                    setup.CommandTimeout = Math.Min(_commandTimeoutSeconds, DbOptions.ToCommandTimeoutSeconds(_options.ConnectionTimeout));
+                    setup.CommandTimeout = ResolveSessionSetupTimeoutSeconds();
                     setup.CommandText = _options.SessionSetupSql;
                     setup.ExecuteNonQuery();
                 }
@@ -1540,7 +1553,11 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 _ownsConnection = true;
                 Volatile.Write(ref _connectionPoisoned, 0);
                 if (ownedOld)
-                    old.Dispose();
+                {
+                    // 旧连接释放失败不得进入下方 catch 销毁已经接管的 created
+                    try { old.Dispose(); }
+                    catch { /* 旧连接已判死，释放异常不掩盖主路径 */ }
+                }
             }
             catch
             {
@@ -1585,18 +1602,30 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 {
                     TProvider.InvalidateConnectionInitialization(created);
                     await using DbCommand setup = created.CreateCommand();
-                    setup.CommandTimeout = Math.Min(_commandTimeoutSeconds, DbOptions.ToCommandTimeoutSeconds(_options.ConnectionTimeout));
+                    setup.CommandTimeout = ResolveSessionSetupTimeoutSeconds();
                     setup.CommandText = _options.SessionSetupSql;
                     await AwaitWithRemainingTimeoutAsync(
                         setup.ExecuteNonQueryAsync(openScope.Token), openScope, startTimestamp, _options.ConnectionTimeout)
                         .ConfigureAwait(false);
                 }
+                bool committed = false;
                 lock (_rebuildLock)
                 {
-                    InvalidateReusableCommands();
-                    _conn = created;
-                    _ownsConnection = true;
-                    Volatile.Write(ref _connectionPoisoned, 0);
+                    // 同步路径可能已完成重建：仅在判死标志仍置位时接管本次新建连接，
+                    // 否则丢弃 created，避免覆盖同步路径的新连接并重复释放旧连接
+                    if (Volatile.Read(ref _connectionPoisoned) != 0)
+                    {
+                        InvalidateReusableCommands();
+                        _conn = created;
+                        _ownsConnection = true;
+                        Volatile.Write(ref _connectionPoisoned, 0);
+                        committed = true;
+                    }
+                }
+                if (!committed)
+                {
+                    await DisposeConnectionSafelyAsync(created).ConfigureAwait(false);
+                    return;
                 }
                 if (ownedOld)
                     await DisposeConnectionSafelyAsync(old).ConfigureAwait(false);

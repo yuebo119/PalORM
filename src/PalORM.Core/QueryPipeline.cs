@@ -124,18 +124,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         _results = new object?[_items.Count];
         _scalarResults = new long[_items.Count];
         if (TProvider.SupportsQueryPipeline)
-        {
-            try
-            {
-                await ExecuteBatchedAsync(transaction, ct).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                foreach (PipelineItem item in _items)
-                    QueryBuilderExtensions.NotifyInterceptorsOnError(item.Interceptors, item.Context, exception);
-                throw;
-            }
-        }
+            await ExecuteBatchedAsync(transaction, ct).ConfigureAwait(false);
         else
         {
             await ExecuteSequentialAsync(transaction, ct).ConfigureAwait(false);
@@ -232,6 +221,10 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     private async ValueTask ExecuteBatchedAsync(
         DbTransaction? transaction, CancellationToken ct)
     {
+        int beforeNotified = 0;
+        int completed = 0;
+        try
+        {
         DbConnection connection = _session.PipelineConnection;
         await using DbBatch batch = connection.CreateBatch();
         batch.Transaction = transaction;
@@ -245,6 +238,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             AddParameters(command, item.Parameters);
             batch.BatchCommands.Add(command);
             QueryBuilderExtensions.NotifyInterceptorsOnBefore(item.Interceptors, item.Context);
+            beforeNotified++;
         }
 
         // P3-6：逐项计时——DbBatch 无单语句计时面，这里把每项从"开始等待本项结果"
@@ -269,6 +263,20 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             _scalarResults[index] = materialization.ScalarValue;
             QueryBuilderExtensions.NotifyInterceptorsOnAfter(
                 item.Interceptors, item.Context, itemStart, materialization.Rows);
+            completed = index + 1;
+        }
+        }
+        catch (Exception exception)
+        {
+            // 批打开后的任一读取/物化失败统一置判死（MarkConnectionPoisoned 内部按
+            // IsConnectionFailure 过滤，参数绑定类错误不会误判）
+            _session.MarkConnectionPoisoned(exception);
+            // 只通知已收到 OnBefore 且未收到 OnAfter 的项：已成功项不重复报错，
+            // 尚未开始绑定参数的项也不误报
+            for (int failed = completed; failed < beforeNotified; failed++)
+                QueryBuilderExtensions.NotifyInterceptorsOnError(
+                    _items[failed].Interceptors, _items[failed].Context, exception);
+            throw;
         }
     }
 

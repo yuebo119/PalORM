@@ -41,6 +41,20 @@ internal sealed class CompiledQueryTests
     }
 
     [Test]
+    public async Task Execute_ObjectParameter_WithDifferentRuntimeTypes_Throws()
+    {
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedAsync(session);
+        using CompiledQuery<CompiledRow, SqliteProvider> plan = session.Compile<CompiledRow>(
+            "SELECT id, name FROM compiled_rows WHERE id = @p0", "@p0");
+
+        await plan.ExecuteAsync([1L]);
+        // 泛型实参同为 object，修复前不会识别 Int64 到 String 的运行时类型变化
+        await Assert.That(async () => await plan.ExecuteAsync(["not-a-long"]))
+            .Throws<InvalidOperationException>();
+    }
+
+    [Test]
     public async Task Compile_RejectsInvalidParameterNames()
     {
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();

@@ -375,6 +375,15 @@ public sealed class ResilienceExecutor
             wrappedTimeout.Data["PalORM.InfrastructureTimeout"] = true;
             throw wrappedTimeout;
         }
+        catch (Exception exception) when (exception.InnerException is TimeoutException innerTimeout)
+        {
+            // 驱动级 CommandTimeout 先于 CTS 定时器触发：统一解包为带标记的 TimeoutException
+            var wrappedTimeout = new TimeoutException(
+                $"Command timed out after {_timeout} (non-idempotent write; no retry attempted).",
+                innerTimeout);
+            wrappedTimeout.Data["PalORM.InfrastructureTimeout"] = true;
+            throw wrappedTimeout;
+        }
         finally
         {
             // R3-CTS:同 ExecuteAsync 的归还分流。

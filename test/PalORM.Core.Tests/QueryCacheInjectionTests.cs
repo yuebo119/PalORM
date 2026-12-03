@@ -126,7 +126,6 @@ public sealed class QueryCacheInjectionTests
 
         _ = await session.From<QueryCacheEntity>()
             .WithCache("page-key", TimeSpan.FromMinutes(1))
-            .OrderBy(x => x.Id)
             .ToPageAsync(1, x => x.Id);
 
         await Assert.That(cache.TryGet("page-key", out List<QueryCacheEntity>? _)).IsFalse();

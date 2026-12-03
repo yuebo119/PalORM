@@ -60,13 +60,16 @@ internal static class ColumnOrderValidator
             // OPT-1（2026-12-03）：优先复用 EntityInfoCache.FactoryPer<T> 统一槽，避免重复维护独立泛型静态槽
             if (EntityInfoCache.TryGetExpectedColumns<T>(out IReadOnlyList<string>? fromUnified))
                 return fromUnified;
+            int generation = PalORM_Runtime.RegistryGeneration;
             ColumnsEntry? entry = _current;
-            if (entry is not null && entry.Generation == PalORM_Runtime.RegistryGeneration)
+            if (entry is not null && entry.Generation == generation)
                 return entry.Columns;
             var columns = PalORM_Runtime.ColumnNames.TryGetValue(typeof(T), out IReadOnlyList<string>? found)
                 ? found
                 : null;
-            _current = new ColumnsEntry(columns, PalORM_Runtime.RegistryGeneration);
+            // S-05：写入前重读代际，避免把旧列集贴上新代际后永久命中
+            if (PalORM_Runtime.RegistryGeneration == generation)
+                _current = new ColumnsEntry(columns, generation);
             return columns;
         }
     }

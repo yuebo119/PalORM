@@ -18,7 +18,7 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// <summary>连接判死（2026-11-04，FLT-4；M13 2026-12-03 补全）：57P01/57P02/57P03 = 管理命令终止、
     /// 后端崩溃、无法连接；另覆盖 SqlState == null 时的底层 IOException/SocketException 断线。</summary>
     public static bool IsConnectionFailure(Exception exception)
-        => (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" })
+        => (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" or "57P05" or "08003" or "08006" })
             || (exception is NpgsqlException { SqlState: null } npg
                 && (npg.InnerException is System.IO.IOException or System.Net.Sockets.SocketException
                     || npg.Message.Contains("Reading as fast as possible", System.StringComparison.Ordinal)

@@ -291,7 +291,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         DbCommand command, DbParameter[] parameters, Type?[] types, int index, TParam value)
     {
         if (value is not null)
-            types[index] = typeof(TParam);
+            types[index] = value.GetType();
         DbParameter parameter = TProvider.CreateTypedParameter(_parameterNames[index], value)
             ?? TProvider.CreateParameter(_parameterNames[index], value);
         command.Parameters.Add(parameter);
@@ -304,7 +304,9 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         Type?[] parameterTypes = _parameterTypes!;
         if (value is not null)
         {
-            Type valueType = typeof(TParam);
+            // 运行时类型而非泛型实参：object 实参不得掩盖实际值类型差异，
+            // Nullable<T> 装箱后自动归一为 T
+            Type valueType = value.GetType();
             if (parameterTypes[index] is { } expected)
             {
                 if (expected != valueType)

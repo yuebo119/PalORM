@@ -913,8 +913,9 @@ public sealed partial class DataSession<TProvider>
         if (info.SetId is { } backfill && info.PkColumn is { } pkColumn)
         {
             int pkOrdinal = plan.PkOrdinal >= 0 ? plan.PkOrdinal : reader.GetOrdinal(pkColumn);
-            if (!await reader.IsDBNullAsync(pkOrdinal, ct).ConfigureAwait(false))
-                BackfillGeneratedId(backfill, entity, reader.GetInt64(pkOrdinal));
+            if (!await reader.IsDBNullAsync(pkOrdinal, ct).ConfigureAwait(false)
+                && NormalizeGeneratedId(reader.GetValue(pkOrdinal)) is { } generatedId)
+                BackfillGeneratedId(backfill, entity, generatedId);
         }
         return materialized;
     }
@@ -1808,9 +1809,13 @@ public sealed partial class DataSession<TProvider>
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
 
-        if (TProvider.Dialect == SqlDialect.Sqlite && CanUseTypedJsonEach<T, TKey>())
+        // F-06：配置了弹性或需要超时归一化时走对象重载的完整编排，
+        // 避免强类型快路径静默失去重试、熔断与超时包装
+        bool typedFastPathAllowed = !ResilienceConfigured
+            && !CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds);
+        if (typedFastPathAllowed && TProvider.Dialect == SqlDialect.Sqlite && CanUseTypedJsonEach<T, TKey>())
             return GetByKeyManyTypedJsonEachEntryAsync<T, TKey>(keys, ct);
-        if (TProvider.Dialect == SqlDialect.PostgreSql && CanUseTypedKeyArrayCopy<T, TKey>(keys))
+        if (typedFastPathAllowed && TProvider.Dialect == SqlDialect.PostgreSql && CanUseTypedKeyArrayCopy<T, TKey>(keys))
             return GetByKeyManyTypedPgArrayEntryAsync<T, TKey>(keys, ct);
 
         object[] boxed = new object[keys.Count];

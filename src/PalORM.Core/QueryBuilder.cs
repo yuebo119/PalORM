@@ -1631,7 +1631,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     // v4.6：位掩码 O(1) 判断，消除 List.Exists 的 O(n) 扫描 + Predicate 委托分配
-    private bool HasClause(QueryClauseKind kind)
+    internal bool HasClause(QueryClauseKind kind)
         => (_clauseBitmask & (1 << (int)kind)) != 0;
 
     /// <summary>统计"用户实质子句"数——排除 Comment（Tag/TagWithCaller）与 DefaultFilter

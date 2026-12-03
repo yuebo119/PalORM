@@ -814,6 +814,9 @@ public static class QueryBuilderExtensions
     public static ValueTask<(List<T> Rows, long Total)> ToPageAsync<T, TKey>(this QueryBuilder<T> builder,
         int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue = default, bool descending = true, CancellationToken ct = default) where T : class, new()
     {
+        if (builder.HasClause(QueryClauseKind.OrderBy))
+            throw new InvalidOperationException(
+                "ToPageAsync performs keyset pagination on the orderBy argument and cannot be combined with a pre-configured OrderBy; remove the existing OrderBy call.");
         if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             builder._operationState.PrewarmCurrentOperationOwner();
         bool hasCursor = lastValue is not null && !EqualityComparer<TKey>.Default.Equals(lastValue, default);
@@ -833,6 +836,9 @@ public static class QueryBuilderExtensions
         where T : class, new()
         where TKey : struct
     {
+        if (builder.HasClause(QueryClauseKind.OrderBy))
+            throw new InvalidOperationException(
+                "ToPageAsync performs keyset pagination on the orderBy argument and cannot be combined with a pre-configured OrderBy; remove the existing OrderBy call.");
         if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             builder._operationState.PrewarmCurrentOperationOwner();
         return ToPageEntryAsync(builder, pageSize, orderBy, lastValue.GetValueOrDefault(), lastValue.HasValue, descending, ct);
@@ -1111,7 +1117,22 @@ public static class QueryBuilderExtensions
         DbTransaction? transaction, CancellationToken ct)
         where T : class, new()
     {
-        await using DbBatch batch = paged._conn.CreateBatch();
+        // F-05：连接按会话现值取用（判死重建后重试不得复用旧连接快照）；
+        // 事务存在时必须使用事务所属连接
+        DbConnection connection;
+        if (transaction is not null)
+        {
+            connection = transaction.Connection!;
+        }
+        else if (paged._session is { } pipelineSession)
+        {
+            connection = await pipelineSession.GetPrimaryConnectionForExecutionAsync(ct).ConfigureAwait(false);
+        }
+        else
+        {
+            connection = paged._conn;
+        }
+        await using DbBatch batch = connection.CreateBatch();
         batch.Transaction = transaction;
         // DbBatch.Timeout 是 int 秒（SessionBatch 的 BATCH-001 口径；不设则驱动默认 30s，
         // 会话 WithTimeout 在此静默失效）
@@ -1125,8 +1146,8 @@ public static class QueryBuilderExtensions
 
         DbBatchCommand pageCommand = batch.CreateBatchCommand();
         pageCommand.CommandText = BatchCommandText.For(paged._dialect, pageSql);
-        for (int i = 0; i < pageParameters.Count; i++)
-            pageCommand.Parameters.Add(pageParameters[i]);
+        // F-05：每次尝试拷贝页参数，避免同一 DbParameter 实例跨批命令重复挂载
+        AddBatchParameterCopies(pageCommand, pageParameters, paged._copyParameter);
         batch.BatchCommands.Add(pageCommand);
 
         try
