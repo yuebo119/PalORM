@@ -204,10 +204,15 @@ internal sealed class NpgsqlNotificationConnection : IPgNotificationConnection
         return wrapped;
     }
 
-    private static InvalidOperationException WrapConnectionException(NpgsqlException exception)
+    /// <summary>S-06（2026-12-04）：瞬态判定改走 <see cref="PostgreSqlProvider.IsConnectionFailure"/>——
+    /// <c>NpgsqlException.IsTransient</c> 只覆盖驱动标记的少数瞬态（如连接超时），服务端
+    /// 57P01/57P02/57P03（管理关闭/崩溃/启动中）与 08003/08006 断连都由 SQLSTATE 表达，
+    /// 驱动不置 IsTransient；旧判定会把可重连的断线当永久失败，使监听器直接判死。
+    /// internal 供 Core.Tests 直接构造 PostgresException 验证标记（PG 项目 IVT）。</summary>
+    internal static InvalidOperationException WrapConnectionException(NpgsqlException exception)
     {
         var wrapped = new InvalidOperationException("PostgreSQL notification connection failed.", exception);
-        wrapped.Data["PalORM.IsTransient"] = exception.IsTransient;
+        wrapped.Data["PalORM.IsTransient"] = PostgreSqlProvider.IsConnectionFailure(exception);
         return wrapped;
     }
 

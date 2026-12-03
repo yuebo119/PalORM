@@ -129,13 +129,22 @@ public sealed class PagedBatchIntegrationTests
     }
 
     /// <summary>DIG-B1（2026-11-24）：批分页是 ToPageAsync 的默认路径，此前无判死置位——
-    /// 外部终止连接后该入口不自愈，与 CHANGELOG 6.9.0「判死覆盖 ToPageAsync」承诺冲突。</summary>
+    /// 外部终止连接后该入口不自愈，与 CHANGELOG 6.9.0「判死覆盖 ToPageAsync」承诺冲突。
+    /// <para>F-05（2026-12-04 适配）：会话改为直通配置（零重试 + 熔断禁用）——默认弹性配置下
+    /// 首次失败会在同一次调用内被重试吞掉（该形态由 TransientRetry 用例覆盖），
+    /// 本用例只锁定"判死置位 → 下一次调用重建连接"的会话契约。</para></summary>
     [Test]
     [Property("Category", "ExternalDatabase")]
     [Property("Category", "FaultInjection")]
     public async Task PG_ToPage_BatchedPath_ConnectionFault_SessionSelfHeals()
     {
-        await using DataSession<PostgreSqlProvider> db = await TestDb.PostgreSqlAsync();
+        await using DataSession<PostgreSqlProvider> db = await DataSession<PostgreSqlProvider>.CreateAsync(
+            new DbOptions
+            {
+                ConnectionString = TestEnvironment.ResolvePostgreSqlConnectionString(),
+                MaxRetries = 0,
+                CircuitBreakerThreshold = 0,
+            });
         await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_page_batch");
         await db.ExecuteAsync($"CREATE TABLE palorm_page_batch (id BIGINT PRIMARY KEY, seq BIGINT NOT NULL)");
         try
@@ -163,6 +172,42 @@ public sealed class PagedBatchIntegrationTests
         finally
         {
             await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_page_batch");
+        }
+    }
+
+    /// <summary>F-05（2026-12-04）：批分页的弹性重试在<b>同一次</b> ToPageAsync 调用内完成——
+    /// 首尝试的物理连接被外部终止（DbException.IsTransient=true），重试必须按会话现值重建
+    /// 连接、并为新批命令重新拷贝页/COUNT 参数。修复前内核捕获连接快照或复用已挂载的
+    /// 参数实例，重试会在旧连接/参数归属上再次失败。本用例不预先手动触发失败：调用直接
+    /// 成功即证明"失败→重试→新连接"链路完整。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    [Property("Category", "FaultInjection")]
+    public async Task PG_ToPage_BatchedPath_TransientRetry_RebuildsAndRebindsParameters()
+    {
+        await using DataSession<PostgreSqlProvider> db = await TestDb.PostgreSqlAsync();
+        try
+        {
+            await CreateRowsAsync(db, 25);
+            long backendPid = await db.ScalarAsync<long>($"SELECT pg_backend_pid()");
+            await using (var killer = await TestDb.PostgreSqlAsync())
+                await killer.ExecuteAsync($"SELECT pg_terminate_backend(({backendPid})::int)");
+
+            // WhereIn 的数组参数同时进入 COUNT 与页 SELECT（参数拷贝面），
+            // 重试后两条语句都必须重新绑定成功（D1 拷贝 + F-05 每次尝试拷贝）
+            (List<PageBatchEntity> rows, long total) = await db
+                .From<PageBatchEntity>()
+                .WhereIn(o => o.Seq, WhereInSeqs)
+                .ToPageAsync(10, o => o.Seq, descending: true);
+
+            await Assert.That(total).IsEqualTo(3);
+            await Assert.That(rows.Count).IsEqualTo(3);
+            await Assert.That(rows[0].Seq).IsEqualTo(60);
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_page_batch");
+            await db.DisposeAsync();
         }
     }
 

@@ -645,6 +645,31 @@ public sealed class PostgreSqlProvider : IDbProvider
         // （方法组转委托 + LINQ 迭代器 + string.Join 中间数组 + 每列一次 QuoteIdentifier）。
         // B18（2026-10-01）：COPY 命令文本同缓存，每批不再插值。
         (_, _, string copyCommand) = GetQuotedInsertTarget(typeof(T));
+        // S-02（2026-12-04）：COPY 列类型能力判定必须在事务开始前完成——Binary COPY 要求
+        // 每列显式 NpgsqlDbType，Unknown 无法写入（旧实现只跳过缓存、仍把数组交给
+        // PgCopyRowSink：首行可空列为 null 时真库报"无法写入未知类型"）。检出 Unknown 即
+        // 整次 BulkInsert 回退参数化多值 INSERT（MultiValueBulkInsert，与 MySQL
+        // local_infile=OFF 回退同一骨架）；该路径自建/接管事务，不能落在本方法随后创建的
+        // bulkTransaction 生命周期里。批宽取 SqlLimits.MaxRowsPerBatch——多值语句文本随
+        // 行数×列数增长，PG 的 COPY 侧 1000 行上限不适用于此形态。
+        Action<IBinaryRowSink, object>? copyWriter = metadata.CopyWriteRow;
+        Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
+        NpgsqlDbType[]? columnTypes = null;
+        if (copyWriter is not null && valuesBinder is not null)
+        {
+            columnTypes = GetOrBuildColumnTypes<T>(npgsqlConnection, binder, entities[0], columnCount);
+            if (Array.IndexOf(columnTypes, NpgsqlDbType.Unknown) >= 0)
+            {
+                return await MultiValueBulkInsert.ExecuteAsync(
+                    npgsqlConnection, transaction, entities,
+                    new BulkContext(
+                        Math.Min(batchSize, SqlLimits.MaxRowsPerBatch),
+                        SqlLimits.MaxBindParametersFor(Dialect),
+                        QuoteIdentifier, CreateParameter, commandTimeoutSeconds,
+                        IsolationLevel: isolationLevel),
+                    ct).ConfigureAwait(false);
+            }
+        }
         long total = 0;
         DbTransaction bulkTransaction = transaction
             ?? await npgsqlConnection.BeginTransactionAsync(isolationLevel, ct).ConfigureAwait(false);  // r6-N2
@@ -673,27 +698,11 @@ public sealed class PostgreSqlProvider : IDbProvider
                 // 361 B/行。绑定改用生成器已产出的 BindInsertValues（只写 Value、
                 // 零创建），与 MultiValueBulkInsert 的 v4.6 池同一机制，无需改生成器。
                 // 旧版生成器模型程序集 BindInsertValues 为 null 时回退逐行 binder。
-                Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
-                // O1（2026-10-01）：定型 COPY 行写入器——生成器仅在全部可插入列的 provider
-                // 类型可直写（IBinaryRowSink 支持面）时发射；null 回退参数池路径（零行为变化）。
-                // 行循环走定型直写后，每行不再付值类型装箱（S1Row 形态 104 B/行）。
-                Action<IBinaryRowSink, object>? copyWriter = metadata.CopyWriteRow;
                 // 池的引用数组：参数对象仍留在 rowCommand.Parameters 内——
                 // SampleColumnTypes 从集合读每列 NpgsqlDbType（PG-4），脱离集合会丢失类型来源。
                 DbParameter[]? pool = null;
-                // PG-4：每列 NpgsqlDbType 的调用级缓存（首行绑定后采样一次）
-                NpgsqlDbType[]? columnTypes = null;
-                // O1：copyWriter 路径把"首行建池 + 类型采样"提升到批循环外——类型真源仍是
-                // 参数 DbType 采样（PG-4 单一来源不变），行循环只走定型直写。
-                // B17（2026-10-01 全 API 逐项轮）：类型数组按实体类型缓存——O1 路径的
-                // "建池 + 采样"只为 NpgsqlDbType 真源服务（行循环走定型直写不读池）；
-                // 原实现每次 BulkInsert 调用都付 columnCount 个参数对象 + 装箱 + 采样读，
-                // 缓存命中后整段跳过。同一 Type 的列集在进程内恒定（Register 拒绝重复注册，
-                // 热重载不改变类型级元数据），校验降频与 B9（probe 结果缓存）同口径。
-                if (copyWriter is not null && valuesBinder is not null)
-                {
-                    columnTypes = GetOrBuildColumnTypes<T>(rowCommand, binder, entities[0], columnCount);
-                }
+                // O1：copyWriter / valuesBinder / columnTypes 已在事务开始前解析（S-02），
+                // 含 Unknown 的形态已整体回退多值 INSERT，此处只消费结果。
                 for (int start = 0; start < entities.Count; start += batchSize)
                 {
                     int end = Math.Min(start + batchSize, entities.Count);
@@ -1020,23 +1029,26 @@ public sealed class PostgreSqlProvider : IDbProvider
         (Type EntityType, int Generation), NpgsqlDbType[]>
         CopyColumnTypesCache = new();
 
-    /// <summary>B17 + H21（2026-12-03）：键纳入 RegistryGeneration，且含 Unknown 时不写入缓存防永久毒化。</summary>
+    /// <summary>B17 + H21（2026-12-03）：键纳入 RegistryGeneration；S-02（2026-12-04）：
+    /// 未命中时自建探测命令采样（调用方不再传长期存活的 rowCommand），含 Unknown 的数组
+    /// 不写缓存（防永久毒化），由调用方据此整批回退非 COPY 路径。缓存命中零命令分配。</summary>
     private static NpgsqlDbType[] GetOrBuildColumnTypes<T>(
-        DbCommand rowCommand, Action<DbCommand, object, int> binder, T firstEntity, int columnCount)
+        NpgsqlConnection connection, Action<DbCommand, object, int> binder, T firstEntity, int columnCount)
         where T : class
     {
         (Type, int) key = (typeof(T), PalORM_Runtime.RegistryGeneration);
         if (CopyColumnTypesCache.TryGetValue(key, out NpgsqlDbType[]? cached))
             return cached;
 
-        // PARAM-REUSE-OK[carrier] rowCommand 仅用于采样列类型，从不执行（类型按类型缓存）
-        rowCommand.Parameters.Clear();
-        binder(rowCommand, firstEntity, 0);
-        if (rowCommand.Parameters.Count != columnCount)
+        // PARAM-REUSE-OK[carrier] 探测命令仅用于采样列类型，从不执行（类型按类型缓存）
+        using DbCommand probeCommand = connection.CreateCommand();
+        probeCommand.Parameters.Clear();
+        binder(probeCommand, firstEntity, 0);
+        if (probeCommand.Parameters.Count != columnCount)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' generated {columnCount} insert columns but " +
-                $"{rowCommand.Parameters.Count} parameters.");
-        NpgsqlDbType[] built = SampleColumnTypes(rowCommand, columnCount);
+                $"{probeCommand.Parameters.Count} parameters.");
+        NpgsqlDbType[] built = SampleColumnTypes(probeCommand, columnCount);
         bool hasUnknown = false;
         for (int i = 0; i < built.Length; i++)
         {

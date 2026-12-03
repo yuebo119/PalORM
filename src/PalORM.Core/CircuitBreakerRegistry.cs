@@ -25,7 +25,7 @@ internal static class CircuitBreakerRegistry
     {
         var key = new Key(
             providerType,
-            Fingerprint(options.ResolveConnectionString()),
+            ConnectionStringFingerprint.Compute(options.ResolveConnectionString()),
             options.CircuitBreakerThreshold,
             options.CircuitBreakerResetAfter);
         if (Breakers.TryGetValue(key, out CircuitBreaker? existing))
@@ -40,19 +40,6 @@ internal static class CircuitBreakerRegistry
         return Breakers.GetOrAdd(
             key,
             static k => new CircuitBreaker(k.Threshold, k.ResetAfter));
-    }
-
-    /// <summary>连接串指纹（FNV-1a 64）——确定性、零分配，进程内外一致。
-    /// 不作为安全哈希使用（连接串本身仍是凭据，指纹不可逆更不用于验证）。</summary>
-    private static ulong Fingerprint(string connectionString)
-    {
-        ulong hash = 14695981039346656037UL;
-        foreach (char c in connectionString)
-        {
-            hash ^= c;
-            hash *= 1099511628211UL;
-        }
-        return hash;
     }
 
     private readonly record struct Key(

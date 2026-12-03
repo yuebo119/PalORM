@@ -34,8 +34,8 @@ public partial class DataSession<TProvider>
     /// MySQL 在 <c>local_infile=OFF</c> 的多值回退路径上进一步钳制为 1000 行/语句；
     /// SQLite 行预编译形态不分批，该参数兼容保留、不决定语句形状，2026-10-25 ADR-Q）。</summary>
     /// <returns><b>数据库受影响行数</b>（驱动 ExecuteNonQuery 口径）——与本家族
-    /// BulkUpdate/BulkDelete 同口径；BulkMerge 例外（返回处理实体数，跨方言可预测，见其
-    /// returns 说明）。</returns>
+    /// BulkUpdate/BulkDelete 同口径，BulkMerge 的集合化 UPSERT 自 S-04（2026-12-04）起
+    /// 也改为驱动计数（见其 returns 说明）。</returns>
     public async ValueTask<long> BulkInsertAsync<T>(IReadOnlyList<T> entities, int batchSize, CancellationToken ct = default)
         where T : class, new()
     {
@@ -1141,7 +1141,7 @@ public partial class DataSession<TProvider>
     /// <para>[TenantAware]：tenant_id 不在 SET 内（租户列只由 Insert 承载），跨租户主键命中
     /// 0 行；部分实体未赋租户值也不会清空该列。</para></summary>
     /// <returns><b>数据库受影响行数</b>（驱动 ExecuteNonQuery 口径；单语句多行 UPDATE 形态
-    /// 或逐条批次，均按驱动计数累加）。BulkMerge 的返回口径例外，见其 returns 说明。</returns>
+    /// 或逐条批次，均按驱动计数累加）。BulkMerge 的集合化 UPSERT 自 S-04 起同口径。</returns>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
         Justification = "路由分派叠加非版本化与版本化两条单语句路径的能力门禁；拆分需跨方法传递"
@@ -2229,13 +2229,15 @@ public partial class DataSession<TProvider>
     /// <para>ITM-556 注记: 自增 ID 回填随每条 UPSERT 立即发生；中途失败整批回滚时，
     /// 已回填的内存 ID 对应的行不存在于 DB——异常路径下不要继续使用输入实体的 ID，
     /// 重试应重新走 BulkMergeAsync（UPSERT 幂等）。</para></summary>
-    /// <returns><b>成功处理的实体数</b>（按输入计数），<b>非</b>数据库受影响行数——与
-    /// BulkInsert/Update/Delete 返回驱动行数的语义不同（审计 API-010 文档化）。
-    /// 选择该语义的原因（2026-09-19 论证后裁决维持）：① MySQL ON DUPLICATE KEY 的
-    /// affectedRows 对更新行计 2、插入行计 1——返回值将依赖数据历史（同输入重放返回不同值），
-    /// 调用方的对账逻辑会静默错；② PG/SQLite 的 ON CONFLICT 每行计 1、恰等于实体数，
-    /// 处理实体数是唯一跨方言可预测口径；③ 混合路径（默认键逐条 INSERT + 批量 UPSERT）
-    /// 下两种驱动口径不可加总。BulkMergeSetBasedTests 已锁定本口径。</returns>
+    /// <returns><b>数据库受影响行数</b>（S-04，2026-12-04 起）：集合化 UPSERT 逐批累加
+    /// <c>ExecuteNonQuery</c> 返回值，逐条回退路径按每条语句成功计 1。租户守卫
+    /// （<c>ON CONFLICT … DO UPDATE … WHERE tenant_id = @p</c>）未命中的冲突行返回 0，
+    /// <b>不计入</b>返回值——旧口径按输入行数计成功会把跨租户跳过的行虚报为成功。
+    /// <para><b>方言差异（驱动语义，本库不为归一而改写服务器结果）</b>：PG/SQLite 的
+    /// <c>ON CONFLICT</c> 每影响一行计 1（插入与更新同值）；MySQL <c>ON DUPLICATE KEY UPDATE</c>
+    /// 在 Connector/NET 默认 <c>UseAffectedRows=false</c> 下对更新行计 2、插入行计 1。
+    /// 需要"处理实体数"请用 <c>entities.Count</c> 或调用方自行记账。
+    /// <c>BulkMergeSetBasedTests</c> 锁定各路径口径。</para></returns>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
         Justification = "分区循环含三条路径（默认键集合化/默认键逐行回退/既有键缓冲）+ rowByRow 旁支，"
@@ -2712,8 +2714,10 @@ public partial class DataSession<TProvider>
                 lastRowCount = rowCount;
             }
             cmd.CommandText = lastSql;
-            await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
-            processed += rowCount;
+            // S-04（2026-12-04）：累加驱动返回的受影响行数，不再按输入行数记成功——
+            // 租户守卫（ON CONFLICT … DO UPDATE … WHERE tenant_id = @p）不命中的行返回 0，
+            // 旧口径把它们计入返回值会虚报成功。
+            processed += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
         }
         return processed;
     }
@@ -2772,8 +2776,9 @@ public partial class DataSession<TProvider>
                 BindUpsertRowViaScratch(scratch!, metadata, entity, pool, 0, columnCount);
             }
 
-            await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
-            processed++;
+            // S-04（2026-12-04）：逐行累加驱动受影响行数——租户守卫不命中的冲突行返回 0，
+            // 旧口径按输入行数 processed++ 会把被跳过的行计入成功。
+            processed += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
         }
 
         return processed;
@@ -2860,8 +2865,9 @@ public partial class DataSession<TProvider>
     /// <summary>UNNEST 阶段 B：数组形态的批量 UPSERT 主体——<c>INSERT … SELECT * FROM
     /// UNNEST(@u0, @u1, …) ON CONFLICT …</c>。语句文本跨批恒定（参数个数 = 列数，与批宽无关），
     /// 列数组按批容量预建复用（末批用短数组，理由同 <see cref="ExecuteBulkUpdateArrayBatchesAsync{T}"/>）。
-    /// <para><b>返回值口径与既有形态一致</b>：返回处理的行数（不依赖 affectedRows——
-    /// MySQL ODKU 的计数口径与 PG 不同，见 BatchUpsertAsync 文档）。</para></summary>
+    /// <para><b>返回值口径</b>（S-04，2026-12-04）：数组形态每批累加驱动
+    /// <c>ExecuteNonQuery</c> 返回值（租户守卫未命中的冲突行计 0），与
+    /// <see cref="BatchUpsertAsync"/> 同口径；方言计数差异见 BulkMergeAsync 的 returns 说明。</para></summary>
     private async Task<long> ExecuteUpsertArrayBatchesAsync<T>(
         IReadOnlyList<T> entities,
         CrudMetadata metadata,
@@ -2933,8 +2939,8 @@ public partial class DataSession<TProvider>
                 parameters[c].Value = RequireTypedArrayParameter(
                     c, columns[c], arrayElementTypes[c], batchLen).Value;
             }
-            await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
-            processed += batchLen;
+            // S-04（2026-12-04）：累加驱动受影响行数，租户守卫跳到冲突更新的行不计成功。
+            processed += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
         }
         return processed;
     }
