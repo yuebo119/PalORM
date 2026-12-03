@@ -45,20 +45,20 @@ public sealed partial class DataSession<TProvider>
         // P1-2（2026-10-12 全量重读）：三查合一——合并视图 EntityInfo 一次取回工厂/表名/列名。
         // 刀1（2026-10-13）：命中每类型静态缓存后零字典查找（未注册首查不缓存，
         // 精确错误消息仍走 ThrowFromNotRegistered 兼容层）。
-        EntityRuntimeInfo info;
-        if (EntityInfoCache.Get<T>() is not { } cachedInfo)
+        EntityInfoCache.TypedEntityEntry<T> entry;
+        if (EntityInfoCache.GetTyped<T>() is not { } cachedEntry)
         {
             PalORM_Runtime.RuntimeRegistryState state = PalORM_Runtime.CurrentState;
             if (!state._entityInfo.TryGetValue(typeof(T), out EntityRuntimeInfo? loaded))
                 ThrowFromNotRegistered<T>(state);
-            info = loaded;
-            EntityInfoCache.Store<T>(loaded);
+            entry = EntityInfoCache.Store<T>(loaded);
         }
         else
         {
-            info = cachedInfo;
+            entry = cachedEntry;
         }
-        object factory = info.RowFactory;
+        EntityRuntimeInfo info = entry.Info;
+        Func<DbDataReader, T> typedFactory = entry.RowFactory ?? (Func<DbDataReader, T>)info.RowFactory;
         string tableName = info.TableName;
         IReadOnlyList<string> columnNames = info.ColumnNames;
 
@@ -74,7 +74,7 @@ public sealed partial class DataSession<TProvider>
         var builder = new QueryBuilder<T>(new QueryBuilderContext<T>(
             _conn,
             new QueryBuilderServices<T>(
-                TProvider.Dialect, (Func<DbDataReader, T>)factory, _interceptors,
+                TProvider.Dialect, typedFactory, _interceptors,
                 TProvider.CreateParameter, TProvider.QuoteIdentifier,
                 _operationState, null, _options.CommandTimeout,
                 _isolationLevel,  // r5-S2：会话隔离级别透传（WithIsolationLevel 经门禁修改）

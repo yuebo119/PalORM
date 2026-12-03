@@ -49,14 +49,20 @@ internal static class AutoTaggingEmitter
         // ITM-914：三者的签名模板此前缺失（模板化补全）。
         new TerminalMethod("ForEachAsync", "global::System.Threading.Tasks.ValueTask<long>",
             Params: "(this global::PalORM.QueryBuilder<T> builder, global::System.Func<T, global::System.Threading.CancellationToken, global::System.Threading.Tasks.ValueTask> action, global::System.Threading.CancellationToken ct = default)",
-            ForwardArgs: "action, ct"),
+            ForwardArgs: "action, ct",
+            ExpectedTypeParamCount: 1,
+            ExpectedParamCount: 3),
         new TerminalMethod("ToPageAsync", "global::System.Threading.Tasks.ValueTask<(global::System.Collections.Generic.List<T> Rows, long Total)>",
             TypeParams: "<T, TKey>",
             Params: "(this global::PalORM.QueryBuilder<T> builder, int pageSize, global::System.Linq.Expressions.Expression<global::System.Func<T, TKey>> orderBy, TKey? lastValue = default, bool descending = true, global::System.Threading.CancellationToken ct = default)",
-            ForwardArgs: "pageSize, orderBy, lastValue, descending, ct"),
+            ForwardArgs: "pageSize, orderBy, lastValue, descending, ct",
+            ExpectedTypeParamCount: 2,
+            ExpectedParamCount: 6),
         new TerminalMethod("QueryMultipleAsync", "global::System.Threading.Tasks.ValueTask<global::PalORM.GridReader>",
             Params: "(this global::PalORM.QueryBuilder<T> builder, global::System.FormattableString sql, global::System.Threading.CancellationToken ct = default)",
-            ForwardArgs: "sql, ct"),
+            ForwardArgs: "sql, ct",
+            ExpectedTypeParamCount: 1,
+            ExpectedParamCount: 3),
     }.ToImmutableArray();
 
     /// <summary>谓词：节点是 9 个终态方法之一的 InvocationExpression。</summary>
@@ -108,14 +114,26 @@ internal static class AutoTaggingEmitter
         if (op.TargetMethod.ContainingType is not { Name: "QueryBuilderExtensions" } containingType
             || containingType.ContainingNamespace?.ToDisplayString() != "PalORM")
             return null;
-        // ITM-818（r23 实修）：以符号的 OriginalDefinition 名复核终态身份——方法组/泛型构造
-        // 形态下语法层同名不保证是终态本体，误判会在生成物上挂 [InterceptsLocation] 失败
-        //（CS8849 类编译错误，报错点落在生成物内难归因）。
-        string symbolName = op.TargetMethod.OriginalDefinition.Name;
+        // ITM-818（r23 实修）+ H25（2026-12-03）：核对终态名、泛型参数个数与静态方法参数个数，
+        // 避免命中新增重载（如 ToPageAsync<T, TKey>(..., TKey? lastValue) where TKey : struct）时
+        // 发射签名不匹配的拦截方法导致 CS9144 编译错误。
+        IMethodSymbol originalMethod = op.TargetMethod.OriginalDefinition;
+        string symbolName = originalMethod.Name;
+        int actualTypeParamCount = originalMethod.TypeParameters.Length;
+        int actualParamCount = originalMethod.Parameters.Length;
         bool isKnownTerminal = false;
         foreach (var terminal in s_terminals)
         {
-            if (symbolName == terminal.Name) { isKnownTerminal = true; break; }
+            if (symbolName == terminal.Name
+                && actualTypeParamCount == terminal.ExpectedTypeParamCount
+                && actualParamCount == terminal.ExpectedParamCount
+                // H17 新增的 where TKey : struct 重载不与无约束模板匹配，跳过拦截防 CS9144
+                && !(symbolName == "ToPageAsync" && originalMethod.TypeParameters.Length == 2
+                    && originalMethod.TypeParameters[1].HasValueTypeConstraint))
+            {
+                isKnownTerminal = true;
+                break;
+            }
         }
         if (!isKnownTerminal) return null;
 
@@ -275,7 +293,9 @@ internal static class AutoTaggingEmitter
         string TypeParams = "<T>",
         string Params = "(this global::PalORM.QueryBuilder<T> builder, global::System.Threading.CancellationToken ct = default)",
         string Constraints = "where T : class, new()",
-        string ForwardArgs = "ct");
+        string ForwardArgs = "ct",
+        int ExpectedTypeParamCount = 1,
+        int ExpectedParamCount = 2);
 
     /// <summary>
     /// 拦截目标。增量缓存相等性（审计 GEN-014 修正注释）：成员 <see cref="InterceptableLocation"/>

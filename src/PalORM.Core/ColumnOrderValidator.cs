@@ -57,6 +57,9 @@ internal static class ColumnOrderValidator
 
         internal static IReadOnlyList<string>? Get()
         {
+            // OPT-1（2026-12-03）：优先复用 EntityInfoCache.FactoryPer<T> 统一槽，避免重复维护独立泛型静态槽
+            if (EntityInfoCache.TryGetExpectedColumns<T>(out IReadOnlyList<string>? fromUnified))
+                return fromUnified;
             ColumnsEntry? entry = _current;
             if (entry is not null && entry.Generation == PalORM_Runtime.RegistryGeneration)
                 return entry.Columns;

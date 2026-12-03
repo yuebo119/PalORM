@@ -133,6 +133,27 @@ public sealed class ReviewClosureRegressionTests
         await Assert.That(interceptor.ErrorCount).IsEqualTo(0);
     }
 
+    [Test]
+    public async Task OPT8_OPT12_OPT4_PoolSyncFastPath_AndMergedClauseCache_WorkCorrectly()
+    {
+        await using var pool = DataSessionPool<SqliteProvider>.Create(
+            new DbOptions { ConnectionString = "Data Source=:memory:" }, maxIdleSize: 2);
+        await using (var s1 = await pool.RentAsync())
+        {
+            await s1.ExecuteAsync($"CREATE TABLE h16_probe (id INTEGER PRIMARY KEY, name TEXT NOT NULL)");
+            await s1.ExecuteAsync($"INSERT INTO h16_probe (id, name) VALUES (1, 'alpha'), (2, 'beta')");
+        }
+        // 第二次租出应命中干净暖会话同步快路径，且 OPT-4 单参内联 + OPT-12 单表缓存工作正常
+        ValueTask<DataSession<SqliteProvider>> rentTask = pool.RentAsync();
+        await Assert.That(rentTask.IsCompletedSuccessfully).IsTrue();
+        await using var s2 = await rentTask;
+        List<H16ProbeRow> rows = await s2.From<H16ProbeRow>()
+            .Where($"id = {1L}")
+            .OrWhere($"name = {"beta"}")
+            .ToListAsync();
+        await Assert.That(rows.Count).IsEqualTo(2);
+    }
+
     private sealed class ThrowingAfterInterceptor : IQueryInterceptor
     {
         public int BeforeCount;

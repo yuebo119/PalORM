@@ -50,17 +50,21 @@ internal static class MemberResolver
     internal static string GetColumnName<TEntity>(string propertyName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);
-        ColumnMapPer<TEntity>.ColumnMapEntry? entry = ColumnMapPer<TEntity>.Current;
-        IReadOnlyDictionary<string, string>? mapping = entry is not null
-            && entry.Generation == PalORM_Runtime.RegistryGeneration
-                ? entry.Map
-                : null;
-        if (mapping is null
-            && PalORM_Runtime.PropertyToColumn.TryGetValue(typeof(TEntity), out var loaded))
+        IReadOnlyDictionary<string, string>? mapping;
+        if (!EntityInfoCache.TryGetPropertyToColumn<TEntity>(out mapping))
         {
-            mapping = loaded;
-            ColumnMapPer<TEntity>.Current =
-                new ColumnMapPer<TEntity>.ColumnMapEntry(loaded, PalORM_Runtime.RegistryGeneration);
+            ColumnMapPer<TEntity>.ColumnMapEntry? entry = ColumnMapPer<TEntity>.Current;
+            mapping = entry is not null
+                && entry.Generation == PalORM_Runtime.RegistryGeneration
+                    ? entry.Map
+                    : null;
+            if (mapping is null
+                && PalORM_Runtime.PropertyToColumn.TryGetValue(typeof(TEntity), out var loaded))
+            {
+                mapping = loaded;
+                ColumnMapPer<TEntity>.Current =
+                    new ColumnMapPer<TEntity>.ColumnMapEntry(loaded, PalORM_Runtime.RegistryGeneration);
+            }
         }
         if (mapping is null || !mapping.TryGetValue(propertyName, out string? columnName))
         {

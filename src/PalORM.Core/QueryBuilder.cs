@@ -272,46 +272,16 @@ public struct QueryBuilder<T> where T : class, new()
 
     private void AddParenthesizedClause(string prefix, FormattableString clause)
     {
-        var (sql, parameters) = BindFormattableString(clause);
-        // ITM-745(r20)：空/空白子句生成 "()" / "AND ()" 非法 SQL，晚失败在 DB 侧——
-        // 入口显式拒绝（Raw 已有同类守卫，此处统一 Where/OrWhere/Having/With 一族）。
-        if (string.IsNullOrWhiteSpace(sql))
-            throw new ArgumentException(
-                "Query clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(clause));
-        AddClause(QueryClauseKind.Where, GetClauseText(QueryClauseKind.Where, prefix, sql, parenthesized: true), parameters);
+        byte mode = FormattableSqlFormatter.ClauseModeAndParen;
+        if (prefix.Length == 0)
+            mode = FormattableSqlFormatter.ClauseModeParen;
+        else if (prefix[0] == 'O')
+            mode = FormattableSqlFormatter.ClauseModeOrParen;
+        AddFormattableClauseWithMode(QueryClauseKind.Where, clause, mode);
     }
 
-    /// <summary>子句最终文本的进程级记忆化（M2.3，2026-10-31）：前缀 + 内层 SQL 都是
-    /// 缓存化的稳定串（FormatCached 返回同一实例），同输入恒同输出；命中路径省一次
-    /// 插值分配（Where 约 60~80B/子句）。键含方言与 Kind，避免跨方言/跨子句类别串用。</summary>
-    /// <summary>H18①（2026-12-03）：闭合括号前检查尾随行注释（-- 或 MySQL #），
-    /// 若末行存在行注释且未换行则补 <c>\n</c>，防止自动拼接的闭括号被注释吞掉。</summary>
     internal static string CloseParenthesisSuffix(string sql, SqlDialect dialect)
-    {
-        int lastNewLine = sql.LastIndexOf('\n');
-        ReadOnlySpan<char> lastLine = lastNewLine >= 0 ? sql.AsSpan(lastNewLine + 1) : sql.AsSpan();
-        if (lastLine.Contains("--", StringComparison.Ordinal)
-            || (dialect == SqlDialect.MySql && lastLine.IndexOf('#') >= 0))
-        {
-            return "\n)";
-        }
-        return ")";
-    }
-
-    private string GetClauseText(QueryClauseKind kind, string prefix, string sql, bool parenthesized)
-    {
-        var key = new QueryBuilderShared.ClauseTextKey(_dialect, kind, prefix, sql, parenthesized);
-        if (QueryBuilderShared.ClauseText.TryGetValue(key, out string? text))
-            return text;
-        text = parenthesized
-            ? string.Concat(prefix, "(", sql, CloseParenthesisSuffix(sql, _dialect))
-            : prefix + sql;
-        // M10（2026-12-03）：施加容量上限防止动态格式串场景无界泄漏
-        if (QueryBuilderShared.ClauseText.Count >= SqlShapeCache.MaxEntries)
-            QueryBuilderShared.ClauseText.Clear();
-        QueryBuilderShared.ClauseText.TryAdd(key, text);
-        return text;
-    }
+        => FormattableSqlFormatter.CloseParenthesisSuffix(sql, dialect);
 
     /// <summary>排序。重复调用退化为多键续排（等价 ThenBy）——避免生成双 ORDER BY 非法 SQL（ITM-306）。</summary>
     public QueryBuilder<T> OrderBy<TKey>(Expression<Func<T, TKey>> member, bool descending = false)
@@ -1020,7 +990,7 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>S5：租户过滤直绑——条件文本与单个参数（名/值）由调用方给出，跳过
     /// FormattableString 格式化与参数对象创建（执行期才物化 DbParameter）。</summary>
     internal void AddDefaultFilter(string sql, string parameterName, object? value)
-        => AddClause(QueryClauseKind.DefaultFilter, sql, [new ParameterBinding(parameterName, value)]);
+        => AddSingleParameterClause(QueryClauseKind.DefaultFilter, sql, new ParameterBinding(parameterName, value));
 
     /// <summary>G3（2026-10-13 五轮全量重读微项包）：采用共享的无参默认过滤链头节点——
     /// From&lt;T&gt;() 对 SoftDelete 实体注入的默认过滤子句零参数、全部成分只由 TProvider 决定，
@@ -1539,12 +1509,14 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     private (string Sql, IReadOnlyList<ParameterBinding> Parameters) BindFormattableString(FormattableString sql)
+        => BindFormattableStringWithMode(sql, FormattableSqlFormatter.ClauseModeNone);
+
+    private (string Sql, IReadOnlyList<ParameterBinding> Parameters) BindFormattableStringWithMode(
+        FormattableString sql, byte clauseMode)
     {
         int baseIndex = _parameterCount;
-        string formatted = FormatFormattableSql(sql, baseIndex, _dialect);
-        // S5：0 参复用共享空表；1 参用单元素数组（原 List 对象 + 背衬数组约 64B/查询）。
-        // 参数延迟物化（2026-10-22）：这里只存（名, 值）——DbParameter 由执行期按需创建，
-        // 命令复用槽命中时直接写值，不再每查询新建驱动参数对象。
+        string formatted = FormattableSqlFormatter.FormatClauseCached(
+            sql.Format, baseIndex, sql.ArgumentCount, _dialect, clauseMode);
         if (sql.ArgumentCount == 0)
             return (formatted, QueryBuilderShared.EmptyParameters);
         if (sql.ArgumentCount == 1)
@@ -1560,18 +1532,62 @@ public struct QueryBuilder<T> where T : class, new()
         return (formatted, parameters);
     }
 
+    /// <summary>OPT-4（2026-12-03）：单参数子句直接内联进 ClauseNode，彻底消除 new ParameterBinding[1] 分配。</summary>
+    private void AddFormattableClauseWithMode(QueryClauseKind kind, FormattableString clause, byte clauseMode)
+    {
+        int baseIndex = _parameterCount;
+        string clauseText = FormattableSqlFormatter.FormatClauseCached(
+            clause.Format, baseIndex, clause.ArgumentCount, _dialect, clauseMode);
+        if (clauseText.Length == 0)
+            throw new ArgumentException(
+                "Query clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(clause));
+        if (clause.ArgumentCount == 0)
+        {
+            AddClause(kind, clauseText, QueryBuilderShared.EmptyParameters);
+            return;
+        }
+        if (clause.ArgumentCount == 1)
+        {
+            AddSingleParameterClause(kind, clauseText, new ParameterBinding(GetParameterName(baseIndex), clause.GetArgument(0)));
+            return;
+        }
+        var parameters = new ParameterBinding[clause.ArgumentCount];
+        for (int i = 0; i < clause.ArgumentCount; i++)
+            parameters[i] = new ParameterBinding(GetParameterName(baseIndex + i), clause.GetArgument(i));
+        AddClause(kind, clauseText, parameters);
+    }
+
     private void AddFormattableClause(QueryClauseKind kind, string prefix, FormattableString formattable)
     {
-        var (sql, parameters) = BindFormattableString(formattable);
-        // ITM-745(r20)：同 AddParenthesizedClause——空子句生成 "HAVING " 无内容等非法 SQL
+        byte mode = prefix switch
+        {
+            "HAVING " => FormattableSqlFormatter.ClauseModeHaving,
+            "AND " => FormattableSqlFormatter.ClauseModeHavingAnd,
+            _ => FormattableSqlFormatter.ClauseModeNone,
+        };
+        if (mode != FormattableSqlFormatter.ClauseModeNone)
+        {
+            AddFormattableClauseWithMode(kind, formattable, mode);
+            return;
+        }
+        var (sql, fallbackParams) = BindFormattableString(formattable);
         if (string.IsNullOrWhiteSpace(sql))
             throw new ArgumentException(
                 "Query clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(formattable));
-        AddClause(kind, GetClauseText(kind, prefix, sql, parenthesized: false), parameters);
+        AddClause(kind, prefix + sql, fallbackParams);
     }
 
     private ParameterBinding CreateBinding(object? value, int localOffset = 0)
         => new(GetParameterName(_parameterCount + localOffset), value);
+
+    private void AddSingleParameterClause(
+        QueryClauseKind kind, string sql, in ParameterBinding parameter, bool qualifyColumn = false)
+    {
+        _clauseChain = new ClauseNode(_clauseChain, kind, sql, parameter, qualifyColumn);
+        _materializedClauses = null;
+        _clauseBitmask |= 1 << (int)kind;
+        _parameterCount += 1;
+    }
 
     private void AddClause(QueryClauseKind kind, string sql,
         IReadOnlyList<ParameterBinding>? parameters = null, bool qualifyColumn = false)
@@ -2055,14 +2071,6 @@ internal static class QueryBuilderShared
     /// 表名/列集，旧 SQL 会让 BuildSql 读到陈旧列清单）。</summary>
     internal static void ClearQualifiedColumnSlots()
         => Interlocked.Increment(ref QualifiedColumnVersion);
-
-    /// <summary>Where/Having/With 等 FormattableString 子句的最终文本缓存（M2.3，2026-10-31）：
-    /// 键含方言、子句类别、前缀与内层 SQL（FormatCached 的稳定输出）；同输入恒同输出，
-    /// 命中路径省一次插值分配。键空间有限（内层 SQL 由 FormatCached 的有界缓存产出）。</summary>
-    internal readonly record struct ClauseTextKey(
-        SqlDialect Dialect, QueryClauseKind Kind, string Prefix, string Sql, bool Parenthesized);
-
-    internal static readonly System.Collections.Concurrent.ConcurrentDictionary<ClauseTextKey, string> ClauseText = new();
 
     /// <summary>把延迟绑定物化为驱动参数——只由非热路径（DryRun/测试/管道/ToPage）与
     /// 拦截器上下文消费；执行热路径直接使用绑定。</summary>

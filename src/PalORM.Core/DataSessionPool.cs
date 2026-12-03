@@ -53,8 +53,9 @@ public sealed class DataSessionPool<TProvider> : IAsyncDisposable
 
     /// <summary>租出一个会话——空闲优先复用（连接非 Open 的闲置项丢弃重建：池化期间被
     /// 外部关闭的连接不进入租期）；无空闲则新建（含连接建立与初始化）。租出即用
-    /// <c>await using</c> 消费，DisposeAsync 即归还。</summary>
-    public async ValueTask<DataSession<TProvider>> RentAsync(CancellationToken ct = default)
+    /// <c>await using</c> 消费，DisposeAsync 即归还。
+    /// OPT-8（2026-12-03）：非 async 同步快路径——命中干净暖会话时直接返回已完成 ValueTask，零堆分配。</summary>
+    public ValueTask<DataSession<TProvider>> RentAsync(CancellationToken ct = default)
     {
         DataSession<TProvider>? rented = null;
         List<DataSession<TProvider>>? discarded = null;
@@ -70,9 +71,35 @@ public sealed class DataSessionPool<TProvider> : IAsyncDisposable
                     (discarded ??= []).Add(candidate);
             }
         }
-        // 锁外释放被丢弃的闲置会话（健康校验失败的连接走真实释放）。加固（2026-10-13）：
-        // 清理失败不得打穿租出方——连接已判死，其释放异常无诊断价值（DiscardReadConnectionAsync
-        // 同口径静默），租出方不该为一个死资源的清理买单。
+        if (discarded is null && rented is not null)
+        {
+            ValueTask prep = rented.PrepareForRentAsync(ct);
+            if (prep.IsCompletedSuccessfully)
+                return new ValueTask<DataSession<TProvider>>(rented);
+            return FinishRentedPrepareAsync(rented, prep, ct);
+        }
+        return RentSlowAsync(rented, discarded, ct);
+    }
+
+    private async ValueTask<DataSession<TProvider>> FinishRentedPrepareAsync(
+        DataSession<TProvider> rented, ValueTask prep, CancellationToken ct)
+    {
+        try
+        {
+            await prep.ConfigureAwait(false);
+            return rented;
+        }
+        catch
+        {
+            try { await rented.TearDownFromPoolAsync().ConfigureAwait(false); }
+            catch (Exception cleanupException) { _ = cleanupException; }
+            return await CreateFreshSessionAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask<DataSession<TProvider>> RentSlowAsync(
+        DataSession<TProvider>? rented, List<DataSession<TProvider>>? discarded, CancellationToken ct)
+    {
         if (discarded is not null)
         {
             foreach (DataSession<TProvider> dead in discarded)

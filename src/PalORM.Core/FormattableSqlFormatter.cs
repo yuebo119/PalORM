@@ -28,22 +28,62 @@ internal static class FormattableSqlFormatter
     // 会让同一格式串产生不同键——因此"有限键集"只对单看 Format 成立，需要显式上限兜底。
     private const int MaxEntries = 4096;
 
+    // OPT-12（2026-12-03）：合并 FormattableSqlFormatter 与 QueryBuilderShared.ClauseText 为单一有界表；
+    // prefixFlags 位编码：0=裸格式化，1=括号包裹，2=AND+括号，3=OR+括号，4=HAVING+空格，5=HAVING AND+空格。
+    // 命中路径由两次 ConcurrentDictionary 查找合并为一次，且天然有界根治 M10。
+    internal const byte ClauseModeNone = 0;
+    internal const byte ClauseModeParen = 1;
+    internal const byte ClauseModeAndParen = 2;
+    internal const byte ClauseModeOrParen = 3;
+    internal const byte ClauseModeHaving = 4;
+    internal const byte ClauseModeHavingAnd = 5;
+
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect), string> ShapeCache = new();
+        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode), string> ShapeCache = new();
 
     /// <summary>带形状缓存的格式化入口——QueryBuilder 热路径经此调用。
     /// P2-11：方言进键（MySQL 反斜杠转义改变引号状态机输出）。</summary>
     internal static string FormatCached(string format, int baseIndex, int argumentCount, SqlDialect dialect)
+        => FormatClauseCached(format, baseIndex, argumentCount, dialect, ClauseModeNone);
+
+    /// <summary>OPT-12（2026-12-03）：单表缓存格式化并一步产出带前缀/括号的最终子句文本。</summary>
+    internal static string FormatClauseCached(
+        string format, int baseIndex, int argumentCount, SqlDialect dialect, byte clauseMode)
     {
-        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect) key =
-            (format, baseIndex, argumentCount, dialect);
-        // 命中路径零额外开销（与原先的 GetOrAdd 同为一次查表）
+        var key = (format, baseIndex, argumentCount, dialect, clauseMode);
         if (ShapeCache.TryGetValue(key, out string? cached)) return cached;
-        // 未命中才做容量治理：超限整体清空（自愈式重置）。格式化是纯函数，重建成本远低于
-        // "拒写导致缓存冻结在早期形状"的永久失效（与 SqlShapeCache 的拒写纪律不同，
-        // 那是因为形状缓存条目构建更贵且可观测计数被外部依赖）。
         if (ShapeCache.Count >= MaxEntries) ShapeCache.Clear();
-        return ShapeCache.GetOrAdd(key, static k => Format(k.Format, k.BaseIndex, k.ArgumentCount, k.Dialect));
+        return ShapeCache.GetOrAdd(key, static k =>
+        {
+            string formatted = Format(k.Format, k.BaseIndex, k.ArgumentCount, k.Dialect);
+            if (k.ClauseMode == ClauseModeNone)
+                return formatted;
+            if (string.IsNullOrWhiteSpace(formatted))
+                return string.Empty;
+            return k.ClauseMode switch
+            {
+                ClauseModeParen => string.Concat("(", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+                ClauseModeAndParen => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+                ClauseModeOrParen => string.Concat("OR (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+                ClauseModeHaving => "HAVING " + formatted,
+                ClauseModeHavingAnd => "AND " + formatted,
+                _ => formatted,
+            };
+        });
+    }
+
+    /// <summary>H18①（2026-12-03）：闭合括号前检查尾随行注释（-- 或 MySQL #），
+    /// 若末行存在行注释且未换行则补 <c>\n</c>，防止自动拼接的闭括号被注释吞掉。</summary>
+    internal static string CloseParenthesisSuffix(string sql, SqlDialect dialect)
+    {
+        int lastNewLine = sql.LastIndexOf('\n');
+        ReadOnlySpan<char> lastLine = lastNewLine >= 0 ? sql.AsSpan(lastNewLine + 1) : sql.AsSpan();
+        if (lastLine.Contains("--", StringComparison.Ordinal)
+            || (dialect == SqlDialect.MySql && lastLine.IndexOf('#') >= 0))
+        {
+            return "\n)";
+        }
+        return ")";
     }
 
     /// <summary>便捷重载——委托给纯字符串签名版本（保持既有调用点与契约测试不变）。</summary>

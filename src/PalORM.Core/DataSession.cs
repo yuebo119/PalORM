@@ -842,16 +842,31 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         => Volatile.Read(ref _connectionPoisoned) == 0
             && _conn.State == System.Data.ConnectionState.Open;
 
-    /// <summary>租出准备：驻留态复位 + Provider 连接态复位。后者对干净 SQLite 句柄是零往返
-    /// （脏标记机制见 <see cref="IDbProvider.MarkConnectionStateUnknown"/>），网络驱动为 no-op；
-    /// 修复池化会话跨租期携带上一租期原生 SQL 改写的连接态。</summary>
-    internal async ValueTask PrepareForRentAsync(CancellationToken ct)
+    /// <summary>租出准备：驻留态复位 + Provider 连接态复位。
+    /// OPT-8（2026-12-03）：非 async 外壳——干净暖会话（未标脏、未达探活间隔、无待初始化读连接、
+    /// Provider 初始化同步完成）零状态机同步返回，使高频租还达到 0 堆分配。</summary>
+    internal ValueTask PrepareForRentAsync(CancellationToken ct)
     {
         _operationState.Unpark();
-        // 2026-10-22 终审 P1-8：网络驱动的 InitializeConnectionAsync 是 no-op，上一租期
-        // 原生 SQL 改写的会话态（search_path/SET ROLE/sql_mode）会带入下一租期。脏会话
-        // 租出时先执行 Provider 复位，再重放池基准 SessionSetupSql。
         bool connectionStateMayBeDirty = Volatile.Read(ref _connectionStateMayBeDirty) != 0;
+        TimeSpan validationInterval = _options.PoolConnectionValidationInterval;
+        bool needsValidation = validationInterval > TimeSpan.Zero
+            && Environment.TickCount64 - Volatile.Read(ref _lastReturnedTimestamp) >= validationInterval.TotalMilliseconds;
+        bool hasReadInit = _readConnection is { State: ConnectionState.Open } && _readConnInitializer is not null;
+
+        if (!connectionStateMayBeDirty && !needsValidation && !hasReadInit)
+        {
+            Task initTask = TProvider.InitializeConnectionAsync(_conn, ct);
+            if (initTask.IsCompletedSuccessfully)
+                return default;
+            return new ValueTask(initTask);
+        }
+        return PrepareForRentSlowAsync(connectionStateMayBeDirty, needsValidation, ct);
+    }
+
+    private async ValueTask PrepareForRentSlowAsync(
+        bool connectionStateMayBeDirty, bool needsValidation, CancellationToken ct)
+    {
         if (connectionStateMayBeDirty)
             await TProvider.ResetConnectionStateAsync(
                 _conn, _commandTimeoutSeconds, ct).ConfigureAwait(false);
@@ -862,10 +877,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 await ExecuteSessionSetupSqlAsync(_options.SessionSetupSql, ct).ConfigureAwait(false);
             Volatile.Write(ref _connectionStateMayBeDirty, 0);
         }
-        // P2-2：空闲超过阈值才探活——活跃池的租还间隔远小于默认 30s，不付 RTT。
-        TimeSpan validationInterval = _options.PoolConnectionValidationInterval;
-        if (validationInterval > TimeSpan.Zero
-            && Environment.TickCount64 - Volatile.Read(ref _lastReturnedTimestamp) >= validationInterval.TotalMilliseconds)
+        if (needsValidation)
         {
             await TProvider.ValidateConnectionAsync(_conn, _commandTimeoutSeconds, ct).ConfigureAwait(false);
         }
