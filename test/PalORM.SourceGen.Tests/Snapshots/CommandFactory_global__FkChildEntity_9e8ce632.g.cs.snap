@@ -245,6 +245,6 @@ internal static class CommandFactory_global__FkChildEntity_9e8ce632
 
     internal static bool HasDefaultKey(global::FkChildEntity entity)
     {
-        return global::System.Collections.Generic.EqualityComparer<long>.Default.Equals(entity.Id, default);
+        return entity.Id == 0 || entity.Id == long.MinValue;
     }
 }

@@ -52,8 +52,9 @@ internal sealed record TableModel(
 
         // 租户列在实体模型中只读：INSERT 由实体承载（ITM-599），UPDATE/UPSERT 的 SET 不得写它，
         // 否则租户会话可把行搬到别的租户（2026-10-21 审计修复）。
-        bool isTenantAware = typeSymbol.GetAttributes().Any(a =>
-            SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.TenantAware));
+        // S-03：沿基类链收集——[TenantAware] 标在基类时派生实体同样获得租户语义。
+        bool isTenantAware = SourceGenerationValidation.HasPalORMAttributeInHierarchy(
+            typeSymbol, PalORMAttributeNames.TenantAware);
 
         List<ColumnModel> columns = [];
         List<IndexModel> indexes = [];
@@ -242,8 +243,9 @@ internal sealed record TableModel(
                 PreventIdReuse: preventIdReuse));
         }
 
-        bool isSoftDelete = typeSymbol.GetAttributes().Any(a =>
-            SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.SoftDelete));  // ITM-512
+        // S-03：沿基类链收集——[SoftDelete] 标在基类时派生实体同样获得软删语义（ITM-512 同源）。
+        bool isSoftDelete = SourceGenerationValidation.HasPalORMAttributeInHierarchy(
+            typeSymbol, PalORMAttributeNames.SoftDelete);
 
         // [Index("name", "col1", "col2", Unique = ...)] → 复合索引（ADR-B）
         // 无名/空列声明跳过生成——PALORM020 已在编译期报错，此处跳过防级联生成错误

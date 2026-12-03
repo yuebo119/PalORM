@@ -229,6 +229,6 @@ internal static class CommandFactory_global__InheritedEntity_3f5411cb
 
     internal static bool HasDefaultKey(global::InheritedEntity entity)
     {
-        return global::System.Collections.Generic.EqualityComparer<long>.Default.Equals(entity.Id, default);
+        return entity.Id == 0 || entity.Id == long.MinValue;
     }
 }

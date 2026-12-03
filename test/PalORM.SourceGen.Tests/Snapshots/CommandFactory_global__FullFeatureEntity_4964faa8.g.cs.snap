@@ -416,6 +416,6 @@ internal static class CommandFactory_global__FullFeatureEntity_4964faa8
 
     internal static bool HasDefaultKey(global::FullFeatureEntity entity)
     {
-        return global::System.Collections.Generic.EqualityComparer<long>.Default.Equals(entity.Id, default);
+        return entity.Id == 0 || entity.Id == long.MinValue;
     }
 }

@@ -805,7 +805,9 @@ public static class QueryBuilderExtensions
     /// 不一致，需强一致用 Snapshot/Serializable 隔离）。批路径（仅 PG 默认形态）以
     /// "两快照"为契约，与 PG 经典路径逐位等价。</para>
     /// <para>lastValue 为上一页末行的 orderBy 键值：非默认值时生成 <c>orderBy &lt; lastValue</c>（降序）
-    /// 或 <c>&gt;</c>（升序）续页条件；首页传 default。键值为 default 的行无法作为续页锚点。</para>
+    /// 或 <c>&gt;</c>（升序）续页条件；首页传 default。键值为 default 的行无法作为续页锚点。
+    /// <b>值类型键</b>：本重载把 <c>default</c> 视为首页，键值 0 须改用可空重载并显式传
+    /// <c>(TKey?)0</c>，否则会被当作无游标重复返回首页。</para>
     /// <para>ITM-582: ① COUNT 查询走 Tracing/Metrics 但<b>不经过</b> IQueryInterceptor（页查询经过）——
     /// 审计型拦截器不会看到 COUNT SQL；② builder 上已设的 <c>Skip()</c> 抛
     /// <see cref="InvalidOperationException"/>（键集分页以 lastValue 锚点续页，OFFSET 语义不适用；

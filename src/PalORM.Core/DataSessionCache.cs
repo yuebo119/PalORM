@@ -46,6 +46,10 @@ internal static class DataSessionCache
     /// 及 SqlSlots 的 UPDATE/DELETE 租户全句构建期复用。</summary>
     internal static readonly ConcurrentDictionary<SqlDialect, string> TenantAppendFragmentCache = new();
 
+    /// <summary>per-Dialect 缓存软删更新护栏追加片段（" AND {quote(deleted_at)} IS NULL"，
+    /// M15，2026-12-03）——片段只含方言标识符，方言内恒定；供 UPDATE 过滤后缀槽构建期复用。</summary>
+    internal static readonly ConcurrentDictionary<SqlDialect, string> SoftDeleteAppendFragmentCache = new();
+
     /// <summary>租户护栏（2026-10-06）：per-(Type, Dialect) 缓存 UPSERT 冲突子句 + 租户守卫——
     /// PG/SQLite 在 RETURNING 前插 WHERE，MySQL 逐赋值项包 IF。供 UpsertWithReturningAsync/
     /// UpsertWithMySqlAsync 消费（SaveCoreAsync 单行 upsert 面）。</summary>
@@ -67,15 +71,16 @@ internal static class DataSessionCache
     internal static readonly ConcurrentDictionary<(Type EntityType, Type KeyType), bool> TypedKeyIdentityCache = new();
 
     /// <summary>OPT-11（2026-12-03）：≤64 列实体的位掩码级 PartialUpdate SQL 缓存，
-    /// 彻底消除 SortedSet 与 string.Join 键分配。</summary>
-    internal static readonly ConcurrentDictionary<(Type, SqlDialect, ulong, bool), string> PartialUpdateMaskSqlCache = new();
+    /// 彻底消除 SortedSet 与 string.Join 键分配。M15：末位 = 软删更新护栏位（与租户位同键，
+    /// 会话态变化不会复用另一形状的 SQL）。</summary>
+    internal static readonly ConcurrentDictionary<(Type, SqlDialect, ulong, bool, bool), string> PartialUpdateMaskSqlCache = new();
 
     /// <summary>PT-5（2026-12-03）：掩码缓存的近似计数——与相邻 <see cref="PartialUpdateSqlCache"/>
     /// 同一容量纪律（满员拒写，被拒形状逐次重建）。原实现满员整体清空，临界状态下两条
     /// PartialUpdate 入口（≤64 列走掩码、更宽走列名键）行为不一致且掩码路径反复抖动。</summary>
     private static int _partialUpdateMaskSqlCacheCount;
 
-    internal static void TryAddPartialUpdateMaskSql((Type, SqlDialect, ulong, bool) key, string sql)
+    internal static void TryAddPartialUpdateMaskSql((Type, SqlDialect, ulong, bool, bool) key, string sql)
     {
         if (Volatile.Read(ref _partialUpdateMaskSqlCacheCount) >= PartialUpdateSqlCacheMaxEntries)
             return;
@@ -83,13 +88,13 @@ internal static class DataSessionCache
             Interlocked.Increment(ref _partialUpdateMaskSqlCacheCount);
     }
 
-    /// <summary>实体级列子集更新的 SQL 缓存——键 = (实体, 方言, 选中列索引串, 是否租户)。
+    /// <summary>实体级列子集更新的 SQL 缓存——键 = (实体, 方言, 选中列索引串, 是否租户, 是否软删护栏)。
     /// <para><b>容量纪律（PERF-3.2，2026-11-05）</b>：总量上限 <see cref="PartialUpdateSqlCacheMaxEntries"/>，
     /// 满则拒写（与 <c>SqlShapeCache</c> 同纪律）。原注释只按"宽表也通常只有少数几种更新形状"
     /// 推断，但键的列子集位是 <b>2^N</b>（N = 可更新列数）——宽表 + 程序化列选择下形状空间是
     /// 指数级，无上界。被拒的形状此后逐次重建，正确性不受影响。</para></summary>
     internal static readonly ConcurrentDictionary<
-        (Type EntityType, SqlDialect Dialect, string Columns, bool Tenant), string> PartialUpdateSqlCache = new();
+        (Type EntityType, SqlDialect Dialect, string Columns, bool Tenant, bool SoftDeleteGuard), string> PartialUpdateSqlCache = new();
 
     /// <summary>列子集更新 SQL 缓存上限（1024，对齐 <c>SqlShapeCache.MaxEntries</c>）。</summary>
     internal const int PartialUpdateSqlCacheMaxEntries = 1024;
@@ -98,7 +103,7 @@ internal static class DataSessionCache
 
     /// <summary>满员拒写式写入：未满才登记并计数（并发窗口下可略超，偏差量 = 并发 Add 数，无害）。</summary>
     internal static void TryAddPartialUpdateSql(
-        (Type EntityType, SqlDialect Dialect, string Columns, bool Tenant) key, string sql)
+        (Type EntityType, SqlDialect Dialect, string Columns, bool Tenant, bool SoftDeleteGuard) key, string sql)
     {
         if (Volatile.Read(ref _partialUpdateSqlCacheCount) >= PartialUpdateSqlCacheMaxEntries) return;
         if (PartialUpdateSqlCache.TryAdd(key, sql)) Interlocked.Increment(ref _partialUpdateSqlCacheCount);
@@ -118,6 +123,7 @@ internal static class DataSessionCache
         QueryBuilderShared.ClearQualifiedColumnSlots();
         FilterFormsCache.Clear();
         TenantAppendFragmentCache.Clear();
+        SoftDeleteAppendFragmentCache.Clear();
         UpsertTenantGuardedSqlCache.Clear();
         BatchUpdateContextCache.Clear();
         TypedKeyIdentityCache.Clear();

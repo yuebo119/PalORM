@@ -756,9 +756,9 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
         CheckQualifiedTable(ctx, type, typeAttributes);
         CheckIdentifierSafety(ctx, type);     // PALORM043（ITM-640 收口）
-        CheckSoftDeleteColumn(ctx, type, typeAttributes, mappedProperties);     // PALORM014
-        CheckTenantColumn(ctx, type, typeAttributes, mappedProperties);         // PALORM018
-        CheckTenantColumnNullable(ctx, type, typeAttributes, mappedProperties); // PALORM040
+        CheckSoftDeleteColumn(ctx, type, mappedProperties);     // PALORM014
+        CheckTenantColumn(ctx, type, mappedProperties);         // PALORM018
+        CheckTenantColumnNullable(ctx, type, mappedProperties); // PALORM040
         ValidateIndexDeclarations(ctx, type, identifierComparer); // PALORM020
         CheckColumnUniqueness(ctx, type, mappedProperties);     // PALORM021
         CheckConcurrencyTokens(ctx, type, mappedProperties);    // PALORM013/012
@@ -785,14 +785,15 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// <summary>PALORM014：[SoftDelete] 实体必须映射 deleted_at 列。
     /// ITM-587：走基类链（与 TableModel.GetMappableProperties 口径一致）——派生类继承
     /// AuditBase 把 deleted_at 放基类时，type.GetMembers() 只查声明类型会误报。
+    /// S-03：特性判定同样走基类链——基类标 [SoftDelete] 时派生实体必须过本检查
+    /// （否则 TableModel 生成软删语义而分析器漏报缺列）。
     /// ITM-659：有效列名 = [Column] 值 ?? 属性名（与 TableModel.cs:52-53 同口径）——
     /// 属性名恰为 deleted_at 且无 [Column] 时同样满足运行时硬编码契约，不得误报。</summary>
     private static void CheckSoftDeleteColumn(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type,
-        ImmutableArray<AttributeData> typeAttributes, ImmutableArray<IPropertySymbol> mappedProperties)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
-        bool isSoftDelete = typeAttributes.Any(attribute =>
-            SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.SoftDelete));
+        bool isSoftDelete = SourceGenerationValidation.HasPalORMAttributeInHierarchy(
+            type, PalORMAttributeNames.SoftDelete);
         if (!isSoftDelete) return;
 
         bool hasSoftDeleteColumn = mappedProperties.Any(property => HasColumnNamed(property, "deleted_at"));
@@ -801,11 +802,11 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     }
 
     private static void CheckTenantColumn(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type,
-        ImmutableArray<AttributeData> typeAttributes, ImmutableArray<IPropertySymbol> mappedProperties)
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
-        bool isTenantAware = typeAttributes.Any(attribute =>
-            SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.TenantAware));
+        // S-03：与 TableModel 同口径——基类标注 [TenantAware] 的派生实体同样要求 tenant_id 列。
+        bool isTenantAware = SourceGenerationValidation.HasPalORMAttributeInHierarchy(
+            type, PalORMAttributeNames.TenantAware);
         if (!isTenantAware) return;
 
         bool hasTenantColumn = mappedProperties.Any(property => HasColumnNamed(property, "tenant_id"));
@@ -835,10 +836,11 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// 报 Error，与本方法注释及 MigrationEmitter 事实均矛盾（阻断合法代码）。</para></summary>
     private static void CheckTenantColumnNullable(
         SymbolAnalysisContext ctx, INamedTypeSymbol type,
-        ImmutableArray<AttributeData> typeAttributes, ImmutableArray<IPropertySymbol> mappedProperties)
+        ImmutableArray<IPropertySymbol> mappedProperties)
     {
-        bool isTenantAware = typeAttributes.Any(attribute =>
-            SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.TenantAware));
+        // S-03：基类标注 [TenantAware] 的派生实体同口径过 NULL 守卫检查。
+        bool isTenantAware = SourceGenerationValidation.HasPalORMAttributeInHierarchy(
+            type, PalORMAttributeNames.TenantAware);
         if (!isTenantAware) return;
 
         foreach (IPropertySymbol property in mappedProperties)
@@ -903,8 +905,9 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     private static void CheckUpdatableColumns(
         SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
     {
-        bool isTenantAware = type.GetAttributes().Any(a =>
-            SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.TenantAware));
+        // S-03：基类标注 [TenantAware] 时租户列同样只读（与 TableModel 的列级 IsTenantColumn 同口径）。
+        bool isTenantAware = SourceGenerationValidation.HasPalORMAttributeInHierarchy(
+            type, PalORMAttributeNames.TenantAware);
         bool hasUpdatable = false;
         foreach (IPropertySymbol property in mappedProperties)
         {

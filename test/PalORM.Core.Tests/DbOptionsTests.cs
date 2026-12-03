@@ -304,6 +304,7 @@ public sealed class DbOptionsTests
             Interceptors = interceptors,
             ValidateQueryColumnOrder = false,
             ValidateMigrationDrift = false,
+            IgnoreSoftDeleteOnUpdate = true,
             UseSynchronousRowRead = true,
             PrepareCacheSize = 66,
             PrepareThreshold = 7,
@@ -320,7 +321,7 @@ public sealed class DbOptionsTests
         await Assert.That(() => (validated with { CommandTimeout = TimeSpan.FromSeconds(-1) }).Validate())
             .Throws<ArgumentOutOfRangeException>();
 
-        // ② with 改一个属性，其余 24 个逐位保留（防 copy ctor 漏复制）
+        // ② with 改一个属性，其余 25 个逐位保留（防 copy ctor 漏复制）
         var copy = validated with { MaxRetries = 8 };
         await Assert.That(copy.ConnectionString).IsEqualTo("dsn-primary");
         await Assert.That(copy.ReadConnectionString).IsEqualTo("dsn-replica");
@@ -340,6 +341,7 @@ public sealed class DbOptionsTests
         await Assert.That(ReferenceEquals(copy.Interceptors, interceptors)).IsTrue();
         await Assert.That(copy.ValidateQueryColumnOrder).IsFalse();
         await Assert.That(copy.ValidateMigrationDrift).IsFalse();
+        await Assert.That(copy.IgnoreSoftDeleteOnUpdate).IsTrue();
         await Assert.That(copy.UseSynchronousRowRead).IsTrue();
         await Assert.That(copy.PrepareCacheSize).IsEqualTo(66);
         await Assert.That(copy.PrepareThreshold).IsEqualTo(7);

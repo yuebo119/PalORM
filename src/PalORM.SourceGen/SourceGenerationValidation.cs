@@ -203,6 +203,28 @@ internal static class SourceGenerationValidation
         => property.GetAttributes().Any(static attribute =>
             IsPalORMAttribute(attribute, PalORMAttributeNames.NotMapped));
 
+    /// <summary>S-03：沿基类链判定实体是否携带指定 PalORM 特性。
+    /// <para><b>为什么不能只用 GetAttributes()</b>：Roslyn 的 <c>INamedTypeSymbol.GetAttributes()</c>
+    /// 只返回<b>本类声明</b>上的特性，不返回基类上的——<c>AttributeUsage(Inherited = true)</c>
+    /// 只影响反射层解析，不影响符号模型。派生实体在基类标注 <c>[TenantAware]</c>/<c>[SoftDelete]</c>
+    /// 时，生成器与分析器必须显式沿 <see cref="ITypeSymbol.BaseType"/> 链收集，否则软删/租户语义
+    /// 在派生类上静默消失。</para>
+    /// <para>遍历口径与 <see cref="EnumerateMappedProperties"/> 的基类链一致（到 object 为止）。</para></summary>
+    internal static bool HasPalORMAttributeInHierarchy(INamedTypeSymbol type, string shortName)
+    {
+        for (INamedTypeSymbol? current = type;
+             current is not null && current.SpecialType != SpecialType.System_Object;
+             current = current.BaseType)
+        {
+            foreach (AttributeData attribute in current.GetAttributes())
+            {
+                if (IsPalORMAttribute(attribute, shortName))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>SQL 标识符安全快检（编译期镜像运行时 <c>PalORM.IdentifierSafety</c> 拒绝范围）：
     /// 空/空白，或含 C0 控制字符（U+0000-U+001F）、DEL（U+007F）、C1 控制字符（U+0080-U+009F）。
     /// 分析器 PALORM043 与 TableModel 发射前守卫共用本判定——netstandard2.0 不能引用 Core，

@@ -1254,6 +1254,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         => _tenantId is not null && !_ignoreFilters
             && (features & EntityFeatures.TenantAware) != 0;
 
+    /// <summary>M15：普通 UPDATE 的软删护栏判定——<c>[SoftDelete]</c> 实体默认在 WHERE 追加
+    /// <c>deleted_at IS NULL</c>，防止把已软删行静默写活。
+    /// <para>关闭途径与 SELECT 默认过滤同源：<c>IgnoreFilters()</c>（临时全量放行）或
+    /// <c>DbOptions.IgnoreSoftDeleteOnUpdate = true</c>（显式逃生口）。结果参与 UPDATE SQL 槽位键
+    /// （<see cref="SqlSlots{T}.UpdateWithFilters"/> bit1）与 PartialUpdate 缓存键，会话态变化
+    /// 不会复用另一种形状的 SQL。</para></summary>
+    private bool HasSoftDeleteUpdateGuard(EntityFeatures features)
+        => !_ignoreFilters && !_options.IgnoreSoftDeleteOnUpdate
+            && (features & EntityFeatures.SoftDelete) != 0;
+
     /// <summary>默认过滤条件的参数名——避开生成 SQL 的 @p{N} 命名空间。</summary>
     private const string _tenantParameterName = "@__tenant0";
 
@@ -1395,6 +1405,35 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// <summary>G4：带租户后缀的 DELETE 全句单值静态槽（同 <see cref="GetUpdateWithTenantSqlFast{T}"/>）。</summary>
     private static string GetDeleteWithTenantSqlFast<T>(string baseSql) where T : class, new()
         => SqlSlots<T>.DeleteWithTenant ??= baseSql + GetTenantAppendFragment();
+
+    /// <summary>软删更新护栏追加片段（" AND deleted_at IS NULL"）——与租户片段同形，
+    /// 值只由方言决定，按 <see cref="SqlDialect"/> 缓存（M15）。</summary>
+    private static string GetSoftDeleteAppendFragment()
+    {
+        SqlDialect dialect = TProvider.Dialect;
+        if (DataSessionCache.SoftDeleteAppendFragmentCache.TryGetValue(dialect, out string? cached))
+            return cached;
+        string fragment = $" AND {TProvider.QuoteIdentifier("deleted_at")} IS NULL";
+        DataSessionCache.SoftDeleteAppendFragmentCache.TryAdd(dialect, fragment);
+        return fragment;
+    }
+
+    /// <summary>M15：普通 UPDATE 的过滤后缀全句（4 槽静态缓存）——bit0=hasTenant，
+    /// bit1=hasSoftDeleteGuard。两个判别位都来自会话态（租户/软删开关）的<b>当次计算结果</b>，
+    /// 并作为槽位键的一部分：会话态不同不会命中另一形态的 SQL。slot 0（无护栏）不走本方法，
+    /// 调用方直接使用生成的全列 UPDATE。</summary>
+    private static string GetUpdateWithFiltersSqlFast<T>(
+        string baseSql, bool hasTenant, bool hasSoftDeleteGuard) where T : class, new()
+    {
+        int slot = (hasTenant ? 1 : 0) | (hasSoftDeleteGuard ? 2 : 0);
+        if (SqlSlots<T>.UpdateWithFilters[slot] is { } cached)
+            return cached;
+        string suffix = (hasTenant ? GetTenantAppendFragment() : "")
+            + (hasSoftDeleteGuard ? GetSoftDeleteAppendFragment() : "");
+        string built = baseSql + suffix;
+        SqlSlots<T>.UpdateWithFilters[slot] = built;
+        return built;
+    }
 
     /// <summary>软删 UPDATE 全句——G4（五轮微项包）起为纯构建器，仅在 2 槽静态缓存未命中时调用
     ///（M1 原注释：原先 DeleteAsync 软删路径每次调用 5 次 QuoteIdentifier + 全句插值）。</summary>

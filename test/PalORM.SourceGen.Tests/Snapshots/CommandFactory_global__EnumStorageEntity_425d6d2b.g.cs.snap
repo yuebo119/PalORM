@@ -262,7 +262,7 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
 
     internal static bool HasDefaultKey(global::EnumStorageEntity entity)
     {
-        return global::System.Collections.Generic.EqualityComparer<long>.Default.Equals(entity.Id, default);
+        return entity.Id == 0 || entity.Id == long.MinValue;
     }
 
     private static string EnumStr_Status(global::SnapshotOrderStatus value)

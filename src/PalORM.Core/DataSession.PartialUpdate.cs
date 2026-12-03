@@ -158,8 +158,9 @@ public sealed partial class DataSession<TProvider>
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         bool tenantFiltered = HasTenantFilter(info.Features);
+        bool softDeleteGuarded = HasSoftDeleteUpdateGuard(info.Features);
         DbTransaction? transaction = GetActiveTransaction();
-        string sql = GetPartialUpdateSqlByMask<T>(info, plan, mask, tenantFiltered);
+        string sql = GetPartialUpdateSqlByMask<T>(info, plan, mask, tenantFiltered, softDeleteGuarded);
 
         await using DbCommand cmd = CreateCommand(transaction);
         cmd.CommandText = sql;
@@ -200,10 +201,12 @@ public sealed partial class DataSession<TProvider>
     }
 
     private static string GetPartialUpdateSqlByMask<T>(
-        EntityRuntimeInfo info, CrudPlan plan, ulong mask, bool tenantFiltered)
+        EntityRuntimeInfo info, CrudPlan plan, ulong mask,
+        bool tenantFiltered, bool softDeleteGuarded)
         where T : class, new()
     {
-        (Type, SqlDialect, ulong, bool) cacheKey = (typeof(T), TProvider.Dialect, mask, tenantFiltered);
+        (Type, SqlDialect, ulong, bool, bool) cacheKey =
+            (typeof(T), TProvider.Dialect, mask, tenantFiltered, softDeleteGuarded);
         if (DataSessionCache.PartialUpdateMaskSqlCache.TryGetValue(cacheKey, out string? cached))
             return cached;
 
@@ -215,9 +218,10 @@ public sealed partial class DataSession<TProvider>
             remaining &= remaining - 1;
             selected.Add(bit);
         }
-        string built = TryBuildStructuredPartialUpdate(info, plan, selected, tenantFiltered, out string structured)
+        string built = TryBuildStructuredPartialUpdate(
+                info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
             ? structured
-            : BuildLegacyPartialUpdateSql<T>(info, plan, selected, tenantFiltered);
+            : BuildLegacyPartialUpdateSql<T>(info, plan, selected, tenantFiltered, softDeleteGuarded);
         DataSessionCache.TryAddPartialUpdateMaskSql(cacheKey, built);
         return built;
     }
@@ -228,8 +232,9 @@ public sealed partial class DataSession<TProvider>
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         bool tenantFiltered = HasTenantFilter(info.Features);
+        bool softDeleteGuarded = HasSoftDeleteUpdateGuard(info.Features);
         DbTransaction? transaction = GetActiveTransaction();
-        string sql = GetPartialUpdateSql<T>(info, plan, selected, tenantFiltered);
+        string sql = GetPartialUpdateSql<T>(info, plan, selected, tenantFiltered, softDeleteGuarded);
 
         await using DbCommand cmd = CreateCommand(transaction);
         cmd.CommandText = sql;
@@ -296,37 +301,42 @@ public sealed partial class DataSession<TProvider>
         return selected;
     }
 
-    /// <summary>构建列子集 UPDATE 全句——按 (T, 方言, 选中列集, 租户位) 缓存。
+    /// <summary>构建列子集 UPDATE 全句——按 (T, 方言, 选中列集, 租户位, 软删护栏位) 缓存。
     /// <para><b>结构化优先（2026-11-23，D2）</b>：主键与并发令牌列取自注册表元数据
     /// （<see cref="EntityRuntimeInfo.PkColumn"/> / <see cref="EntityRuntimeInfo.ConcurrencyColumn"/>），
     /// WHERE 参数序与生成物的 <c>BindUpdateWhere</c> 绑定序一致（先主键、后并发令牌，
     /// 见 <c>CommandFactoryEmitter.GenerateBindUpdateWhereBody</c>）。不再从全列 UPDATE 文本里
     /// 反解 WHERE 与版本列：那依赖生成器文本形态，形态一变即抛，且与 ITM-642 在批量侧已废弃的
     /// 反模式同型。</para>
+    /// <para><b>M15</b>：软删护栏位与租户位同进缓存键——<see cref="DbOptions.IgnoreSoftDeleteOnUpdate"/>
+    /// 或 <c>IgnoreFilters()</c> 的取值变化不会复用另一形状的 SQL。</para>
     /// <para><b>回退面</b>：无单一主键（复合主键）或「有版本绑定但无列名」时退回文本反解
     /// <see cref="BuildLegacyPartialUpdateSql{T}"/>，覆盖边缘实体形态与旧生成器程序集。</para></summary>
     private static string GetPartialUpdateSql<T>(
-        EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected, bool tenantFiltered)
+        EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected,
+        bool tenantFiltered, bool softDeleteGuarded)
         where T : class, new()
     {
         string columnKey = string.Join(",", selected);
-        (Type, SqlDialect, string, bool) cacheKey = (typeof(T), TProvider.Dialect, columnKey, tenantFiltered);
+        (Type, SqlDialect, string, bool, bool) cacheKey =
+            (typeof(T), TProvider.Dialect, columnKey, tenantFiltered, softDeleteGuarded);
         if (DataSessionCache.PartialUpdateSqlCache.TryGetValue(cacheKey, out string? cached))
             return cached;
 
-        string built = TryBuildStructuredPartialUpdate(info, plan, selected, tenantFiltered, out string structured)
+        string built = TryBuildStructuredPartialUpdate(
+                info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
             ? structured
-            : BuildLegacyPartialUpdateSql<T>(info, plan, selected, tenantFiltered);
+            : BuildLegacyPartialUpdateSql<T>(info, plan, selected, tenantFiltered, softDeleteGuarded);
         DataSessionCache.TryAddPartialUpdateSql(cacheKey, built);
         return built;
     }
 
     /// <summary>结构化构造：SET 列按选中序重编号，WHERE = 主键（+ 并发令牌）谓词，参数编号从
     /// 「选中 SET 列数」起连续——与 <c>UpdateColumnsEntryAsync</c> 的 <c>bindWhere(entity, cmd, parameterIndex)</c>
-    /// 逐位对应。</summary>
+    /// 逐位对应。租户/软删护栏都是无参字面量谓词，追加在 WHERE 末尾。</summary>
     private static bool TryBuildStructuredPartialUpdate(
-        EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected, bool tenantFiltered,
-        out string sql)
+        EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected,
+        bool tenantFiltered, bool softDeleteGuarded, out string sql)
     {
         sql = "";
         if (info.PkColumn is not { Length: > 0 } pkColumn)
@@ -355,8 +365,11 @@ public sealed partial class DataSession<TProvider>
         string tenantSuffix = tenantFiltered
             ? $" AND {TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
             : "";
+        string softDeleteSuffix = softDeleteGuarded
+            ? $" AND {TProvider.QuoteIdentifier("deleted_at")} IS NULL"
+            : "";
         sql = $"UPDATE {TProvider.QuoteIdentifier(info.TableName)} SET {string.Join(", ", setItems)}"
-            + $"{versionSet}{where}{tenantSuffix}";
+            + $"{versionSet}{where}{tenantSuffix}{softDeleteSuffix}";
         return true;
     }
 
@@ -364,7 +377,8 @@ public sealed partial class DataSession<TProvider>
     /// <para><b>格式依赖</b>：生成器的 UPDATE 恒为 <c>UPDATE … SET … WHERE …</c>，并发令牌
     /// 谓词是 WHERE 的最后一个 <c>AND</c> 分支。列子集不同只改 SET 段，WHERE 文本结构稳定。</para></summary>
     private static string BuildLegacyPartialUpdateSql<T>(
-        EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected, bool tenantFiltered)
+        EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected,
+        bool tenantFiltered, bool softDeleteGuarded)
         where T : class, new()
     {
         CommandSqlSet sqls = GetCommandSqls<T>();
@@ -414,7 +428,10 @@ public sealed partial class DataSession<TProvider>
         string tenantSuffix = tenantFiltered
             ? $" AND {TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
             : "";
+        string softDeleteSuffix = softDeleteGuarded
+            ? $" AND {TProvider.QuoteIdentifier("deleted_at")} IS NULL"
+            : "";
         return $"UPDATE {TProvider.QuoteIdentifier(info.TableName)} SET {string.Join(", ", setItems)}" +
-            $"{versionSet}{rewrittenWhere}{tenantSuffix}";
+            $"{versionSet}{rewrittenWhere}{tenantSuffix}{softDeleteSuffix}";
     }
 }

@@ -140,7 +140,8 @@ public struct QueryBuilder<T> where T : class, new()
     internal DbTransaction? _transaction;
     /// <summary>ITM-763(r21)：参数名 → [SensitiveData] 掩码。Set() 写入敏感列时登记，
     /// 执行管线经 QueryContext.SensitiveParameterMasks 交给拦截器脱敏。null = 无敏感参数
-    /// （零分配；绝大多数实体无敏感列）。CloneForExecution 深拷贝（与子句参数同纪律）。</summary>
+    /// （零分配；绝大多数实体无敏感列）。<b>S-09</b>：Set 登记走写时复制（每次替换为新字典），
+    /// struct 分叉（值拷贝）后两实例的后续登记互不污染；CloneForExecution 另按执行快照深拷贝。</summary>
     internal Dictionary<string, string>? _sensitiveMasks;
     internal readonly IQueryCache _queryCache;
     /// <summary>A9（2026-10-01）：读查询命令复用槽（会话所有，builder 仅持引用）——
@@ -636,9 +637,19 @@ public struct QueryBuilder<T> where T : class, new()
         // ITM-763(r21)：敏感列掩码登记——执行管线经 QueryContext.SensitiveParameterMasks
         // 交给拦截器（AuditInterceptor 据此以掩码替代真实值）。注册表由生成器发射
         // （SensitiveColumnMasks），仅实体有敏感列时才产生分配。
+        // S-09（2026-12-03）：写时复制——QueryBuilder<T> 是 struct，`var fork = root;` 让两个
+        // 实例共享同一字典引用；就地在共享字典上写入会让分叉 builder 的掩码互相污染
+        // （fork.Set 的列掩码泄漏进 root 的执行快照）。每次登记复制现有条目：敏感 SET 极少
+        //（每个 builder 通常 0-2 条），成本可忽略；CloneForExecution 仍按执行快照深拷贝。
         if (PalORM_Runtime.SensitiveColumnMasks.TryGetValue(typeof(T), out var columnMasks)
             && columnMasks.TryGetValue(columnName, out string? mask))
-            (_sensitiveMasks ??= new Dictionary<string, string>(4))[parameter.Name] = mask;
+        {
+            Dictionary<string, string> masks = _sensitiveMasks is null
+                ? new Dictionary<string, string>(4)
+                : new Dictionary<string, string>(_sensitiveMasks);
+            masks[parameter.Name] = mask;
+            _sensitiveMasks = masks;
+        }
         string prefix = HasClause(QueryClauseKind.Set) ? ", " : "SET ";
         AddClause(QueryClauseKind.Set,
             $"{prefix}{_quoteIdentifier(columnName)} = {parameter.Name}", [parameter]);

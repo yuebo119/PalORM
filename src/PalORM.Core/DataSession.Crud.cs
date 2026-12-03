@@ -452,15 +452,16 @@ public sealed partial class DataSession<TProvider>
     }
 
     /// <summary>取可复用的单行 UPDATE 命令并把实体绑到参数池。
-    /// <para>晋升阈值与租户/旧模型程序集的排除见 <see cref="TryAcquireInsertCommand"/> 与本节注释。</para>
+    /// <para>晋升阈值与租户/软删护栏的排除见 <see cref="TryAcquireInsertCommand"/> 与本节注释：
+    /// 两种过滤形态的命令文本随会话判别位变化（租户值/软删护栏），不进入复用槽。</para>
     /// <para>返回的命令归会话所有（会话释放时统一 Dispose），调用方不得释放。</para></summary>
     private DbCommand? TryAcquireUpdateCommand<T>(
         string updateSql, CrudPlan plan, T entity, ref int servedOps,
-        DbTransaction? activeTransaction, EntityFeatures features, out bool needsPrepare)
+        DbTransaction? activeTransaction, bool filtered, out bool needsPrepare)
         where T : class, new()
     {
         needsPrepare = false;
-        if (plan.BindUpdateValues is not { } valuesBinder || HasTenantFilter(features))
+        if (plan.BindUpdateValues is not { } valuesBinder || filtered)
             return null;
 
         if (_reusableUpdate is { } reusable && reusable.EntityType == typeof(T))
@@ -1017,15 +1018,20 @@ public sealed partial class DataSession<TProvider>
         if (updateSql.Length == 0)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no updatable columns.");
-        // 生成的 UPDATE 以 "WHERE pk = @pN [AND version = @pM]" 结尾，可安全追加租户过滤；
-        // 跨租户主键的更新命中 0 行（并发实体表现为 ConcurrencyConflictException，失败关闭）
-        if (HasTenantFilter(info.Features))
-            updateSql = GetUpdateWithTenantSqlFast<T>(updateSql);
+        // 生成的 UPDATE 以 "WHERE pk = @pN [AND version = @pM]" 结尾，可安全追加租户/软删过滤；
+        // 跨租户主键或已软删行的更新命中 0 行（并发实体表现为 ConcurrencyConflictException，失败关闭）。
+        // M15：软删护栏默认开启，DbOptions.IgnoreSoftDeleteOnUpdate=true 或 IgnoreFilters() 时关闭；
+        // 两个布尔位一起决定 SQL 槽（bit0=租户、bit1=软删），会话态变化不会复用错误形状。
+        bool tenantFiltered = HasTenantFilter(info.Features);
+        bool softDeleteGuarded = HasSoftDeleteUpdateGuard(info.Features);
+        if (tenantFiltered || softDeleteGuarded)
+            updateSql = GetUpdateWithFiltersSqlFast<T>(updateSql, tenantFiltered, softDeleteGuarded);
 
-        // PL-2：命令/参数复用路径。未晋升（前两次、租户实体或旧模型程序集）时返回 null，
+        // PL-2：命令/参数复用路径。未晋升（前两次、租户/软删护栏实体或旧模型程序集）时返回 null，
         // 走下方新建路径——命令随操作释放，不泄漏。
         DbCommand? reusedUpdate = TryAcquireUpdateCommand(
-            updateSql, plan, entity, ref _updateWriteOps, activeTransaction, info.Features, out bool prepareUpdate);
+            updateSql, plan, entity, ref _updateWriteOps, activeTransaction,
+            tenantFiltered || softDeleteGuarded, out bool prepareUpdate);
         if (reusedUpdate is not null)
         {
             await PreparePromotedCommandAsync(reusedUpdate, prepareUpdate, ct).ConfigureAwait(false);
@@ -1255,6 +1261,10 @@ public sealed partial class DataSession<TProvider>
 
         /// <summary>带租户后缀的 UPDATE 全句（单值——非租户形态不走本槽）。</summary>
         public static string? UpdateWithTenant;
+
+        /// <summary>带租户/软删更新护栏后缀的 UPDATE 全句：bit0=hasTenant，bit1=hasSoftDeleteGuard
+        /// （M15；slot 0 = 无护栏形态不缓存，直接用生成的全列 UPDATE）。</summary>
+        public static readonly string?[] UpdateWithFilters = new string?[4];
 
         /// <summary>带租户后缀的 DELETE 全句（单值）。</summary>
         public static string? DeleteWithTenant;

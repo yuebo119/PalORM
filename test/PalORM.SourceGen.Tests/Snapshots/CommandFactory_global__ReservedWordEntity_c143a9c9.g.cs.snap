@@ -199,6 +199,6 @@ internal static class CommandFactory_global__ReservedWordEntity_c143a9c9
 
     internal static bool HasDefaultKey(global::ReservedWordEntity entity)
     {
-        return global::System.Collections.Generic.EqualityComparer<string>.Default.Equals(entity.Id, default);
+        return string.IsNullOrEmpty(entity.Id);
     }
 }

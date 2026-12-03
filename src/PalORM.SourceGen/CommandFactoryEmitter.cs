@@ -663,7 +663,20 @@ internal static class CommandFactoryEmitter
             sb.AppendLine("        return true;");
             return;
         }
-        sb.AppendLine($"        return global::System.Collections.Generic.EqualityComparer<{pkColumn.ClrTypeName}>.Default.Equals(entity.{pkColumn.EscapedPropertyName}, default);");
+        string pkExpression = $"entity.{pkColumn.EscapedPropertyName}";
+        bool isStringKey = pkColumn.ClrTypeName.Contains("String", StringComparison.OrdinalIgnoreCase);
+        bool isIntKey = pkColumn.ClrTypeName == "int"
+            || pkColumn.ClrTypeName.Contains("Int32", StringComparison.OrdinalIgnoreCase);
+        bool isLongKey = pkColumn.ClrTypeName == "long"
+            || pkColumn.ClrTypeName.Contains("Int64", StringComparison.OrdinalIgnoreCase);
+        if (isStringKey)
+            sb.AppendLine($"        return string.IsNullOrEmpty({pkExpression});");
+        else if (isIntKey)
+            sb.AppendLine($"        return {pkExpression} == 0 || {pkExpression} == int.MinValue;");
+        else if (isLongKey)
+            sb.AppendLine($"        return {pkExpression} == 0 || {pkExpression} == long.MinValue;");
+        else
+            sb.AppendLine($"        return global::System.Collections.Generic.EqualityComparer<{pkColumn.ClrTypeName}>.Default.Equals({pkExpression}, default);");
     }
 
     private static void GenerateIncrementVersionBody(TableModel model, StringBuilder sb)
