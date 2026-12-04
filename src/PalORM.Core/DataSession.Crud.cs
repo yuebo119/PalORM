@@ -1230,6 +1230,12 @@ public sealed partial class DataSession<TProvider>
     /// 唯一决定（方言被闭式 TProvider 钉死），分片即缓存目的（S2326/S2743 抑制理由同 GetByKeySqlSlot）。
     /// 写入竞态良性（同输入恒同输出、引用写原子）；调用点都在操作租约内
     /// （WithTenant/IgnoreFilters 受 ITM-568 门禁保护，租约期间判别位恒定）。</summary>
+    /// <summary>C6 修订（2026-12-04）：组合句槽值改为引用类型。原 <c>(string, string)?</c>
+    /// 元组元素 24 字节，静态数组元素读写非原子；并发首建同槽时读者可能观察到
+    /// <c>HasValue=true</c> 而任一字段仍为 null 的撕裂值，拼出 <c>… WHERE null</c> 或 NRE。
+    /// 单引用发布后读者只可能看到「未写入」或「完整值」两态。</summary>
+    private sealed record ComposedSql(string FilterOnlySql, string WherePrefix);
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "S2326",
         Justification = "T 不出现在字段类型是刻意的：分片键是 (TProvider, T) 的闭合类型本身，各字段是该分片的可能 SQL 之一。")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S2743",
@@ -1255,15 +1261,15 @@ public sealed partial class DataSession<TProvider>
         public static string? AnyBareLimit;
 
         /// <summary>Any 组合句：bit1=hasSoftDelete，bit0=hasTenant（slot 0 不缓存，理由同
-        /// <see cref="CountComposed"/>）。后缀含 LIMIT 1，让引擎在命中首行后短路。</summary>
-        public static readonly (string FilterOnlySql, string WherePrefix)?[] AnyComposed =
-            new (string, string)?[4];
-
-        /// <summary>带租户后缀的 UPDATE 全句（单值——非租户形态不走本槽）。</summary>
-        public static string? UpdateWithTenant;
+        /// <see cref="CountComposed"/>）。后缀含 LIMIT 1，让引擎在命中首行后短路。
+        /// 值类型为引用类型 <see cref="ComposedSql"/>（P2 修订，2026-12-04）：原可空元组
+        /// 元素 24 字节，数组元素读写不保证原子，并发首建可读到 HasValue=true 但字段为
+        /// null 的撕裂值；改单引用发布后「引用写原子」论证成立。</summary>
+        public static readonly ComposedSql?[] AnyComposed = new ComposedSql?[4];
 
         /// <summary>带租户/软删更新护栏后缀的 UPDATE 全句：bit0=hasTenant，bit1=hasSoftDeleteGuard
-        /// （M15；slot 0 = 无护栏形态不缓存，直接用生成的全列 UPDATE）。</summary>
+        /// （M15；slot 0 = 无护栏形态不缓存，直接用生成的全列 UPDATE）。单行 Update 与批量族
+        /// 共用本槽族（批量面 2026-12-04 接入）。</summary>
         public static readonly string?[] UpdateWithFilters = new string?[4];
 
         /// <summary>带租户后缀的 DELETE 全句（单值）。</summary>
@@ -1273,9 +1279,9 @@ public sealed partial class DataSession<TProvider>
         public static string? CountBase;
 
         /// <summary>Count 组合句：bit1=hasSoftDelete，bit0=hasTenant（slot 0 = Empty 不缓存——
-        /// 基底即 filter-only 全句，where 前缀是每次现拼的变长成分）。</summary>
-        public static readonly (string FilterOnlySql, string WherePrefix)?[] CountComposed =
-            new (string, string)?[4];
+        /// 基底即 filter-only 全句，where 前缀是每次现拼的变长成分）。
+        /// 引用类型槽值理由同 <see cref="AnyComposed"/>。</summary>
+        public static readonly ComposedSql?[] CountComposed = new ComposedSql?[4];
 
         /// <summary>聚合后缀（无过滤形态）。</summary>
         public static string? AggregateSuffix;

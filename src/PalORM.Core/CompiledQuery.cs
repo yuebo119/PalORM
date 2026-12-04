@@ -30,7 +30,12 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
     private DbTransaction? _appliedTransaction;
     private int _appliedTimeoutSeconds = int.MinValue;
     private bool _needsPrepare;
-    private bool _prepareFailed;
+    // P2 修订（2026-12-04）：预编译失败后按时间窗重试，替代原永久布尔降级
+    // （一次瞬时故障即让该计划永久失去预编译，且无任何可观测信号）。
+    private long _prepareRetryAfterMilliseconds;
+    /// <summary>预编译失败后的重试间隔（毫秒，单调时钟）。30 秒覆盖典型瞬时抖动，
+    /// 又不至于让长期故障持续在每条语句上付 Prepare 往返。</summary>
+    private const long PrepareRetryDelayMilliseconds = 30_000;
     private bool _disposed;
 
     internal CompiledQuery(DataSession<TProvider> session, string sql, string[] parameterNames)
@@ -268,6 +273,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         _parameters = parameters;
         _parameterTypes = types;
         _needsPrepare = TProvider.PrepareReusedCommands;
+        _prepareRetryAfterMilliseconds = 0;
         _appliedTransaction = null;
         _appliedTimeoutSeconds = int.MinValue;
     }
@@ -344,12 +350,25 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
 
     private async ValueTask<List<T>> ExecuteAndReadAsync(DbCommand command, CancellationToken ct)
     {
-        if (_needsPrepare && !_prepareFailed)
+        // P2 修订（2026-12-04）：失败后按 30 秒窗口重试，窗口内跳过 Prepare 直接执行。
+        // 原实现置 _prepareFailed=true 后永不复位：一次连接抖动即让该计划永久失去预编译，
+        // 且静默无日志。时间窗用 PalORMClock（单调毫秒，测试可注入）。
+        if (_needsPrepare && PalORMClock.Now >= _prepareRetryAfterMilliseconds)
         {
-            _needsPrepare = false;
-            try { await command.PrepareAsync(ct).ConfigureAwait(false); }
-            catch (OperationCanceledException) { _needsPrepare = true; throw; }
-            catch (Exception ex) when (ex is not OutOfMemoryException) { _prepareFailed = true; _ = ex; }
+            try
+            {
+                await command.PrepareAsync(ct).ConfigureAwait(false);
+                _needsPrepare = false;
+                _prepareRetryAfterMilliseconds = 0;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                _prepareRetryAfterMilliseconds = PalORMClock.Now + PrepareRetryDelayMilliseconds;
+                System.Diagnostics.Debug.WriteLine(
+                    $"[PalORM] CompiledQuery prepare failed; retry in {PrepareRetryDelayMilliseconds}ms: "
+                    + $"{ex.GetType().Name}: {ex.Message}");
+            }
         }
         await using DbDataReader reader =
             await _session.ExecuteReaderWithPoisonAsync(command, ct).ConfigureAwait(false);
@@ -423,6 +442,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         _parameters = parameters;
         _parameterTypes = parameterTypes;
         _needsPrepare = TProvider.PrepareReusedCommands;
+        _prepareRetryAfterMilliseconds = 0;
         _appliedTransaction = null;
         _appliedTimeoutSeconds = int.MinValue;
         result = command;

@@ -261,7 +261,10 @@ public struct QueryBuilder<T> where T : class, new()
     {
         ArgumentNullException.ThrowIfNull(clause);  // ITM-664：null 在 BindFormattableString 处 NRE，入口显式拒绝
         AddParenthesizedClause(
-            HasClause(QueryClauseKind.Where) ? "AND " : "", clause);
+            HasClause(QueryClauseKind.Where)
+                ? FormattableSqlFormatter.ClauseModeAndParen
+                : FormattableSqlFormatter.ClauseModeParen,
+            clause);
         return this;
     }
 
@@ -273,19 +276,18 @@ public struct QueryBuilder<T> where T : class, new()
         // 用户子句在独立分组内组合，默认过滤恒以 AND 前置（AppendWhereSection）——
         // 首个用户子句用 OrWhere 时无既有条件可 OR，语义等价 Where。
         AddParenthesizedClause(
-            HasClause(QueryClauseKind.Where) ? "OR " : "", clause);
+            HasClause(QueryClauseKind.Where)
+                ? FormattableSqlFormatter.ClauseModeOrParen
+                : FormattableSqlFormatter.ClauseModeParen,
+            clause);
         return this;
     }
 
-    private void AddParenthesizedClause(string prefix, FormattableString clause)
-    {
-        byte mode = FormattableSqlFormatter.ClauseModeAndParen;
-        if (prefix.Length == 0)
-            mode = FormattableSqlFormatter.ClauseModeParen;
-        else if (prefix[0] == 'O')
-            mode = FormattableSqlFormatter.ClauseModeOrParen;
-        AddFormattableClauseWithMode(QueryClauseKind.Where, clause, mode);
-    }
+    /// <summary>按调用方显式选择的组合模式追加括号子句（P3 修订，2026-12-04：原实现以
+    /// <c>prefix[0] == 'O'</c> 嗅探字符串首字符判 OR，新增前缀（如 "ORDER"）会静默归类错误；
+    /// 改为直接传模式常量）。</summary>
+    private void AddParenthesizedClause(byte mode, FormattableString clause)
+        => AddFormattableClauseWithMode(QueryClauseKind.Where, clause, mode);
 
     internal static string CloseParenthesisSuffix(string sql, SqlDialect dialect)
         => FormattableSqlFormatter.CloseParenthesisSuffix(sql, dialect);

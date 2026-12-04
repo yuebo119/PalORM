@@ -1320,8 +1320,11 @@ public partial class DataSession<TProvider>
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no updatable columns.");
         bool hasTenant = HasTenantFilter<T>();
-        if (hasTenant)
-            updateSql = GetUpdateWithTenantSqlFast<T>(updateSql);
+        // M15 批量面（2026-12-04）：逐条池化路径与单行 UpdateCoreAsync 同契约——
+        // 复用同一槽位族（bit0=租户、bit1=软删），SQL 形状与会话态一一对应。
+        bool softDeleteGuarded = HasSoftDeleteUpdateGuard<T>();
+        if (hasTenant || softDeleteGuarded)
+            updateSql = GetUpdateWithFiltersSqlFast<T>(updateSql, hasTenant, softDeleteGuarded);
 
         DbParameter[] pool = BatchUpdateSqlBuilder.CreateParameterArray(
             paramsPerRow, hasTenant, _tenantParameterName, _tenantId,
@@ -1651,8 +1654,11 @@ public partial class DataSession<TProvider>
                 probe.Dispose();
             }
         }
+        bool softDeleteGuarded = HasSoftDeleteUpdateGuard<T>();
         return new BatchUpdateContext(
-            cached.SetColumns, cached.QuotedTable, cached.QuotedPk, HasTenantFilter<T>());
+            cached.SetColumns, cached.QuotedTable, cached.QuotedPk, HasTenantFilter<T>(),
+            softDeleteGuarded,
+            softDeleteGuarded ? TProvider.QuoteIdentifier("deleted_at") : null);
     }
 
     /// <summary><b>M1/L2</b>：批量 UPDATE 的分批执行内核——拥有批次循环，命令、参数池与
@@ -1722,7 +1728,9 @@ public partial class DataSession<TProvider>
                 lastBatchSql = BatchUpdateSqlBuilder.Build(
                     TProvider.Dialect, ctx.QuotedTable, ctx.QuotedPk, ctx.SetColumns,
                     batchLen, ctx.HasTenantFilter, _tenantParameterName, form,
-                    quotedConcurrencyColumn: version?.QuotedColumn);
+                    quotedConcurrencyColumn: version?.QuotedColumn,
+                    hasSoftDeleteGuard: ctx.HasSoftDeleteGuard,
+                    quotedSoftDeleteColumn: ctx.QuotedSoftDeleteColumn);
                 lastBatchLength = batchLen;
                 AttachParameters(cmd, pool, rowParamCount, poolRowParamCount, tenantParams);
             }
@@ -1869,7 +1877,9 @@ public partial class DataSession<TProvider>
             rowCount: 1, hasTenantFilter: ctx.HasTenantFilter,
             tenantParameterName: _tenantParameterName,
             form: BatchUpdateSqlBuilder.BatchUpdateForm.UnnestArrays,
-            quotedConcurrencyColumn: version?.QuotedColumn);
+            quotedConcurrencyColumn: version?.QuotedColumn,
+            hasSoftDeleteGuard: ctx.HasSoftDeleteGuard,
+            quotedSoftDeleteColumn: ctx.QuotedSoftDeleteColumn);
 
         // 参数对象建一次（每列一个），批间只换 Value
         var parameters = new DbParameter[parameterCount];
@@ -2202,7 +2212,8 @@ public partial class DataSession<TProvider>
     /// M4.4（2026-10-31）：record class → readonly record struct——每调用一次零堆分配
     /// （全部成分是编译期缓存的引用与一个会话态布尔，值语义足够）。</summary>
     private readonly record struct BatchUpdateContext(
-        string[] SetColumns, string QuotedTable, string QuotedPk, bool HasTenantFilter)
+        string[] SetColumns, string QuotedTable, string QuotedPk, bool HasTenantFilter,
+        bool HasSoftDeleteGuard, string? QuotedSoftDeleteColumn)
     {
         public int SetColumnCount => SetColumns.Length;
     }

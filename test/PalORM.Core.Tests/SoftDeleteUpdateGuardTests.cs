@@ -68,6 +68,47 @@ internal sealed class SoftDeleteUpdateGuardTests
     }
 
     [Test]
+    public async Task BulkUpdateAsync_SoftDeletedRow_GuardedByDefault()
+    {
+        // M15 批量面（2026-12-04）：BulkUpdate 与单行 Update 同契约——软删行被
+        // deleted_at IS NULL 排除，活跃行照常更新。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedSoftDeletedRowAsync(session);
+        await session.InsertAsync(new SoftGuardRow { Id = 2L, Name = "active" });
+
+        long affected = await session.BulkUpdateAsync(new List<SoftGuardRow>
+        {
+            new() { Id = 1L, Name = "hijacked" },
+            new() { Id = 2L, Name = "active-upd" },
+        });
+        await Assert.That(affected).IsEqualTo(1L);
+
+        SoftGuardRow? deleted = await session.IgnoreFilters().GetAsync<SoftGuardRow>(1L);
+        await Assert.That(deleted).IsNotNull();
+        await Assert.That(deleted!.Name).IsEqualTo("before");
+        await Assert.That(deleted.DeletedAt).IsNotNull();
+    }
+
+    [Test]
+    public async Task BulkUpdateAsync_IgnoreFilters_AllowsUpdatingSoftDeletedRow()
+    {
+        // 逃生口：IgnoreFilters() 下批量族放行软删行（B7 的显式复活能力保留）
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedSoftDeletedRowAsync(session);
+        session.IgnoreFilters();
+
+        long affected = await session.BulkUpdateAsync(new List<SoftGuardRow>
+        {
+            new() { Id = 1L, Name = "repaired" },
+        });
+        await Assert.That(affected).IsEqualTo(1L);
+
+        SoftGuardRow? stored = await session.GetAsync<SoftGuardRow>(1L);
+        await Assert.That(stored).IsNotNull();
+        await Assert.That(stored!.Name).IsEqualTo("repaired");
+    }
+
+    [Test]
     public async Task UpdateAsync_NonDeletedRow_StillUpdatesWithGuardEnabled()
     {
         // 护栏只排除已软删行——deleted_at IS NULL 的普通行照常更新

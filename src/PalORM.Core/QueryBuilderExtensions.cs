@@ -402,9 +402,11 @@ public static class QueryBuilderExtensions
     /// 实体存活内存（实测 100K 行：分配 15.5MB/存活 10.8MB → 回调形态仅剩每行实体本身）；
     /// 小结果集二者等价。回调逐行同步执行——回调里的 DB 调用会触发 PALORM005（那是正确的）。</para>
     /// <para><b>语义契约</b>：① 不写 <c>WithCache</c> 缓存（流式结果没有可缓存的列表，
-    /// 与 First 族的截断防护同理）；② 拦截器语义与 ToListAsync 一致——OnBefore 按尝试触发、
-    /// OnAfter 携带实际行数、OnError 通知；③ 弹性管线覆盖与 ToListAsync 同口径
-    /// （无事务、非直通）；④ 回调抛出的异常原样上抛并终止枚举（reader/连接经 using 释放）。</para></summary>
+    /// 与 First 族的截断防护同理）；② 拦截器语义与 ToListAsync 一致——OnBefore 每次<b>调用</b>
+    /// 触发一次、OnAfter 携带实际行数、OnError 每次调用至多一次（H16，2026-12-03：OnBefore
+    /// 已移出单次重试核，瞬时故障重试不会重复触发；回调抛异常直接上抛且不重放已交付行）；
+    /// ③ 弹性管线覆盖与 ToListAsync 同口径（无事务、非直通）；④ 回调抛出的异常原样上抛并终止
+    /// 枚举（reader/连接经 using 释放）。</para></summary>
     public static async ValueTask<long> ForEachAsync<T>(
         this QueryBuilder<T> builder,
         Func<T, CancellationToken, ValueTask> action,

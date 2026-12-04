@@ -100,12 +100,14 @@ public sealed partial class DataSession<TProvider>
     /// <summary>G4（五轮微项包）：Count 组合句的纯构建器（仅槽未命中时调用）——条件文本经
     /// <see cref="GetDefaultFilterForms{T}"/> 单一真源派生（(filter-only 全句, where 前缀片段)，
     /// 原值形态与 T4/PG-5 逐位一致），不另立第二真源。</summary>
-    private (string FilterOnlySql, string WherePrefix) BuildCountComposed<T>(
+    private ComposedSql BuildCountComposed<T>(
         EntityRuntimeInfo info, string baseSql)
         where T : class, new()
     {
         string filter = GetDefaultFilterForms<T>(info.Features).Condition;
-        return (baseSql + " WHERE " + filter, baseSql + " WHERE " + filter + " AND (");
+        return new ComposedSql(
+            baseSql + " WHERE " + filter,
+            baseSql + " WHERE " + filter + " AND (");
     }
 
     /// <summary>存在性判断：满足过滤条件的行是否存在。
@@ -186,12 +188,14 @@ public sealed partial class DataSession<TProvider>
     /// <summary>Any 组合句的纯构建器（仅槽未命中时调用）——过滤文本经
     /// <see cref="GetDefaultFilterForms{T}"/> 单一真源派生。FilterOnly 形态自带 LIMIT 1；
     /// where 形态由 WherePrefix 拼用户条件后再补 LIMIT 1。</summary>
-    private (string FilterOnlySql, string WherePrefix) BuildAnyComposed<T>(
+    private ComposedSql BuildAnyComposed<T>(
         EntityRuntimeInfo info, string baseSql)
         where T : class, new()
     {
         string filter = GetDefaultFilterForms<T>(info.Features).Condition;
-        return (baseSql + " WHERE " + filter + " LIMIT 1", baseSql + " WHERE " + filter + " AND (");
+        return new ComposedSql(
+            baseSql + " WHERE " + filter + " LIMIT 1",
+            baseSql + " WHERE " + filter + " AND (");
     }
 
     /// <summary>聚合标量内核（Sum/Max/Min/Avg 共享，v5.4 精炼 L3）。

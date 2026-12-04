@@ -1264,6 +1264,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         => !_ignoreFilters && !_options.IgnoreSoftDeleteOnUpdate
             && (features & EntityFeatures.SoftDelete) != 0;
 
+    /// <summary>M15 批量面（2026-12-04）：批量族等冷调用方的无参重载（语义同源）。</summary>
+    private bool HasSoftDeleteUpdateGuard<T>() where T : class, new()
+        => HasSoftDeleteUpdateGuard(GetEntityFeatures<T>());
+
     /// <summary>默认过滤条件的参数名——避开生成 SQL 的 @p{N} 命名空间。</summary>
     private const string _tenantParameterName = "@__tenant0";
 
@@ -1396,13 +1400,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return sql[..returningIndex] + " WHERE " + qualifiedTenantColumn + " = " + tenantParameterName + sql[returningIndex..];
     }
 
-    /// <summary>G4（2026-10-13 五轮微项包）：带租户后缀的 UPDATE/DELETE 全句单值静态槽——
-    /// 值 = 生成语句 + 租户追加片段，由 (T, 方言) 唯一决定（非租户形态不走本槽）。
-    /// 替代 GetTenantWrappedSql 的 per-(Type, Dialect) 元组键字典查找。</summary>
-    private static string GetUpdateWithTenantSqlFast<T>(string baseSql) where T : class, new()
-        => SqlSlots<T>.UpdateWithTenant ??= baseSql + GetTenantAppendFragment();
-
-    /// <summary>G4：带租户后缀的 DELETE 全句单值静态槽（同 <see cref="GetUpdateWithTenantSqlFast{T}"/>）。</summary>
+    /// <summary>G4：带租户后缀的 DELETE 全句单值静态槽——值 = 生成语句 + 租户追加片段，
+    /// 由 (T, 方言) 唯一决定（非租户形态不走本槽）。
+    /// UPDATE 侧已由 <see cref="GetUpdateWithFiltersSqlFast{T}"/> 的 4 槽族取代（M15 批量面，
+    /// 2026-12-04；原 UpdateWithTenant 单值槽随之删除）。</summary>
     private static string GetDeleteWithTenantSqlFast<T>(string baseSql) where T : class, new()
         => SqlSlots<T>.DeleteWithTenant ??= baseSql + GetTenantAppendFragment();
 
