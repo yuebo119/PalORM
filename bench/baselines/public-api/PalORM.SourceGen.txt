@@ -1,6 +1,7 @@
 F:PalORM.SourceGen.PalORMAnalyzer|BulkUpdateBatchOnVersionedEntity|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|ColumnNameMismatch|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|CompositePrimaryKey|Microsoft.CodeAnalysis.DiagnosticDescriptor
+F:PalORM.SourceGen.PalORMAnalyzer|ComputedAutoIncrementConflict|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|ConcurrencyCheckWithIgnoreOnInsert|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|ConverterOwnedJsonConflict|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|DefaultValueConflicts|Microsoft.CodeAnalysis.DiagnosticDescriptor
@@ -23,6 +24,7 @@ F:PalORM.SourceGen.PalORMAnalyzer|MissingPrimaryKey|Microsoft.CodeAnalysis.Diagn
 F:PalORM.SourceGen.PalORMAnalyzer|MissingSoftDeleteColumn|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|MissingTenantColumn|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|MultipleConcurrencyTokens|Microsoft.CodeAnalysis.DiagnosticDescriptor
+F:PalORM.SourceGen.PalORMAnalyzer|MySqlIndexColumnTooLong|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|NPlusOneDetected|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|NoInsertableColumns|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|NoUpdatableColumns|Microsoft.CodeAnalysis.DiagnosticDescriptor

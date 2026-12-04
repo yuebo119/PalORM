@@ -531,6 +531,7 @@ P:PalORM.DbOptions|CircuitBreakerThreshold|System.Int32
 P:PalORM.DbOptions|CommandTimeout|System.TimeSpan
 P:PalORM.DbOptions|ConnectionString|System.String
 P:PalORM.DbOptions|ConnectionTimeout|System.TimeSpan
+P:PalORM.DbOptions|IgnoreSoftDeleteOnUpdate|System.Boolean
 P:PalORM.DbOptions|Interceptors|System.Collections.Generic.IReadOnlyList`1[[PalORM.IQueryInterceptor, PalORM.Core]]
 P:PalORM.DbOptions|LoggerFactory|Microsoft.Extensions.Logging.ILoggerFactory
 P:PalORM.DbOptions|MaxPoolSize|System.Int32
