@@ -1819,10 +1819,14 @@ public sealed partial class DataSession<TProvider>
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
 
-        // F-06：配置了弹性或需要超时归一化时走对象重载的完整编排，
-        // 避免强类型快路径静默失去重试、熔断与超时包装
-        bool typedFastPathAllowed = !ResilienceConfigured
-            && !CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds);
+        // P-opt-2（2026-12-04）：弹性配置不再强制回退对象重载——类型化路径自带弹性编排
+        // （Entry 层 ExecuteReadWithResilienceAsync），零装箱与重试/熔断正交。原
+        // `!ResilienceConfigured` 门控使默认配置（MaxRetries=3 + 熔断阈值 5）下 typed
+        // 快路径整体失效，20K 键多付 640KB 装箱（实测 55% 分配）。
+        // RequiresElapsedCheck 判据保留：其只对 MySQL 生效，而 typed 分支仅 SQLite/PG，
+        // 恒不触发（防御形态，未来方言接入超时归一时即时生效）。
+        bool typedFastPathAllowed = !CommandTimeoutNormalizer.RequiresElapsedCheck(
+            TProvider.Dialect, _commandTimeoutSeconds);
         if (typedFastPathAllowed && TProvider.Dialect == SqlDialect.Sqlite && CanUseTypedJsonEach<T, TKey>())
             return GetByKeyManyTypedJsonEachEntryAsync<T, TKey>(keys, ct);
         if (typedFastPathAllowed && TProvider.Dialect == SqlDialect.PostgreSql && CanUseTypedKeyArrayCopy<T, TKey>(keys))
@@ -1878,51 +1882,74 @@ public sealed partial class DataSession<TProvider>
                 throw new InvalidOperationException(
                     $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
                     + "use GetAsync per key for composite primary keys.");
+            DbTransaction? activeTransaction = GetActiveTransaction();
             if (!await EnsureJsonEachEngineSupportedAsync<T>(ct).ConfigureAwait(false))
             {
+                // 引擎无 json_each：装箱回退对象路径（该形态 typed 无收益，与改前一致）
                 object[] boxed = new object[keys.Count];
                 for (int i = 0; i < boxed.Length; i++) boxed[i] = keys[i];
-                return await GetByKeyManyCoreAsync<T>(info, GetActiveTransaction(), boxed, ct).ConfigureAwait(false);
+                return await ExecuteReadWithResilienceAsync(
+                    static (state, token) => state.Session.GetByKeyManyCoreAsync<T>(
+                        state.Info, state.Tx, state.Keys, token).AsTask(),
+                    (Session: this, Info: info, Tx: activeTransaction, Keys: (IReadOnlyList<object>)boxed),
+                    activeTransaction, ct).ConfigureAwait(false);
             }
-            DbTransaction? activeTransaction = GetActiveTransaction();
             // PT-3（2026-12-03）：语句文本走 (T, 方言, 过滤位) 静态槽——命中路径零 QuoteIdentifier 与零拼接
             string jsonEachSql = GetGetByKeyManySql<T>(info, jsonEachForm: true);
-            // M9（2026-12-03）：超大键集按 UnnestArraysMaxRowsPerBatch 分批，避免单条 JSON/数组参数过大
-            const int maxPerBatch = 20_000;
-            if (keys.Count <= maxPerBatch)
-            {
-                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
-                    readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
-                DbCommand cmd = lease.Command;
-                cmd.CommandText = jsonEachSql;
-                cmd.CommandTimeout = _commandTimeoutSeconds;
-                cmd.Parameters.Add(TProvider.CreateParameter(
-                    ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, 0, keys.Count)));
-                BindDefaultFilterParameters(cmd, info.Features);
-                return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
-            }
-            var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
-            for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
-            {
-                int count = Math.Min(maxPerBatch, keys.Count - offset);
-                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
-                    readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
-                DbCommand cmd = lease.Command;
-                cmd.CommandText = jsonEachSql;
-                cmd.CommandTimeout = _commandTimeoutSeconds;
-                cmd.Parameters.Add(TProvider.CreateParameter(
-                    ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, offset, count)));
-                BindDefaultFilterParameters(cmd, info.Features);
-                List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
-                combined.AddRange(chunk);
-            }
-            return combined;
+            // P-opt-2（2026-12-04）：弹性编排在 Entry、零装箱执行体在 Core——两者正交，
+            // 配置弹性后不再整段回退对象重载（原 `!ResilienceConfigured` 门控的默认失效缺口）
+            return await ExecuteReadWithResilienceAsync(
+                static (state, token) => state.Session.GetByKeyManyTypedJsonEachCoreAsync<T, TKey>(
+                    state.Info, state.Sql, state.Tx, state.Keys, token),
+                (Session: this, Info: info, Sql: jsonEachSql, Tx: activeTransaction, Keys: keys),
+                activeTransaction, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             MarkConnectionPoisoned(ex);
             throw;
         }
+    }
+
+    /// <summary>多键点读 SQLite json_each 类型化执行内核（P-opt-2 从 Entry 抽出）：单批/分批执行，
+    /// 每次尝试重建命令与连接（幂等读，可被弹性重试重放）；元素经
+    /// <c>BuildJsonKeyArrayTextTyped</c> 零装箱序列化。</summary>
+    private async Task<List<T>> GetByKeyManyTypedJsonEachCoreAsync<T, TKey>(
+        EntityRuntimeInfo info, string jsonEachSql, DbTransaction? activeTransaction,
+        IReadOnlyList<TKey> keys, CancellationToken ct)
+        where T : class, new()
+        where TKey : notnull
+    {
+        // M9（2026-12-03）：超大键集按 UnnestArraysMaxRowsPerBatch 分批，避免单条 JSON/数组参数过大
+        const int maxPerBatch = 20_000;
+        if (keys.Count <= maxPerBatch)
+        {
+            await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+            DbCommand cmd = lease.Command;
+            cmd.CommandText = jsonEachSql;
+            cmd.CommandTimeout = _commandTimeoutSeconds;
+            cmd.Parameters.Add(TProvider.CreateParameter(
+                ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, 0, keys.Count)));
+            BindDefaultFilterParameters(cmd, info.Features);
+            return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
+        }
+        var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+        for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
+        {
+            int count = Math.Min(maxPerBatch, keys.Count - offset);
+            await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+            DbCommand cmd = lease.Command;
+            cmd.CommandText = jsonEachSql;
+            cmd.CommandTimeout = _commandTimeoutSeconds;
+            cmd.Parameters.Add(TProvider.CreateParameter(
+                ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, offset, count)));
+            BindDefaultFilterParameters(cmd, info.Features);
+            List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
+            combined.AddRange(chunk);
+        }
+        return combined;
     }
 
     private async ValueTask<List<T>> GetByKeyManyTypedPgArrayEntryAsync<T, TKey>(
@@ -1941,48 +1968,100 @@ public sealed partial class DataSession<TProvider>
             DbTransaction? activeTransaction = GetActiveTransaction();
             // PT-3（2026-12-03）：语句文本走 (T, 方言, 过滤位) 静态槽——命中路径零 QuoteIdentifier 与零拼接
             string pgArraySql = GetGetByKeyManySql<T>(info, jsonEachForm: false);
-            const int maxPerBatch = 20_000;
-            if (keys.Count <= maxPerBatch)
-            {
-                TKey[] keyArray = keys is TKey[] direct ? direct : [.. keys];
-                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
-                    readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
-                DbCommand cmd = lease.Command;
-                cmd.CommandText = pgArraySql;
-                cmd.CommandTimeout = _commandTimeoutSeconds;
-                DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, keyArray)
-                    ?? throw new InvalidOperationException(
-                        $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
-                cmd.Parameters.Add(idsParameter);
-                BindDefaultFilterParameters(cmd, info.Features);
-                return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
-            }
-            var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
-            for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
-            {
-                int count = Math.Min(maxPerBatch, keys.Count - offset);
-                var slice = new TKey[count];
-                for (int i = 0; i < count; i++) slice[i] = keys[offset + i];
-                await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
-                    readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
-                DbCommand cmd = lease.Command;
-                cmd.CommandText = pgArraySql;
-                cmd.CommandTimeout = _commandTimeoutSeconds;
-                DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, slice)
-                    ?? throw new InvalidOperationException(
-                        $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
-                cmd.Parameters.Add(idsParameter);
-                BindDefaultFilterParameters(cmd, info.Features);
-                List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
-                combined.AddRange(chunk);
-            }
-            return combined;
+            // P-opt-2（2026-12-04）：弹性编排在 Entry、零装箱执行体在 Core（与 SQLite 侧同构）
+            return await ExecuteReadWithResilienceAsync(
+                static (state, token) => state.Session.GetByKeyManyTypedPgArrayCoreAsync<T, TKey>(
+                    state.Info, state.Sql, state.Tx, state.Keys, token),
+                (Session: this, Info: info, Sql: pgArraySql, Tx: activeTransaction, Keys: keys),
+                activeTransaction, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             MarkConnectionPoisoned(ex);
             throw;
         }
+    }
+
+    /// <summary>多键点读 PostgreSQL <c>= ANY(@ids)</c> 类型化执行内核（P-opt-2 从 Entry 抽出）：
+    /// 单批/分批执行，每次尝试重建命令与连接（幂等读，可被弹性重试重放）；键数组由调用方
+    /// <c>TKey[]</c> 直接承载，零装箱。</summary>
+    private async Task<List<T>> GetByKeyManyTypedPgArrayCoreAsync<T, TKey>(
+        EntityRuntimeInfo info, string pgArraySql, DbTransaction? activeTransaction,
+        IReadOnlyList<TKey> keys, CancellationToken ct)
+        where T : class, new()
+        where TKey : notnull
+    {
+        const int maxPerBatch = 20_000;
+        if (keys.Count <= maxPerBatch)
+        {
+            TKey[] keyArray = keys is TKey[] direct ? direct : [.. keys];
+            await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+            DbCommand cmd = lease.Command;
+            cmd.CommandText = pgArraySql;
+            cmd.CommandTimeout = _commandTimeoutSeconds;
+            DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, keyArray)
+                ?? throw new InvalidOperationException(
+                    $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
+            cmd.Parameters.Add(idsParameter);
+            BindDefaultFilterParameters(cmd, info.Features);
+            return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
+        }
+        var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+        for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
+        {
+            int count = Math.Min(maxPerBatch, keys.Count - offset);
+            var slice = new TKey[count];
+            for (int i = 0; i < count; i++) slice[i] = keys[offset + i];
+            await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+            DbCommand cmd = lease.Command;
+            cmd.CommandText = pgArraySql;
+            cmd.CommandTimeout = _commandTimeoutSeconds;
+            DbParameter idsParameter = TProvider.CreateArrayParameter(ArrayParameterName, slice)
+                ?? throw new InvalidOperationException(
+                    $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
+            cmd.Parameters.Add(idsParameter);
+            BindDefaultFilterParameters(cmd, info.Features);
+            List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
+            combined.AddRange(chunk);
+        }
+        return combined;
+    }
+
+    /// <summary>只读多行查询的弹性编排（P-opt-2，2026-12-04：GetByKeyMany 对象/类型化两族共用）——
+    /// 成功路径零弹性：无事务且未配置弹性时 core 直调；首次失败后才物化执行器续跑剩余重试。
+    /// <para>编排语义与 <see cref="GetByKeyManyEntryAsync{T}"/> 原内联实现逐位一致（含
+    /// <see cref="DataSession{TProvider}.DirectFirstReadAllowed"/> 首发直路与 IsPassThrough 直通）；
+    /// 抽出的目的：让类型化（零装箱）路径与对象路径共用同一份弹性语义，而不必为保住
+    /// 弹性而整段回退对象重载（原 `!ResilienceConfigured` 门控，默认配置下 typed 快路径恒失效）。</para>
+    /// <para>core 必须可重放（只读、每次尝试重建命令/连接），与既有弹性执行器的幂等契约一致。</para></summary>
+    private async ValueTask<List<T>> ExecuteReadWithResilienceAsync<TState, T>(
+        Func<TState, CancellationToken, Task<List<T>>> core, TState state,
+        DbTransaction? activeTransaction, CancellationToken ct)
+        where T : class, new()
+    {
+        if (activeTransaction is not null || !ResilienceConfigured)
+            return await core(state, ct).ConfigureAwait(false);
+        if (DirectFirstReadAllowed)
+        {
+            try
+            {
+                return await core(state, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && TProvider.IsTransient(ex))
+            {
+                ResilienceExecutor executor = Resilience;
+                if (_options.MaxRetries > 0)
+                    return await executor.ExecuteAfterFirstFailureAsync(core, state, ct).ConfigureAwait(false);
+                executor.RecordDirectFailure(ex);
+                throw;
+            }
+        }
+        ResilienceExecutor fallback = Resilience;
+        if (fallback.IsPassThrough)
+            return await core(state, ct).ConfigureAwait(false);
+        return await fallback.ExecuteAsync(core, state, ct).ConfigureAwait(false);
     }
 
     /// <summary>多键点读入口（GetAllEntryAsync 同型：租约 + 成功路径零弹性的弹性编排）。</summary>
@@ -1995,43 +2074,13 @@ public sealed partial class DataSession<TProvider>
             using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
             EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
             DbTransaction? activeTransaction = GetActiveTransaction();
-
-            if (activeTransaction is not null || !ResilienceConfigured)
-            {
-                return await GetByKeyManyCoreAsync<T>(info, activeTransaction, keys, ct).ConfigureAwait(false);
-            }
-            if (DirectFirstReadAllowed)
-            {
-                try
-                {
-                    return await GetByKeyManyCoreAsync<T>(info, activeTransaction, keys, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested && TProvider.IsTransient(ex))
-                {
-                    ResilienceExecutor executor = Resilience;
-                    if (_options.MaxRetries > 0)
-                    {
-                        return await executor.ExecuteAfterFirstFailureAsync(
-                            static (state, token) => state.Session.GetByKeyManyCoreAsync<T>(
-                                state.Info, state.Tx, state.Keys, token).AsTask(),
-                            (Session: this, Info: info, Tx: activeTransaction, Keys: keys),
-                            ct).ConfigureAwait(false);
-                    }
-                    executor.RecordDirectFailure(ex);
-                    throw;
-                }
-            }
-            ResilienceExecutor manyExecutor = Resilience;
-            if (manyExecutor.IsPassThrough)
-            {
-                return await GetByKeyManyCoreAsync<T>(info, activeTransaction, keys, ct).ConfigureAwait(false);
-            }
-            // R4-λ:static lambda + 值元组状态,闭包归零
-            return await manyExecutor.ExecuteAsync(
+            // P-opt-2：编排抽到 ExecuteReadWithResilienceAsync——与类型化（零装箱）路径共用
+            // 同一份弹性语义（首发直路/直通/重试续跑逐位同原内联实现）。
+            return await ExecuteReadWithResilienceAsync(
                 static (state, token) => state.Session.GetByKeyManyCoreAsync<T>(
-                        state.Info, state.Tx, state.Keys, token).AsTask(),
-                    (Session: this, Info: info, Tx: activeTransaction, Keys: keys),
-                    ct).ConfigureAwait(false);
+                    state.Info, state.Tx, state.Keys, token).AsTask(),
+                (Session: this, Info: info, Tx: activeTransaction, Keys: keys),
+                activeTransaction, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

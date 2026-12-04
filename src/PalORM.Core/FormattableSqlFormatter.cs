@@ -86,6 +86,15 @@ internal static class FormattableSqlFormatter
         };
     }
 
+    /// <summary>P-04（2026-12-04）：快路径的批次判定——引号外遇到这些起始字符时必须落回
+    /// 逐字符状态机。集合与 <see cref="Format(string, int, int, SqlDialect)"/> 的全部分支起始字符一一对应：行注释
+    /// <c>-</c>（<c>--</c>）与 MySQL <c>#</c>、块注释 <c>/</c>（<c>/*</c>）、<c>{{</c>/<c>}}</c>
+    /// 转义、引号 <c>'</c> <c>"</c>、保留名拦截 <c>@</c>，以及占位符 <c>{</c> 与孤立 <c>}</c>。
+    /// 不在集合内的字符在状态机里只有"原样落盘"一条出路，故整段批量 Append 输出逐位不变。</summary>
+    private static bool IsFormatSpecial(char c, SqlDialect dialect)
+        => c is '-' or '/' or '{' or '}' or '\'' or '"' or '@'
+            || (dialect == SqlDialect.MySql && c == '#');
+
     /// <summary>H18①（2026-12-03）：闭合括号前检查尾随行注释（-- 或 MySQL #），
     /// 若末行存在行注释且未换行则补 <c>\n</c>，防止自动拼接的闭括号被注释吞掉。</summary>
     internal static string CloseParenthesisSuffix(string sql, SqlDialect dialect)
@@ -138,6 +147,20 @@ internal static class FormattableSqlFormatter
             for (int index = 0; index < format.Length; index++)
             {
                 char current = format[index];
+
+                // P-04（2026-12-04）：段级快路径——引号外的普通字面段整段 Append(ReadOnlySpan)，
+                // 替代逐字符 Append(char)。IsFormatSpecial 覆盖下方全部分支的起始字符
+                //（注释 - / #、块注释 /、转义 { }、引号 ' "、保留名拦截 @），因此批量跳过
+                // 的字符在状态机里恒走"原样落盘"分支，输出逐位不变。
+                if (activeQuote == '\0' && !IsFormatSpecial(current, dialect))
+                {
+                    int runEnd = index + 1;
+                    while (runEnd < format.Length && !IsFormatSpecial(format[runEnd], dialect))
+                        runEnd++;
+                    sb.Append(format.AsSpan(index, runEnd - index));
+                    index = runEnd - 1;
+                    continue;
+                }
 
                 // P2-11：引号外的 SQL 注释原样透传——注释内的 {N}/@pN 不是可执行 token，
                 // 既不能参数化也不能触发保留名拦截。-- 与 /* */ 三方言；# 仅 MySQL。
