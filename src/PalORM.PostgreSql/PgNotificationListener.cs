@@ -523,7 +523,17 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
     }
 
     /// <summary>发送 NOTIFY（参数化 pg_notify()，零 SQL 注入风险）。</summary>
-    public static async Task NotifyAsync(string connectionString, string channel, string? payload = null, CancellationToken ct = default)
+    public static Task NotifyAsync(
+        string connectionString, string channel, string? payload = null, CancellationToken ct = default)
+        => NotifyAsync(connectionString, channel, payload, commandTimeout: null, ct);
+
+    /// <summary>B12（2026-12-04，P2-25）：带命令超时的重载——原实现固定取
+    /// <see cref="DbOptions.DefaultCommandTimeout"/>（30 秒），调用方无法按部署调整；
+    /// NOTIFY 是单发轻量语句，但黑洞链路上仍需可收紧或放宽。既有签名保留为转发重载
+    /// （二进制兼容；<c>ct</c> 在各重载中均为最后一个参数）。
+    /// <c>commandTimeout</c> 为 null 时沿用默认值。</summary>
+    public static async Task NotifyAsync(
+        string connectionString, string channel, string? payload, TimeSpan? commandTimeout, CancellationToken ct)
     {
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
@@ -532,7 +542,8 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
         // A6：显式设 CommandTimeout——原实现走驱动默认 30s，与 DataSession.CreateCommand
         // 声明的「超时权威源」（DataSession.cs:596-600）脱钩，用户调大/调小
         // CommandTimeoutSeconds 在此处静默失效。
-        cmd.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(DbOptions.DefaultCommandTimeout);
+        cmd.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(
+            commandTimeout ?? DbOptions.DefaultCommandTimeout);
         ConfigureNotifyParameters(cmd, channel, payload);
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }

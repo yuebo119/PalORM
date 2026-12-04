@@ -1872,7 +1872,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         foreach (IPropertySymbol property in SourceGenerationValidation.EnumerateMappedProperties(type))
         {
             var attributes = property.GetAttributes();
-            if (!attributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Unique)))
+            // S03（2026-12-04，P2-30）：扫描面补 [Key]——字符串主键在 MySQL 上同样落 VARCHAR(n)，
+            // 4×n > 3072 的建表（PK 隐含索引）同样报 1071；原实现只扫 [Unique]/[Index] 漏了主键。
+            if (!attributes.Any(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Unique)
+                || SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key)))
                 continue;
             var columnAttr = attributes.FirstOrDefault(a =>
                 SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));

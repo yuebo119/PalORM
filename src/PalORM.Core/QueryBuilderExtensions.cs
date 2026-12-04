@@ -238,13 +238,38 @@ public static class QueryBuilderExtensions
         DbCommand? ownedCommand = null;
         try
         {
-            DbCommand cmd = connection.CreateCommand();
-            ownedCommand = cmd;
-            cmd.CommandText = state.Sql;
+            // B06（2026-12-04，P2-10）：流式入口接命令复用槽与预编译——原实现无条件新建命令，
+            // 连续 ForEachAsync 同 SQL 时每次重建命令与参数（同 ExecuteListCoreAsync 的反向缺口）。
+            // reader 生命周期内命令不被替换（槽在 ParallelReadsEnabled 下不参与）。
+            DbCommand? reusable = state.QuerySlot is not null && !state.OperationState.ParallelReadsEnabled
+                ? state.QuerySlot.TryAcquire(connection, state.Sql)
+                : null;
+            DbCommand cmd;
+            bool parametersBound;
+            bool usingReusable;
+            if (reusable is null
+                || (reusable.Parameters.Count > 0 && !TryCopyParameterValues(state.QuerySlot, reusable, state.Parameters)))
+            {
+                cmd = connection.CreateCommand();
+                ownedCommand = cmd;
+                parametersBound = false;
+                usingReusable = false;
+            }
+            else
+            {
+                cmd = reusable;
+                parametersBound = reusable.Parameters.Count > 0;
+                usingReusable = true;
+            }
+            if (!ReferenceEquals(cmd.CommandText, state.Sql)
+                && !string.Equals(cmd.CommandText, state.Sql, StringComparison.Ordinal))
+                cmd.CommandText = state.Sql;
             cmd.CommandTimeout = state.CommandTimeoutSeconds;
             cmd.Transaction = state.BoundTransaction;
-            AddParameters(cmd, state.Parameters, state.ParamFactory);
+            if (!parametersBound)
+                BindInitialParameters(cmd, state.Parameters, state.ParamFactory, state.QuerySlot, usingReusable);
             state.Session?.NormalizeCommandParameters(cmd);
+            await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
             long rowCount = 0;
             await using DbDataReader reader = await OpenReaderAsync(cmd, state.SyncIo, token).ConfigureAwait(false);

@@ -1414,6 +1414,28 @@ public sealed partial class DataSession<TProvider>
         internal static Task<bool> JsonEachProbeTaskOrStart(Func<Task<bool>> factory)
             => JsonEachProbeTask ??= factory();
 
+        /// <summary>B02（2026-12-04，P2-05）：SQL 槽代际——所有由注册表（表名/列集/过滤位）
+        /// 派生的静态 SQL 槽共享一个代际号；<c>DataSessionCache.ClearForTesting</c> 递增
+        /// <see cref="QueryBuilderShared.QualifiedColumnVersion"/> 后，下一次取用先清空全部槽，
+        /// 避免测试/重注册后复用按旧列集构建的语句（原实现只有限定列清单带代际）。
+        /// 写入口唯一：<see cref="EnsureSqlSlotsGeneration"/>（S2696）。</summary>
+        public static int SqlSlotGeneration = -1;
+
+        /// <summary>B02：代际校验与失效（单点入口，见 <see cref="SqlSlotGeneration"/>）。</summary>
+        public static void EnsureSqlSlotsGeneration()
+        {
+            int current = Volatile.Read(ref QueryBuilderShared.QualifiedColumnVersion);
+            if (SqlSlotGeneration == current)
+                return;
+            GetByKeyManyJsonEach[0] = GetByKeyManyJsonEach[1] = GetByKeyManyJsonEach[2] = GetByKeyManyJsonEach[3] = null;
+            GetByKeyManyArray[0] = GetByKeyManyArray[1] = GetByKeyManyArray[2] = GetByKeyManyArray[3] = null;
+            UpsertGuarded[0] = UpsertGuarded[1] = UpsertGuarded[2] = UpsertGuarded[3] = null;
+            UpsertGuardedShape[0] = UpsertGuardedShape[1] = UpsertGuardedShape[2] = UpsertGuardedShape[3] = null;
+            QuotedTableName = null;
+            InsertReturningQuotedColumns = null;
+            SqlSlotGeneration = current;
+        }
+
         /// <summary>PT-3（2026-12-03）：多键点读 SQL 的 4 槽静态缓存（bit1=hasSoftDelete，
         /// bit0=hasTenant）——SQL 由 (T, 方言, 过滤位, 形态) 唯一决定，命中路径零
         /// QuoteIdentifier 与零字符串拼接（原每次调用构造语句成分并插值）。</summary>
@@ -1874,6 +1896,7 @@ public sealed partial class DataSession<TProvider>
     private string GetGetByKeyManySql<T>(EntityRuntimeInfo info, bool jsonEachForm)
         where T : class, new()
     {
+        SqlSlots<T>.EnsureSqlSlotsGeneration();   // B02：注册表代际切换后清空 SQL 槽
         int slot = FilterSlotBits(info.Features);
         string?[] slots = jsonEachForm ? SqlSlots<T>.GetByKeyManyJsonEach : SqlSlots<T>.GetByKeyManyArray;
         if (slots[slot] is { } cached)
@@ -2009,11 +2032,18 @@ public sealed partial class DataSession<TProvider>
             string jsonEachSql = GetGetByKeyManySql<T>(info, jsonEachForm: true);
             // P-opt-2（2026-12-04）：弹性编排在 Entry、零装箱执行体在 Core——两者正交，
             // 配置弹性后不再整段回退对象重载（原 `!ResilienceConfigured` 门控的默认失效缺口）
-            return await ExecuteReadWithResilienceAsync(
-                static (state, token) => state.Session.GetByKeyManyTypedJsonEachCoreAsync<T, TKey>(
-                    state.Info, state.Sql, state.Tx, state.Keys, token),
-                (Session: this, Info: info, Sql: jsonEachSql, Tx: activeTransaction, Keys: keys),
-                activeTransaction, ct).ConfigureAwait(false);
+            // B04（2026-12-04，P2-08）：与对象路径同口径包超时归一——RequiresElapsedCheck
+            // 当前仅 MySQL 生效而 typed 路径只服务 SQLite/PG（startTimestamp=0，零开销），
+            // 未来方言接入 elapsed 判定时本路径不会成为缺口。
+            long jsonEachStart = CommandTimeoutNormalizer.Begin(
+                CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
+            return await CommandTimeoutNormalizer.RunAsync(
+                ExecuteReadWithResilienceAsync(
+                    static (state, token) => state.Session.GetByKeyManyTypedJsonEachCoreAsync<T, TKey>(
+                        state.Info, state.Sql, state.Tx, state.Keys, token),
+                    (Session: this, Info: info, Sql: jsonEachSql, Tx: activeTransaction, Keys: keys),
+                    activeTransaction, ct),
+                jsonEachStart, _commandTimeoutSeconds).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -2080,11 +2110,16 @@ public sealed partial class DataSession<TProvider>
             // PT-3（2026-12-03）：语句文本走 (T, 方言, 过滤位) 静态槽——命中路径零 QuoteIdentifier 与零拼接
             string pgArraySql = GetGetByKeyManySql<T>(info, jsonEachForm: false);
             // P-opt-2（2026-12-04）：弹性编排在 Entry、零装箱执行体在 Core（与 SQLite 侧同构）
-            return await ExecuteReadWithResilienceAsync(
-                static (state, token) => state.Session.GetByKeyManyTypedPgArrayCoreAsync<T, TKey>(
-                    state.Info, state.Sql, state.Tx, state.Keys, token),
-                (Session: this, Info: info, Sql: pgArraySql, Tx: activeTransaction, Keys: keys),
-                activeTransaction, ct).ConfigureAwait(false);
+            // B04（2026-12-04，P2-08）：同 SQLite typed 入口——超时归一与对象路径同口径。
+            long pgArrayStart = CommandTimeoutNormalizer.Begin(
+                CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
+            return await CommandTimeoutNormalizer.RunAsync(
+                ExecuteReadWithResilienceAsync(
+                    static (state, token) => state.Session.GetByKeyManyTypedPgArrayCoreAsync<T, TKey>(
+                        state.Info, state.Sql, state.Tx, state.Keys, token),
+                    (Session: this, Info: info, Sql: pgArraySql, Tx: activeTransaction, Keys: keys),
+                    activeTransaction, ct),
+                pgArrayStart, _commandTimeoutSeconds).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -2563,14 +2598,16 @@ public sealed partial class DataSession<TProvider>
     /// 守卫（2026-10-06 租户 + 2026-12-04 软删）：任一位开启时经
     /// <see cref="DataSession{TProvider}.UpsertGuardedSql"/> 在 RETURNING 前插 WHERE 谓词
     /// （冲突不命中=0 行=静默跳过，返回实体回显）。</summary>
-    private static async ValueTask<T> UpsertWithReturningAsync<T>(
+    private async ValueTask<T> UpsertWithReturningAsync<T>(
         DbCommand cmd, CommandSqlSet sqls, CrudPlan plan, T entity,
         bool tenantGuarded, bool softDeleteGuarded, CancellationToken ct)
         where T : class, new()
     {
         cmd.CommandText = UpsertGuardedSql<T>(sqls.UpsertReturning, tenantGuarded, softDeleteGuarded);
         await using DbDataReader reader = await ExecuteReaderAsync(cmd, ct).ConfigureAwait(false);
-        if (await reader.ReadAsync(ct).ConfigureAwait(false))
+        // B08（2026-12-04，P2-12）：首行走同步分流叶子——与 GetAsync/GetAllAsync 同口径
+        //（进程内引擎 PreferSynchronousIo 时免除驱动异步外壳的每行 Task 分配）。
+        if (await ReadRowAsync(reader, ct).ConfigureAwait(false))
             return ((Func<DbDataReader, T>)plan.RowFactory)(reader);
         return entity;
     }

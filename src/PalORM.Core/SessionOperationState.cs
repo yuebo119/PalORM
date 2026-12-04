@@ -890,12 +890,17 @@ internal sealed class SessionOperationState
     internal DbTransaction? GetActiveTransaction()
     {
         // 无事务热路径：两个字段都是 null（绝大多数单行 CRUD）时直接返回，不入锁。
-        // 事务存在时仍走锁路径——失效判定与静默清理的语义逐位保留。
-        if (Volatile.Read(ref _transaction) is null
+        // B07（2026-12-04，P2-11）：存活事务同样免锁返回——事务内逐行写的每次调用都进
+        // _sync 是纯开销；IsTransactionAlive 是单属性读（try/catch ODE），无副作用。
+        // 失效分支（外部释放的事务）仍走锁，保持 ITM-640 的静默清理与响亮抛错语义。
+        DbTransaction? liveTransaction = Volatile.Read(ref _transaction);
+        if (liveTransaction is null
             && Volatile.Read(ref _transactionOperationOwner) is null)
         {
             return null;
         }
+        if (liveTransaction is not null && IsTransactionAlive(liveTransaction))
+            return liveTransaction;
         lock (_sync)
         {
             if (IsTransactionAlive(_transaction))

@@ -921,9 +921,19 @@ public struct QueryBuilder<T> where T : class, new()
     {
         bool isUpdate = HasClause(QueryClauseKind.Set);
         IReadOnlyList<DbParameter> live = isUpdate ? GetUpdateParameters() : GetQueryParameters();
+        // B05（2026-12-04，P2-09）：快照参数经 CopyParameterValue 复制——原仅 factory 重建
+        // （Name/Value），扩展类型（NpgsqlDbType 等）在 DryRun 产物上丢失，与真实执行参数不一致。
         var snapshot = new DbParameter[live.Count];
         for (int i = 0; i < live.Count; i++)
-            snapshot[i] = _paramFactory(live[i].ParameterName, live[i].Value);
+        {
+            DbParameter liveParameter = live[i];
+            DbParameter copy = _paramFactory(liveParameter.ParameterName, liveParameter.Value);
+            if (_copyParameter is { } copyParameter)
+                copyParameter(liveParameter, copy);
+            else
+                copy.DbType = liveParameter.DbType;
+            snapshot[i] = copy;
+        }
         return new(isUpdate ? BuildUpdateSql() : BuildSql(), Array.AsReadOnly(snapshot));
     }
 

@@ -368,9 +368,13 @@ public sealed partial class DataSession<TProvider>
     /// 常量 SQL、零参数，表名在内存里与注册表比对，不拼接任何外部输入。</summary>
     private async ValueTask<Dictionary<string, HashSet<string>>> ReadInformationSchemaColumnsAsync(CancellationToken ct)
     {
+        // B11（2026-12-04，P2-24）：PG 用 current_schemas(false) 覆盖 search_path 的**全部**
+        // schema——原 current_schema() 只取首个，多 schema 搜索路径下其它 schema 的表被误报
+        // "not found in database"。MySQL 侧 DATABASE() 是当前库（单库语义正确，保持）。
         string sql = TProvider.Dialect == SqlDialect.MySql
             ? "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
-            : "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()";
+            : "SELECT table_name, column_name FROM information_schema.columns "
+                + "WHERE table_schema = ANY(current_schemas(false))";
         await using DbCommand cmd = CreateCommand();
         cmd.CommandText = sql;
         cmd.CommandTimeout = ProbeCommandTimeoutSeconds;

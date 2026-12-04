@@ -132,6 +132,32 @@ public sealed class SingleRowCommandReuseTests
     }
 
     [Test]
+    public async Task ForEach_RepeatedSameSql_PromotesReusableSlot()
+    {
+        // B06 锁定（2026-12-04，P2-10）：流式入口接复用槽——连续三次同 SQL 的 ForEachAsync
+        // 后直查槽已晋升（原实现每次新建命令，槽恒为空）。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync("srr_foreach");
+        await session.ExecuteAsync(
+            $"CREATE TABLE srr_auto (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, qty INTEGER NOT NULL)");
+        await session.BulkInsertAsync([new ReuseAuto { Name = "a", Qty = 1 }]);
+
+        for (int i = 0; i < 3; i++)
+        {
+            int seen = 0;
+            await session.From<ReuseAuto>().ForEachAsync((row, ct) =>
+            {
+                _ = row;
+                _ = ct;
+                seen++;
+                return ValueTask.CompletedTask;
+            });
+            await Assert.That(seen).IsEqualTo(1);
+        }
+
+        await Assert.That(session.QuerySlotPromotedForTests).IsTrue();
+    }
+
+    [Test]
     public async Task AlternatingEntityTypes_NoCrossContamination()
     {
         await using DataSession<SqliteProvider> session = await CreateSessionAsync("srr_alt");

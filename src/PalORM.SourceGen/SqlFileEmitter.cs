@@ -32,7 +32,16 @@ internal static class SqlFileEmitter
     internal readonly record struct SqlFileContent(string Path, string Content)
     {
         public static SqlFileContent FromAdditionalText(AdditionalText text, CancellationToken ct)
-            => new(text.Path, text.GetText(ct)?.ToString() ?? "");
+            // S01（2026-12-04，P2-30）：换行归一——SQL 文件内容原样进生成物，Windows（CRLF）
+            // 与 Linux（LF）检出产出的 .g.cs 逐字节不同（跨平台构建的可复现性缺口）。
+            // 归一为 LF 后两侧生成物一致；SQL 语义不受换行符影响。
+            => new(text.Path, NormalizeNewlines(text.GetText(ct)?.ToString() ?? ""));
+
+        /// <summary>S01：CRLF/CR → LF（无 CR 时原样返回，零分配）。</summary>
+        private static string NormalizeNewlines(string content)
+            => content.Contains('\r')
+                ? content.Replace("\r\n", "\n").Replace('\r', '\n')
+                : content;
     }
 
     /// <summary>提取阶段（transform，缓存键=语法+符号）：只取方法形状与特性参数，零 IO。

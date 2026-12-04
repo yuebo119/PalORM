@@ -1369,6 +1369,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         int slot = (hasTenantGuard ? 1 : 0) | (hasSoftDeleteGuard ? 2 : 0);
         if (slot == 0)
             return baseSql;
+        SqlSlots<T>.EnsureSqlSlotsGeneration();   // B02：注册表代际切换后清空 SQL 槽
         if (SqlSlots<T>.UpsertGuarded[slot] is { } cached)
             return cached;
         string sql = TProvider.Dialect == SqlDialect.MySql
@@ -1858,6 +1859,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         TProvider.MarkConnectionStateUnknown(connection ?? _conn);
     }
 
+    /// <summary>B06 测试观测点：直查/流式查询命令复用槽是否已晋升（同 SQL 第三次调用后为 true）。</summary>
+    internal bool QuerySlotPromotedForTests => _querySlot?.Command is not null;
+
     /// <summary>测试观测点：会话级连接态脏标记（P1-3 回归用）。</summary>
     internal bool ConnectionStateMayBeDirtyForTests
         => Volatile.Read(ref _connectionStateMayBeDirty) != 0;
@@ -2130,6 +2134,13 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // 改 async + await 后异步异常可被 MarkConnectionPoisoned 捕获。
     private async ValueTask<int> ExecuteWriteRowsAsync(DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
     {
+        // A01（2026-12-04，P2-01，§7.3 裁决）：写路径成功路径不租 CTS——原实现（W3 前置判定后
+        // 非直通配置仍走执行器）每写操作租一次 CTS 并包一层状态机。写命令不重试、不触熔断；
+        // 驱动的 CommandTimeout 已提供超时保证，<paramref name="ct"/> 仍透传给驱动（取消能力保留）。
+        // 代价是失去"驱动超时前由 PalORM 主动中断"，需整体截止线时用 ExecuteWithResilience。
+        // 超时归一是异常路径行为：D4 解包 + 驱动超时内层 + MySQL 耗时判定统一在 catch。
+        long startTimestamp = CommandTimeoutNormalizer.Begin(
+            CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
         try
         {
             return await ExecuteWriteRowsCoreAsync(command, activeTransaction, ct).ConfigureAwait(false);
@@ -2137,27 +2148,18 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         catch (Exception ex)
         {
             MarkConnectionPoisoned(ex);
+            if (CommandTimeoutNormalizer.NormalizeOnce(ex, startTimestamp, _commandTimeoutSeconds) is { } mapped)
+                throw mapped;
             throw;
         }
     }
 
-    private ValueTask<int> ExecuteWriteRowsCoreAsync(DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
+    private static ValueTask<int> ExecuteWriteRowsCoreAsync(DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
     {
-        // W3（两轴清单轮 2026-10-14）：事务短路前置——原实现先读弹性再判事务，纯事务会话
-        // （TxRollback 族逐行 Update）每行都先触发惰性执行器物化；事务内写入恒直连
-        //（重试语义与事务互斥，见方法 doc），前置判定后事务路径零弹性接触，
-        // per-op 事务会话整会话不再建执行器（−228B/op）。判定语义逐位不变：
-        // 原式 (IsPassThrough || tx is not null) 在 tx 非空时恒真 → ExecuteRowsCoreAsync。
-        if (activeTransaction is not null)
-            return ExecuteRowsCoreAsync(command, ct);
-        ResilienceExecutor executor = Resilience;
-        if (executor.IsPassThrough)
-            return ExecuteRowsCoreAsync(command, ct);
-        // R4-λ:static lambda + 命令状态,闭包归零(写路径每行的 display class 分配)
-        return executor.ExecuteWithTimeoutAsync(
-            static (cmd, token) => ExecuteRowsCoreAsync(cmd, token).AsTask(),
-            command,
-            ct);
+        // A01：事务内与事务外同构直调（执行器不再参与写路径；activeTransaction 仅为签名
+        // 兼容与调用点可读性保留——命令的 Transaction 属性由调用方设置）。
+        _ = activeTransaction;
+        return ExecuteRowsCoreAsync(command, ct);
     }
 
     /// <summary>A2（2026-10-01 全 API 逐项轮）：`new ValueTask&lt;int&gt;(task)` 直包替代
@@ -2264,9 +2266,17 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     {
         if (_operationState.ParallelReadsEnabled)
             return null;
-        // 惰性创建（首个直查时）——纯直查会话此前从不建槽，晋升永不生效；与 From<T>() 的
-        // 惰性形态同源，并发竞态良性（引用写原子、败者被 GC）。
-        ReusableQuerySlot slot = _querySlot ??= new ReusableQuerySlot(TProvider.PrepareReusedCommands);
+        // 惰性创建（首个直查时）——纯直查会话此前从不建槽，晋升永不生效。
+        // B01（2026-12-04，P2-04）：CAS 发布替代 ??=——原读-判-写非原子，并发首次直查的
+        // 后写者会覆盖先写者的槽；先写者已在该槽上 TryAcquire 建出的命令随即成为孤儿
+        //（绑定连接但不再被任何槽释放）。CAS 下只有胜者的槽会进入 TryAcquire，败者的
+        // 空槽（无命令）交 GC，零孤儿。
+        ReusableQuerySlot? slot = _querySlot;
+        if (slot is null)
+        {
+            var created = new ReusableQuerySlot(TProvider.PrepareReusedCommands);
+            slot = Interlocked.CompareExchange(ref _querySlot, created, null) ?? created;
+        }
         return slot.TryAcquire(_conn, sql);
     }
 
@@ -2388,13 +2398,35 @@ internal sealed class ReusableQuerySlot
         if (ServedOps < PromotionThreshold)
             return null;
 
-        Command?.Dispose();
+        // B03（2026-12-04，P2-07）：晋升的换槽段补异常防护——原实现旧命令 Dispose 抛异常时
+        // 槽仍指向**已释放**的旧命令（后续命中直接使用坏命令持续失败）。先摘槽再释放：
+        // 释放失败时槽已空、状态字段已清，下一次调用走新建路径而非复用坏命令。
+        DbCommand? previous = Command;
+        Command = null;
+        Connection = null;
+        Sql = null;
+        ParameterTypes = null;
+        if (previous is not null)
+        {
+            try { previous.Dispose(); }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                _ = exception;   // 旧命令释放失败不阻断晋升；其已离开槽位
+            }
+        }
         DbCommand promoted = connection.CreateCommand();
-        promoted.CommandText = sql;
+        try
+        {
+            promoted.CommandText = sql;
+        }
+        catch
+        {
+            promoted.Dispose();
+            throw;
+        }
         Sql = sql;
         Connection = connection;
         Command = promoted;
-        ParameterTypes = null;
         _needsPrepare = _prepareOnPromotion;
         return promoted;
     }
