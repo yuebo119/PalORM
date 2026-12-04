@@ -34,15 +34,40 @@ public sealed class PostgreSqlProvider : IDbProvider
     public static SqlDialect Dialect => SqlDialect.PostgreSql;
 
     /// <summary>2026-10-22 终审 P1-8：池化租出复位——RESET ALL 清 GUC、RESET ROLE 清角色。
-    /// 不用 DISCARD ALL：Npgsql auto-prepare 语句会被服务端销毁而客户端缓存仍持有。</summary>
+    /// 不用 DISCARD ALL：Npgsql auto-prepare 语句会被服务端销毁而客户端缓存仍持有。
+    /// <para><b>F16（2026-12-04，P1-12）</b>：RESET ALL 把会话 GUC 回到<b>启动默认</b>——
+    /// Npgsql 对连接串 <c>Search Path</c>/<c>Timezone</c>/<c>Application Name</c> 的设置在
+    /// 连接打开后下发（非 startup packet 语义），RESET 后即丢失：带
+    /// <c>Search Path=foo</c> 的池化连接第二次租出起查的是默认 <c>"$user", public</c>。
+    /// 复位末尾经 <c>set_config</c> 重放这三个连接串显式值（参数化，值不经字符串拼接）。
+    /// 同一命令文本内顺序执行，单次往返。</para></summary>
     public static async Task ResetConnectionStateAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
+        var builder = new NpgsqlConnectionStringBuilder(connection.ConnectionString);
         await using DbCommand command = connection.CreateCommand();
         command.CommandTimeout = commandTimeoutSeconds;
-        command.CommandText = "RESET ALL; RESET ROLE";
+        var sql = new System.Text.StringBuilder("RESET ALL; RESET ROLE");
+        AppendReplay(command, sql, builder.SearchPath, "search_path");
+        AppendReplay(command, sql, builder.Timezone, "timezone");
+        AppendReplay(command, sql, builder.ApplicationName, "application_name");
+        command.CommandText = sql.ToString();
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>F16：把连接串显式给出的会话参数经 <c>set_config</c> 重放（参数化——值不进 SQL 文本）。
+    /// 空/未给出时跳过（RESET 已回到正确默认）。</summary>
+    private static void AppendReplay(DbCommand command, System.Text.StringBuilder sql, string? value, string gucName)
+    {
+        if (string.IsNullOrEmpty(value))
+            return;
+        string parameterName = "@replay_" + gucName;
+        sql.Append("; SELECT set_config('").Append(gucName).Append("', ").Append(parameterName).Append(", false)");
+        DbParameter parameter = command.CreateParameter();
+        parameter.ParameterName = parameterName;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
     }
 
     /// <summary>P2-2：池化空闲会话租出前的轻量探活。</summary>
@@ -89,8 +114,8 @@ public sealed class PostgreSqlProvider : IDbProvider
         // 形态下不成立（每租户一条连接串 = 无界增长，且值含凭据副本）——上限封顶 + 满清
         // 自愈（FormattableSqlFormatter 同纪律：改写是纯函数，重建成本远低于冻结）。
         // 工厂失败（非法连接串）不缓存，异常照旧传播。
-        var cacheKey = (connectionString, options.MaxPoolSize, options.MinPoolSize,
-            options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes,
+        var cacheKey = (ConnectionStringFingerprint.Compute(connectionString), options.MaxPoolSize,
+            options.MinPoolSize, options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes,
             options.PrepareCacheSize, options.PrepareThreshold);
         // OPT-3（2026-12-03）：无锁 TryGetValue 快路径，仅未命中时检查容量，消除每次建连的 Count 全桶锁
         if (!RewrittenConnectionStringCache.TryGetValue(cacheKey, out string? rewritten))
@@ -107,8 +132,12 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// 键空间上限 = 连接串变体数 × 池参数组合数（应用内通常个位数），与
     /// <see cref="QuotedInsertTargetCache"/> 同族的有限键集豁免。工厂失败（非法连接串）
     /// 不缓存，异常照旧传播。</summary>
+    /// <remarks>F19（2026-12-04，P1-15）：键用连接串 64 位指纹（FNV-1a）而非明文——明文键会让
+    /// 含密码的连接串常驻进程堆并可被内存 dump 读出（P0 凭据红线）。指纹碰撞仅表现为两个
+    /// 连接串共享改写结果（改写是纯函数，同旋钮下结果一致；不同旋钮组合由其余键字段隔开），
+    /// 不会产生错误连接串。</remarks>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (string ConnectionString, int MaxPoolSize, int MinPoolSize, int PoolIdleTimeoutSeconds,
+        (ulong ConnectionStringFingerprint, int MaxPoolSize, int MinPoolSize, int PoolIdleTimeoutSeconds,
             int PoolLifetimeMinutes, int PrepareCacheSize, int PrepareThreshold), string>
         RewrittenConnectionStringCache = new();
 
@@ -666,7 +695,10 @@ public sealed class PostgreSqlProvider : IDbProvider
                         Math.Min(batchSize, SqlLimits.MaxRowsPerBatch),
                         SqlLimits.MaxBindParametersFor(Dialect),
                         QuoteIdentifier, CreateParameter, commandTimeoutSeconds,
-                        IsolationLevel: isolationLevel),
+                        IsolationLevel: isolationLevel,
+                        // F20（2026-12-04，P1-16）：COPY 回退路径执行前归一——DateTime Kind
+                        // 归一（DEC-4 兜底面）原只挂单条 CRUD 执行叶子，回退到多值 INSERT 时被绕过。
+                        NormalizeParameters: NormalizeCommandParameters),
                     ct).ConfigureAwait(false);
             }
         }

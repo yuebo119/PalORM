@@ -103,9 +103,12 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
     }
 
-    /// <summary>A5：默认重连退避——线性递增（第 n 次 n 秒）+ 全量抖动（0~100% 随机乘子），
-    /// 上限 30 秒。全量抖动而非固定小额的原因是：监听器数量与启动时刻都不可控，
-    /// 只有打散到整个区间才能避免同步。</summary>
+    /// <summary>A5 + F18（2026-12-04，P1-14）：默认重连退避——线性递增（第 n 次 n 秒）+ 50%~100%
+    /// 抖动，上限 30 秒。
+    /// <para><b>为什么抖动下限是基值的一半</b>：原实现用 0~100% 全量乘子（下限硬编码 0.05s），
+    /// 第 n 次重连的最短延迟可能比第 1 次还短——退避的递增语义被抖动抹掉，服务端刚恢复时
+    /// 反而遭遇更高频的重连。下限 50% 保留打散效果（同批监听器仍分布在 [n/2, n] 区间），
+    /// 同时保证退避随尝试次数单调递增。</para></summary>
     // CA5394：此处要的是抖动（打散重连时刻），不是密码学随机——用 RandomNumberGenerator
     // 反而给热路径增加不必要的开销。
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA5394",
@@ -113,8 +116,8 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
     private static readonly Func<int, TimeSpan> DefaultReconnectDelay = attempt =>
     {
         double baseSeconds = Math.Min(Math.Max(attempt, 1), MaxReconnectDelaySeconds);
-        double jittered = baseSeconds * Random.Shared.NextDouble();
-        return TimeSpan.FromSeconds(Math.Max(jittered, 0.05));
+        double jittered = baseSeconds * (0.5 + (Random.Shared.NextDouble() * 0.5));
+        return TimeSpan.FromSeconds(jittered);
     };
 
     /// <summary>重连退避的上限（秒）——与 <see cref="DefaultReconnectDelay"/> 共用。</summary>

@@ -669,6 +669,28 @@ internal sealed class SessionOperationState
             cleanupException;
     }
 
+    /// <summary>F22（2026-12-04，P2-14）：轻量排空——只取走并释放事务资源，不置
+    /// <c>_transactionCompleting</c>、不等待在飞操作（那两项属于 EnterTransactionFlow/
+    /// ExitTransactionFlow 的生命周期，非事务流路径使用会让标记永久滞留、后续操作全部
+    /// 报"transaction flow is completing"）。供 RunInTransactionScopeAsync 的收口使用。</summary>
+    internal async ValueTask DrainTransactionResourcesAsync(Exception? primaryException)
+    {
+        List<IAsyncDisposable>? resources;
+        lock (_sync)
+        {
+            resources = _transactionResources;
+            _transactionResources = null;
+        }
+        if (resources is null)
+            return;
+        Exception? cleanupException = await DisposeAllPreservingAsync(resources).ConfigureAwait(false);
+        if (cleanupException is null)
+            return;
+        if (primaryException is null)
+            throw cleanupException;
+        primaryException.Data["PalORM.TransactionResourceCleanupException"] = cleanupException;
+    }
+
     /// <summary>顺序释放全部事务资源，首异常保留为主异常，后续异常挂 Data 不丢弃
     /// （与 GridReader 清理约定一致）。</summary>
     private static async ValueTask<Exception?> DisposeAllPreservingAsync(

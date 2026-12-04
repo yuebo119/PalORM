@@ -220,7 +220,8 @@ public static class MultiValueBulkInsert
         Action<DbCommand, object, int> binder,
         Action<DbParameter[], object, int>? valuesBinder,
         Action<DbParameter[], int>? initInsertParameters,
-        int commandTimeoutSeconds, string typeName, CancellationToken ct) where T : class, new()
+        int commandTimeoutSeconds, string typeName, CancellationToken ct,
+        Action<DbCommand>? normalizeParameters = null) where T : class, new()
     {
         long total = 0;
         DbCommand batchCmd = conn.CreateCommand();
@@ -307,6 +308,8 @@ public static class MultiValueBulkInsert
                         $"Type '{typeName}' generated {columnCount} insert columns but " +
                         $"{batchCmd.Parameters.Count} parameters after binding {batchLength} rows.");
 
+                // F20：批量骨架执行前补齐方言归一（PG COPY 回退路径的 DateTime 归一在此）
+                normalizeParameters?.Invoke(batchCmd);
                 total += await batchCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
@@ -346,4 +349,9 @@ public readonly record struct BulkContext(
     Func<string, string> QuoteIdentifier,
     Func<string, object?, DbParameter> CreateParameter,
     int CommandTimeoutSeconds,
-    System.Data.IsolationLevel IsolationLevel = System.Data.IsolationLevel.ReadCommitted);  // r7-S1：自开事务隔离级别透传（SQLite 单一隔离模型传默认无语义差异）
+    System.Data.IsolationLevel IsolationLevel = System.Data.IsolationLevel.ReadCommitted,
+    // F20（2026-12-04，P1-16）：批量命令执行前的方言参数归一回调
+    // （IDbProvider.NormalizeCommandParameters）。单条 CRUD 的执行叶子一直调用它，批量骨架
+    // 原先不调用——PG 的日期时间归一在 COPY 回退路径（本骨架）被绕过。
+    // null 表示该 Provider 无需归一（接口默认无操作）。
+    Action<DbCommand>? NormalizeParameters = null);  // r7-S1：自开事务隔离级别透传（SQLite 单一隔离模型传默认无语义差异）

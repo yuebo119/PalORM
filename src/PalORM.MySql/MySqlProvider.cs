@@ -24,13 +24,33 @@ public sealed class MySqlProvider : IDbProvider
     public static SqlDialect Dialect => SqlDialect.MySql;
 
     /// <summary>2026-10-22 终审 P1-8：COM_RESET_CONNECTION 清会话变量（sql_mode/用户变量等）。
-    /// 连接串 ConnectionReset=false 只跳过自动归还复位，显式调用不受影响。</summary>
+    /// 连接串 ConnectionReset=false 只跳过自动归还复位，显式调用不受影响。
+    /// <para><b>F21（2026-12-04，P1-17）</b>：复位加超时——原实现忽略 <paramref name="commandTimeoutSeconds"/>
+    /// 且只吃调用方 ct，黑洞/半开连接上 COM_RESET_CONNECTION 可无界挂起。超时归一为
+    /// <see cref="TimeoutException"/> 并打基础设施标记（与命令超时同口径）。</para></summary>
     public static async Task ResetConnectionStateAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
     {
-        _ = commandTimeoutSeconds;
-        if (connection is MySqlConnection mySqlConnection)
+        if (connection is not MySqlConnection mySqlConnection)
+            return;
+        if (commandTimeoutSeconds <= 0)
+        {
             await mySqlConnection.ResetConnectionAsync(ct).ConfigureAwait(false);
+            return;
+        }
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
+        try
+        {
+            await mySqlConnection.ResetConnectionAsync(timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            var timeout = new TimeoutException(
+                $"Connection reset exceeded its {commandTimeoutSeconds}s timeout.", ex);
+            timeout.Data["PalORM.InfrastructureTimeout"] = true;
+            throw timeout;
+        }
     }
 
     /// <summary>P2-2：池化空闲会话租出前的轻量探活。</summary>
@@ -78,7 +98,7 @@ public sealed class MySqlProvider : IDbProvider
         // 全额支付。缓存命中后只剩字典查询 + new MySqlConnection（0.04µs）。逻辑零变更。
         // MySQL-6/D21（2026-10-12 审读修复）：多租户逐租户连接串使键空间不再"个位数"——
         // 上限封顶 + 满清自愈（PG-6 同构，值含凭据副本常驻量随之封顶）。工厂失败不缓存。
-        var cacheKey = (connectionString, options.MaxPoolSize, options.MinPoolSize,
+        var cacheKey = (ConnectionStringFingerprint.Compute(connectionString), options.MaxPoolSize, options.MinPoolSize,
             options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes);
         // OPT-3（2026-12-03）：无锁 TryGetValue 快路径，仅未命中时检查容量，消除每次建连的 Count 全桶锁
         if (!RewrittenConnectionStringCache.TryGetValue(cacheKey, out string? rewritten))
@@ -95,8 +115,10 @@ public sealed class MySqlProvider : IDbProvider
     /// 键空间上限 = 连接串变体数 × 池参数组合数（应用内通常个位数），与
     /// PostgreSqlProvider 的同名缓存同族设计（跨程序集不可 cref）。工厂失败
     /// （非法连接串）不缓存，异常照旧传播。</summary>
+    /// <remarks>F19（2026-12-04，P1-15）：键用连接串指纹而非明文（含密码的连接串不得常驻堆，P0 凭据红线）。
+    /// 碰撞只表现为共享改写结果（纯函数），不产生错误连接串。</remarks>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (string ConnectionString, int MaxPoolSize, int MinPoolSize, int PoolIdleTimeoutSeconds, int PoolLifetimeMinutes), string>
+        (ulong ConnectionStringFingerprint, int MaxPoolSize, int MinPoolSize, int PoolIdleTimeoutSeconds, int PoolLifetimeMinutes), string>
         RewrittenConnectionStringCache = new();
 
     /// <summary>MySQL-6/D21：改写缓存容量上限（与 PostgreSqlProvider 同构纪律）。</summary>
@@ -364,12 +386,15 @@ public sealed class MySqlProvider : IDbProvider
             ct).ConfigureAwait(false);
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool>
-        ClientLocalInfileAllowedCache = new(StringComparer.Ordinal);
+    /// <remarks>F19（2026-12-04，P1-15）：键用连接串指纹而非明文（P0 凭据红线；碰撞只表现为
+    /// 两个连接串共享 allowLocalInfile 判定，判定只取决于连接串选项，不同选项不会碰撞到同值）。</remarks>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, bool>
+        ClientLocalInfileAllowedCache = new();
 
     private static bool IsClientLocalInfileAllowed(string connectionString)
     {
-        if (ClientLocalInfileAllowedCache.TryGetValue(connectionString, out bool allowed))
+        ulong fingerprint = ConnectionStringFingerprint.Compute(connectionString);
+        if (ClientLocalInfileAllowedCache.TryGetValue(fingerprint, out bool allowed))
             return allowed;
         try
         {
@@ -381,7 +406,7 @@ public sealed class MySqlProvider : IDbProvider
         }
         if (ClientLocalInfileAllowedCache.Count >= RewrittenCacheCapacity)
             ClientLocalInfileAllowedCache.Clear();
-        ClientLocalInfileAllowedCache.TryAdd(connectionString, allowed);
+        ClientLocalInfileAllowedCache.TryAdd(fingerprint, allowed);
         return allowed;
     }
 

@@ -219,11 +219,25 @@ public sealed partial class DataSession<TProvider>
     /// W2：回填以类型化元组存储，回放即逐条调 backfill(entity, id)（无闭包解包）。</summary>
     private void ReplayPostCommitActions()
     {
-        if (_operationState.TakePostCommitBackfills() is { } backfills)
+        if (_operationState.TakePostCommitBackfills() is not { } backfills)
+            return;
+        // F22（2026-12-04，P1-18）：单个回填委托抛异常不得阻断其余回填——原实现首项抛出
+        // 即中止，剩余实体保留未提交的旧 ID（提交已发生，数据与内存不一致）。先全部执行，
+        // 再抛首个异常（不静默）。
+        Exception? firstFailure = null;
+        foreach ((Action<object, long> backfill, object entity, long id) in backfills)
         {
-            foreach ((Action<object, long> backfill, object entity, long id) in backfills)
+            try
+            {
                 backfill(entity, id);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                firstFailure ??= exception;
+            }
         }
+        if (firstFailure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
     }
 
     /// <summary>ITM-810③（r23 实修）：提交后动作的重放/丢弃裁决——COMMIT 超时（带
@@ -432,6 +446,11 @@ public sealed partial class DataSession<TProvider>
             if (ownsTransaction)
             {
                 _operationState.DefersPostCommitActions = false;
+                // F22（2026-12-04，P2-14）：排空事务资源——与 WithTransaction 同口径；
+                // 原实现只在提交/回滚后释放事务句柄，注册到事务作用域的资源（命令句柄等）
+                // 会存活到会话释放。
+                await _operationState.DrainTransactionResourcesAsync(primaryException)
+                    .ConfigureAwait(false);
                 try
                 {
                     _operationState.RestoreTransaction(transaction, previousTransaction);

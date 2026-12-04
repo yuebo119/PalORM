@@ -28,6 +28,26 @@ public sealed class CommandTimeoutNormalizerTests
     }
 
     [Test]
+    public async Task SuccessWithinToleranceWindow_ThrowsTimeout()
+    {
+        // F15 锁定（2026-12-04，P1-11）：MySQL 驱动在 0.988~0.993s 中断查询并返回部分结果
+        //（不抛异常）——成功路径必须与异常路径同用含 50ms 容差的截止线，否则部分结果被当作
+        // 成功返回（静默数据错误）。
+        long start = TimestampAgo(TimeSpan.FromMilliseconds(980));
+        await Assert.That(async () => await CommandTimeoutNormalizer.RunAsync(new ValueTask<int>(42), start, 1))
+            .Throws<TimeoutException>();
+    }
+
+    [Test]
+    public async Task SuccessJustBeforeToleranceWindow_ReturnsValue()
+    {
+        // 容差只覆盖最后 50ms：0.90s 完成的 1s 超时查询必须正常返回。
+        long start = TimestampAgo(TimeSpan.FromMilliseconds(900));
+        int value = await CommandTimeoutNormalizer.RunAsync(new ValueTask<int>(42), start, 1);
+        await Assert.That(value).IsEqualTo(42);
+    }
+
+    [Test]
     public async Task InnerTimeoutException_IsUnwrapped()
     {
         long start = Stopwatch.GetTimestamp();

@@ -225,15 +225,28 @@ internal static class TransactionCleanup
         Exception? primaryException,
         string exceptionDataKey = "PalORM.TransactionCleanupException")
     {
-        // ITM-595/660：when (primaryException is not null) 守卫的语义——成功路径
-        // （primaryException==null）下 DisposeAsync 抛出的清理异常**向外传播**（filter 为
-        // false 不捕获），调用方看到释放失败而非静默成功；失败路径下清理异常挂主异常
-        // Data 不替换原始失败。这是有意裁决：静默吞掉释放失败违反 B26（防静默错误优先），
-        // 且成功路径 Dispose 失败极罕见（连接已断才走到此分支）——传播不掩盖真实信号。
+        // ITM-595/660 原裁决：成功路径下清理异常向外传播（防静默错误优先）。
+        // F22（2026-12-04，P1-18）收窄：**提交成功后的释放失败不得外抛**——调用方看到异常
+        // 会判定事务失败并重试（事务已提交，重试即重复写入，静默数据错误比可见的清理失败
+        // 严重得多）。成功路径的清理异常降级为结构化标记（静态最近记录 + 会话 Dispose
+        // 的同一 Data 键约定可查），失败路径仍挂主异常 Data 不替换原始失败。
         try { await transaction.DisposeAsync().ConfigureAwait(false); }
-        catch (Exception cleanupException) when (primaryException is not null)
+        catch (Exception cleanupException)
         {
-            primaryException.Data[exceptionDataKey] = cleanupException;
+            if (primaryException is not null)
+                primaryException.Data[exceptionDataKey] = cleanupException;
+            else
+                RecordSuccessfulPathCleanupFailure(cleanupException);
         }
     }
+
+    /// <summary>F22：成功路径（提交已成功）的清理失败最近记录——结构化降级而非外抛；
+    /// 诊断/测试经本属性读取，生产可挂日志（有 Logger 的部署由调用方自行读取）。</summary>
+    private static Exception? _lastSuccessfulPathCleanupFailure;
+
+    internal static Exception? LastSuccessfulPathCleanupFailure
+        => Volatile.Read(ref _lastSuccessfulPathCleanupFailure);
+
+    private static void RecordSuccessfulPathCleanupFailure(Exception exception)
+        => Volatile.Write(ref _lastSuccessfulPathCleanupFailure, exception);
 }

@@ -104,7 +104,8 @@ public static class RowPreparedBulkInsert
         try
         {
             total = await ExecuteRowsAsync(conn, tran, entities, sql, binder, valuesBinder,
-                metadata.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct).ConfigureAwait(false);
+                metadata.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct,
+                ctx.NormalizeParameters).ConfigureAwait(false);
             if (ownsTransaction)
             {
                 commitAttempted = true;
@@ -157,7 +158,8 @@ public static class RowPreparedBulkInsert
         Action<DbParameter[], int>? initInsertParameters,
         int columnCount,
         int commandTimeoutSeconds,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct,
+        Action<DbCommand>? normalizeParameters = null) where T : class, new()
     {
         long total = 0;
         // 不用 await using：释放统一走 finally 的 DisposePreservingAsync（附加到主异常
@@ -191,6 +193,8 @@ public static class RowPreparedBulkInsert
                 foreach (T entity in entities)
                 {
                     valuesBinder(pool, entity, 0);
+                    // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）
+                    normalizeParameters?.Invoke(cmd);
                     total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
             }
@@ -203,6 +207,7 @@ public static class RowPreparedBulkInsert
                     // PARAM-REUSE-OK[legacy] 仅旧版生成器模型程序集可达（无 BindInsertValues），命令复用 + 每行整建参数
                     cmd.Parameters.Clear();
                     binder(cmd, entity, 0);
+                    normalizeParameters?.Invoke(cmd);
                     total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
             }

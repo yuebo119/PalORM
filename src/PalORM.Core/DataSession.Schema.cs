@@ -162,6 +162,8 @@ public sealed partial class DataSession<TProvider>
             tableNames.Add(PalORM_Runtime.TableNames[type]);
         }
 
+        ThrowIfMigrationBlockedByTransaction();
+
         var accumulator = new MigrationAccumulator();
         bool transactional = TProvider.Dialect is SqlDialect.Sqlite or SqlDialect.PostgreSql;
 
@@ -206,12 +208,7 @@ public sealed partial class DataSession<TProvider>
             _ => null,
         };
         if (analyzeSql is not null)
-        {
-            await using DbCommand analyzeCmd = CreateCommand();
-            analyzeCmd.CommandTimeout = ProbeCommandTimeoutSeconds;
-            analyzeCmd.CommandText = analyzeSql;
-            await analyzeCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
+            await AnalyzeAfterMigrationAsync(analyzeSql, ct).ConfigureAwait(false);
         // 漂移检测（默认关闭）：只建不改的迁移成功返回不等于 schema 已跟上实体声明。
         // 放在 ANALYZE 之后：列查询要读到最新 schema，且 ANALYZE 不改变列集合。
         MigrationResult drifted = await ApplySchemaDriftAsync(result, ct).ConfigureAwait(false);
@@ -221,6 +218,41 @@ public sealed partial class DataSession<TProvider>
             _lastMigrationResult = result;
         }
         return result;
+    }
+
+    /// <summary>F12（2026-12-04，P1-08）：MySQL 事务内迁移明确拒绝——MySQL DDL 隐式提交，
+    /// 在调用方事务内执行迁移会静默提交该事务（后续 Rollback 无效、前置写入"消失"）。
+    /// 本会话自身的迁移 DDL 本就放在事务外逐条执行（见 ExecuteMigrationDdlAsync），但外部
+    /// 事务仍会被第一条 DDL 隐式提交；入口拒绝给出可定位的错误。</summary>
+    private void ThrowIfMigrationBlockedByTransaction()
+    {
+        if (TProvider.Dialect == SqlDialect.MySql && _operationState.HasUsableTransaction)
+        {
+            throw new NotSupportedException(
+                "MigrateAsync cannot run inside an active transaction on MySQL: MySQL DDL statements "
+                + "cause implicit commits and would silently commit the caller's transaction. "
+                + "Run the migration outside the transaction.");
+        }
+    }
+
+    /// <summary>F12（2026-12-04，P2-19）：后置统计刷新失败不得改写迁移结果——DDL 已提交，
+    /// 让 ANALYZE/optimize 的失败把 MigrateAsync 变成异常会让调用方以为迁移失败。
+    /// 降级为警告（有 logger 才发声，与漂移检测同口径）。</summary>
+    private async ValueTask AnalyzeAfterMigrationAsync(string analyzeSql, CancellationToken ct)
+    {
+        try
+        {
+            await using DbCommand analyzeCmd = CreateCommand();
+            analyzeCmd.CommandTimeout = ProbeCommandTimeoutSeconds;
+            analyzeCmd.CommandText = analyzeSql;
+            await analyzeCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+            and not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                exception, "Post-migration statistics refresh failed; the migration result is unaffected.");
+        }
     }
 
     /// <summary>漂移检测的开关与结果合并（从 MigrateWithResultAsync 抽出，降 S3776）：
