@@ -416,16 +416,17 @@ public sealed class QueryTests
         await Assert.That(r[1].Total).IsEqualTo(10m);
     }
 
-    // ITM-306 回归：已有 OrderBy 的查询再分页/再排序不得生成双 ORDER BY 非法 SQL
+    // ITM-306 回归：已有 OrderBy 的查询再分页不得生成双 ORDER BY 非法 SQL。
+    // 0bcc614 起改为 fail-fast 守卫（keyset 分页只用 orderBy 参数的键，预配置 OrderBy 会与
+    // 续页键产生排序语义歧义），断言从"正常返回"改为"抛守卫异常"。
     [Test]
     public async Task ToPageAsync_AfterOrderBy_DoesNotEmitDoubleOrderBy()
     {
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
         await InsertOrdersAsync(db, 6, i => new Order { Status = $"S{i}", Total = i * 10m, CreatedAt = 0 });
-        var (rows, total) = await db.From<Order>().OrderBy(o => o.Status).ToPageAsync(3, o => o.Id);
-        await Assert.That(rows.Count).IsEqualTo(3);
-        await Assert.That(total).IsEqualTo(6);
+        await Assert.That(async () => await db.From<Order>().OrderBy(o => o.Status).ToPageAsync(3, o => o.Id))
+            .Throws<InvalidOperationException>();
     }
 
     [Test]

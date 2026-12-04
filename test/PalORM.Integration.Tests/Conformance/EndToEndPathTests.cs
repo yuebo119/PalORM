@@ -145,13 +145,14 @@ public sealed class EndToEndPathTests
         await db.DeleteAsync<CfSoftDeleteEntity>(entity.Id);
         await Assert.That(await db.CountAsync<CfSoftDeleteEntity>()).IsEqualTo(0L);
 
-        await using DataSession<SqliteProvider> inspect = await shared.OpenSessionAsync();
-        CfSoftDeleteEntity deleted = (await inspect.IgnoreFilters()
-            .From<CfSoftDeleteEntity>().ToListAsync())[0];
+        // M15 软删护栏（e8797f9）：Update 默认不触碰已软删行（deleted_at 非 null 时命中 0 行），
+        // 复活走产品主路径 RestoreAsync，而不是靠 Update 置 null。
+        long restored = await db.RestoreAsync<CfSoftDeleteEntity>(entity.Id);
+        await Assert.That(restored).IsEqualTo(1L);
 
-        deleted.DeletedAt = null;
-        deleted.Name = "resurrected";
-        await db.UpdateAsync(deleted);
+        CfSoftDeleteEntity alive = (await db.From<CfSoftDeleteEntity>().ToListAsync())[0];
+        alive.Name = "resurrected";
+        await db.UpdateAsync(alive);
 
         List<CfSoftDeleteEntity> visible = await db.From<CfSoftDeleteEntity>().ToListAsync();
         await Assert.That(visible.Count).IsEqualTo(1);
