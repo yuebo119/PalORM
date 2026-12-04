@@ -610,8 +610,10 @@ internal static class CommandFactoryEmitter
         // 赋值 `values[i] = <object>` 对 decimal/DateTime/enum 等主键是 CS0266（构建中断，
         // 单值 binder 因包了 (object) 不受影响）。故数组路径显式要求目标类型定型。
         string castExpr = BuildKeyCastExpression(col, "keys[start + i]", requireElementType: true);
-        string elementType = NormalizeClrType(
-            col.ConverterTypeName is null ? col.ClrTypeName : col.ProviderClrTypeName);
+        // P0-04（2026-12-04）：元素类型与元素值同源——枚举主键按 [StoreAs] 存储形态取
+        // provider 类型（AsString→string / AsInt32→int / AsInt64→long），与
+        // BuildKeyCastExpression 的枚举分支产出逐位一致；其余列沿用原表达式。
+        string elementType = ArrayElementProviderTypeName(col);
         string elementValue = col.ConverterTypeName is null
             ? castExpr
             : $"_conv_{col.PropertyName}.ToProvider({castExpr})";
@@ -647,6 +649,17 @@ internal static class CommandFactoryEmitter
             // 此前原样装箱（(object)key）与 int/long 的归一处理不对称，异型 key 靠驱动隐式转换。
             // 同型装箱值 ChangeType 直返，行为不变。Converter 列保持原类型化 cast（先归一到 CLR 侧）。
             _ when col.ConverterTypeName is not null => $"(({col.ClrTypeName}){keyExpr})",
+            // P0-04（2026-12-04）：枚举与 byte[] 主键不得走 ChangeType（对两者必抛
+            // InvalidCastException，使 Delete/GetByKey/BulkDelete 三路径对这类主键全部运行时
+            // 失败）。枚举按 [StoreAs] 存储策略产出 provider 值（与 GetParameterValueExpressionCore
+            // 的写路径同形）；byte[] 直接类型化 cast（键由调用方以声明类型传入，cast 即解箱）。
+            _ when col.EnumStorage == EnumStorageKind.AsString
+                => $"EnumStr_{col.PropertyName}(({col.EnumClrTypeName}){keyExpr})",
+            _ when col.EnumStorage == EnumStorageKind.AsInt32
+                => $"(int)({col.EnumClrTypeName}){keyExpr}",
+            _ when col.EnumStorage == EnumStorageKind.AsInt64
+                => $"(long)({col.EnumClrTypeName}){keyExpr}",
+            _ when IsByteArrayClrType(col.ClrTypeName) => $"((byte[]){keyExpr})",
             // requireElementType：数组路径（元素赋值给 T[]）必须定型——ChangeType 静态返回 object，
             // 不加转换就是 CS0266（decimal/DateTime/enum 等主键整实体构建中断，2026-10-05 审计复现）。
             // 单值路径（写入参数 Value）由调用方包 (object)，故默认 false 保持原形态。
@@ -654,6 +667,13 @@ internal static class CommandFactoryEmitter
                 ? $"(({NormalizeClrType(col.ClrTypeName)})global::System.Convert.ChangeType({keyExpr}, typeof({col.ClrTypeName}), global::System.Globalization.CultureInfo.InvariantCulture))"
                 : $"global::System.Convert.ChangeType({keyExpr}, typeof({col.ClrTypeName}), global::System.Globalization.CultureInfo.InvariantCulture)"
         };
+
+    /// <summary>P0-04：<c>byte[]</c> 主键判定——Roslyn 的 <c>ToDisplayString</c> 形态在别名限定
+    /// 上下文下可能是 <c>byte[]</c> / <c>System.Byte[]</c> / <c>global::System.Byte[]</c>，
+    /// 三种都按字节数组处理（其余数组类型不受影响）。</summary>
+    private static bool IsByteArrayClrType(string clrTypeName)
+        => NormalizeClrType(clrTypeName) is "byte[]" or "global::System.Byte[]"
+            or "System.Byte[]" or "Byte[]";
 
     private static void GenerateHasDefaultKeyBody(TableModel model, StringBuilder sb)
     {

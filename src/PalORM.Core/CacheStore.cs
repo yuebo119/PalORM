@@ -242,13 +242,75 @@ public sealed class BoundedQueryCache : IQueryCache
     }
 }
 
+/// <summary>按连接指纹与方言分桶的查询缓存（F02，2026-12-04，P0-02）。
+/// <para><b>为什么需要分桶</b>：进程级默认缓存（<see cref="CacheStore.Default"/>）原为单一
+/// <see cref="BoundedQueryCache"/> 实例——多库部署（同进程连多个数据库/多个连接串）下，
+/// 两个库上的同名表 + 同 key 查询会互相命中对方的结果集（静默串库数据）。分桶后
+/// 跨连接结构性不命中。</para>
+/// <para><b>桶键</b>：连接串指纹（<see cref="ConnectionStringFingerprint"/>，不含明文）异或方言。
+/// 指纹碰撞仅表现为两个连接共享桶（回退到现状语义，不会错误命中——桶内键仍含形状哈希与
+/// 租户作用域；形状哈希含方言）。</para>
+/// <para><b>容量纪律</b>：每桶继承 <see cref="BoundedQueryCache"/> 的 1024 上限；
+/// 桶总数上限 <see cref="MaxBuckets"/>，超限的新连接回退到共享桶（退化为现状，不会更差）。
+/// 桶表本身以 <see cref="ConcurrentDictionary{TKey,TValue}"/> 承载，稳态命中零锁。</para></summary>
+public sealed class ScopedQueryCache : IQueryCache
+{
+    /// <summary>桶总数上限——超限的新连接回退共享桶。</summary>
+    internal const int MaxBuckets = 32;
+
+    private readonly ConcurrentDictionary<ulong, BoundedQueryCache> _buckets = new();
+    private readonly BoundedQueryCache _shared = new();
+    private readonly Lock _bucketGate = new();
+
+    /// <summary>解析（或创建）连接指纹对应的桶。稳态路径零锁。</summary>
+    internal IQueryCache Resolve(ulong scopeKey)
+    {
+        if (_buckets.TryGetValue(scopeKey, out BoundedQueryCache? existing))
+            return existing;
+        lock (_bucketGate)
+        {
+            if (_buckets.TryGetValue(scopeKey, out existing))
+                return existing;
+            if (_buckets.Count >= MaxBuckets)
+                return _shared;
+            var created = new BoundedQueryCache();
+            _buckets[scopeKey] = created;
+            return created;
+        }
+    }
+
+    /// <summary>当前桶数（诊断与测试观测）。</summary>
+    internal int BucketCount => _buckets.Count;
+
+    /// <inheritdoc />
+    public bool TryGet<T>(string key, out T? value) where T : class
+        => _shared.TryGet(key, out value);
+
+    /// <inheritdoc />
+    public void Set<T>(string key, T value, TimeSpan? ttl = null) where T : class
+        => _shared.Set(key, value, ttl);
+
+    /// <inheritdoc />
+    public void Clear()
+    {
+        _shared.Clear();
+        foreach (BoundedQueryCache bucket in _buckets.Values)
+            bucket.Clear();
+        _buckets.Clear();
+    }
+}
+
 /// <summary>进程级静态缓存外观——兼容既有 <c>CacheStore.Clear()</c> 调用方。
 /// 内部委托给默认 <see cref="BoundedQueryCache"/> 实例；新代码请使用
 /// <see cref="DbOptions.QueryCache"/> 注入会话级缓存（ADR-C）。</summary>
 public static class CacheStore
 {
-    /// <summary>未注入 QueryCache 的会话共享的默认实例（容量 1024）。</summary>
-    internal static BoundedQueryCache Default { get; } = new();
+    /// <summary>未注入 QueryCache 的会话共享的默认实例（F02：按连接指纹与方言分桶）。
+    /// 每个连接桶容量 1024；桶总数上限见 <see cref="ScopedQueryCache.MaxBuckets"/>。</summary>
+    internal static ScopedQueryCache Default { get; } = new();
+
+    /// <summary>解析默认缓存的连接桶——QueryBuilder 构造时按主连接串指纹 + 方言调用。</summary>
+    internal static IQueryCache ResolveDefaultBucket(ulong scopeKey) => Default.Resolve(scopeKey);
 
     /// <summary>尝试获取缓存值。过期条目在读取时移除，避免无界驻留。</summary>
     public static bool TryGet<T>(string key, out T? value) where T : class

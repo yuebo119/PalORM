@@ -144,6 +144,10 @@ public struct QueryBuilder<T> where T : class, new()
     /// struct 分叉（值拷贝）后两实例的后续登记互不污染；CloneForExecution 另按执行快照深拷贝。</summary>
     internal Dictionary<string, string>? _sensitiveMasks;
     internal readonly IQueryCache _queryCache;
+    /// <summary>F02（2026-12-04，P0-02）：结果缓存的作用域键 = 连接串指纹异或方言。
+    /// 未注入 QueryCache 时用于解析进程级默认缓存的分桶；默认单实例缓存多库部署下
+    /// 会让不同库的同名表 + 同 key 查询互相命中（串库数据）。</summary>
+    internal readonly ulong _cacheScopeKey;
     /// <summary>A9（2026-10-01）：读查询命令复用槽（会话所有，builder 仅持引用）——
     /// 惰性晋升复用同 SQL 文本的命令，见 TryAcquireReusableCommand。</summary>
     internal readonly ReusableQuerySlot? _querySlot;
@@ -167,7 +171,9 @@ public struct QueryBuilder<T> where T : class, new()
         _readConnProvider = ctx.ReadConnProvider;
         _readConnInvalidator = ctx.ReadConnInvalidator;
         _readConnReturner = ctx.ReadConnReturner;
-        _queryCache = ctx.QueryCache ?? CacheStore.Default;
+        ulong cacheScopeKey = ComputeCacheScopeKey(ctx.Connection, ctx.Services.Dialect);
+        _cacheScopeKey = cacheScopeKey;
+        _queryCache = ctx.QueryCache ?? CacheStore.ResolveDefaultBucket(cacheScopeKey);
         _dialect = ctx.Services.Dialect;
         _isolationLevel = ctx.Services.IsolationLevel;
         _quoteIdentifier = ctx.Services.QuoteIdentifier;
@@ -1352,6 +1358,47 @@ public struct QueryBuilder<T> where T : class, new()
     /// 或直接在测试中反射调用。</summary>
     public string ToSql() => HasClause(QueryClauseKind.Set) ? BuildUpdateSql() : BuildSql();
 
+    /// <summary>F02：连接作用域键——连接串 FNV-1a 指纹异或方言（黄金比例常量分散低位）。
+    /// 指纹不含明文（见 <see cref="ConnectionStringFingerprint"/>）；空连接串退化为
+    /// 仅方言维度（内存库/测试替身），与"同进程同方言同缓存"的既有语义一致。</summary>
+    internal static ulong ComputeCacheScopeKey(DbConnection connection, SqlDialect dialect)
+    {
+        string? connectionString = connection.ConnectionString;
+        ulong fingerprint = string.IsNullOrEmpty(connectionString)
+            ? 0UL
+            : ConnectionStringFingerprint.Compute(connectionString);
+        return fingerprint ^ ((ulong)((int)dialect + 1) * 0x9E3779B97F4A7C15UL);
+    }
+
+    /// <summary>SQL 形状哈希——<see cref="BuildSql"/> 的缓存桶选择与
+    /// <see cref="WithCache"/> 结果缓存键的唯一真源（F01，2026-12-04）。
+    /// <para><b>为什么结果缓存键必须含形状</b>：WithCache key 由调用方提供，同一 key
+    /// 用于不同查询串（不同 Where/OrderBy/投影表名）时，原实现按 key 直接命中，
+    /// 返回另一个查询的结果集（P0-01 串数据）。并入形状哈希后，同 key 不同形状结构性不命中；
+    /// 同形状同 key 仍命中（缓存语义不变）。</para>
+    /// <para>哈希只用于分桶/键前缀，碰撞表现为一次误命中旧结果——概率与
+    /// <see cref="SqlShapeCache"/> 一致（同 HashCode 机制），且形状哈希在缓存键中仅作
+    /// 命名空间，不做 SQL 复用核对，故碰撞后果止于一次缓存 miss 级别的错误结果。
+    /// 为进一步区分，键前缀同时携带方言与实体类型（均已含在哈希输入内）。</para></summary>
+    internal int ComputeShapeHash()
+    {
+        int literalTake = LiteralTakeValue;
+        return ComputeShapeHash(literalTake);
+    }
+
+    private int ComputeShapeHash(int literalTake)
+    {
+        int shapeHash = System.HashCode.Combine(17, _tableName, typeof(T));
+        shapeHash = System.HashCode.Combine(shapeHash, _clauseChain?.ClausesHash ?? 0);
+        if (_cteName is not null) shapeHash = System.HashCode.Combine(shapeHash, _cteName);
+        if (_splitQuery) shapeHash = System.HashCode.Combine(shapeHash, true);
+        if (_take.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
+        if (_skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
+        if (literalTake != 0) shapeHash = System.HashCode.Combine(shapeHash, literalTake);
+        if (_parameterCount != 0) shapeHash = System.HashCode.Combine(shapeHash, _parameterCount);
+        return System.HashCode.Combine(shapeHash, _dialect);
+    }
+
     /// <summary>按 QueryClauseKind 构建完整 SQL，调用顺序不再决定 SQL 语法顺序。
     /// <para>SplitQuery 当前只构建根查询并移除 JOIN，不执行导航对象装配。</para></summary>
     internal string BuildSql()
@@ -1375,15 +1422,7 @@ public struct QueryBuilder<T> where T : class, new()
         var shapeFields = new SqlShapeCache.ShapeFields(
             _dialect, _splitQuery, _take.HasValue, _skip.HasValue, _tableName, _cteName, literalTake,
             typeof(T), _parameterCount);
-        int shapeHash = System.HashCode.Combine(17, _tableName, typeof(T));
-        shapeHash = System.HashCode.Combine(shapeHash, _clauseChain?.ClausesHash ?? 0);
-        if (_cteName is not null) shapeHash = System.HashCode.Combine(shapeHash, _cteName);
-        if (_splitQuery) shapeHash = System.HashCode.Combine(shapeHash, true);
-        if (_take.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
-        if (_skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
-        if (literalTake != 0) shapeHash = System.HashCode.Combine(shapeHash, literalTake);
-        if (_parameterCount != 0) shapeHash = System.HashCode.Combine(shapeHash, _parameterCount);
-        shapeHash = System.HashCode.Combine(shapeHash, _dialect);
+        int shapeHash = ComputeShapeHash(literalTake);
         if (_selectColumns is null)
         {
             // OPT-4（2026-12-03）：直接沿 _clauseChain 链表查表，命中路径零 MaterializeClauses() 数组分配

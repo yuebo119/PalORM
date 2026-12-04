@@ -1830,7 +1830,7 @@ public sealed partial class DataSession<TProvider>
         // 恒不触发（防御形态，未来方言接入超时归一时即时生效）。
         bool typedFastPathAllowed = !CommandTimeoutNormalizer.RequiresElapsedCheck(
             TProvider.Dialect, _commandTimeoutSeconds);
-        if (typedFastPathAllowed && TProvider.Dialect == SqlDialect.Sqlite && CanUseTypedJsonEach<T, TKey>())
+        if (typedFastPathAllowed && TProvider.Dialect == SqlDialect.Sqlite && CanUseTypedJsonEach<T, TKey>(keys))
             return GetByKeyManyTypedJsonEachEntryAsync<T, TKey>(keys, ct);
         if (typedFastPathAllowed && TProvider.Dialect == SqlDialect.PostgreSql && CanUseTypedKeyArrayCopy<T, TKey>(keys))
             return GetByKeyManyTypedPgArrayEntryAsync<T, TKey>(keys, ct);
@@ -2336,9 +2336,11 @@ public sealed partial class DataSession<TProvider>
         {
             return false;
         }
-        object firstKey = info.Crud.ConvertDeleteKey?.Invoke(keys[0]) ?? keys[0];
-        if (firstKey is not (long or int or short or byte or sbyte or ushort or uint or string))
+        if (!JsonEachKeyTypeMatches(info.Crud, keys[0]))
         {
+            // F03（2026-12-04，P0-03）：键类型与主键不匹配（如 long 主键 + string 键）时
+            // json_each 的 JSON 值永远匹配不到列值（存储类不同），多键读会静默返回 0 行。
+            // 回退 IN 形态交给 BindDelete 的生成物转换恢复正确语义。不写能力缓存位。
             return false;
         }
         return await EnsureJsonEachEngineSupportedAsync<T>(ct).ConfigureAwait(false);

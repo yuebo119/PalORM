@@ -257,7 +257,7 @@ public partial class DataSession<TProvider>
         }
         // OPT-7（2026-12-03）：SQLite json_each 泛型无装箱直通——免 20K 键 object[] 装箱与拆箱
         if (TProvider.Dialect == SqlDialect.Sqlite
-            && CanUseTypedJsonEach<T, TKey>())
+            && CanUseTypedJsonEach<T, TKey>(keys))
         {
             return BulkDeleteTypedJsonEachAsync<T, TKey>(keys, ct);
         }
@@ -279,11 +279,60 @@ public partial class DataSession<TProvider>
             || typeof(TKey) == typeof(uint)
             || typeof(TKey) == typeof(string);
 
-    private static bool CanUseTypedJsonEach<T, TKey>()
+    private static bool IsSupportedJsonEachKeyType(Type type)
+        => IsJsonIntegerType(type) || type == typeof(string);
+
+    private static bool CanUseTypedJsonEach<T, TKey>(IReadOnlyList<TKey> keys)
         where T : class, new()
+        where TKey : notnull
         => SqlSlots<T>.JsonEachDeleteSupported is not false
             && IsSupportedJsonEachKeyType<TKey>()
-            && GetEntityInfoForCrud<T>().Crud.IsIdentityPrimaryKey;
+            && keys.Count > 0
+            && GetEntityInfoForCrud<T>().Crud is { IsIdentityPrimaryKey: true } crud
+            && JsonEachKeyTypeMatches(crud, keys[0]);
+
+    /// <summary>F03（2026-12-04，P0-03）：json_each 键类型的运行时探针——转换器对样本键的
+    /// 产出类型必须与键本身 <b>JSON 值等价</b>。
+    /// <para><b>缺陷</b>：json_each 的键以 JSON 值参与 SQL 比较。主键 <c>long</c> 而调用方传
+    /// <c>string</c> 键时，JSON 数组是 <c>["1","2"]</c>——SQLite 的 TEXT 与 INTEGER 属不同存储类，
+    /// <c>pk IN (SELECT value FROM json_each(...))</c> 恒不相等，批量删除/多键读静默返回 0 行。
+    /// IN 形态经 <c>BindDelete</c> 的生成物转换（<c>Convert.ToInt64(key)</c>）不会出此问题，
+    /// 故不匹配时回退 IN 形态即恢复正确语义。</para>
+    /// <para><b>零生成器契约改动</b>（§7.3 裁决）：以 <see cref="CrudMetadata.ConvertDeleteKey"/>
+    /// 对样本键的产出类型替代"主键 CLR 类型"字段。转换器为 null（旧生成物/复合主键）时无法
+    /// 判型，保守回退 IN——旧程序集本就不走 typed 快路径（<c>IsIdentityPrimaryKey</c> 默认 false）。</para>
+    /// <para><b>类型等价</b>：完全相同，或双方均为 JSON 数值族（整型互通——JSON 数值无宽度，
+    /// <c>1</c> 与 <c>1L</c> 序列化后逐字节相同，数值比较必然成立）。字符串只与字符串等价。</para>
+    /// <para>转换器抛出时回退 IN：异常由 IN 路径以同一转换器同源抛出，报错语义不变。</para></summary>
+    private static bool JsonEachKeyTypeMatches(CrudMetadata crud, object sampleKey)
+    {
+        // JSON 可表示的键类型白名单（数值族 + 字符串）——Guid/byte[]/char/枚举无法以
+        // json_each 的 JSON 值语义承载（原实现即排除此族）；保留该门控再叠加类型一致探针。
+        if (!IsSupportedJsonEachKeyType(sampleKey.GetType()))
+            return false;
+        if (crud.ConvertDeleteKey is not { } convert)
+            return false;
+        object? converted;
+        try
+        {
+            converted = convert(sampleKey);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return false;
+        }
+        if (converted is null)
+            return false;
+        Type keyType = sampleKey.GetType();
+        Type convertedType = converted.GetType();
+        return convertedType == keyType
+            || (IsJsonIntegerType(keyType) && IsJsonIntegerType(convertedType));
+    }
+
+    private static bool IsJsonIntegerType(Type type)
+        => type == typeof(long) || type == typeof(int) || type == typeof(short)
+            || type == typeof(byte) || type == typeof(sbyte)
+            || type == typeof(ushort) || type == typeof(uint);
 
     private async ValueTask<long> BulkDeleteTypedJsonEachAsync<T, TKey>(
         IReadOnlyList<TKey> keys, CancellationToken ct)
@@ -649,16 +698,13 @@ public partial class DataSession<TProvider>
 
         // 首键定型整表单（调用方已保证 keys.Count > 0）：混合类型列表的劣质键在 JSON
         // 构建期 fail-fast 抛出，与 IN 形态的批内转换异常同语义——都在事务提交前抛，全有或全无。
-        // 整型走 JSON 数值；字符串走 JSON 字符串（标准转义，BINARY 排序规则两侧同源，
-        // 匹配语义与 IN 形态的 TEXT 参数逐位等价）。Guid/ulong/char 回退 IN
-        //（Guid 在 SQLite 的绑定往返未经本仓验证；ulong 超 int64 域）
-        object firstKey = info.Crud.ConvertDeleteKey?.Invoke(keys[0]) ?? keys[0];
-        if (firstKey is not (long or int or short or byte or sbyte or ushort or uint or string))
+        // F03（2026-12-04，P0-03）：转换器产出的键类型必须与键本身 JSON 等价——主键 long 而
+        // 调用方传 string 时 JSON 数组是 ["1","2"]，TEXT 与 INTEGER 比较恒不相等（静默删 0 行）。
+        // 判据集中在 JsonEachKeyTypeMatches（读侧 UseJsonEachReadForm 共用）。
+        if (!JsonEachKeyTypeMatches(info.Crud, keys[0]))
         {
-            // 2026-11-24 补救：键形态不适用是**本次调用的事**，与 json_each 引擎能力无关。
-            // 原此处写 CacheJsonEachSupport<T>(false) 会把进程级能力位永久置 false，
-            // 毒化后续同 (TProvider,T) 的读侧 GetByKeyManyAsync（读侧注释明示键形态不适用
-            // 不应写能力缓存）。这里只回退 IN，不动能力位。
+            // 键形态不适用是**本次调用的事**，与 json_each 引擎能力无关——不写能力缓存位
+            //（2026-11-24 补救同口径：毒化能力位会让后续读侧多键读永不走 json_each）。
             return false;
         }
 

@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using PalORM.Sqlite;
 
 namespace PalORM.Core.Tests;
@@ -91,6 +92,74 @@ public sealed class QueryCacheInjectionTests
         // B 库为空表：同 key 不同缓存实例互不串数据
         await Assert.That(fromA.Count).IsEqualTo(1);
         await Assert.That(fromB.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SameUserKey_DifferentQueryShape_DoesNotServeWrongResult()
+    {
+        // F01 锁定（2026-12-04，P0-01）：原缓存 key 只有租户作用域 + 用户 key——
+        // 同一 key 先被全量查询填充后，带 Where 的查询直接命中全量结果（静默串数据）。
+        // 形状哈希并入 key 后，同 key 不同形状必 miss。
+        var cache = new BoundedQueryCache();
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync(cache);
+        await session.InsertAsync(new QueryCacheEntity { Name = "a" });
+        await session.InsertAsync(new QueryCacheEntity { Name = "b" });
+
+        var all = await session.From<QueryCacheEntity>()
+            .WithCache("shape-collision-key", TimeSpan.FromMinutes(1)).ToListAsync();
+        var filtered = await session.From<QueryCacheEntity>()
+            .Where($"name = {"a"}")
+            .WithCache("shape-collision-key", TimeSpan.FromMinutes(1)).ToListAsync();
+
+        await Assert.That(all.Count).IsEqualTo(2);
+        await Assert.That(filtered.Count).IsEqualTo(1);
+        await Assert.That(filtered[0].Name).IsEqualTo("a");
+    }
+
+    [Test]
+    public async Task SameUserKey_DifferentDatabase_DoesNotServeWrongResult()
+    {
+        // F02 锁定（2026-12-04，P0-02）：单一缓存实例 + 两个连接串（多库部署）——
+        // 原默认/注入缓存按键直接命中，B 库查询拿到 A 库结果集（静默串库）。
+        // 连接作用域键（连接串指纹异或方言）并入 key 后，跨库结构性不命中。
+        string pathA = Path.Combine(Path.GetTempPath(), $"palorm-cache-a-{Guid.NewGuid():N}.db");
+        string pathB = Path.Combine(Path.GetTempPath(), $"palorm-cache-b-{Guid.NewGuid():N}.db");
+        string csA = $"Data Source={pathA}";
+        string csB = $"Data Source={pathB}";
+        var cache = new BoundedQueryCache();
+        try
+        {
+            await using var sessionA = await DataSession<SqliteProvider>.CreateAsync(
+                new DbOptions { ConnectionString = csA, QueryCache = cache });
+            await using var sessionB = await DataSession<SqliteProvider>.CreateAsync(
+                new DbOptions { ConnectionString = csB, QueryCache = cache });
+            await sessionA.ExecuteAsync(
+                $"CREATE TABLE qcache_items (Id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)");
+            await sessionB.ExecuteAsync(
+                $"CREATE TABLE qcache_items (Id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)");
+            await sessionA.InsertAsync(new QueryCacheEntity { Name = "only-a" });
+
+            var fromA = await sessionA.From<QueryCacheEntity>()
+                .WithCache("cross-db-key", TimeSpan.FromMinutes(1)).ToListAsync();
+            var fromB = await sessionB.From<QueryCacheEntity>()
+                .WithCache("cross-db-key", TimeSpan.FromMinutes(1)).ToListAsync();
+
+            await Assert.That(fromA.Count).IsEqualTo(1);
+            await Assert.That(fromB.Count).IsEqualTo(0);
+        }
+        finally
+        {
+            // 只清本用例连接串的池（同 SqliteConnectionStateTests 惯例）。
+            using (var pooledA = new SqliteConnection(csA))
+                SqliteConnection.ClearPool(pooledA);
+            using (var pooledB = new SqliteConnection(csB))
+                SqliteConnection.ClearPool(pooledB);
+            foreach (string path in new[] { pathA, pathA + "-wal", pathA + "-shm",
+                pathB, pathB + "-wal", pathB + "-shm" }.Where(File.Exists))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     // 注：BoundedQueryCache 的容量契约（满员拒新键、满员允许更新既有键）由
@@ -191,9 +260,11 @@ public sealed class QueryCacheInjectionTests
     }
 
     [Test]
-    public async Task TenantScope_SingleTenant_KeyRemainsUnprefixed()
+    public async Task TenantScope_SingleTenant_KeyHasNoTenantNamespace()
     {
-        // ADR-L：单租户会话（未 WithTenant）行为零变化——key 原样进出缓存实例
+        // ADR-L：单租户会话（未 WithTenant）不加租户命名空间段。
+        // F01/F02（2026-12-04）：框架内部前缀（连接作用域 + 形状哈希，定长 hex）恒在——
+        // P0-01/P0-02 修复后 key 不再原样，故断言改为"无租户段 + 以用户 key 结尾"。
         var cache = new RecordingCache();
         await using DataSession<SqliteProvider> session = await CreateSessionAsync(cache);
         await session.InsertAsync(new QueryCacheEntity { Name = "solo" });
@@ -201,8 +272,12 @@ public sealed class QueryCacheInjectionTests
         await session.From<QueryCacheEntity>()
             .WithCache("plain-key", TimeSpan.FromMinutes(1)).ToListAsync();
 
-        await Assert.That(cache.SetKeys).Contains("plain-key");
         await Assert.That(cache.SetKeys.Count).IsEqualTo(1);
+        string key = cache.SetKeys[0];
+        await Assert.That(key.EndsWith(":plain-key", StringComparison.Ordinal)).IsTrue();
+        await Assert.That(key.Contains("__t:", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(key.Contains("__all__", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(key.StartsWith("#c", StringComparison.Ordinal)).IsTrue();
     }
 
     // ─── ADR-O C3：EvictQueryCache 写后显式失效 ─────────────────────
@@ -210,21 +285,24 @@ public sealed class QueryCacheInjectionTests
     [Test]
     public async Task EvictQueryCache_InjectedInstance_IsCleared()
     {
-        var cache = new BoundedQueryCache();
+        // F01/F02（2026-12-04）：缓存键含框架内部前缀（连接作用域 + 形状哈希），
+        // 用户 key 不再是实例内原样键——断言改用行为口径（Evict 后重查读到新行）。
+        var cache = new CountingCache();
         await using DataSession<SqliteProvider> session = await CreateSessionAsync(cache);
         await session.InsertAsync(new QueryCacheEntity { Name = "A" });
 
         await session.From<QueryCacheEntity>()
             .WithCache("evict-injected", TimeSpan.FromMinutes(1)).ToListAsync();
-        await Assert.That(cache.TryGet("evict-injected", out List<QueryCacheEntity>? _)).IsTrue();
+        await Assert.That(cache.SetCalls).IsEqualTo(1);
 
+        await session.InsertAsync(new QueryCacheEntity { Name = "B" });
         session.EvictQueryCache();
 
         // 条目清空，下一次同键查询重新物化（写后读一致的行为前提）
-        await Assert.That(cache.TryGet("evict-injected", out List<QueryCacheEntity>? _)).IsFalse();
         var reread = await session.From<QueryCacheEntity>()
             .WithCache("evict-injected", TimeSpan.FromMinutes(1)).ToListAsync();
-        await Assert.That(reread.Count).IsEqualTo(1);
+        await Assert.That(reread.Count).IsEqualTo(2);
+        await Assert.That(cache.SetCalls).IsEqualTo(2);
     }
 
     [Test]
@@ -249,20 +327,23 @@ public sealed class QueryCacheInjectionTests
     [Test]
     public async Task EvictQueryCache_NoInjection_ClearsProcessDefault()
     {
-        // 口径锁定：未注入 QueryCache 的会话，Evict 落在 CacheStore.Default（与
-        // QueryBuilder 构造的 ctx.QueryCache ?? CacheStore.Default 同源）。唯一 key 防
-        // 与其他测试的进程默认实例状态串扰（r19/T-P3-18 教训）
+        // 口径锁定：未注入 QueryCache 的会话，Evict 清空 CacheStore.Default（分桶缓存）。
+        // F02（2026-12-04）：默认实例改为按连接指纹分桶后，QueryBuilder 写入的是连接桶
+        // （CacheStore.TryGet 静态入口读共享桶，两者不再是同一存储），故断言改为
+        // "Evict 后会话重查反映新数据"的行为口径。唯一 key 防与其他测试的默认实例状态串扰。
         var key = $"evict-default-{Guid.NewGuid():N}";
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
         await session.InsertAsync(new QueryCacheEntity { Name = "A" });
 
         await session.From<QueryCacheEntity>()
             .WithCache(key, TimeSpan.FromMinutes(1)).ToListAsync();
-        await Assert.That(CacheStore.TryGet(key, out List<QueryCacheEntity>? _)).IsTrue();
 
+        await session.InsertAsync(new QueryCacheEntity { Name = "B" });
         session.EvictQueryCache();
 
-        await Assert.That(CacheStore.TryGet(key, out List<QueryCacheEntity>? _)).IsFalse();
+        var reread = await session.From<QueryCacheEntity>()
+            .WithCache(key, TimeSpan.FromMinutes(1)).ToListAsync();
+        await Assert.That(reread.Count).IsEqualTo(2);
     }
 
     /// <summary>记录实际收到的 key（ADR-L 行为断言用——前缀是否编入、是否原样）。</summary>

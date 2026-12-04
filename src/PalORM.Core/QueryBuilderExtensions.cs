@@ -11,15 +11,26 @@ public static class QueryBuilderExtensions
     /// 无上限的预分配可被单个超大值放大为进程级 OOM；超出部分由 <see cref="ResultListReader"/> 池化收集。</summary>
     private const int MaxPreallocatedCapacity = SqlLimits.MaxMaterializedCapacityHint;
 
-    /// <summary>实际缓存 key 组装（ADR-L 结构性隔离）：租户作用域非空时前缀化——
-    /// <c>__t:{tenantIdLength}:{tenantId}:{userKey}</c>（租户过滤查询）或
-    /// <c>__all__:{userKey}</c>（IgnoreFilters 无论是否有租户 / 租户会话的非 TenantAware 实体，
-    /// 全量数据独立命名空间）；未 IgnoreFilters 且无租户的会话（作用域 null）key 原样。
-    /// 调用方仍按自己的 userKey 推理缓存，前缀是框架内部命名空间。</summary>
+    /// <summary>实际缓存 key 组装（ADR-L 结构性隔离 + F01 形状隔离 + F02 连接隔离）：
+    /// <c>#c{scopeKey:x8}s{shapeHash:x8}:{租户作用域}:{userKey}</c>。
+    /// <para><b>F01（2026-12-04，P0-01）</b>：原 key 只有"租户作用域 + 用户 key"，同 key 用于
+    /// 不同查询串时直接命中另一查询的结果集（静默串数据）。形状哈希（<see cref="QueryBuilder{T}.ComputeShapeHash()"/>）
+    /// 并入后，同 key 不同形状结构性不命中；同形状同 key 仍命中。</para>
+    /// <para><b>F02（2026-12-04，P0-02）</b>：连接作用域键（<see cref="QueryBuilder{T}"/> 的
+    /// <c>_cacheScopeKey</c>，连接串指纹异或方言）并入——多库部署同类查询跨库不命中。
+    /// 默认缓存实例另按同一 scope 分桶（<see cref="ScopedQueryCache"/>），key 前缀与桶
+    /// 双保险：用户注入的第三方 IQueryCache 也拿到含 scope 的 key（接口保持 string 不变）。</para>
+    /// <para>两个前缀均为定长十六进制，key 长度不随查询复杂度增长。租户作用域语义（ADR-L）：
+    /// 非空时 <c>__t:{len}:{id}</c>（租户过滤查询）或 <c>__all__</c>（IgnoreFilters 无论是否有租户 /
+    /// 租户会话的非 TenantAware 实体），全量数据独立命名空间；null 时不加作用域段（单租户会话）。</para>
+    /// <para>调用方仍按自己的 userKey 推理缓存，前缀是框架内部命名空间。</para></summary>
     private static string EffectiveCacheKey<T>(in QueryBuilder<T> builder) where T : class, new()
-        => builder._cacheTenantScope is { } scope
-            ? $"{scope}:{builder._cacheKey}"
-            : builder._cacheKey!;
+    {
+        int shapeHash = builder.ComputeShapeHash();
+        return builder._cacheTenantScope is { } scope
+            ? $"#c{builder._cacheScopeKey:x8}s{shapeHash:x8}:{scope}:{builder._cacheKey}"
+            : $"#c{builder._cacheScopeKey:x8}s{shapeHash:x8}:{builder._cacheKey}";
+    }
 
     /// <summary>S4：查询管线的显式执行状态——只携带真正需要的字段，避免整只 QueryBuilder
     /// 被本地函数闭包与异步状态机捕获。连接归还在每次尝试的 finally 内完成（重试中间连接
@@ -38,7 +49,6 @@ public static class QueryBuilderExtensions
         IQueryCache QueryCache,
         string? CacheKey,
         TimeSpan? CacheTtl,
-        string? CacheTenantScope,
         string Sql,
         IReadOnlyList<ParameterBinding> Parameters,
         Func<string, object?, DbParameter> ParamFactory,
@@ -453,7 +463,7 @@ public static class QueryBuilderExtensions
             builder._conn, builder._useReadRoute, operationState,
             builder._readConnProvider, builder._querySlot, builder._factory,
             builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect, builder._queryCache,
-            builder._cacheKey, builder._cacheTtl, builder._cacheTenantScope,
+            builder._cacheKey, builder._cacheTtl,
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session);
         string outcome = "error";
@@ -546,7 +556,7 @@ public static class QueryBuilderExtensions
             builder._conn, builder._useReadRoute, operationState,
             builder._readConnProvider, builder._querySlot, builder._factory,
             builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect, builder._queryCache,
-            builder._cacheKey, builder._cacheTtl, builder._cacheTenantScope,
+            builder._cacheKey, builder._cacheTtl,
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session);
         string outcome = "error";
@@ -576,9 +586,9 @@ public static class QueryBuilderExtensions
             string? key = effectiveCacheKey;
             if (key is null && state.CacheKey is not null)
             {
-                key = state.CacheTenantScope is { } scope
-                    ? $"{scope}:{state.CacheKey}"
-                    : state.CacheKey;
+                // F01：键组装单一真源——分页续页等不预计算的入口也并入形状哈希，
+                // 原实现按"租户作用域 + 用户 key"直接拼装，缺形状维度。
+                key = EffectiveCacheKey(builder);
             }
             if (key is not null)
                 state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
@@ -744,7 +754,7 @@ public static class QueryBuilderExtensions
             builder._conn, builder._useReadRoute, operationState,
             builder._readConnProvider, builder._querySlot, builder._factory,
             builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect, builder._queryCache,
-            builder._cacheKey, builder._cacheTtl, builder._cacheTenantScope,
+            builder._cacheKey, builder._cacheTtl,
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session);
         string outcome = "error";
