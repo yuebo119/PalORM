@@ -231,6 +231,14 @@
       "ratio_vs": "PalORM.Benchmarks.OrmComparisonBenchmarks.Dapper_VaryingShape",
       "alloc_ratio": 2.1218,
       "time_ratio": 1.2987
+    },
+    {
+      "name": "PalORM.Benchmarks.SqlBuildBenchmarks.PalORM_Format_LongColumns",
+      "allocated_bytes": 608,
+      "median_ns": 454.3,
+      "ratio_vs": null,
+      "alloc_ratio": null,
+      "time_ratio": null
     }
   ]
 }
