@@ -330,9 +330,11 @@ internal static class MigrationEmitter
             or "string" or "global::System.String";
         if (!needsVarchar) return null;
 
-        return dialect == SqlGenerationDialect.MySql && (column.IsPrimaryKey || isIndexed)
-            ? "VARCHAR(255)"
-            : "TEXT";
+        // F13（2026-12-04，P1-09）：MySQL 索引/主键字符串列——显式 [Column(Length)] 优先，
+        // 缺省才落 VARCHAR(255)（分析器 PALORM058 对缺省形态发提示，消除"隐式 255"的静默假设）。
+        if (dialect == SqlGenerationDialect.MySql && (column.IsPrimaryKey || isIndexed))
+            return column.Length is > 0 and var length ? $"VARCHAR({length})" : "VARCHAR(255)";
+        return "TEXT";
     }
 
     /// <summary>兜底（enum/未识别类型）——MySQL + 索引/主键的 TEXT 列同样受 1170 约束。</summary>

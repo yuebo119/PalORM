@@ -325,6 +325,20 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         + "GENERATED ALWAYS AS and auto-increment/IDENTITY",
         "PalORM", DiagnosticSeverity.Error, true);
 
+    // PALORM058（F13，2026-12-04）：MySQL 上的索引/主键字符串列未声明 [Column(Length)]——
+    // 生成器为满足 InnoDB 索引键约束把列落 VARCHAR(255)（隐式长度），超过 255 字符的值在
+    // 写入时被截断/拒绝，而用户以为列是无界 TEXT。显式声明 Length 可消除该静默假设。
+    // 仅当目标方言含 MySQL 且列被 [Key]/[Index]/[Unique] 引用时报告（PG/SQLite 无长度要求）。
+    public static readonly DiagnosticDescriptor MySqlIndexColumnMissingLength = new(
+        "PALORM058", "Indexed string column has no explicit Length on MySQL",
+        "Column '{0}' on type '{1}' is indexed (or a primary key) with no [Column(Length = ...)]; "
+        + "the MySQL DDL falls back to VARCHAR(255), so values longer than 255 characters are rejected or truncated. "
+        + "Declare an explicit Length, or exclude the column from indexes.",
+        // Info 级而非 Warning：本诊断在大量既有实体上命中（字符串主键/索引列的隐式 255
+        // 是长期现状），Warning 级会让开启 TreatWarningsAsErrors 的项目升级即构建失败。
+        // Info 仍随编译器详细日志与 IDE 展示，不阻断。
+        "PalORM", DiagnosticSeverity.Info, true);
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
         [MissingPrimaryKey, ColumnNameMismatch, UnknownTable, MissingForeignKey,
          NPlusOneDetected, MissingOwnedJsonContext,
@@ -344,7 +358,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
          ProjectionTableConflict, ProjectionOwnedJsonUnsupported,
          InvalidColumnSchemaArgs,
          IndexNameTooLong, StoreAsMisuse, KeyPreventIdReuseWithoutAutoIncrement,
-         MySqlIndexColumnTooLong, ComputedAutoIncrementConflict];
+         MySqlIndexColumnTooLong, ComputedAutoIncrementConflict, MySqlIndexColumnMissingLength];
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -943,6 +957,46 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         {
             ctx.ReportDiagnostic(Diagnostic.Create(NoUpdatableColumns,
                 type.Locations[0], type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
+        }
+    }
+
+    /// <summary>PALORM058（F13）：MySQL 上被 [Key]/[Index]/[Unique] 引用的 string/char 列
+    /// 未声明 <c>[Column(Length = n)]</c>——生成器隐式落 <c>VARCHAR(255)</c>，超长值被拒/截断。
+    /// 每列最多报一次；声明了 Length 的列由 PALORM056 负责（长度越限报错）。</summary>
+    private static void ReportMySqlIndexColumnMissingLength(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type)
+    {
+        var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (IPropertySymbol property in SourceGenerationValidation.EnumerateMappedProperties(type))
+        {
+            var attributes = property.GetAttributes();
+            bool isKey = attributes.Any(a =>
+                SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key));
+            bool isIndexed = attributes.Any(a =>
+                SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Unique)
+                || SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Index));
+            if (!isKey && !isIndexed)
+                continue;
+            var columnAttr = attributes.FirstOrDefault(a =>
+                SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
+            // 已声明 Length（> 0——ColumnAttribute.Length 是 int，0 = 未设置）：交给 PALORM056
+            // 判越限，本条不再报。
+            if (columnAttr is not null
+                && columnAttr.NamedArguments.FirstOrDefault(static na => na.Key == "Length").Value.Value is int declaredLength
+                && declaredLength > 0)
+                continue;
+            ITypeSymbol providerType = columnAttr is null
+                ? property.Type
+                : ResolveProviderType(property, columnAttr, ctx.Compilation);
+            if (providerType.SpecialType is not (SpecialType.System_String or SpecialType.System_Char))
+                continue;
+            string columnName = columnAttr?.ConstructorArguments.FirstOrDefault().Value as string
+                ?? property.Name;
+            if (!reported.Add(columnName))
+                continue;
+            ctx.ReportDiagnostic(Diagnostic.Create(MySqlIndexColumnMissingLength,
+                property.Locations.FirstOrDefault() ?? type.Locations[0],
+                columnName, type.Name));
         }
     }
 
@@ -1768,7 +1822,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         // G-06（2026-12-04）：MySQL utf8mb4 单列索引键 3072 字节上限——仅在目标方言含
         // MySQL 时报告（PG/SQLite 无此限制，避免对纯 SQLite/PG 项目误报）。
         if (dialects.MySql)
+        {
             ReportMySqlIndexColumnLength(ctx, type);
+            ReportMySqlIndexColumnMissingLength(ctx, type);
+        }
     }
 
     /// <summary>PALORM056（G-06）：MySQL utf8mb4 索引键上限 3072 字节——字符串/char 列声明

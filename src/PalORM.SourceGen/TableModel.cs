@@ -330,6 +330,14 @@ internal sealed record TableModel(
                 "a SQL identifier (table/column/index/FK name) contains a control character or is empty (PALORM043)");
         }
 
+        // F14（2026-12-04，P1-10）实施结论：生成器层不做零列跳过。
+        // 原方案要求"无插入列/无更新列由生成器拒绝"，但产品设计有意支持这两类实体——
+        // key-only 实体（只读键）的 UPSERT 走幂等冲突分支（SaveCoreAsync 注释），
+        // 生成列-only 实体仍可用于查询/批量读。跳过生成会让这些合法实体在运行期
+        // "not registered"。零列的 INSERT/UPDATE 入口由运行期守卫拒绝（
+        // InsertCoreAsync/UpdateCoreAsync 的 "no insertable/updatable columns"，
+        // 分析器 PALORM028/029 负责编译期定位）。
+
         return EntityModelResult.Generated(new TableModel(
             typeSymbol.ContainingNamespace.ToDisplayString(),
             typeSymbol.Name,

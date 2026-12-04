@@ -2005,6 +2005,67 @@ public sealed class AnalyzerDiagnosticsTests
     }
 
     [Test]
+    public async Task PALORM058_MySqlTarget_IndexedStringWithoutLength_Reports()
+    {
+        // F13（2026-12-04）：MySQL 上字符串主键/索引列无 [Column(Length)]——隐式 VARCHAR(255)
+        // 会让超长值被拒/截断。Info 级（既有实体大量命中，Warning 会断 TreatWarningsAsErrors 项目）。
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key(AutoIncrement = false)] public string Id { get; set; } = "";
+                [Column("name")] public string Name { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM058")).IsTrue();
+        await Assert.That(diagnostics.Single(d => d.Id == "PALORM058").Severity)
+            .IsEqualTo(DiagnosticSeverity.Info);
+    }
+
+    [Test]
+    public async Task PALORM058_WithExplicitLength_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key(AutoIncrement = false)] [Column("id", Length = 64)] public string Id { get; set; } = "";
+                [Column("name")] public string Name { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(string.Join("|",
+                diagnostics.Where(d => d.Id == "PALORM058").Select(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture))))
+            .IsEmpty();
+    }
+
+    [Test]
+    public async Task PALORM058_NonIndexedStringWithoutLength_DoesNotReport()
+    {
+        // 非主键、未被索引引用的字符串列落 TEXT，不受 InnoDB 索引键约束——不报。
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("note")] public string Note { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM058")).IsFalse();
+    }
+
+    [Test]
     public async Task PALORM056_AtOrBelowLimit_DoesNotReport()
     {
         // 768 × 4 = 3072 恰好不超上限；只有严格超过才报。
