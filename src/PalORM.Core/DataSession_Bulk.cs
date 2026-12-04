@@ -2635,6 +2635,9 @@ public partial class DataSession<TProvider>
         // D11（2026-12-03）：租户过滤判定单次计算——原实现三处调用 HasTenantFilter<T>()
         //（批宽、shape 构建后、ApplyTenantGuardToShape 内部），每次一次特性字典查找。
         bool tenantGuarded = HasTenantFilter<T>();
+        // M15 补口（2026-12-04）：批量 UPSERT 的冲突更新同受软删护栏约束（与租户守卫同机制，
+        // 谓词可选组合）；无参数，批宽只扣租户槽。
+        bool softDeleteGuarded = HasSoftDeleteUpdateGuard<T>();
         int upsertTenantParams = tenantGuarded ? 1 : 0;
         int batchSize = BatchPlan.RowsPerStatement(
             TProvider.Dialect, upsertTenantParams, columnCount, maxRowsPerBatch);
@@ -2650,9 +2653,9 @@ public partial class DataSession<TProvider>
         // 用会话态作输入会让同一类型的冲突子句依赖进程内预热顺序（2026-10-22 审计 C1）。
         // 实体能力是 T 的编译期常量，缓存键因此完备。
         bool excludeTenantColumn = (info.Features & EntityFeatures.TenantAware) != 0;
-        UpsertSqlShape shape = ApplyTenantGuardToShape<T>(
+        UpsertSqlShape shape = ApplyUpsertGuardToShape<T>(
             BuildUpsertSqlShape(typeof(T), tableName, metadata, pkColumn, excludeTenantColumn),
-            tenantGuarded);
+            tenantGuarded, softDeleteGuarded);
 
         // B 方案（2026-10-25）：SQLite 行预编译形态——单行 INSERT … ON CONFLICT 语句
         // 恒定复用（命中连接级语句缓存），每行只写 Value。探针实测 2.4~4.3µs/行，对
@@ -2798,19 +2801,25 @@ public partial class DataSession<TProvider>
     /// <summary>UPSERT 语句的可复用片段（方言分派一次，逐批复用）。</summary>
     private readonly record struct UpsertSqlShape(string QuotedTable, string QuotedColumns, string ConflictClause);
 
-    /// <summary>租户护栏形态（2026-10-06）：带租户会话时冲突子句带守卫——PG/SQLite 冲突子句后
-    /// 追加 WHERE 表名限定的租户条件，MySQL 逐赋值项包 IF(tenant_id = @p, …)（ODKU 无 WHERE）。
-    /// values 与 UNNEST 两路共用同一 shape。</summary>
-    private static UpsertSqlShape ApplyTenantGuardToShape<T>(UpsertSqlShape shape, bool tenantGuarded) where T : class, new()
+    /// <summary>UPSERT 守卫形态（2026-10-06 租户面 + 2026-12-04 软删面）：守卫开启时冲突子句带
+    /// 谓词——PG/SQLite 冲突子句后追加 WHERE（片段形态，无 RETURNING）；MySQL 逐赋值项包
+    /// <c>IF(谓词, …)</c>（ODKU 无 WHERE）。values 与 UNNEST 两路共用同一 shape，4 槽缓存键
+    /// = (T, 方言, bit0=租户, bit1=软删)。</summary>
+    private static UpsertSqlShape ApplyUpsertGuardToShape<T>(
+        UpsertSqlShape shape, bool hasTenantGuard, bool hasSoftDeleteGuard) where T : class, new()
     {
-        if (!tenantGuarded)
+        int slot = (hasTenantGuard ? 1 : 0) | (hasSoftDeleteGuard ? 2 : 0);
+        if (slot == 0)
             return shape;
-        string qualifiedTenantColumn = $"{shape.QuotedTable}.{TProvider.QuoteIdentifier("tenant_id")}";
-        // S1：守卫后的冲突子句由 (TProvider, T) 唯一决定；MySQL 的 IF(...) 正则包装只跑一次。
-        return new UpsertSqlShape(
-            shape.QuotedTable, shape.QuotedColumns,
-            SqlSlots<T>.UpsertTenantConflictOrBuild(
-                shape.ConflictClause, qualifiedTenantColumn, _tenantParameterName));
+        if (SqlSlots<T>.UpsertGuardedShape[slot] is not { } guarded)
+        {
+            string predicate = UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard);
+            guarded = TProvider.Dialect == SqlDialect.MySql
+                ? WrapMySqlUpsertAssignments(shape.ConflictClause, predicate)
+                : InsertUpsertGuardBeforeReturning(shape.ConflictClause, predicate);
+            SqlSlots<T>.UpsertGuardedShape[slot] = guarded;
+        }
+        return new UpsertSqlShape(shape.QuotedTable, shape.QuotedColumns, guarded);
     }
 
     /// <summary>租户护栏参数槽数量（守卫开启时池尾 1 个 @__tenant0 槽）。</summary>

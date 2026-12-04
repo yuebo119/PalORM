@@ -109,6 +109,37 @@ internal sealed class SoftDeleteUpdateGuardTests
     }
 
     [Test]
+    public async Task SaveAsync_SoftDeletedRow_GuardedByDefault()
+    {
+        // M15 UPSERT 面（2026-12-04）：非默认键走 ON CONFLICT DO UPDATE，冲突更新的
+        // WHERE deleted_at IS NULL 使软删行不被改写；返回回显实体（PG/SQLite 语义）。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedSoftDeletedRowAsync(session);
+
+        await session.SaveAsync(new SoftGuardRow { Id = 1L, Name = "hijacked" });
+
+        SoftGuardRow? stored = await session.IgnoreFilters().GetAsync<SoftGuardRow>(1L);
+        await Assert.That(stored).IsNotNull();
+        await Assert.That(stored!.Name).IsEqualTo("before");
+        await Assert.That(stored.DeletedAt).IsNotNull();
+    }
+
+    [Test]
+    public async Task SaveAsync_IgnoreFilters_AllowsUpdatingSoftDeletedRow()
+    {
+        // 逃生口：IgnoreFilters() 下 UPSERT 放行软删行（B7 的显式复活能力在 UPSERT 面同样保留）
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedSoftDeletedRowAsync(session);
+        session.IgnoreFilters();
+
+        await session.SaveAsync(new SoftGuardRow { Id = 1L, Name = "repaired" });
+
+        SoftGuardRow? stored = await session.GetAsync<SoftGuardRow>(1L);
+        await Assert.That(stored).IsNotNull();
+        await Assert.That(stored!.Name).IsEqualTo("repaired");
+    }
+
+    [Test]
     public async Task UpdateAsync_NonDeletedRow_StillUpdatesWithGuardEnabled()
     {
         // 护栏只排除已软删行——deleted_at IS NULL 的普通行照常更新

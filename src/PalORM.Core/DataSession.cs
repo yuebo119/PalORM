@@ -1338,38 +1338,50 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return fragment;
     }
 
-    /// <summary>租户护栏 WHERE 片段：" WHERE {限定租户列} = @__tenant0"——供批量 UPSERT 的
-    /// 冲突子句后追加（调用方传表名限定引用，PG 下裸列名对 excluded 关系歧义）。</summary>
-    private static string GetUpsertTenantWhereFragment(string qualifiedTenantColumn, string tenantParameterName)
-        => $" WHERE {qualifiedTenantColumn} = {tenantParameterName}";
-
-    /// <summary>UPSERT 冲突更新的租户护栏（2026-10-06，10-05 审计 P2 收口）：带租户会话的
-    /// SaveAsync/BulkMerge 冲突更新只允许改写本租户的行，与 UpdateAsync 的租户条件对称。
-    /// 路由：PG/SQLite 在 RETURNING 子句前插 WHERE（冲突不命中=0 行受影响，静默跳过）；
-    /// MySQL ODKU 无 WHERE，把每个赋值项包 IF(...)（IF 短路求值，租户不符时
-    /// VALUES(col)/LAST_INSERT_ID(col) 分支不求值，行为=静默跳过）。per-(Type, Dialect) 缓存。
-    /// <para><b>表名限定</b>：INSERT 列清单含 tenant_id，PG 的 DO UPDATE 中裸列名对目标表与
-    /// excluded 关系歧义（42702 实测）——守卫条件必须以表名限定（42702 修复实测）。</para></summary>
-    private static string UpsertTenantGuardedSql<T>(string baseSql) where T : class, new()
+    /// <summary>UPSERT 冲突更新的守卫（租户 + 软删，2026-12-04 软删面并入）：带租户会话的
+    /// SaveAsync/BulkMerge 冲突更新只允许改写本租户的行；带软删护栏的会话（M15）只允许改写
+    /// <c>deleted_at IS NULL</c> 的活跃行——两条护栏同机制、可选组合。
+    /// <para><b>路由</b>：PG/SQLite 在 RETURNING 子句前插 WHERE（冲突不命中 = 0 行受影响，
+    /// 静默跳过）；MySQL ODKU 无 WHERE，把每个赋值项包 <c>IF(谓词, 原表达式, col)</c>
+    /// （IF 短路求值，谓词不成立时 VALUES/LAST_INSERT_ID 分支不求值，行为 = 静默跳过）。</para>
+    /// <para><b>表名限定</b>：PG 的 DO UPDATE 中裸列名对目标表与 excluded 关系歧义（42702 实测）
+    /// ——守卫条件必须以表名限定。槽位键 = (T, 方言, bit0=租户, bit1=软删)，会话态变化不会
+    /// 复用另一种形状的 SQL。</para></summary>
+    private static string UpsertGuardedSql<T>(
+        string baseSql, bool hasTenantGuard, bool hasSoftDeleteGuard) where T : class, new()
     {
-        (Type, SqlDialect) key = (typeof(T), TProvider.Dialect);
-        if (DataSessionCache.UpsertTenantGuardedSqlCache.TryGetValue(key, out string? cached))
+        int slot = (hasTenantGuard ? 1 : 0) | (hasSoftDeleteGuard ? 2 : 0);
+        if (slot == 0)
+            return baseSql;
+        if (SqlSlots<T>.UpsertGuarded[slot] is { } cached)
             return cached;
         string sql = TProvider.Dialect == SqlDialect.MySql
-            ? WrapMySqlUpsertAssignmentsWithTenantGuard(baseSql, TenantColumnRef<T>(), _tenantParameterName)
-            : InsertTenantGuardBeforeReturning(baseSql, TenantColumnRef<T>(), _tenantParameterName);
-        DataSessionCache.UpsertTenantGuardedSqlCache.TryAdd(key, sql);
+            ? WrapMySqlUpsertAssignments(baseSql, UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard))
+            : InsertUpsertGuardBeforeReturning(baseSql, UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard));
+        SqlSlots<T>.UpsertGuarded[slot] = sql;
         return sql;
     }
 
-    /// <summary>租户列的表名限定引用（"{quote(table)}.{quote(tenant_id)}"）。</summary>
-    private static string TenantColumnRef<T>() where T : class, new()
+    /// <summary>UPSERT 守卫谓词（表名限定列，可选租户 + 软删组合）。</summary>
+    private static string UpsertGuardPredicate<T>(bool hasTenantGuard, bool hasSoftDeleteGuard)
+        where T : class, new()
+    {
+        string table = QualifiedTableRef<T>();
+        if (hasTenantGuard && hasSoftDeleteGuard)
+            return $"{table}.{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
+                + $" AND {table}.{TProvider.QuoteIdentifier("deleted_at")} IS NULL";
+        return hasTenantGuard
+            ? $"{table}.{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
+            : $"{table}.{TProvider.QuoteIdentifier("deleted_at")} IS NULL";
+    }
+
+    /// <summary>表名的引号包裹引用（守卫谓词的限定前缀）。</summary>
+    private static string QualifiedTableRef<T>() where T : class, new()
     {
         if (!PalORM_Runtime.TableNames.TryGetValue(typeof(T), out string? tableName) || tableName is null)
             throw new InvalidOperationException($"Type '{typeof(T).Name}' has no [Table] attribute.");
-        return $"{TProvider.QuoteIdentifier(tableName)}.{TProvider.QuoteIdentifier("tenant_id")}";
+        return TProvider.QuoteIdentifier(tableName);
     }
-
     [System.Text.RegularExpressions.GeneratedRegex(
         @"((?:`(?:[^`]|``)+`|\w+)) = (VALUES|LAST_INSERT_ID)\(\1\)",
         System.Text.RegularExpressions.RegexOptions.None,
@@ -1377,27 +1389,30 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private static partial System.Text.RegularExpressions.Regex MySqlUpsertAssignmentRegex();
 
     /// <summary>MySQL ODKU 赋值项守卫：`col` = VALUES(`col`) / `pk` = LAST_INSERT_ID(`pk`)
-    /// 逐项包 IF(tenant_id = @p, 原表达式, col)。M3（2026-12-03）：改用 MatchEvaluator 避免
-    /// 表名含 `$` 时被 Regex.Replace 误展开，且正则支持反引号内 ` `` ` 双反引号转义。</summary>
-    private static string WrapMySqlUpsertAssignmentsWithTenantGuard(
-        string sql, string qualifiedTenantColumn, string tenantParameterName)
+    /// 逐项包 <c>IF(谓词, 原表达式, col)</c>。M3（2026-12-03）：改用 MatchEvaluator 避免
+    /// 表名含 `$` 时被 Regex.Replace 误展开，且正则支持反引号内 ` `` ` 双反引号转义。
+    /// 2026-12-04：谓词泛化为租户/软删任意组合（原仅租户条件）。</summary>
+    private static string WrapMySqlUpsertAssignments(string sql, string predicate)
         => MySqlUpsertAssignmentRegex().Replace(
             sql,
-            match => $"{match.Groups[1].Value} = IF({qualifiedTenantColumn} = {tenantParameterName}, {match.Groups[2].Value}({match.Groups[1].Value}), {match.Groups[1].Value})");
+            match => $"{match.Groups[1].Value} = IF({predicate}, {match.Groups[2].Value}({match.Groups[1].Value}), {match.Groups[1].Value})");
 
-    private static string InsertTenantGuardBeforeReturning(
-        string sql, string qualifiedTenantColumn, string tenantParameterName)
+    /// <summary>PG/SQLite：把守卫 WHERE 落到 UPSERT 语句上（谓词已含表名限定列）。
+    /// 两种形态：完整语句（含 <c>RETURNING</c>，插在 RETURNING 前）与批量冲突子句片段
+    /// （不含 RETURNING，追加到末尾）。DO NOTHING 不更新任何行，守卫无作用对象，原样返回。</summary>
+    private static string InsertUpsertGuardBeforeReturning(string sql, string predicate)
     {
         // 手术锚点：生成器形态 "… DO UPDATE SET … RETURNING …"（BuildUpsertReturningSql），
         // RETURNING 关键字恰一次；列名经引号包裹，裸 RETURNING 只能是子句关键字。
         int returningIndex = sql.LastIndexOf(" RETURNING", StringComparison.Ordinal);
-        if (returningIndex < 0)
-            return sql;
-        // 2026-10-22 终审 P1-1：DO NOTHING 冲突不更新任何行，租户守卫没有作用对象；
+        string head = returningIndex < 0 ? sql : sql[..returningIndex];
+        // 2026-10-22 终审 P1-1：DO NOTHING 冲突不更新任何行，守卫没有作用对象；
         // 在 RETURNING 前插 WHERE 会生成 "DO NOTHING WHERE …" 语法错误。
-        if (sql.AsSpan(0, returningIndex).TrimEnd().EndsWith("DO NOTHING", StringComparison.Ordinal))
+        if (head.TrimEnd().EndsWith("DO NOTHING", StringComparison.Ordinal))
             return sql;
-        return sql[..returningIndex] + " WHERE " + qualifiedTenantColumn + " = " + tenantParameterName + sql[returningIndex..];
+        return returningIndex < 0
+            ? sql + " WHERE " + predicate
+            : sql[..returningIndex] + " WHERE " + predicate + sql[returningIndex..];
     }
 
     /// <summary>G4：带租户后缀的 DELETE 全句单值静态槽——值 = 生成语句 + 租户追加片段，

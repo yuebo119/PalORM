@@ -8,7 +8,7 @@
 
 ### 💔 破坏性/行为变更
 
-- **软删更新护栏默认开启**：`[SoftDelete]` 实体的 `UpdateAsync`、`UpdateColumnsAsync`、`BulkUpdateAsync`（单语句与逐条池化两路径）在 WHERE 追加 `deleted_at IS NULL`，已软删行更新命中 0 行（带并发令牌时抛 `ConcurrencyConflictException`）。**升级动作**：需要更新或复活软删行的代码改用 `RestoreAsync`，或对单次操作显式开 `IgnoreFilters()` / 全局开 `DbOptions.IgnoreSoftDeleteOnUpdate = true`。`SaveAsync` 的 MySQL `ON DUPLICATE KEY UPDATE` 语法无法承载条件谓词，因此不受护栏约束。
+- **软删更新护栏默认开启**：`[SoftDelete]` 实体的 `UpdateAsync`、`UpdateColumnsAsync`、`BulkUpdateAsync`（单语句与逐条池化两路径）、`SaveAsync` / `BulkMergeAsync` 的 UPSERT 冲突更新，全部在 WHERE/IF 中追加 `deleted_at IS NULL`，已软删行不被写活（带并发令牌时抛 `ConcurrencyConflictException`）。**升级动作**：需要更新或复活软删行的代码改用 `RestoreAsync`，或对单次操作显式开 `IgnoreFilters()` / 全局开 `DbOptions.IgnoreSoftDeleteOnUpdate = true`。UPSERT 的 MySQL 形态用逐赋值项 `IF(...)` 包装（ODKU 无 WHERE，与既有租户守卫同机制）。
 - **`BulkMergeAsync` / `BatchUpsertAsync` 返回值改为驱动受影响行数**：原返回输入实体数，现累加 `ExecuteNonQuery`。MySQL 的 `ON DUPLICATE KEY UPDATE` 对更新行计 2，租户守卫未命中的冲突行计 0。**升级动作**：用返回值做对账或进度的调用方改用 `entities.Count` 自行记账。
 - **`SaveAsync` 默认键判定扩展**：`int.MinValue`、`long.MinValue`、`""` 由「有键，走 UPSERT」改为「无键，走 INSERT」；表内已有该键时抛 `UniqueConstraintViolationException`。**升级动作**：以哨兵值表示未赋键的代码改用 `0` / `null`，或改用 `InsertAsync` / `UpdateAsync` 显式表达意图。
 - **`ToPageAsync` 与预配置 `OrderBy()` 组合改为抛 `InvalidOperationException`**：键集分页以 `orderBy` 实参为唯一排序源，静默覆盖用户显式设置的排序属危险行为。**升级动作**：移除 `ToPageAsync` 之前的 `OrderBy()`，或改用 `ToListAsync` + 手动分页。
@@ -24,7 +24,7 @@
 - **新增 API**：`CompiledQuery.ExecuteAsync` 0 至 4 参强类型重载（零 `object?[]` 分配）；`GetByKeyManyAsync<T,TKey>` 泛型重载（SQLite `json_each` / PG `= ANY` 零装箱）；`UpdateColumnsAsync(T, ReadOnlySpan<string>)` 列名重载；`ToPageAsync` 可空游标重载（修复 `lastValue = 0` 被判空游标导致的翻页死循环）；`IDbProvider` 三个 `static virtual` 成员（第三方 Provider 可选覆写零装箱参数创建）；`DbOptions.IgnoreSoftDeleteOnUpdate` 逃生口。
 - **Critical 修复**：多行批量参数池按行初始化 `DbType`；UNNEST 跨批复用数组补 null 覆盖；`BulkDeleteAsync` 拦截 null 键（SQLite `json_each` 此前会误删 `id = 0`）；复用槽首发类型快照封堵 `string → null → int` 穿透；`SessionOperationState` 单字原子化；外部共享连接不自建重建；PG LISTEN 改用原生 `WaitAsync` 保活；`GridReader` 补齐连接归还与读阶段判死。
 - **性能**：`FormattableString` 格式化段级快路径（六种 SQL 形状 +19.0%~+46.1%，BDN 长期基线 454.3 ns / 608 B）；`GetByKeyMany` 类型化快路径与弹性解耦（20K 键分配 −55.2%）；`SessionOperationState.Exit` 按位 CAS 快路径；`DataSessionPool` 干净暖会话同步零分配租出。三条候选（`QueryBuilderTemplate` 拆结构、UNNEST `ReadOnlySpan` 填充、`PgCopyRowSink` 泛型化）探针测得 0.81% / 2.93% / 0.004%，低于 5% 行动线，已登记 `perf-ledger` 勿重开表。
-- **测试与地板**：新增锁定测试覆盖批量软删护栏、并发 Dispose 收口、编译计划预编译失败重试窗口；CI 实测 Core 871 / SourceGen 303 / Integration 733，地板同步；全仓 `[Test]` 声明 1796。
+- **测试与地板**：新增锁定测试覆盖批量与 UPSERT 软删护栏、并发 Dispose 收口、编译计划预编译失败重试窗口；CI 实测 Core 873 / SourceGen 303 / Integration 736，地板同步；全仓 `[Test]` 声明 1801。
 
 ## [7.1.0] - 2026-11-26
 

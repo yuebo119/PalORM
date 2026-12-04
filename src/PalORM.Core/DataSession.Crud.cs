@@ -1317,9 +1317,14 @@ public sealed partial class DataSession<TProvider>
         /// <summary>S1：多行 INSERT ... RETURNING 的引用列清单（(TProvider, T) 恒定）。</summary>
         public static string? InsertReturningQuotedColumns;
 
-        /// <summary>S1：租户护栏后的 UPSERT 冲突子句（(TProvider, T) 恒定；MySQL 的
-        /// IF(...) 包装含正则，缓存后消除每次批量 UPSERT 的 Regex.Replace）。</summary>
-        public static string? UpsertTenantConflictClause;
+        /// <summary>UPSERT 守卫后的完整 SQL：bit0=租户，bit1=软删（2026-12-04 软删面并入；
+        /// slot 0 = 无守卫不缓存）。MySQL 的 IF(...) 包装含正则，缓存后消除每次 UPSERT 的
+        /// Regex.Replace；槽位键含会话态位，不同守卫组合不会复用错误 SQL。</summary>
+        public static readonly string?[] UpsertGuarded = new string?[4];
+
+        /// <summary>UPSERT 守卫后的冲突子句片段（批量 UPSERT，无 RETURNING）：槽位布局同
+        /// <see cref="UpsertGuarded"/>。</summary>
+        public static readonly string?[] UpsertGuardedShape = new string?[4];
 
         /// <summary>2026-10-20 微项：引用后的表名按 (TProvider, T) 缓存一次——原调用点把
         /// <c>TProvider.QuoteIdentifier(info.TableName)</c> 作为槽 getter 的实参，槽命中时
@@ -1356,14 +1361,6 @@ public sealed partial class DataSession<TProvider>
         public static string InsertReturningQuotedColumnsOrBuild(IReadOnlyList<string> columns)
             => InsertReturningQuotedColumns ??= string.Join(", ", columns.Select(TProvider.QuoteIdentifier));
 
-        /// <summary>S1：租户护栏后的 UPSERT 冲突子句静态构建（MySQL 正则只跑一次）。</summary>
-        public static string UpsertTenantConflictOrBuild(
-            string baseConflictClause, string qualifiedTenantColumn, string tenantParameterName)
-            => UpsertTenantConflictClause ??= TProvider.Dialect == SqlDialect.MySql
-                ? WrapMySqlUpsertAssignmentsWithTenantGuard(
-                    baseConflictClause, qualifiedTenantColumn, tenantParameterName)
-                : baseConflictClause + GetUpsertTenantWhereFragment(
-                    qualifiedTenantColumn, tenantParameterName);
     }
 
     /// <summary>G4：默认过滤判别位——与 <see cref="GetDefaultFilterForms{T}"/> 的
@@ -2394,18 +2391,23 @@ public sealed partial class DataSession<TProvider>
         // 租户护栏（2026-10-06）：带租户会话的冲突更新只改本租户行——守卫 SQL 与 @__tenant0
         // 绑定在此收口（UpdateCoreAsync 租户包装的对称面，10-05 审计 P2）。
         bool tenantGuarded = HasTenantFilter(info.Features);
-        string commandText = TProvider.SupportsReturningClause
-            ? sqls.UpsertReturning
-            : sqls.UpsertMySql;
+        // M15 补口（2026-12-04）：UPSERT 冲突更新同受软删护栏约束——PG/SQLite 在冲突子句后
+        // 追加 WHERE deleted_at IS NULL，MySQL 逐赋值项包 IF（与租户守卫同一机制）。
+        bool softDeleteGuarded = HasSoftDeleteUpdateGuard(info.Features);
+        string commandText = UpsertGuardedSql<T>(
+            TProvider.SupportsReturningClause ? sqls.UpsertReturning : sqls.UpsertMySql,
+            tenantGuarded, softDeleteGuarded);
 
-        // S5：非租户形态接命令/参数复用槽（旧生成器无 BindUpsertValues 时返回 null）。
+        // S5：无守卫形态接命令/参数复用槽（旧生成器无 BindUpsertValues 时返回 null）。
         if (!tenantGuarded
+            && !softDeleteGuarded
             && TryAcquireUpsertCommand(
                 commandText, plan, entity, ref _upsertWriteOps, info.Features, upsertTransaction,
                 out bool prepareUpsert) is { } reusedUpsert)
         {
             await PreparePromotedCommandAsync(reusedUpsert, prepareUpsert, ct).ConfigureAwait(false);
-            return await ExecuteUpsertCommandAsync(reusedUpsert, sqls, plan, entity, tenantGuarded: false, ct)
+            return await ExecuteUpsertCommandAsync(
+                reusedUpsert, sqls, plan, entity, tenantGuarded: false, softDeleteGuarded: false, ct)
                 .ConfigureAwait(false);
         }
 
@@ -2419,18 +2421,20 @@ public sealed partial class DataSession<TProvider>
         if (tenantGuarded)
             BindDefaultFilterParameters<T>(cmd);
 
-        return await ExecuteUpsertCommandAsync(cmd, sqls, plan, entity, tenantGuarded, ct).ConfigureAwait(false);
+        return await ExecuteUpsertCommandAsync(cmd, sqls, plan, entity, tenantGuarded, softDeleteGuarded, ct)
+            .ConfigureAwait(false);
     }
 
     private async ValueTask<T> ExecuteUpsertCommandAsync<T>(
-        DbCommand cmd, CommandSqlSet sqls, CrudPlan plan, T entity, bool tenantGuarded, CancellationToken ct)
+        DbCommand cmd, CommandSqlSet sqls, CrudPlan plan, T entity,
+        bool tenantGuarded, bool softDeleteGuarded, CancellationToken ct)
         where T : class, new()
     {
         try
         {
             return TProvider.SupportsReturningClause
-                ? await UpsertWithReturningAsync(cmd, sqls, plan, entity, tenantGuarded, ct).ConfigureAwait(false)
-                : await UpsertWithMySqlAsync(cmd, sqls, entity, tenantGuarded, ct).ConfigureAwait(false);
+                ? await UpsertWithReturningAsync(cmd, sqls, plan, entity, tenantGuarded, softDeleteGuarded, ct).ConfigureAwait(false)
+                : await UpsertWithMySqlAsync(cmd, sqls, entity, tenantGuarded, softDeleteGuarded, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (TProvider.IsUniqueViolation(ex))
         {
@@ -2446,15 +2450,15 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>PG/SQLite UPSERT--ON CONFLICT ... DO UPDATE/NOTHING + RETURNING 物化完整行。
     /// v4.1：SQL 改用编译期预构建的 const（sqls.UpsertReturning），消除运行时拼接。
-    /// 租户护栏（2026-10-06）：tenantGuarded 时经 <see cref="DataSession{TProvider}.UpsertTenantGuardedSql"/>
-    /// 在 RETURNING 前插 WHERE 租户条件（冲突不命中=0 行=静默跳过，返回实体回显）。</summary>
+    /// 守卫（2026-10-06 租户 + 2026-12-04 软删）：任一位开启时经
+    /// <see cref="DataSession{TProvider}.UpsertGuardedSql"/> 在 RETURNING 前插 WHERE 谓词
+    /// （冲突不命中=0 行=静默跳过，返回实体回显）。</summary>
     private static async ValueTask<T> UpsertWithReturningAsync<T>(
-        DbCommand cmd, CommandSqlSet sqls, CrudPlan plan, T entity, bool tenantGuarded, CancellationToken ct)
+        DbCommand cmd, CommandSqlSet sqls, CrudPlan plan, T entity,
+        bool tenantGuarded, bool softDeleteGuarded, CancellationToken ct)
         where T : class, new()
     {
-        cmd.CommandText = tenantGuarded
-            ? UpsertTenantGuardedSql<T>(sqls.UpsertReturning)
-            : sqls.UpsertReturning;
+        cmd.CommandText = UpsertGuardedSql<T>(sqls.UpsertReturning, tenantGuarded, softDeleteGuarded);
         await using DbDataReader reader = await ExecuteReaderAsync(cmd, ct).ConfigureAwait(false);
         if (await reader.ReadAsync(ct).ConfigureAwait(false))
             return ((Func<DbDataReader, T>)plan.RowFactory)(reader);
@@ -2469,7 +2473,7 @@ public sealed partial class DataSession<TProvider>
     /// 租户护栏（2026-10-06）：tenantGuarded 时逐赋值项包 IF(tenant_id = @p, …)（ODKU 无 WHERE）。</summary>
     private static async ValueTask<T> UpsertWithMySqlAsync<T>(
         DbCommand cmd, CommandSqlSet sqls,
-        T entity, bool tenantGuarded, CancellationToken ct)
+        T entity, bool tenantGuarded, bool softDeleteGuarded, CancellationToken ct)
         where T : class, new()
     {
         if (TProvider.Dialect != SqlDialect.MySql)
@@ -2477,9 +2481,7 @@ public sealed partial class DataSession<TProvider>
                 $"Provider '{TProvider.Name}' does not support RETURNING and has no upsert strategy; " +
                 "only the MySQL dialect fallback (ON DUPLICATE KEY UPDATE) is implemented.");
 
-        cmd.CommandText = tenantGuarded
-            ? UpsertTenantGuardedSql<T>(sqls.UpsertMySql)
-            : sqls.UpsertMySql;
+        cmd.CommandText = UpsertGuardedSql<T>(sqls.UpsertMySql, tenantGuarded, softDeleteGuarded);
 
         // 消费结果集但不回填：非默认键 UPSERT 的实体键已由入参确定，LAST_INSERT_ID 在
         // 租户护栏假分支下是会话陈旧值。ExecuteScalar 与既有 SQL 后缀保持兼容。

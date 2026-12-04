@@ -182,14 +182,17 @@ public sealed record DbOptions
     /// 确认不需要的部署（例如迁移只在离线 DBA 流程中执行）可显式关闭。</para></summary>
     public bool ValidateMigrationDrift { get; init; } = true;
 
-    /// <summary>M15（2026-12-03）：<c>UpdateAsync</c> / <c>UpdateColumnsAsync</c> 跳过
-    /// <c>[SoftDelete]</c> 实体的 <c>deleted_at IS NULL</c> 护栏（默认 false = 禁止更新已软删行）。
+    /// <summary>M15（2026-12-03，2026-12-04 扩至批量与 UPSERT 面）：跳过 <c>[SoftDelete]</c>
+    /// 实体的 <c>deleted_at IS NULL</c> 护栏（默认 false = 禁止改已软删行）。覆盖
+    /// <c>UpdateAsync</c> / <c>UpdateColumnsAsync</c> / <c>BulkUpdateAsync</c> /
+    /// <c>SaveAsync</c> / <c>BulkMergeAsync</c>。
     /// <para><b>为什么默认禁止</b>：软删后再普通更新会把已删行写活（数据在查询面不可见但被改写），
-    /// 属静默数据损坏。默认 false 时 WHERE 追加 <c>deleted_at IS NULL</c>，命中 0 行按现有更新
+    /// 属静默数据损坏。默认 false 时 UPDATE 追加 <c>deleted_at IS NULL</c>，UPSERT 的冲突更新
+    /// 在 PG/SQLite 追加同条件 WHERE、MySQL 用逐赋值项 <c>IF(...)</c>；命中 0 行按现有更新
     /// 结果语义返回（无并发令牌返回 0；有并发令牌的 0 行仍抛并发冲突）。
     /// <b>逃生口</b>：确需改写已软删行（如离线数据修复）时置 true——恢复软删行请优先用
     /// <c>RestoreAsync</c>；本开关不恢复行，只放行更新。</para>
-    /// <para>该标志参与 UPDATE SQL 形状缓存键（租户位/软删位同键），会话态变化不会复用错误 SQL。</para></summary>
+    /// <para>该标志参与 UPDATE / UPSERT SQL 形状缓存键（租户位/软删位同键），会话态变化不会复用错误 SQL。</para></summary>
     public bool IgnoreSoftDeleteOnUpdate { get; init; }
 
     /// <summary>全量物化的逐行读取使用同步 <see cref="System.Data.Common.DbDataReader.Read"/>

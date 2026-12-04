@@ -50,11 +50,6 @@ internal static class DataSessionCache
     /// M15，2026-12-03）——片段只含方言标识符，方言内恒定；供 UPDATE 过滤后缀槽构建期复用。</summary>
     internal static readonly ConcurrentDictionary<SqlDialect, string> SoftDeleteAppendFragmentCache = new();
 
-    /// <summary>租户护栏（2026-10-06）：per-(Type, Dialect) 缓存 UPSERT 冲突子句 + 租户守卫——
-    /// PG/SQLite 在 RETURNING 前插 WHERE，MySQL 逐赋值项包 IF。供 UpsertWithReturningAsync/
-    /// UpsertWithMySqlAsync 消费（SaveCoreAsync 单行 upsert 面）。</summary>
-    internal static readonly ConcurrentDictionary<(Type, SqlDialect), string> UpsertTenantGuardedSqlCache = new();
-
     /// <summary>B9（2026-10-01 全 API 逐项轮）：批量 UPDATE 上下文（SET 列集 + 引用表名/主键）
     /// 按 (Type, Dialect) 缓存——生成器三处（SQL/Bind/元数据）一致性是编译期事实，probe 验证
     /// 每进程每类型一次即可；原实现每次调用建 1 个 probe 命令 + BindUpdate 约 setColumnCount 个
@@ -124,7 +119,6 @@ internal static class DataSessionCache
         FilterFormsCache.Clear();
         TenantAppendFragmentCache.Clear();
         SoftDeleteAppendFragmentCache.Clear();
-        UpsertTenantGuardedSqlCache.Clear();
         BatchUpdateContextCache.Clear();
         TypedKeyIdentityCache.Clear();
         PartialUpdateSqlCache.Clear();
