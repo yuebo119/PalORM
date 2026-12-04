@@ -247,24 +247,32 @@ public sealed partial class DataSession<TProvider>
     /// <summary>同一 (实体类型, 操作) 第几次调用才开始缓存命令——低于此次数走新建路径。</summary>
     private const int CommandReusePromotionThreshold = 3;
 
-    /// <summary>会话级单行 INSERT 的命令/参数复用槽。</summary>
-    private ReusableCrudCommand? _reusableInsert;
+    /// <summary>F07（2026-12-04）：本会话的命令晋升次数（测试观测点）——交替实体负载下
+    /// 应只随 (实体类型数 × 槽位首次) 增长，而非随调用次数增长。实例字段而非进程级静态：
+    /// 晋升是每会话的槽状态，进程级计数会跨并行测试污染。写路径由单活动操作门禁串行化，
+    /// 无需原子操作。</summary>
+    private int _reusableCommandPromotions;
 
-    /// <summary>会话级单行 UPDATE 的命令/参数复用槽。</summary>
-    private ReusableCrudCommand? _reusableUpdate;
+    /// <summary>F07 测试观测：本会话累计晋升次数。</summary>
+    internal int ReusableCommandPromotionCount => _reusableCommandPromotions;
 
-    /// <summary>会话级单行按主键读（GetAsync）的命令/参数复用槽（PL-2 扩展，2026-09-25）。</summary>
-    private ReusableCrudCommand? _reusableGetByKey;
+    /// <summary>会话级单行 INSERT 的命令/参数复用槽（F07：双槽 LRU）。</summary>
+    private readonly ReusableCrudCommandSlot _reusableInsert = new();
 
-    /// <summary>会话级单行物理删除（DeleteAsync）的命令/参数复用槽（R3，2026-10-12）——
-    /// GetByKey 同型第四槽：删除密集负载的每操作命令/参数创建退役。</summary>
-    private ReusableCrudCommand? _reusableDelete;
+    /// <summary>会话级单行 UPDATE 的命令/参数复用槽（F07：双槽 LRU）。</summary>
+    private readonly ReusableCrudCommandSlot _reusableUpdate = new();
 
-    /// <summary>S5：单行 UPSERT（SaveAsync 非默认键）的命令/参数复用槽。</summary>
-    private ReusableCrudCommand? _reusableUpsert;
+    /// <summary>会话级单行按主键读（GetAsync）的命令/参数复用槽（F07：双槽 LRU）。</summary>
+    private readonly ReusableCrudCommandSlot _reusableGetByKey = new();
 
-    /// <summary>S5：软删除（DeleteAsync [SoftDelete]）的命令/参数复用槽。</summary>
-    private ReusableCrudCommand? _reusableSoftDelete;
+    /// <summary>会话级单行物理删除（DeleteAsync）的命令/参数复用槽（F07：双槽 LRU）。</summary>
+    private readonly ReusableCrudCommandSlot _reusableDelete = new();
+
+    /// <summary>S5：单行 UPSERT（SaveAsync 非默认键）的命令/参数复用槽（F07：双槽 LRU）。</summary>
+    private readonly ReusableCrudCommandSlot _reusableUpsert = new();
+
+    /// <summary>S5：软删除（DeleteAsync [SoftDelete]）的命令/参数复用槽（F07：双槽 LRU）。</summary>
+    private readonly ReusableCrudCommandSlot _reusableSoftDelete = new();
 
     /// <summary>INSERT / UPDATE / GetByKey / Delete / UPSERT / SoftDelete 各自已服务过的同形态操作数（惰性晋升的判据）。</summary>
     private int _insertWriteOps;
@@ -309,6 +317,59 @@ public sealed partial class DataSession<TProvider>
         return pool;
     }
 
+    /// <summary>F07/A02（2026-12-04）：双槽 LRU 命令复用槽——形态键 = 实体类型。
+    /// <para><b>为什么是两槽</b>：原单槽在 A/B 两实体交替的负载下每次都不匹配 →
+    /// 每次调用都晋升重建命令并 Dispose 旧槽（"交替抖动"，每次重建含 CreateParameter ×N
+    /// 与驱动侧语句缓存淘汰）。两槽覆盖最常见的双实体交替，第三个实体进入时淘汰
+    /// 最久未命中的槽。槽只在会话的单活动操作门禁内访问，无需锁。</para>
+    /// <para>形态键只取实体类型（与单槽同口径）：同实体的不同形态（软删护栏/租户过滤/
+    /// RETURNING）由 <see cref="ApplyReusableCommandState(ReusableCrudCommand, DbTransaction?, string)"/> 在命中时按当前命令文本重设，
+    /// 参数集合形态由生成物对同实体的绑定形态唯一决定。</para></summary>
+    private sealed class ReusableCrudCommandSlot
+    {
+        private ReusableCrudCommand? _recent;
+        private ReusableCrudCommand? _previous;
+
+        /// <summary>按实体类型取槽内命令；命中即提升为最近使用。</summary>
+        internal ReusableCrudCommand? Acquire(Type entityType)
+        {
+            if (_recent is { } recent && recent.EntityType == entityType)
+                return recent;
+            if (_previous is { } previous && previous.EntityType == entityType)
+            {
+                _previous = _recent;
+                _recent = previous;
+                return previous;
+            }
+            return null;
+        }
+
+        /// <summary>发布新晋升的命令；返回被淘汰（最久未用）的旧槽——调用方负责释放。</summary>
+        internal ReusableCrudCommand? Publish(ReusableCrudCommand command)
+        {
+            ReusableCrudCommand? evicted = _previous;
+            _previous = _recent;
+            _recent = command;
+            return evicted;
+        }
+
+        /// <summary>清空两槽（不释放命令——调用方为退役路径：命令状态不可信，交 GC）。</summary>
+        internal void Clear()
+        {
+            _recent = null;
+            _previous = null;
+        }
+
+        /// <summary>取出全部槽并清空（会话释放/清空诊断路径）。</summary>
+        internal void Drain(List<ReusableCrudCommand> target)
+        {
+            if (_recent is { } recent) target.Add(recent);
+            if (_previous is { } previous) target.Add(previous);
+            _recent = null;
+            _previous = null;
+        }
+    }
+
     /// <summary>晋升命令首次执行前的服务端预编译（仅 <see cref="IDbProvider.PrepareReusedCommands"/>
     /// 为 true 的方言）。预编译是优化而非契约：失败后按未预编译形态执行，真正的连接/语句错误
     /// 由执行路径原样上报。</summary>
@@ -347,7 +408,7 @@ public sealed partial class DataSession<TProvider>
         if (plan.BindInsertValues is not { } valuesBinder)
             return null;
 
-        if (_reusableInsert is { } reusable && reusable.EntityType == typeof(T))
+        if (_reusableInsert.Acquire(typeof(T)) is { } reusable)
         {
             DbCommand reused = reusable.Command;
             // 事务与超时可随 WithTransaction/WithTimeout 中途变更，守卫式重设（刀3）
@@ -374,24 +435,29 @@ public sealed partial class DataSession<TProvider>
             cmd.Dispose();
             throw;
         }
-        try
-        {
-            _reusableInsert?.Command.Dispose();
-        }
-        catch
-        {
-            // 旧槽释放抛出时新命令未注册（10-05 审计 P3 同型面收口）——ITM-867 同哲学。
-            // 槽必须置空：否则后续操作会拿到已释放命令，形成持续失败。
-            _reusableInsert = null;
-            cmd.Dispose();
-            throw;
-        }
-        _reusableInsert = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
+        var promoted = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
         {
             AppliedTransaction = activeTransaction,
             AppliedTimeoutSeconds = _commandTimeoutSeconds,
             AppliedCommandText = commandText
         };
+        ReusableCrudCommand? evicted = _reusableInsert.Publish(promoted);
+        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
+        _reusableCommandPromotions++;
+        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
+        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
+        try
+        {
+            evicted?.Command.Dispose();
+        }
+        catch
+        {
+            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
+            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
+            _reusableInsert.Clear();
+            cmd.Dispose();
+            throw;
+        }
         needsPrepare = TProvider.PrepareReusedCommands;
         return cmd;
     }
@@ -408,7 +474,7 @@ public sealed partial class DataSession<TProvider>
         if (plan.BindUpsertValues is not { } valuesBinder || HasTenantFilter(features))
             return null;
 
-        if (_reusableUpsert is { } reusable && reusable.EntityType == typeof(T))
+        if (_reusableUpsert.Acquire(typeof(T)) is { } reusable)
         {
             ApplyReusableCommandState(reusable, activeTransaction, commandText);
             valuesBinder(reusable.Pool, entity, 0);
@@ -430,41 +496,49 @@ public sealed partial class DataSession<TProvider>
             cmd.Dispose();
             throw;
         }
-        try
-        {
-            _reusableUpsert?.Command.Dispose();
-        }
-        catch
-        {
-            // 同 insert/update 槽：槽置空，避免后续操作拿到已释放命令。
-            _reusableUpsert = null;
-            cmd.Dispose();
-            throw;
-        }
-        _reusableUpsert = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
+        var promoted = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
         {
             AppliedTransaction = activeTransaction,
             AppliedTimeoutSeconds = _commandTimeoutSeconds,
             AppliedCommandText = commandText
         };
+        ReusableCrudCommand? evicted = _reusableUpsert.Publish(promoted);
+        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
+        _reusableCommandPromotions++;
+        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
+        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
+        try
+        {
+            evicted?.Command.Dispose();
+        }
+        catch
+        {
+            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
+            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
+            _reusableUpdate.Clear();
+            cmd.Dispose();
+            throw;
+        }
         needsPrepare = TProvider.PrepareReusedCommands;
         return cmd;
     }
 
     /// <summary>取可复用的单行 UPDATE 命令并把实体绑到参数池。
-    /// <para>晋升阈值与租户/软删护栏的排除见 <see cref="TryAcquireInsertCommand"/> 与本节注释：
-    /// 两种过滤形态的命令文本随会话判别位变化（租户值/软删护栏），不进入复用槽。</para>
+    /// <para>晋升阈值与租户排除见 <see cref="TryAcquireInsertCommand"/> 与本节注释。
+    /// F07（2026-12-04）：软删护栏形态放行复用——护栏只改变 SQL 文本（无额外参数），
+    /// 文本切换由 <see cref="ApplyReusableCommandState(ReusableCrudCommand, DbTransaction?, string)"/>
+    /// 在命中时重设；租户形态仍排除（参数集合随租户值新增，无界）。</para>
     /// <para>返回的命令归会话所有（会话释放时统一 Dispose），调用方不得释放。</para></summary>
     private DbCommand? TryAcquireUpdateCommand<T>(
         string updateSql, CrudPlan plan, T entity, ref int servedOps,
-        DbTransaction? activeTransaction, bool filtered, out bool needsPrepare)
+        DbTransaction? activeTransaction, bool tenantFiltered, out bool needsPrepare)
         where T : class, new()
     {
         needsPrepare = false;
-        if (plan.BindUpdateValues is not { } valuesBinder || filtered)
+        if (plan.BindUpdateValues is not { } valuesBinder || tenantFiltered)
             return null;
 
-        if (_reusableUpdate is { } reusable && reusable.EntityType == typeof(T))
+        if (_reusableUpdate.Acquire(typeof(T)) is { } reusable)
         {
             DbCommand reused = reusable.Command;
             ApplyReusableCommandState(reusable, activeTransaction, updateSql);
@@ -488,24 +562,29 @@ public sealed partial class DataSession<TProvider>
             cmd.Dispose();
             throw;
         }
-        try
-        {
-            _reusableUpdate?.Command.Dispose();
-        }
-        catch
-        {
-            // 旧槽释放抛出时新命令未注册（10-05 审计 P3 同型面收口）——ITM-867 同哲学。
-            // 槽必须置空，避免后续操作拿到已释放命令。
-            _reusableUpdate = null;
-            cmd.Dispose();
-            throw;
-        }
-        _reusableUpdate = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
+        var promoted = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
         {
             AppliedTransaction = activeTransaction,
             AppliedTimeoutSeconds = _commandTimeoutSeconds,
             AppliedCommandText = updateSql
         };
+        ReusableCrudCommand? evicted = _reusableUpdate.Publish(promoted);
+        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
+        _reusableCommandPromotions++;
+        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
+        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
+        try
+        {
+            evicted?.Command.Dispose();
+        }
+        catch
+        {
+            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
+            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
+            _reusableUpsert.Clear();
+            cmd.Dispose();
+            throw;
+        }
         needsPrepare = TProvider.PrepareReusedCommands;
         return cmd;
     }
@@ -532,7 +611,7 @@ public sealed partial class DataSession<TProvider>
         if (HasTenantFilter(info.Features))
             return null;
 
-        if (_reusableGetByKey is { } reusable && reusable.EntityType == typeof(T)
+        if (_reusableGetByKey.Acquire(typeof(T)) is { } reusable
             && reusable.KeyConverter is { } convertKey && reusable.Pool is [var pooledKey])
         {
             // ITM-904（r24）：精确单元素 pattern——原 [DbParameter pooledKey, ..] 宽匹配在
@@ -578,19 +657,7 @@ public sealed partial class DataSession<TProvider>
             cmd.Dispose();
             throw;
         }
-        try
-        {
-            _reusableGetByKey?.Command.Dispose();
-        }
-        catch
-        {
-            // 旧槽释放抛出时新命令未注册（10-05 审计 P3 同型面）——与 ITM-867 同哲学：
-            // 释放新建资源后再抛。槽置空避免后续操作拿到已释放命令。
-            _reusableGetByKey = null;
-            cmd.Dispose();
-            throw;
-        }
-        _reusableGetByKey = new ReusableCrudCommand(
+        var promoted = new ReusableCrudCommand(
             typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
         {
             AppliedTransaction = activeTransaction,
@@ -598,6 +665,23 @@ public sealed partial class DataSession<TProvider>
             AppliedCommandText = commandText,
             IsIdentityLongKey = plan.IsIdentityLongKey
         };
+        ReusableCrudCommand? evicted = _reusableGetByKey.Publish(promoted);
+        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
+        _reusableCommandPromotions++;
+        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
+        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
+        try
+        {
+            evicted?.Command.Dispose();
+        }
+        catch
+        {
+            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
+            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
+            _reusableGetByKey.Clear();
+            cmd.Dispose();
+            throw;
+        }
         needsPrepare = TProvider.PrepareReusedCommands;
         return cmd;
     }
@@ -615,7 +699,7 @@ public sealed partial class DataSession<TProvider>
         if (HasTenantFilter(info.Features))
             return null;
 
-        if (_reusableDelete is { } reusable && reusable.EntityType == typeof(T)
+        if (_reusableDelete.Acquire(typeof(T)) is { } reusable
             && reusable.KeyConverter is { } convertKey && reusable.Pool is [var pooledKey])
         {
             DbCommand reused = reusable.Command;
@@ -647,18 +731,7 @@ public sealed partial class DataSession<TProvider>
             cmd.Dispose();
             throw;
         }
-        try
-        {
-            _reusableDelete?.Command.Dispose();
-        }
-        catch
-        {
-            // 同 insert/update 槽：槽置空，避免后续操作拿到已释放命令。
-            _reusableDelete = null;
-            cmd.Dispose();
-            throw;
-        }
-        _reusableDelete = new ReusableCrudCommand(
+        var promoted = new ReusableCrudCommand(
             typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
         {
             AppliedTransaction = activeTransaction,
@@ -666,6 +739,23 @@ public sealed partial class DataSession<TProvider>
             AppliedCommandText = commandText,
             IsIdentityLongKey = plan.IsIdentityLongKey
         };
+        ReusableCrudCommand? evicted = _reusableDelete.Publish(promoted);
+        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
+        _reusableCommandPromotions++;
+        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
+        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
+        try
+        {
+            evicted?.Command.Dispose();
+        }
+        catch
+        {
+            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
+            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
+            _reusableDelete.Clear();
+            cmd.Dispose();
+            throw;
+        }
         needsPrepare = TProvider.PrepareReusedCommands;
         return cmd;
     }
@@ -681,7 +771,7 @@ public sealed partial class DataSession<TProvider>
         if (HasTenantFilter(info.Features))
             return null;
 
-        if (_reusableSoftDelete is { } reusable && reusable.EntityType == typeof(T)
+        if (_reusableSoftDelete.Acquire(typeof(T)) is { } reusable
             && reusable.KeyConverter is { } convertKey && reusable.Pool is [var pooledKey])
         {
             ApplyReusableCommandState(reusable, activeTransaction, commandText);
@@ -707,18 +797,7 @@ public sealed partial class DataSession<TProvider>
             cmd.Dispose();
             throw;
         }
-        try
-        {
-            _reusableSoftDelete?.Command.Dispose();
-        }
-        catch
-        {
-            // 同 insert/update 槽：槽置空，避免后续操作拿到已释放命令。
-            _reusableSoftDelete = null;
-            cmd.Dispose();
-            throw;
-        }
-        _reusableSoftDelete = new ReusableCrudCommand(
+        var promoted = new ReusableCrudCommand(
             typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
         {
             AppliedTransaction = activeTransaction,
@@ -726,6 +805,23 @@ public sealed partial class DataSession<TProvider>
             AppliedCommandText = commandText,
             IsIdentityLongKey = plan.IsIdentityLongKey
         };
+        ReusableCrudCommand? evicted = _reusableSoftDelete.Publish(promoted);
+        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
+        _reusableCommandPromotions++;
+        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
+        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
+        try
+        {
+            evicted?.Command.Dispose();
+        }
+        catch
+        {
+            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
+            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
+            _reusableSoftDelete.Clear();
+            cmd.Dispose();
+            throw;
+        }
         needsPrepare = TProvider.PrepareReusedCommands;
         return cmd;
     }
@@ -1027,11 +1123,14 @@ public sealed partial class DataSession<TProvider>
         if (tenantFiltered || softDeleteGuarded)
             updateSql = GetUpdateWithFiltersSqlFast<T>(updateSql, tenantFiltered, softDeleteGuarded);
 
-        // PL-2：命令/参数复用路径。未晋升（前两次、租户/软删护栏实体或旧模型程序集）时返回 null，
+        // PL-2：命令/参数复用路径。未晋升（前两次、租户实体或旧模型程序集）时返回 null，
         // 走下方新建路径——命令随操作释放，不泄漏。
+        // F07（2026-12-04）：软删护栏形态放行复用——护栏只是 SQL 文本多一个
+        // "AND deleted_at IS NULL"（无额外参数），文本切换由 ApplyReusableCommandState 处理；
+        // 租户形态继续排除（BindDefaultFilterParameters 每次新增参数，集合无界增长）。
         DbCommand? reusedUpdate = TryAcquireUpdateCommand(
             updateSql, plan, entity, ref _updateWriteOps, activeTransaction,
-            tenantFiltered || softDeleteGuarded, out bool prepareUpdate);
+            tenantFiltered, out bool prepareUpdate);
         if (reusedUpdate is not null)
         {
             await PreparePromotedCommandAsync(reusedUpdate, prepareUpdate, ct).ConfigureAwait(false);
@@ -1305,6 +1404,15 @@ public sealed partial class DataSession<TProvider>
         /// 2026-11-05：读侧多键读（<c>GetByKeyManyAsync</c>）复用同一能力位（引擎能力与
         /// 读写方向无关）。</summary>
         public static bool? JsonEachDeleteSupported;
+
+        /// <summary>F09（2026-12-04，P1-05）：json_each 引擎探测的单飞载体——并发首次调用
+        /// 只发起一次探测，其余等待同一 Task。原实现并发调用各自在主连接上执行探测，
+        /// 并行读作用域下会撞主连接的并发限制。</summary>
+        internal static Task<bool>? JsonEachProbeTask;
+
+        /// <summary>F09：取或创建单飞探测任务（赋值收进静态方法 —— S2696）。</summary>
+        internal static Task<bool> JsonEachProbeTaskOrStart(Func<Task<bool>> factory)
+            => JsonEachProbeTask ??= factory();
 
         /// <summary>PT-3（2026-12-03）：多键点读 SQL 的 4 槽静态缓存（bit1=hasSoftDelete，
         /// bit0=hasTenant）——SQL 由 (T, 方言, 过滤位, 形态) 唯一决定，命中路径零

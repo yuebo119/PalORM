@@ -23,27 +23,41 @@ public sealed class ReusableCommandDisposeFailureTests
         await session.MigrateAsync();
 
         var throwingCommand = new ThrowOnDisposeCommand();
-        Type slotType = typeof(DataSession<SqliteProvider>).GetNestedType(
+        Type crudType = typeof(DataSession<SqliteProvider>).GetNestedType(
             "ReusableCrudCommand", BindingFlags.NonPublic)!;
-        if (slotType.ContainsGenericParameters)
-            slotType = slotType.MakeGenericType(typeof(SqliteProvider));
-        object slot = Activator.CreateInstance(
-            slotType,
+        if (crudType.ContainsGenericParameters)
+            crudType = crudType.MakeGenericType(typeof(SqliteProvider));
+        object crud = Activator.CreateInstance(
+            crudType,
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
             binder: null,
             args: [typeof(SlotDisposeOther), throwingCommand, Array.Empty<DbParameter>(), null],
             culture: null)!;
+        // F07（2026-12-04）：槽结构为双槽 LRU（ReusableCrudCommandSlot）——把坏命令放到
+        // 淘汰位（_previous），晋升时的 Publish 会把它淘汰并触发释放失败路径。
+        Type pairType = typeof(DataSession<SqliteProvider>).GetNestedType(
+            "ReusableCrudCommandSlot", BindingFlags.NonPublic)!;
+        if (pairType.ContainsGenericParameters)
+            pairType = pairType.MakeGenericType(typeof(SqliteProvider));
+        object pair = Activator.CreateInstance(pairType)!;
+        pairType.GetField("_previous", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(pair, crud);
         FieldInfo slotField = typeof(DataSession<SqliteProvider>).GetField(
             "_reusableInsert", BindingFlags.Instance | BindingFlags.NonPublic)!;
         FieldInfo counterField = typeof(DataSession<SqliteProvider>).GetField(
             "_insertWriteOps", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        slotField.SetValue(session, slot);
+        slotField.SetValue(session, pair);
         counterField.SetValue(session, 2);
 
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await session.InsertAsync(new SlotDisposeProbe { Name = "first" }));
 
-        await Assert.That(slotField.GetValue(session)).IsNull();
+        // 释放失败后两槽均退役（原语义：坏状态不得留在槽里被后续操作复用）。
+        object cleared = slotField.GetValue(session)!;
+        await Assert.That(pairType.GetField("_recent", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(cleared)).IsNull();
+        await Assert.That(pairType.GetField("_previous", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(cleared)).IsNull();
 
         SlotDisposeProbe second = await session.InsertAsync(new SlotDisposeProbe { Name = "second" });
         await Assert.That(second.Id).IsGreaterThan(0);

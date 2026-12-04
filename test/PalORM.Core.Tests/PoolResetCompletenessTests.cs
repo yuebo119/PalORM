@@ -21,7 +21,7 @@ public sealed class PoolResetCompletenessTests
     [
         "_ignoreFilters", "_tenantId", "_tenantScopeEntry", "_isolationLevel",
         "_options", "_resilience", "_commandTimeoutSeconds",
-        "_lastMigrationResult", "_rentDirtyMask",
+        "_lastMigrationResult", "_rentDirtyMask", "_reusableCommandPromotions",
     ];
 
     /// <summary>跨租期保留的字段（含理由）：
@@ -59,6 +59,9 @@ public sealed class PoolResetCompletenessTests
         // 新连接跨租期保留；旧连接在替换时释放；_ownsConnection 随重建接管新连接所有权（C7）
         "_conn", "_ownsConnection", "_rebuildingAsync",
         "_lastReturnedTimestamp",
+        // F10（2026-12-04）：异步重建单飞完成信号——只在重建进行中非 null，重建 finally
+        // 即置 null；Park 前置校验保证归还时无活动操作（重建是操作内行为），故恒 null。
+        "_rebuildCompletion",
         "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseResilience",
         "ResilienceGeneration",
     ];

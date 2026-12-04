@@ -312,11 +312,20 @@ internal sealed class SessionOperationState
     /// <summary>是否处于并行读作用域（供 DataSession 的读连接池判断）。</summary>
     internal bool ParallelReadsEnabled => GetParallelScopes(Volatile.Read(ref _packedState)) > 0;
 
-    /// <summary>进入并行读作用域（ARCH-001）——可嵌套，深度归零即恢复单活动门禁。</summary>
+    /// <summary>进入并行读作用域（ARCH-001）——可嵌套，深度归零即恢复单活动门禁。
+    /// <para><b>F05（2026-12-04，P1-01）</b>：活动事务与并行读作用域互斥——原实现只在
+    /// 作用域内的读操作进入时才发现冲突，错误信息是泛化的"已有活动操作"；先 Begin 再
+    /// ForParallelReads 会静默建作用域并在首个读上失败。入口显式拒绝给出可定位的错误。</para></summary>
     internal void EnterParallelReadScope()
     {
         lock (_sync)
         {
+            if (_transactionOwner is not null)
+            {
+                throw new InvalidOperationException(
+                    "Cannot enter a parallel read scope while a transaction is active on this DataSession. "
+                    + "Complete or dispose the transaction before using ForParallelReads.");
+            }
             AtomicTransformState(static s =>
             {
                 int depth = GetParallelScopes(s);
@@ -740,15 +749,28 @@ internal sealed class SessionOperationState
         completion?.TrySetResult();
     }
 
+    /// <summary>当前异步流是否处于本会话的操作作用域内——单活动操作（ActiveBit + owner 匹配）
+    /// 或并行读租约（<b>F06，2026-12-04，P2-17</b>）。
+    /// <para><b>为什么读租约也要算</b>：<see cref="DataSession{TProvider}.DisposeAsync"/> 依此
+    /// 拒绝"在作用域内释放会话"。读租约不写 <c>_activeOperationOwner</c>，原实现只看 ActiveBit——
+    /// 作用域内 Dispose 不进拒绝分支，转而进入 slow dispose 等待在飞读租约（等待自己持有的
+    /// 租约排空，必然超时），表现为延迟而非明确错误。判据用当前流自己的
+    /// <c>_readLeaseDepth</c>：租约 by-flow 归属，别流的在飞读不应阻止本流 Dispose 的
+    /// "作用域内"判定（那种情况交给 slow dispose 等待是正确的）。</para></summary>
     internal bool IsCurrentOperationScope
     {
         get
         {
             lock (_sync)
             {
-                return (Volatile.Read(ref _packedState) & ActiveBit) != 0
+                int packed = Volatile.Read(ref _packedState);
+                if ((packed & ActiveBit) != 0
                     && _activeOperationOwner is not null
-                    && ReferenceEquals(_activeOperationOwner, _currentOperationOwner.Value);
+                    && ReferenceEquals(_activeOperationOwner, _currentOperationOwner.Value))
+                {
+                    return true;
+                }
+                return GetReadLeases(packed) > 0 && _readLeaseDepth.Value > 0;
             }
         }
     }

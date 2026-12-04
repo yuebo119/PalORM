@@ -729,20 +729,54 @@ public partial class DataSession<TProvider>
             return true;
         }
 
+        // F09（2026-12-04，P1-05）：单飞——并发首次调用只发起一次探测（其余等待同一 Task），
+        // 且探测在独立临时连接上执行，不占用主连接/读租约连接（并行读作用域下原实现
+        // 各调用并发在主连接上执行探测，必撞主连接的并发限制）。
+        // 探测只查 json_each 函数（SELECT 1 WHERE 1 IN (...'[1]')），不依赖库内表——
+        // 独立连接即使落到不同的 :memory: 库也不影响判据。
+        Task<bool> probeTask = StartJsonEachProbe<T>();
+        bool supported;
         try
         {
-            // 命名避开 probe：门禁的 carrier 反启发式按文件级 grep 命令变量的 Execute 调用
-            //（不辨作用域），与既有 BindRowValuesViaProbeAsync 的 probe 载体重名会误伤其断言
-            await using DbCommand engineProbe = CreateCommand();
+            supported = await probeTask.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+            and not OperationCanceledException)
+        {
+            return false;
+        }
+        CacheJsonEachSupport<T>(supported);
+        return supported;
+    }
+
+    /// <summary>F09：启动（或复用）单飞探测——锁内双检，只有一个任务被创建。</summary>
+    private Task<bool> StartJsonEachProbe<T>() where T : class, new()
+    {
+        lock (JsonEachProbeGate.Shared)
+        {
+            return SqlSlots<T>.JsonEachProbeTaskOrStart(ProbeJsonEachEngineAsync);
+        }
+    }
+
+    /// <summary>F09：独立连接上的引擎探测（不吃调用方 ct——探测结果进程级共享，
+    /// 一个调用方的取消不应污染共享 Task）。连接失败与引擎不支持统一返回 false
+    /// （与既有口径一致：能力位进程内单调，失败即回退 IN 形态）。</summary>
+    private async Task<bool> ProbeJsonEachEngineAsync()
+    {
+        try
+        {
+            await using DbConnection probeConnection = TProvider.CreateConnection(
+                _readConnectionString ?? _options.ResolveConnectionString(), _options);
+            await probeConnection.OpenAsync(CancellationToken.None).ConfigureAwait(false);
+            await using DbCommand engineProbe = probeConnection.CreateCommand();
+            engineProbe.CommandTimeout = _commandTimeoutSeconds;
             engineProbe.CommandText = "SELECT 1 WHERE 1 IN (SELECT value FROM json_each('[1]'))";
-            await ExecuteScalarWithPoisonAsync(engineProbe, ct).ConfigureAwait(false);
-            CacheJsonEachSupport<T>(true);
+            await engineProbe.ExecuteScalarAsync(CancellationToken.None).ConfigureAwait(false);
             return true;
         }
-        catch (DbException)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            // 旧引擎：no such function: json_each——缓存并回退 IN 形态
-            CacheJsonEachSupport<T>(false);
+            // 旧引擎（no such function: json_each）与连接级失败同口径：能力位 false。
             return false;
         }
     }
@@ -3154,3 +3188,10 @@ internal static class MySqlVersionForm
     }
 }
 
+
+/// <summary>F09（2026-12-04）：json_each 探测单飞的进程级门（非泛型宿主——泛型类静态字段
+/// 不跨实体类型共享，S2743；探测本身是全局串行化即可的小操作）。</summary>
+internal static class JsonEachProbeGate
+{
+    internal static readonly Lock Shared = new();
+}

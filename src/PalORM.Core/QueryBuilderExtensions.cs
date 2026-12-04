@@ -960,7 +960,7 @@ public static class QueryBuilderExtensions
                 countCommand.Transaction = transaction;
                 countCommand.CommandText = countSql;
                 countCommand.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(paged._commandTimeout);
-                AddParameters(countCommand, paged.GetCountParameterBindings(), paged._paramFactory);
+                AddParameters(countCommand, paged.GetCountParameterBindings(), paged._paramFactory, paged._copyParameter);
                 object? countResult = await ExecuteScalarObservedAsync(
                     countCommand, paged, "count", ct).ConfigureAwait(false);
                 // ITM-637：COUNT 结果理论恒非 null——驱动异常形态下显式报错比 NRE 近根因
@@ -1515,16 +1515,34 @@ public static class QueryBuilderExtensions
 
     // 参数延迟物化（2026-10-22）：绑定只存（名, 值），新建命令时在此物化 DbParameter；
     // 命令复用命中时由 TryCopyParameterValues 就地写值，不再创建驱动参数对象。
+    /// <summary>把参数绑定挂到命令上。
+    /// <para><b>F11（2026-12-04，P1-07）</b>：<c>copyParameter</c> 非 null 时 Eager 参数克隆后
+    /// 再挂——分页 COUNT 与页 SELECT 是两条命令，同一 Eager 实例不能同时属于两个参数集合。
+    /// 单命令路径传 null 保持原实例复用（零额外分配）。</para></summary>
     private static void AddParameters(DbCommand command,
         IReadOnlyList<ParameterBinding> parameters,
-        Func<string, object?, DbParameter> factory)
+        Func<string, object?, DbParameter> factory,
+        Action<DbParameter, DbParameter>? copyParameter = null)
     {
         // R3（2026-10-12）：for + 索引替代 foreach——经 IReadOnlyList 接口枚举 List 会
         // 装箱枚举器（每查询约 32B）；数组/自建 List 的索引访问零分配且同为 O(1)。
         for (int i = 0; i < parameters.Count; i++)
         {
             ParameterBinding binding = parameters[i];
-            command.Parameters.Add(binding.Eager ?? factory(binding.Name, binding.Value));
+            DbParameter parameter;
+            if (binding.Eager is not { } eager)
+            {
+                parameter = factory(binding.Name, binding.Value);
+            }
+            else if (copyParameter is null)
+            {
+                parameter = eager;
+            }
+            else
+            {
+                parameter = QueryBuilderShared.CloneEagerParameter(eager, factory, copyParameter);
+            }
+            command.Parameters.Add(parameter);
         }
     }
 

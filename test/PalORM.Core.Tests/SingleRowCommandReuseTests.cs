@@ -92,6 +92,46 @@ public sealed class SingleRowCommandReuseTests
     // ─── ② 换实体类型：槽位替换 ────────────────────────────
 
     [Test]
+    public async Task AlternatingEntityTypes_SlotsDoNotThrash()
+    {
+        // F07 锁定（2026-12-04）：A/B 交替 10 轮——双槽 LRU 让两类各晋升一次后稳定命中，
+        // 晋升计数不随轮数增长（原单槽每轮都淘汰重建两次，20 次调用里 18 次晋升）。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync("srr_alt_lru");
+        await session.ExecuteAsync(
+            $"CREATE TABLE srr_alt_a (id INTEGER PRIMARY KEY, a_name TEXT NOT NULL, a_qty INTEGER NOT NULL)");
+        await session.ExecuteAsync(
+            $"CREATE TABLE srr_alt_b (id INTEGER PRIMARY KEY, b_label TEXT NOT NULL)");
+
+        for (int round = 1; round <= 10; round++)
+        {
+            await session.InsertAsync(new ReuseAltA { Id = round, AName = "a" + round, AQty = round });
+            await session.InsertAsync(new ReuseAltB { Id = round, BLabel = "b" + round });
+        }
+
+        // 每类在第三次同类调用晋升一次，共 2 次；其后 17 次调用零晋升。
+        await Assert.That(session.ReusableCommandPromotionCount).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task SoftDeleteGuardedUpdate_StillPromotesAndReuses()
+    {
+        // F07 锁定（2026-12-04）：软删护栏形态（UPDATE 带 AND deleted_at IS NULL）原被
+        // 排除在复用槽外——软删实体永不复用。护栏只改 SQL 文本（无额外参数），放行后
+        // 连续 10 次 Update 只晋升 1 次。修复前计数恒为 0。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync("srr_soft_reuse");
+        await session.ExecuteAsync(
+            $"CREATE TABLE srr_soft_upd (id INTEGER PRIMARY KEY, v INTEGER NOT NULL, deleted_at TEXT)");
+        await session.InsertAsync(new ReuseSoftUpd { Id = 1, V = 0 });
+
+        for (int i = 1; i <= 10; i++)
+            await session.UpdateAsync(new ReuseSoftUpd { Id = 1, V = i });
+
+        await Assert.That(session.ReusableCommandPromotionCount).IsEqualTo(1);
+        ReuseSoftUpd? row = await session.GetAsync<ReuseSoftUpd>(1L);
+        await Assert.That(row!.V).IsEqualTo(10);
+    }
+
+    [Test]
     public async Task AlternatingEntityTypes_NoCrossContamination()
     {
         await using DataSession<SqliteProvider> session = await CreateSessionAsync("srr_alt");
@@ -473,6 +513,16 @@ internal sealed partial class ReuseTenant
     [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
     [Required] [Column("tenant_id")] public string TenantId { get; set; } = "";
     [Column("qty")] public long Qty { get; set; }
+}
+
+/// <summary>F07：软删护栏形态的复用锁定实体。</summary>
+[SoftDelete]
+[Table("srr_soft_upd")]
+internal sealed partial class ReuseSoftUpd
+{
+    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
+    [Column("v")] public long V { get; set; }
+    [Column("deleted_at")] public string? DeletedAt { get; set; }
 }
 
 /// <summary>交替类型测试的 A 型。</summary>

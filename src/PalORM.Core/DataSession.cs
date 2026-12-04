@@ -33,6 +33,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// <summary>C7（2026-12-03）：连接判死重建互斥锁（同步路径）与并发重建标记。</summary>
     private readonly Lock _rebuildLock = new();
     private int _rebuildingAsync;
+
+    /// <summary>F10（2026-12-04，P1-06）：异步重建的单飞完成信号——并发等待者 await 该 Task
+    /// 而非 1ms 轮询（原实现每毫秒唤醒一次，重建慢时白烧 CPU 且延迟不降）。</summary>
+    private TaskCompletionSource? _rebuildCompletion;
     /// <summary>连接判死标记（2026-11-04，FLT-4）：外部终止连接后驱动 <c>State</c> 可能仍报 Open，
     /// 旧连接不可复用。命中 <see cref="IDbProvider.IsConnectionFailure"/> 后置位，
     /// 下次建命令前重建物理连接——单条命令失败一次，后续自动恢复。</summary>
@@ -443,10 +447,19 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     {
         // ITM-796（r23）：池集合操作持锁——并发读租约可同时进入本方法，无锁 Pop/Add
         // 在竞态下可把同一空闲连接发放给两个 reader 或丢失登记（连接不被追踪/不归还）。
+        // F08（2026-12-04，P1-04）：Pop 后校验存活——空闲连接可能被外部关闭/服务端断开，
+        // 原实现原样发放，读者拿到坏句柄先失败一次且该连接不会被淘汰（每次复用都失败）。
+        // 非 Open 的连接就地淘汰并继续取下一个；池空则走下方新建路径。
         lock (_parallelReadPoolLock)
         {
-            if (_idleParallelReadConnections is { Count: > 0 })
-                return _idleParallelReadConnections.Pop();
+            while (_idleParallelReadConnections is { Count: > 0 })
+            {
+                DbConnection candidate = _idleParallelReadConnections.Pop();
+                if (candidate.State == ConnectionState.Open)
+                    return candidate;
+                // 释放结果忽略：连接已不可用，清理异常无诊断价值（与 InvalidateReadConnectionAsync 同口径）。
+                try { candidate.Dispose(); } catch { /* 坏连接释放失败无可行动作 */ }
+            }
         }
         DbConnection created = TProvider.CreateConnection(
             _readConnectionString ?? _options.ResolveConnectionString(), _options);
@@ -952,6 +965,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             _rentDirtyMask = 0;
         }
         _lastMigrationResult = null;
+        // F07：晋升计数是"本租期"的诊断量——归还复位，避免跨租期累积掩盖抖动。
+        _reusableCommandPromotions = 0;
         _operationState.DiscardPostCommitBackfills();
         _operationState.DefersPostCommitActions = false;
 
@@ -1156,18 +1171,19 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     {
         Exception? primary = null;
         // S5：六个槽同构释放收敛到单一助手（原逐槽 if/try 把方法复杂度推过 S3776 线）。
-        if (await DisposeReusableCommandAsync(_reusableInsert).ConfigureAwait(false) is { } insertError)
-            RecordCleanupException(ref primary, insertError);
-        if (await DisposeReusableCommandAsync(_reusableUpdate).ConfigureAwait(false) is { } updateError)
-            RecordCleanupException(ref primary, updateError);
-        if (await DisposeReusableCommandAsync(_reusableGetByKey).ConfigureAwait(false) is { } getError)
-            RecordCleanupException(ref primary, getError);
-        if (await DisposeReusableCommandAsync(_reusableDelete).ConfigureAwait(false) is { } deleteError)
-            RecordCleanupException(ref primary, deleteError);
-        if (await DisposeReusableCommandAsync(_reusableUpsert).ConfigureAwait(false) is { } upsertError)
-            RecordCleanupException(ref primary, upsertError);
-        if (await DisposeReusableCommandAsync(_reusableSoftDelete).ConfigureAwait(false) is { } softDeleteError)
-            RecordCleanupException(ref primary, softDeleteError);
+        // F07（2026-12-04）：槽为双槽 LRU（每槽最多两条命令），先统一取空再逐条释放。
+        var drained = new List<ReusableCrudCommand>(12);
+        _reusableInsert.Drain(drained);
+        _reusableUpdate.Drain(drained);
+        _reusableGetByKey.Drain(drained);
+        _reusableDelete.Drain(drained);
+        _reusableUpsert.Drain(drained);
+        _reusableSoftDelete.Drain(drained);
+        foreach (ReusableCrudCommand slot in drained)
+        {
+            if (await DisposeReusableCommandAsync(slot).ConfigureAwait(false) is { } error)
+                RecordCleanupException(ref primary, error);
+        }
         if (primary is not null)
             ExceptionDispatchInfo.Capture(primary).Throw();
     }
@@ -1628,12 +1644,26 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         if (Volatile.Read(ref _connectionPoisoned) == 0) return;
         if (_operationState.HasUsableTransaction) return;
 
-        // 无同步阻塞（遵循 G20）：用 Interlocked 抢占异步重建权，并发调用者异步让出等待首重建完成
-        while (Interlocked.CompareExchange(ref _rebuildingAsync, 1, 0) != 0)
+        // 无同步阻塞（遵循 G20）：用 Interlocked 抢占异步重建权，并发调用者等待首重建完成的
+        // Task（F10：原 1ms 轮询改为单飞完成信号——重建慢时轮询白烧 CPU，且每轮都要重查
+        // 判死位；等待者现在一次 await 到重建完成或调用方取消）。
+        TaskCompletionSource? completion = null;
+        Task? waitTask = null;
+        lock (_rebuildLock)
         {
             if (Volatile.Read(ref _connectionPoisoned) == 0 || _operationState.HasUsableTransaction)
                 return;
-            await Task.Delay(1, ct).ConfigureAwait(false);
+            if (Interlocked.CompareExchange(ref _rebuildingAsync, 1, 0) != 0)
+            {
+                completion = _rebuildCompletion ??= new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                waitTask = completion.Task;
+            }
+        }
+        if (waitTask is not null)
+        {
+            await waitTask.WaitAsync(ct).ConfigureAwait(false);
+            return;
         }
         try
         {
@@ -1705,7 +1735,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
         finally
         {
-            Volatile.Write(ref _rebuildingAsync, 0);
+            TaskCompletionSource? signal;
+            lock (_rebuildLock)
+            {
+                Volatile.Write(ref _rebuildingAsync, 0);
+                signal = _rebuildCompletion;
+                _rebuildCompletion = null;
+            }
+            signal?.TrySetResult();
         }
     }
 
@@ -1716,18 +1753,18 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     {
         // FIX-5（2026-11-09）：逐个 try/catch——一个槽的 Dispose 失败不得阻止其余槽清空
         // （原实现首槽抛异常即中止，后续槽残留旧连接命令）。
-        try { _reusableInsert?.Command.Dispose(); } catch { /* 单槽失败不阻塞其余清空 */ }
-        _reusableInsert = null;
-        try { _reusableUpdate?.Command.Dispose(); } catch { /* 单槽失败不阻塞其余清空 */ }
-        _reusableUpdate = null;
-        try { _reusableGetByKey?.Command.Dispose(); } catch { /* 单槽失败不阻塞其余清空 */ }
-        _reusableGetByKey = null;
-        try { _reusableDelete?.Command.Dispose(); } catch { /* 单槽失败不阻塞其余清空 */ }
-        _reusableDelete = null;
-        try { _reusableUpsert?.Command.Dispose(); } catch { /* 单槽失败不阻塞其余清空 */ }
-        _reusableUpsert = null;
-        try { _reusableSoftDelete?.Command.Dispose(); } catch { /* 单槽失败不阻塞其余清空 */ }
-        _reusableSoftDelete = null;
+        // F07（2026-12-04）：双槽 LRU——先取空全部槽再逐条释放，单条失败不阻塞其余清空。
+        var drained = new List<ReusableCrudCommand>(12);
+        _reusableInsert.Drain(drained);
+        _reusableUpdate.Drain(drained);
+        _reusableGetByKey.Drain(drained);
+        _reusableDelete.Drain(drained);
+        _reusableUpsert.Drain(drained);
+        _reusableSoftDelete.Drain(drained);
+        foreach (ReusableCrudCommand slot in drained)
+        {
+            try { slot.Command.Dispose(); } catch { /* 单条失败不阻塞其余清空 */ }
+        }
         if (_querySlot?.Command is { } command)
         {
             try { command.Dispose(); } catch { /* 单槽失败不阻塞其余清空 */ }

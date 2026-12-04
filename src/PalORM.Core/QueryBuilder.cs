@@ -1082,7 +1082,7 @@ public struct QueryBuilder<T> where T : class, new()
             foreach (ParameterBinding parameter in clause.Parameters)
             {
                 parameters.Add(parameter.Eager is { } eager
-                    ? new ParameterBinding(clone._paramFactory(eager.ParameterName, eager.Value))
+                    ? new ParameterBinding(CloneEager(clone, eager))
                     : parameter);
             }
             clone._parameterCount += parameters.Count;
@@ -1094,6 +1094,18 @@ public struct QueryBuilder<T> where T : class, new()
         clone._clauseChain = chain;
         clone._materializedClauses = null;
         return clone;
+    }
+
+    /// <summary>F11/P2-09：克隆 Eager 参数——factory 建新实例 + Provider 拷贝器保留扩展类型
+    /// （NpgsqlDbType 等；未注入拷贝器时退回 DbType/Value 三件套语义）。</summary>
+    private static DbParameter CloneEager(QueryBuilder<T> clone, DbParameter eager)
+    {
+        DbParameter copy = clone._paramFactory(eager.ParameterName, eager.Value);
+        if (clone._copyParameter is { } copyParameter)
+            copyParameter(eager, copy);
+        else
+            copy.DbType = eager.DbType;
+        return copy;
     }
 
     internal void AddWhereComparison<TKey>(Expression<Func<T, TKey>> member,
@@ -1183,7 +1195,7 @@ public struct QueryBuilder<T> where T : class, new()
         => QueryBuilderShared.Materialize(GetQueryParameterBindings(), _paramFactory);
 
     internal IReadOnlyList<DbParameter> GetCountParameters()
-        => QueryBuilderShared.Materialize(GetCountParameterBindings(), _paramFactory);
+        => QueryBuilderShared.Materialize(GetCountParameterBindings(), _paramFactory, _copyParameter);
 
     internal IReadOnlyList<DbParameter> GetUpdateParameters()
         => QueryBuilderShared.Materialize(GetUpdateParameterBindings(), _paramFactory);
@@ -2136,8 +2148,14 @@ internal static class QueryBuilderShared
 
     /// <summary>把延迟绑定物化为驱动参数——只由非热路径（DryRun/测试/管道/ToPage）与
     /// 拦截器上下文消费；执行热路径直接使用绑定。</summary>
+    /// <summary>物化参数绑定（copyParameter 非 null 时克隆 Eager 实例）。
+    /// <para><b>F11（2026-12-04，P1-07）</b>：<c>copyParameter</c> 非 null 时 Eager 参数
+    /// <b>不复用原实例</b>，而是经 factory 新建并经它复制属性（含 Provider 扩展类型，如
+    /// NpgsqlDbType）。分页的 COUNT 与页 SELECT 是两条命令，同一 Eager 实例分属两个参数
+    /// 集合会让驱动抛"parameter already belongs to a collection"；原实现把同一实例挂两条命令。</para></summary>
     internal static IReadOnlyList<DbParameter> Materialize(
-        IReadOnlyList<ParameterBinding> bindings, Func<string, object?, DbParameter> factory)
+        IReadOnlyList<ParameterBinding> bindings, Func<string, object?, DbParameter> factory,
+        Action<DbParameter, DbParameter>? copyParameter = null)
     {
         if (bindings.Count == 0)
             return System.Array.Empty<DbParameter>();
@@ -2145,9 +2163,29 @@ internal static class QueryBuilderShared
         for (int index = 0; index < bindings.Count; index++)
         {
             ParameterBinding binding = bindings[index];
-            parameters[index] = binding.Eager ?? factory(binding.Name, binding.Value);
+            if (binding.Eager is { } eager)
+            {
+                parameters[index] = copyParameter is null
+                    ? eager
+                    : CloneEagerParameter(eager, factory, copyParameter);
+            }
+            else
+            {
+                parameters[index] = factory(binding.Name, binding.Value);
+            }
         }
         return parameters;
+    }
+
+    /// <summary>F11：Eager 参数克隆——factory 建新实例，<paramref name="copyParameter"/>
+    /// 复制名称/DbType/Value 及 Provider 扩展属性（NpgsqlDbType 等）。</summary>
+    internal static DbParameter CloneEagerParameter(
+        DbParameter eager, Func<string, object?, DbParameter> factory,
+        Action<DbParameter, DbParameter> copyParameter)
+    {
+        DbParameter clone = factory(eager.ParameterName, eager.Value);
+        copyParameter(eager, clone);
+        return clone;
     }
 }
 
