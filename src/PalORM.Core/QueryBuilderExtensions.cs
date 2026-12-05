@@ -1397,6 +1397,114 @@ public static class QueryBuilderExtensions
     public static ValueTask<int> ExecuteDeleteAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
         => ExecuteWriteCoreAsync(builder, "delete", builder.BuildDeleteSql(), builder.GetDeleteParameterBindings(), ct);
 
+    // ─── API-19：builder 聚合终结符（六件）──────────────────────────────
+    // 与 session 聚合（DataSession.CountAsync/SumAsync/...）语义一致：默认过滤生效、单值标量。
+    // 子句兼容检查在 BuildAggregateSql/BuildAnySql 的守卫（Join/GroupBy/Having/OrderBy/
+    // Lock/Window/CTE 与 Take/Skip/Select/WithCache 显式拒绝）。
+
+    /// <summary>COUNT 聚合（builder 形态）。WHERE 段自动含软删与租户过滤。</summary>
+    public static async ValueTask<long> CountAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default)
+        where T : class, new()
+    {
+        // Count 走 BuildCountSql（ToPage 的通用内核支持 GroupBy），但聚合终结符与 session
+        // Count 语义对齐——分组/排序等子句在此显式拒绝。
+        builder.ThrowIfAggregateUnsupported();
+        object? value = await ExecuteAggregateScalarAsync(
+            builder, builder.BuildCountSql(), "count", ct).ConfigureAwait(false);
+        // ITM-637 同口径：COUNT 结果理论恒非 null——驱动异常形态下显式报错比 Convert 静默 0 近根因。
+        if (value is null)
+            throw new InvalidOperationException(
+                "COUNT query returned null scalar — the ADO.NET driver behaved unexpectedly.");
+        return value is long count ? count : Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>ANY 聚合（builder 形态）：LIMIT 1 探测存在性，不物化行。</summary>
+    public static async ValueTask<bool> AnyAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default)
+        where T : class, new()
+    {
+        object? value = await ExecuteAggregateScalarAsync(
+            builder, builder.BuildAnySql(), "any", ct).ConfigureAwait(false);
+        return value is not null;
+    }
+
+    /// <summary>SUM 聚合（builder 形态）。空集/全过滤返回 0（与 session 版 ITM-408 一致）。</summary>
+    public static async ValueTask<decimal> SumAsync<T>(
+        this QueryBuilder<T> builder, Expression<Func<T, object?>> member, CancellationToken ct = default)
+        where T : class, new()
+    {
+        ArgumentNullException.ThrowIfNull(member);
+        string propertyName = MemberResolver.GetMemberName(member);
+        object? value = await ExecuteAggregateScalarAsync(
+            builder, builder.BuildAggregateSql("SUM", propertyName), "sum", ct).ConfigureAwait(false);
+        return value is null or DBNull
+            ? 0m
+            : Convert.ToDecimal(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>MAX 聚合（builder 形态）。<typeparamref name="TValue"/> 限 IConvertible 基元
+    ///（与 session 版 MaxAsync 同口径；Guid/DateOnly/枚举经 ChangeType 抛 InvalidCastException）。</summary>
+    public static async ValueTask<TValue?> MaxAsync<T, TValue>(
+        this QueryBuilder<T> builder, Expression<Func<T, TValue>> member, CancellationToken ct = default)
+        where T : class, new()
+    {
+        ArgumentNullException.ThrowIfNull(member);
+        string propertyName = MemberResolver.GetMemberName(member);
+        object? value = await ExecuteAggregateScalarAsync(
+            builder, builder.BuildAggregateSql("MAX", propertyName), "max", ct).ConfigureAwait(false);
+        return value is null or DBNull ? default : ConvertAggregateScalar<TValue>(value);
+    }
+
+    /// <summary>MIN 聚合（builder 形态）。<typeparamref name="TValue"/> 限制同 MaxAsync。</summary>
+    public static async ValueTask<TValue?> MinAsync<T, TValue>(
+        this QueryBuilder<T> builder, Expression<Func<T, TValue>> member, CancellationToken ct = default)
+        where T : class, new()
+    {
+        ArgumentNullException.ThrowIfNull(member);
+        string propertyName = MemberResolver.GetMemberName(member);
+        object? value = await ExecuteAggregateScalarAsync(
+            builder, builder.BuildAggregateSql("MIN", propertyName), "min", ct).ConfigureAwait(false);
+        return value is null or DBNull ? default : ConvertAggregateScalar<TValue>(value);
+    }
+
+    /// <summary>AVG 聚合（builder 形态）。空集/全过滤返回 0（与 session 版 ITM-408 一致）。</summary>
+    public static async ValueTask<double> AvgAsync<T>(
+        this QueryBuilder<T> builder, Expression<Func<T, object?>> member, CancellationToken ct = default)
+        where T : class, new()
+    {
+        ArgumentNullException.ThrowIfNull(member);
+        string propertyName = MemberResolver.GetMemberName(member);
+        object? value = await ExecuteAggregateScalarAsync(
+            builder, builder.BuildAggregateSql("AVG", propertyName), "avg", ct).ConfigureAwait(false);
+        return value is null or DBNull
+            ? 0d
+            : Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>API-19 聚合标量执行内核（六终结符单一定义点）：判死重建连接 → 参数绑定与
+    /// 方言归一 → 观测封装（tracing/metrics/拦截器 OnBefore/OnAfter/OnError）执行。</summary>
+    private static async ValueTask<object?> ExecuteAggregateScalarAsync<T>(
+        QueryBuilder<T> builder, string sql, string operation, CancellationToken ct)
+        where T : class, new()
+    {
+        DbConnection connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
+        await using DbCommand command = connection.CreateCommand();
+        command.Transaction = builder.GetActiveTransaction();
+        command.CommandText = sql;
+        command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout);
+        AddParameters(command, builder.GetAggregateParameterBindings(), builder._paramFactory, builder._copyParameter);
+        builder._session?.NormalizeCommandParameters(command);
+        await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
+        return await ExecuteScalarObservedAsync(command, builder, operation, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>与 DataSession.ConvertScalar 同语义（ITM-711 可空解包 + InvariantCulture）。
+    /// 复刻而非放宽可见性：会话助手是实例私有，扩展方法无继承关系。</summary>
+    private static T ConvertAggregateScalar<T>(object value)
+        => (T)Convert.ChangeType(
+            value, typeof(T).GetNullableUnderlyingType() ?? typeof(T),
+            System.Globalization.CultureInfo.InvariantCulture);
+
+
     /// <summary>UPDATE 与 DELETE 共用的写执行内核（单一定义点：复用槽、参数就地写、拦截器三段式、
     /// tracing/metrics、超时与命令所有权只在这里实现一次）。语句类型由调用方经
     /// <paramref name="operation"/>、<paramref name="sql"/> 与 <paramref name="updateParameters"/> 决定。</summary>

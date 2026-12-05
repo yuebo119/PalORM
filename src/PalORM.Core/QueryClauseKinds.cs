@@ -40,6 +40,14 @@ internal static class QueryClauseKinds
         QueryClauseKind.Set, QueryClauseKind.DefaultFilter, QueryClauseKind.Where, QueryClauseKind.Raw
     ];
 
+    /// <summary>API-19 聚合参数路由（builder 聚合六终结符）：BuildAggregateSql/BuildAnySql 只消费
+    /// 默认过滤、Where 与 Raw；Join/GroupBy/Having/OrderBy/Lock/Window/CTE 在构建期显式拒绝
+    ///（会改变聚合基数或偏离 session 聚合语义），不入数组。</summary>
+    internal static readonly QueryClauseKind[] Aggregate =
+    [
+        QueryClauseKind.DefaultFilter, QueryClauseKind.Where, QueryClauseKind.Raw
+    ];
+
     /// <summary>DELETE 参数路由（Update 同构去 Set）：BuildDeleteSql 消费 DefaultFilter/Where/Raw。
     /// Join/CTE/OrderBy/Lock/Window/GroupBy/Having/Take/Skip 在构建期显式拒绝，不入数组。</summary>
     internal static readonly QueryClauseKind[] Delete =

@@ -257,15 +257,21 @@ M:PalORM.PalORMException|.ctor(System.String)
 M:PalORM.PalORMException|.ctor(System.String, System.Exception)
 M:PalORM.ParameterNameCache|GetName(System.Int32)|System.String|static
 M:PalORM.ProjectionAttribute|.ctor()
+M:PalORM.QueryBuilderExtensions|AnyAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Boolean, System.Private.CoreLib]]|static
+M:PalORM.QueryBuilderExtensions|AvgAsync<1>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Double, System.Private.CoreLib]]|static
+M:PalORM.QueryBuilderExtensions|CountAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|ExecuteDeleteAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|ExecuteNonQueryAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|ExecuteUpdateAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|FirstAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|FirstOrDefaultAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ForEachAsync<1>(QueryBuilder`1, Func`3, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|static
+M:PalORM.QueryBuilderExtensions|MaxAsync<2>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|ValueTask`1|static
+M:PalORM.QueryBuilderExtensions|MinAsync<2>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|QueryMultipleAsync<1>(QueryBuilder`1, System.FormattableString, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[PalORM.GridReader, PalORM.Core]]|static
 M:PalORM.QueryBuilderExtensions|SingleAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|SingleOrDefaultAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
+M:PalORM.QueryBuilderExtensions|SumAsync<1>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Decimal, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|ToListAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, Nullable`1, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, TKey, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static

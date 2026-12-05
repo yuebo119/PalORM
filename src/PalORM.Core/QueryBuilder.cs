@@ -1312,6 +1312,99 @@ public struct QueryBuilder<T> where T : class, new()
         finally { sb.Dispose(); }  // 构建中途异常时归还池数组；ToString 已释放则为幂等 no-op
     }
 
+    /// <summary>API-19：builder 聚合 SQL 单一定义点（六终结符共享）。派生表外层聚合：
+    /// <c>SELECT FN(col) FROM (SELECT col FROM table [默认过滤+Where+Raw]) AS agg_source</c>。
+    /// 只支持 Where/Raw 用户子句——其余子句与执行修饰符在 <see cref="ThrowIfAggregateUnsupported"/>
+    /// 显式拒绝（会改变聚合基数或偏离 session 聚合语义）。</summary>
+    internal string BuildAggregateSql(string function, string? propertyName)
+    {
+        ThrowIfAggregateUnsupported();
+        var sb = new ValueStringBuilder(stackalloc char[384]);
+        try
+        {
+            AppendComments(ref sb);
+            sb.Append("SELECT ");
+            sb.Append(function);
+            sb.Append('(');
+            if (propertyName is null)
+            {
+                sb.Append("1");
+            }
+            else
+            {
+                // 外层引用派生表列名（裸列名），内层用限定列名（派生表列名取自 SELECT 列名）。
+                sb.Append(_quoteIdentifier(MemberResolver.GetColumnName<T>(propertyName)));
+            }
+            sb.Append(") FROM (SELECT ");
+            sb.Append(propertyName is null
+                ? "1"
+                : _quoteIdentifier(_tableName) + "." + _quoteIdentifier(MemberResolver.GetColumnName<T>(propertyName)));
+            sb.Append(" FROM ");
+            sb.Append(_quoteIdentifier(_tableName));
+            sb.Append(' ');
+            AppendWhereSection(ref sb);
+            AppendClauses(ref sb, QueryClauseKind.Raw);
+            sb.Append(") AS agg_source");
+            sb.TrimEnd(); return sb.ToString();
+        }
+        finally { sb.Dispose(); }
+    }
+
+    /// <summary>API-19：builder Any 的 EXISTS 语义（LIMIT 1，避免全表 COUNT）。</summary>
+    internal string BuildAnySql()
+    {
+        ThrowIfAggregateUnsupported();
+        var sb = new ValueStringBuilder(stackalloc char[256]);
+        try
+        {
+            AppendComments(ref sb);
+            sb.Append("SELECT 1 FROM ");
+            sb.Append(_quoteIdentifier(_tableName));
+            sb.Append(' ');
+            AppendWhereSection(ref sb);
+            AppendClauses(ref sb, QueryClauseKind.Raw);
+            sb.Append(" LIMIT 1");
+            sb.TrimEnd(); return sb.ToString();
+        }
+        finally { sb.Dispose(); }
+    }
+
+    /// <summary>API-19 聚合守卫：Set 子句与会变更聚合基数的子句/修饰符显式拒绝，
+    /// 与 session 聚合（单值标量、无分组/排序概念）的语义对齐。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3267:LoopsShouldBeSimplifiedWithLinq",
+        Justification = "构建期守卫热路径：LINQ Where+Any 分配委托+迭代器；手写循环零分配（同 ThrowIfContainsControlChar 口径）。")]
+    internal void ThrowIfAggregateUnsupported()
+    {
+        if (HasClause(QueryClauseKind.Set))
+            throw new InvalidOperationException(
+                "This builder has Set() clauses; aggregate terminals would silently discard them. "
+                + "Use ExecuteUpdateAsync for UPDATE, or remove Set() for aggregates.");
+        QueryClauseKind[] unsupported =
+        [
+            QueryClauseKind.Join, QueryClauseKind.GroupBy, QueryClauseKind.Having,
+            QueryClauseKind.OrderBy, QueryClauseKind.Lock, QueryClauseKind.Window,
+            QueryClauseKind.CommonTableExpression,
+        ];
+        foreach (QueryClauseKind kind in unsupported)
+        {
+            if (HasClause(kind))
+                throw new NotSupportedException(
+                    $"Builder aggregate terminals do not support {kind} clauses; they would change the aggregation basis. "
+                    + "Remove the clause, or run the query and aggregate the result set yourself.");
+        }
+        if (HasIgnoredExecutionModifiers)
+            throw new NotSupportedException(
+                "Builder aggregate terminals do not support Take/Skip/Select/SplitJoinQuery/WithCache modifiers; "
+                + "they would be silently ignored.");
+    }
+
+    internal IReadOnlyList<ParameterBinding> GetAggregateParameterBindings()
+        => GetParametersForKinds(QueryClauseKinds.Aggregate);
+
+    internal IReadOnlyList<DbParameter> GetAggregateParameters()
+        => QueryBuilderShared.Materialize(GetAggregateParameterBindings(), _paramFactory, _copyParameter);
+
     internal string BuildUpdateSql()
     {
         if (!HasClause(QueryClauseKind.Set))
