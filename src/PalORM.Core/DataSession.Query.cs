@@ -394,12 +394,6 @@ public sealed partial class DataSession<TProvider>
             ct).ConfigureAwait(false);
     }
 
-    private static object? ExecuteScalarSync(DbCommand command, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        return command.ExecuteScalar();
-    }
-
     /// <summary>标量值到 CLR 类型的归一转换——解包可空泛型后统一走 Convert.ChangeType。
     /// ITM-533：InvariantCulture 避免线程区域性影响数值/日期解析。
     /// ITM-711：T 为可空值类型（如 int?）时直接转换会抛 InvalidCastException（已实测

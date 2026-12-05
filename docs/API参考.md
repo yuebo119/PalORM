@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1889 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 1890 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -489,7 +489,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 
 | 决策 | 理由 |
 |------|------|
-| struct QueryBuilder | 值类型避免堆分配；copy-on-write 保证条件隔离 |
+| struct QueryBuilder | 值类型避免堆分配；链式方法修改接收者并返回 this（明确可变，2026-12-05 A/B 实测定案）；需要独立分支时从源头重建 |
 | static abstract Provider | 编译时分发，零虚调用，AOT 友好 |
 | ValueStringBuilder | 栈分配 + ArrayPool 兜底，消除热路径 GC 压力 |
 | FrozenDictionary 注册表 | 不可变快照，读无锁，AOT 友好 |
@@ -499,3 +499,20 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | CircuitBreaker 独立 | 熔断状态机与重试循环正交组合 |
 | LoggerMessage 源生成 | 零装箱 + 零字符串格式化开销 |
 | FormattableString 参数化 | 编译时提取参数值，杜绝 SQL 注入 |
+
+---
+
+## v8 删除清单（ADR-M）
+
+以下成员已 `[Obsolete]`，保留一个 MINOR 周期的兼容过渡，**v8.0 删除**。删除时同步移除对应分析器提示与本文档条目。
+
+| 旧名（v8 删除） | 替代入口 | 删除理由 |
+|---|---|---|
+| `QueryBuilder<T>.Include<TChild>` | `JoinRelated<TChild>` | 名称暗示导航装配，实际只生成 JOIN |
+| `QueryBuilder<T>.ThenInclude<TGrandChild, TParent>` | `ThenJoinRelated<TGrandChild, TParent>` | 同上 |
+| `QueryBuilder<T>.AsSplitQuery()` | `SplitJoinQuery()` | 同上（不装配导航） |
+| `BulkUpdateBatchAsync<T>` | `BulkUpdateSetBasedAsync<T>` | Batch 指 SQL 形态而非批宽，按名选错入口 |
+| `ExecuteNonQueryAsync`（builder 条件终结符） | `ExecuteUpdateAsync` | 与 ADO.NET 同名异义 |
+| builder 版 `QueryMultipleAsync` | `DataSession.QueryMultipleAsync<T>` | builder 版本拒收任何子句，宿主语义错位 |
+
+legacy 载荷 `RegistryFragment.CommandSqls` / `CreateTableSql` 按 ADR-I/ADR-J 同窗口删除（非公共 API，不列上表）。

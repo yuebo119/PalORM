@@ -131,4 +131,36 @@ public sealed class PublicApiConventionTests
 
         await Assert.That(string.Join(", ", missing)).IsEmpty();
     }
+
+    /// <summary>I6（方案 §4.2，2026-12-05）：入口可数——每个域的公共入口数有基线，超过基线即红。
+    /// <para>本门禁是「防止 API 面继续膨胀」的刹车：新增第 4 个同类入口必须先说明为何既有入口
+    /// 不可替代，然后显式更新本基线（更新本身就是评审证据）。基线口径：反射 DeclaredOnly 的
+    /// 公开实例方法（排除属性访问器）与公开实例属性数。</para>
+    /// <para>2026-12-05 基线：DataSession 68/3（新增 AddCommandInterceptor 后）、
+    /// QueryBuilder 49/1、DbOptions 9/30（新增 CommandInterceptors/InterceptInternalCommands/
+    /// EnableCommandTracing/EnableCommandMetrics 后）。</para></summary>
+    [Test]
+    public async Task EntryCountWithinBaseline()
+    {
+        var baseline = new (Type Type, int MaxMethods, int MaxProperties)[]
+        {
+            (typeof(DataSession<>), 68, 3),
+            (typeof(QueryBuilder<>), 49, 1),
+            (typeof(DbOptions), 9, 30),
+        };
+        var overflows = new List<string>();
+        foreach ((Type type, int maxMethods, int maxProperties) in baseline)
+        {
+            int methods = type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                .Count(static m => !m.IsSpecialName);
+            int properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly).Length;
+            if (methods > maxMethods)
+                overflows.Add($"{type.Name}: {methods} 个公开方法 > 基线 {maxMethods}");
+            if (properties > maxProperties)
+                overflows.Add($"{type.Name}: {properties} 个公开属性 > 基线 {maxProperties}");
+        }
+
+        await Assert.That(string.Join("; ", overflows)).IsEmpty()
+            .Because("新增同类入口须说明既有入口为何不可替代，并显式更新本基线（I6，方案 §4.2）");
+    }
 }

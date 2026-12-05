@@ -441,6 +441,13 @@ jobs:
             - name: Storefront gates (G1-G33)
               run: dotnet run --file scripts/gate-check.cs -- --allow-dirty
 
+            # S3（2026-12-05）：统一执行内核唯一性——PalORM.Core 内白名单外禁止直接调用
+            # DbCommand/DbBatch 的 Execute*（历史连续五次漏路径）。--self-check 内置好/坏夹具。
+            - name: Kernel uniqueness gate (architecture-guard)
+              run: |
+                dotnet run --file scripts/architecture-guard.cs
+                dotnet run --file scripts/architecture-guard.cs -- --self-check
+
             # 2026-10-18 第二轮审计补接：--public 只跑依赖主仓文件的校验
             # （V2/V6/V10/V12/V20），.ai 本地知识层相关项不参与。此前这些项在 CI 零覆盖，
             # 其中 V12 是 PALORM 诊断计数的双向对账（分析器实测 vs API参考声明）。

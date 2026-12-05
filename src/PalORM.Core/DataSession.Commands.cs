@@ -397,10 +397,24 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
+    // 同步执行原语（内核专用）——独立非 async 方法承载，避免 CA1849/S6966；
+    // PreferSynchronousIo 方言（SQLite）走这些路径。
     private static int ExecuteNonQuerySync(DbCommand command, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         return command.ExecuteNonQuery();
+    }
+
+    private static DbDataReader ExecuteReaderSync(DbCommand command, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return command.ExecuteReader();
+    }
+
+    private static object? ExecuteScalarSync(DbCommand command, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return command.ExecuteScalar();
     }
 
     private static int ExecuteBatchSync(DbBatch batch, CancellationToken ct)
