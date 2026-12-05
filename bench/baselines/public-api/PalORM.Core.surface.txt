@@ -107,8 +107,8 @@ M:PalORM.DataSession`1|BulkDeleteAsync<2>(IReadOnlyList`1, System.Threading.Canc
 M:PalORM.DataSession`1|BulkInsertAsync<1>(IReadOnlyList`1, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|BulkInsertAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|BulkInsertReturningAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
-M:PalORM.DataSession`1|BulkMergeAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
-M:PalORM.DataSession`1|BulkUpdateAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
+M:PalORM.DataSession`1|BulkMergeAsync<1>(IReadOnlyList`1, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
+M:PalORM.DataSession`1|BulkUpdateAsync<1>(IReadOnlyList`1, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|BulkUpdateBatchAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|BulkUpdateSetBasedAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|Compile<1>(System.String, System.String[])|CompiledQuery`2|instance

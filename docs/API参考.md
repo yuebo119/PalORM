@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1850 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 1854 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -239,6 +239,19 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 事务双入口：`session.UseTransaction(tran)` 是会话级绑定（后续所有操作复用，`null` 清除）；`builder.WithTransaction(tran)` 是单查询级绑定（事务须属于 builder 主连接）。EF Core 用户可对照其 `UseTransaction` 与查询级 `Transaction` 参数。
 
 会话创建三形态：per-op `DataSession.CreateAsync`、per-request `DataSessionPool.Create`、DI 抽象 `DataSessionFactory`。选择判据见上一节。
+
+#### 部分列更新：UpdateColumnsAsync 与 Set + ExecuteUpdateAsync
+
+| 场景 | 推荐入口 | 依据 |
+|------|----------|------|
+| 有实体对象、按主键更新若干列 | `UpdateColumnsAsync(entity, columns)` | 单命令；列名表达式编译期校验；未选列不进 SET |
+| 高频小更新（1~2 列、实体已加载） | `UpdateColumnsAsync(entity, ReadOnlySpan<string>)` | 列名重载零装箱；≤64 列全程零额外堆分配 |
+| 按非主键条件更新（动态 WHERE） | `From<T>().Set(...).Where(...).ExecuteUpdateAsync()` | `UpdateColumnsAsync` 只按主键定位 |
+| 多行同值更新（条件批量） | `From<T>().Set(...).Where(...).ExecuteUpdateAsync()` 或 `BulkUpdateAsync` | 后者走实体批量并自动路由版本化单语句 |
+| 并发令牌实体（version 自增 + 冲突检测） | `UpdateColumnsAsync` / `UpdateAsync` / `BulkUpdateAsync` | builder 的 Set 路径不承载 `[ConcurrencyCheck]` 自增 |
+| 需要 builder 级修饰（`WithMetrics`/`WithCommandTimeout`） | `From<T>().Set(...).WithMetrics(...).ExecuteUpdateAsync()` | `UpdateColumnsAsync` 没有 builder 修饰面 |
+
+两端共同点：WHERE 自动含软删与租户过滤；写操作恒走主连接；返回值都是受影响行数。
 
 ### 查询管道（QueryPipeline，请求级单往返）
 

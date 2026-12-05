@@ -286,7 +286,7 @@ public sealed class PairwiseMatrixTests
                 // 原实现 `if (rows.Count == 0) break;` 让空表时整个格子无声通过（零断言），
                 // 且受影响行数从不校验——"批量 UPDATE 静默 0 行"正是本格要抓的缺陷形态。
                 await Assert.That(rows.Count).IsEqualTo(2);
-                long affected = await db.BulkUpdateAsync(rows, ct);
+                long affected = await db.BulkUpdateAsync(rows, ct: ct);
                 await Assert.That(affected).IsEqualTo(2L);
                 await Assert.That(await db.CountAsync<TEntity>(ct: ct)).IsEqualTo(2L);
                 break;
@@ -304,7 +304,7 @@ public sealed class PairwiseMatrixTests
             case MatrixOperation.BulkMerge:
             {
                 TEntity first = await db.InsertAsync(spec.Create(), ct);
-                await db.BulkMergeAsync([first, spec.Create()], ct);
+                await db.BulkMergeAsync([first, spec.Create()], ct: ct);
                 await Assert.That(await db.CountAsync<TEntity>(ct: ct)).IsEqualTo(2L);
                 break;
             }

@@ -1226,7 +1226,8 @@ public partial class DataSession<TProvider>
         "S3776:CognitiveComplexity",
         Justification = "路由分派叠加非版本化与版本化两条单语句路径的能力门禁；拆分需跨方法传递"
             + "注册快照、事务归属与回退标志，状态面更大。")]
-    public async ValueTask<long> BulkUpdateAsync<T>(IReadOnlyList<T> entities, CancellationToken ct = default)
+    public async ValueTask<long> BulkUpdateAsync<T>(
+        IReadOnlyList<T> entities, int batchSize = 0, CancellationToken ct = default)
         where T : class, new()
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
@@ -1289,9 +1290,9 @@ public partial class DataSession<TProvider>
                 // 参数恰好满批时越界 1 个，退回运行期协议层报错。与 BulkUpdateBatchAsync 的
                 // (driverLimit - tenantParams) 同口径（族内四处现已全扣）。
                 int singleStatementTenantParams = ctx.HasTenantFilter ? 1 : 0;
-                int rowsPerBatch = BatchPlan.RowsPerStatement(
+                int rowsPerBatch = BatchPlan.Clamp(BatchPlan.RowsPerStatement(
                     TProvider.Dialect, singleStatementTenantParams, ctx.SetColumnCount + 1,
-                    MaxRowsPerUpdateBatchFor(form));
+                    MaxRowsPerUpdateBatchFor(form)), batchSize);
                 return await RunInTransactionScopeAsync(
                     operation.Owner,
                     async (tran, token) =>
@@ -2341,7 +2342,8 @@ public partial class DataSession<TProvider>
         "S3776:CognitiveComplexity",
         Justification = "分区循环含三条路径（默认键集合化/默认键逐行回退/既有键缓冲）+ rowByRow 旁支，"
             + "均为路由判定不可再拆（拆出需传递 operation lease 与事务上下文，跨方法状态面更大）。")]
-    public async ValueTask<long> BulkMergeAsync<T>(IReadOnlyList<T> entities, CancellationToken ct = default)
+    public async ValueTask<long> BulkMergeAsync<T>(
+        IReadOnlyList<T> entities, int batchSize = 0, CancellationToken ct = default)
         where T : class, new()
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
@@ -2397,13 +2399,13 @@ public partial class DataSession<TProvider>
                 if (defaultKeyCount == 0)
                 {
                     affected += await BatchUpsertAsync(
-                        transaction, entities, mergeMetadata, token).ConfigureAwait(false);
+                        transaction, entities, mergeMetadata, token, batchSize).ConfigureAwait(false);
                     return affected;
                 }
                 if (defaultKeyCount == entities.Count && batchDefaultKeyInserts)
                 {
                     affected += await BatchInsertReturningAsync(
-                        transaction, entities, mergeMetadata, token).ConfigureAwait(false);
+                        transaction, entities, mergeMetadata, token, batchSize).ConfigureAwait(false);
                     return affected;
                 }
 
@@ -2432,9 +2434,9 @@ public partial class DataSession<TProvider>
 
                 if (insertBatch is not null)
                     affected += await BatchInsertReturningAsync(
-                        transaction, insertBatch, mergeMetadata, token).ConfigureAwait(false);
+                        transaction, insertBatch, mergeMetadata, token, batchSize).ConfigureAwait(false);
                 affected += await BatchUpsertAsync(
-                    transaction, upsertBatch, mergeMetadata, token).ConfigureAwait(false);
+                    transaction, upsertBatch, mergeMetadata, token, batchSize).ConfigureAwait(false);
                 return affected;
             },
             ct).ConfigureAwait(false);
@@ -2457,7 +2459,8 @@ public partial class DataSession<TProvider>
         DbTransaction? transaction,
         IReadOnlyList<T> entities,
         CrudMetadata metadata,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct,
+        int requestedBatchSize = 0) where T : class, new()
     {
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
         if (info.PkColumn is not { } pkColumn)
@@ -2467,8 +2470,9 @@ public partial class DataSession<TProvider>
         Action<object, long>? backfill = info.SetId;
 
         int columnCount = metadata.InsertColumns.Count;
-        int batchSize = BatchPlan.RowsPerStatement(
-            TProvider.Dialect, tenantParams: 0, columnCount, SqlLimits.MaxRowsPerBatch);
+        int batchSize = BatchPlan.Clamp(
+            BatchPlan.RowsPerStatement(TProvider.Dialect, tenantParams: 0, columnCount, SqlLimits.MaxRowsPerBatch),
+            requestedBatchSize);
         string quotedTable = TProvider.QuoteIdentifier(insertTableName);
         string quotedPk = TProvider.QuoteIdentifier(pkColumn);
         // S1：引用列清单由 (TProvider, T) 唯一决定，每类型构建一次。
@@ -2697,7 +2701,8 @@ public partial class DataSession<TProvider>
         DbTransaction transaction,
         IReadOnlyList<T> entities,
         CrudMetadata metadata,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct,
+        int requestedBatchSize = 0) where T : class, new()
     {
         if (entities.Count == 0) return 0;
 
@@ -2727,8 +2732,9 @@ public partial class DataSession<TProvider>
         // 谓词可选组合）；无参数，批宽只扣租户槽。
         bool softDeleteGuarded = HasSoftDeleteUpdateGuard<T>();
         int upsertTenantParams = tenantGuarded ? 1 : 0;
-        int batchSize = BatchPlan.RowsPerStatement(
-            TProvider.Dialect, upsertTenantParams, columnCount, maxRowsPerBatch);
+        int batchSize = BatchPlan.Clamp(
+            BatchPlan.RowsPerStatement(TProvider.Dialect, upsertTenantParams, columnCount, maxRowsPerBatch),
+            requestedBatchSize);
 
         // S1：表名与主键列取每类型静态视图（注册期快照，单调不可变）。
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
@@ -3147,7 +3153,7 @@ public partial class DataSession<TProvider>
         }
         // r12-B1（D3 残留族）：空短路后置——同 BulkInsertAsync 口径
         if (items.Count == 0) return;
-        await BulkMergeAsync(items, ct).ConfigureAwait(false);
+        await BulkMergeAsync(items, ct: ct).ConfigureAwait(false);
     }
 }
 

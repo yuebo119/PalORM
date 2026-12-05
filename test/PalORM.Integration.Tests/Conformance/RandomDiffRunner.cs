@@ -153,7 +153,7 @@ internal static class RandomDiffRunner
     {
         if (rows.Length == 0) return;
         foreach (CfBulkPlainEntity row in rows) row.Name = $"u-{row.Name}";
-        await db.BulkUpdateAsync(rows, ct);
+        await db.BulkUpdateAsync(rows, ct: ct);
 
         foreach (CfBulkPlainEntity row in rows)
         {
