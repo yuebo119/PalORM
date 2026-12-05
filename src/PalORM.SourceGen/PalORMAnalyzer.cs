@@ -341,13 +341,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         // Info 仍随编译器详细日志与 IDE 展示，不阻断。
         "PalORM", DiagnosticSeverity.Info, true);
 
-    // PALORM059（API-02，2026-12-05）：QueryBuilder<T> 链式方法返回值作为语句丢弃——
-    // builder 是写时复制的可变 struct，`builder.Where(...);` 不改变原变量，条件静默丢失；
-    // ExecuteDeleteAsync 等终结链可能退化为全表操作。合法用法必然接返回值或继续链式，
-    // 故零误报面。限定 ContainingAssembly == PalORM.Core（用户自定义扩展方法豁免）。
+    // PALORM059（API-02，2026-12-05；P1-4 B 语义定案后收窄判据）：QueryBuilder<T> 链式方法
+    // 返回值作为语句丢弃且接收者是临时值（From<T>() 调用/new/条件/属性）——调用不生效，条件静默
+    // 丢失；ExecuteDeleteAsync 等终结链可能退化为全表操作。变量/参数/字段/this 接收者上的调用
+    // 按 ref 修改接收者，实际生效，不再误报（B 语义）。限定 ContainingAssembly == PalORM.Core
+    //（用户自定义扩展方法豁免）。
     public static readonly DiagnosticDescriptor ChainedResultDiscarded = new(
         "PALORM059", "QueryBuilder chained result is discarded",
-        "The return value of '{0}' is discarded; QueryBuilder clauses are copy-on-write, so this call has no effect. "
+        "The return value of '{0}' is discarded; the receiver is a temporary value, so this call has no effect. "
         + "Assign the result or continue the chain.",
         "PalORM", DiagnosticSeverity.Warning, true);
 
@@ -512,13 +513,30 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             // ExpressionStatementSyntax）才算丢弃。不用 IExpressionStatementOperation——
             // 实测表达式 lambda（如 Throws<T>(() => builder.ForUpdate())）会在操作树里
             // 被表示为隐式表达式语句，误报（AotTest/Program.cs 探针命中）。
-            if (invocation.Syntax.Parent is ExpressionStatementSyntax)
+            // B 语义判据（2026-12-05 A/B 实测定案）：接收者是变量/参数/字段/this 时，
+            // 链式调用按 ref 修改接收者，语句实际生效（b.Where(x); 改变了 b）——不报；
+            // 属性 getter 返回副本、临时表达式（From<T>() 调用/new/条件）不生效——报。
+            if (invocation.Syntax.Parent is ExpressionStatementSyntax
+                && !IsEffectiveReceiver(invocation.Instance))
             {
                 ctx.ReportDiagnostic(Diagnostic.Create(
                     ChainedResultDiscarded, invocation.Syntax.GetLocation(), method.Name));
             }
         }, OperationKind.Invocation);
     }
+
+    /// <summary>PALORM059 的有效接收者判定（B 语义）：变量/参数/字段/this 上的调用按引用传
+    /// 接收者并实际生效；属性（getter 返回副本）与临时表达式不生效。
+    /// <para>已知边界：<c>ref</c> 局部变量走 <see cref="ILocalReferenceOperation"/> 同样判为有效；
+    /// 元组/解构产生的隐藏成员访问不在常见用法内，判为无效属于保守方向（宁可漏报不改语义）。</para></summary>
+    private static bool IsEffectiveReceiver(IOperation? instance) => instance switch
+    {
+        ILocalReferenceOperation => true,
+        IParameterReferenceOperation => true,
+        IFieldReferenceOperation => true,
+        IInstanceReferenceOperation => true,
+        _ => false,
+    };
 
     /// <summary>PALORM059/060 的目标判定：PalORM.Core 定义、返回 <c>PalORM.QueryBuilder&lt;T&gt;</c>
     /// 的公开实例方法。扩展方法（如 <c>ToSql</c>/终结符）返回类型不同，不在判定面内。</summary>

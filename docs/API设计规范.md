@@ -37,10 +37,11 @@
 | 列表查询 | `ValueTask<List<T>>`（不返回 `IReadOnlyList`） | 调用方通常需要索引与计数；接口返回值阻止调用方拿具体类型做零分配优化 |
 | 标量聚合 | 直接 `long`/`decimal`/`double`/`TValue?` | `SumAsync` 空集返回 0、`Max/Min` 返回 null——与 SQL 语义对齐并在文档声明 |
 | 受影响行数 | `ValueTask<int>` / `ValueTask<long>` | 批量族用 long（行数可能超 int） |
-| builder 链式方法 | 返回 `QueryBuilder<T>` 副本 + `[MustUseReturnValue]` | 值类型写时复制；丢弃返回值 = 条件静默丢失（PALORM059 兜底） |
+| builder 链式方法 | 返回 `QueryBuilder<T>`（`this`）+ `[MustUseReturnValue]` | 可变 struct：方法修改接收者并返回 this；单独成句在变量接收者上实际生效，在临时接收者（`From<T>()`/new/条件/属性）上无效——PALORM059 只拦后者 |
 
 约束：
 
+- builder 值语义按「明确可变」定案（2026-12-05 P1-4 A/B 实测）：不可变副本方案构建路径回退 22.5%（门槛 10%），端到端无可测差异、分配持平，故被否。可变语义的三条后果由 `QueryBuilderMutableSemanticsTests` 锁定并在 `QueryBuilder<T>` 类文档声明：单独成句在变量接收者上生效；显式复制（`var fork = root`）后各自调用互不污染；`var fork = root.Where(x)` 同时修改 `root`。需要独立分支时从源头重建。
 - 公开 async 方法名以 `Async` 结尾（`IDbProvider` 的源码生成器约定方法除外）。既有例外：
   `WithTransaction` / `WithTransactionRetry` 是事务作用域 API（语义是"在事务内执行委托"），
   `ExecuteWithResilience` 是弹性执行器入口；三者改名属 MAJOR，新 API 不得效仿。

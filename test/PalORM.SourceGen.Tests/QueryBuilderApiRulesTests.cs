@@ -3,12 +3,12 @@ using Microsoft.CodeAnalysis;
 
 namespace PalORM.SourceGen.Tests;
 
-/// <summary>PALORM059/060 夹具（API-02/03，方案 §5.2/§7.5）。
-/// <para><b>规则语义</b>：059 拦"链式返回值作为语句丢弃"（写时复制 struct 的静默失效）；
-/// 060 在 Select 调用点提示"仅 ToSql/AsDryRun 预览"。两条都限定 PalORM.Core 程序集，
-/// 用户扩展方法天然豁免。</para>
-/// <para><b>反向验证</b>：正夹具必须报、负夹具必须不报；用户扩展方法夹具证明程序集
-/// 限定生效（不是恒真断言）。</para>
+/// <summary>PALORM059/060 夹具（API-02/03，方案 §5.2/§7.5；P1-4 B 语义同步 2026-12-05）。
+/// <para><b>规则语义</b>：059 拦"链式返回值作为语句丢弃且接收者为临时值"（可变 struct 在变量
+/// 接收者上实际生效，不报）；060 在 Select 调用点提示"仅 ToSql/AsDryRun 预览"。两条都限定
+/// PalORM.Core 程序集，用户扩展方法天然豁免。</para>
+/// <para><b>反向验证</b>：正夹具必须报、负夹具必须不报（变量接收者、赋值、链式、扩展方法）；
+/// 两侧都在夹具内，判据收窄不会退化为恒假。</para>
 /// </summary>
 public sealed class QueryBuilderApiRulesTests
 {
@@ -29,6 +29,8 @@ public sealed class QueryBuilderApiRulesTests
 
             public static class Probe
             {
+                public static QueryBuilder<User> Fresh(QueryBuilder<User> b) => b;
+
                 public static void M(QueryBuilder<User> builder)
                 {
             """ + body + """
@@ -40,15 +42,46 @@ public sealed class QueryBuilderApiRulesTests
     }
 
     [Test]
-    public async Task PALORM059_ChainResultAsStatement_Reports()
+    public async Task PALORM059_TemporaryReceiverAsStatement_Reports()
     {
-        // 写时复制：builder.Where(...); 不改变 builder，条件静默丢失。
+        // 临时接收者（方法返回值）上的链式调用无效果：条件静默丢失。
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeBodyAsync(
-            "        builder.Where($\"id > 0\");");
+            "        Fresh(builder).Where($\"id > 0\");");
 
         await Assert.That(diagnostics.Count(d => d.Id == "PALORM059")).IsEqualTo(1);
         await Assert.That(diagnostics.Single(d => d.Id == "PALORM059").Severity)
             .IsEqualTo(DiagnosticSeverity.Warning);
+    }
+
+    [Test]
+    public async Task PALORM059_VariableReceiverAsStatement_DoesNotReport()
+    {
+        // B 语义（2026-12-05 A/B 实测定案）：变量接收者上的调用按 ref 修改接收者，实际生效。
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeBodyAsync(
+            "        builder.Where($\"id > 0\");");
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM059")).IsFalse();
+    }
+
+    [Test]
+    public async Task PALORM059_PropertyReceiverAsStatement_Reports()
+    {
+        // 属性 getter 返回副本，调用不生效。
+        string source = EntityPrelude + """
+
+            public static class Probe
+            {
+                public static QueryBuilder<User> Cached { get; set; }
+
+                public static void M()
+                {
+                    Cached.Where($"id > 0");
+                }
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzerDiagnosticsTests.AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Count(d => d.Id == "PALORM059")).IsEqualTo(1);
     }
 
     [Test]

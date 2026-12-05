@@ -42,7 +42,12 @@ internal interface IQuerySessionResilience
 /// <summary>类型安全链式查询构建器——struct（值类型）。
 /// <para><b>为什么是 struct</b>: class 方案每次 From&lt;T&gt;() 都会分配堆内存，高 QPS 下增加 GC 压力。</para>
 /// <para><b>为什么执行方法在扩展类</b>: struct 的 async 实例方法会装箱，静态扩展方法可避免该分配。</para>
-/// <para><b>写时复制</b>: struct 复制后共享子句/参数列表；每次追加子句都创建独立副本，任意时点复制的分支互不污染。</para></summary>
+/// <para><b>可变 struct 语义（P1-4，2026-12-05 A/B 实测后定案）</b>: 链式方法修改接收者自身并返回
+/// <c>this</c>——<c>var b2 = b1.Where(x)</c> 后 <c>b1</c> 与 <c>b2</c> 都含该条件（值类型方法在变量上
+/// 调用按引用传接收者）。需要互不污染的分支时从源头重建（各自 <c>session.From&lt;T&gt;()</c> 再链式），
+/// 不要把已变异的实例复制出来再期待隔离。单独成句的调用（<c>From&lt;T&gt;().Where(x);</c>）无效果，
+/// 由 PALORM059 拦截。不可变副本方案因构建路径实测回退 22.5%（门槛 10%）被否，数据见
+/// <c>docs/架构与API终态方案-2026-12-05.md</c> §4.5。</para></summary>
 public struct QueryBuilder<T> where T : class, new()
 {
     // v4.1 极致降内存：引用 ParameterNameCache 消除每次 $"@p{N}" 插值分配
@@ -100,7 +105,8 @@ public struct QueryBuilder<T> where T : class, new()
     internal readonly Type? _providerType;
     internal TimeSpan _commandTimeout;
     // T5b：持久化链表（cons list）替代 List——AddClause 每次只分配一个节点、零复制。
-    // struct 副本共享链引用且链不可变，副本隔离天然成立（List 版必须 COW 整表复制）。
+    // 链节点不可变，显式复制出的 struct 副本（var fork = root;）各自换头互不影响；
+    // 注意 var fork = root.Where(x) 的调用发生在 root 上（可变 struct 语义），root 同样被改。
     // 只读遍历经 MaterializeClauses() 取倒排数组（惰性物化、按 builder 缓存，
     // 子句数作有效期哨兵：链增长后缓存必然长度不符而重建）。
     internal ClauseNode? _clauseChain;
@@ -1854,7 +1860,8 @@ public struct QueryBuilder<T> where T : class, new()
     private void AddClause(QueryClauseKind kind, string sql,
         IReadOnlyList<ParameterBinding>? parameters = null, bool qualifyColumn = false)
     {
-        // T5b：链节点替代 List+COW——struct 副本共享的链不可变，副本隔离天然成立
+        // T5b：链节点替代 List+COW——链节点不可变，字段换头只作用于本次调用的接收者
+        // （显式 var fork = root 后的调用互不影响；var fork = root.Where(x) 会同时改 root）。
         // （原 COW 注释：QUERY-001 副本隔离需求；v5.6 的 Count+4 预留容量优化随 COW 一并废弃）。
         IReadOnlyList<ParameterBinding> ownedParameters = parameters ?? Array.Empty<ParameterBinding>();
         _clauseChain = new ClauseNode(_clauseChain,
