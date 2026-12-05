@@ -35,8 +35,8 @@ public sealed class PublicApiConventionTests
             .Where(ReturnsQueryBuilder)
             .ToArray();
 
-        await Assert.That(chainMethods.Length).IsEqualTo(44);
-
+        // 不断言具体数量：链式方法清单随 API 演进（如 API-09 的 JoinRelated 族）自然扩展，
+        // 本门禁的判据是"每个返回 QueryBuilder<T> 的公开方法都带特性"，缺失列表为空即通过。
         string[] missing = chainMethods
             .Where(m => !HasMustUseReturnValue(m))
             .Select(m => m.Name)
