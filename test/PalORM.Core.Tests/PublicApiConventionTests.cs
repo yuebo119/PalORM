@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
@@ -53,5 +54,30 @@ public sealed class PublicApiConventionTests
     {
         MethodInfo unannotated = typeof(string).GetMethod(nameof(ToString), Type.EmptyTypes)!;
         await Assert.That(HasMustUseReturnValue(unannotated)).IsFalse();
+    }
+
+    /// <summary>方案 §7.1 的 18 个内部契约类型（已标 6 + 补标 12）。类型必须存在且带
+    /// <c>[EditorBrowsable(Never)]</c>——清单随 §7.1 演进时在这里同步，缺类型同样判红。</summary>
+    private static readonly string[] _internalContractTypeNames =
+    [
+        "BulkOperationFramework", "CrudMetadata", "IdentifierSafety", "MultiValueBulkInsert",
+        "RowPreparedBulkInsert", "SqlLimits",
+        "CrudBindings", "CrudColumns", "RegistryFragment", "EntityRuntimeInfo", "PalORM_Runtime",
+        "IBinaryRowSink", "CommandSqlSet", "CommandSqlByDialect", "BulkContext",
+        "CreateTableSqlSet", "CreateIndexSqlSet", "ResilienceExecutor",
+    ];
+
+    [Test]
+    public async Task InternalContractTypes_AreAllEditorBrowsableNever()
+    {
+        string[] missing = _internalContractTypeNames.Where(name =>
+        {
+            Type? type = typeof(QueryBuilder<>).Assembly.GetType("PalORM." + name, throwOnError: false);
+            return type is null
+                || type.GetCustomAttribute<EditorBrowsableAttribute>(inherit: false)?.State
+                    != EditorBrowsableState.Never;
+        }).ToArray();
+
+        await Assert.That(string.Join(", ", missing)).IsEmpty();
     }
 }

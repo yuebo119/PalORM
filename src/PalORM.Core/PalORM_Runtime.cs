@@ -1,10 +1,13 @@
 using System.Collections.Frozen;
+using System.ComponentModel;
 using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>一个模型程序集在编译期生成的实体元数据片段。</summary>
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>一个模型程序集在编译期生成的实体元数据片段。</para></summary>
 /// <remarks>片段仅包含显式构造的类型键和委托，不执行反射或程序集扫描。</remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class RegistryFragment
 {
     /// <summary>类型 → 行读取工厂委托（装箱为 object，调用方按实体类型还原泛型）。</summary>
@@ -100,11 +103,13 @@ public sealed class RegistryFragment
     public IReadOnlyList<Type>? TableMigrationOrder { get; init; }
 }
 
-/// <summary>P1-2（2026-10-12 全量重读）：实体热路径元数据的合并视图——把
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>P1-2（2026-10-12 全量重读）：实体热路径元数据的合并视图——把
 /// <c>From&lt;T&gt;</c>/GetAsync/GetAllAsync 原先的三次独立字典查找
 ///（RowFactories/TableNames/ColumnNames）收敛为一次；CRUD 元数据与能力标志一并携带，
 /// 供 GetByKey 晋升判定与过滤判定免二次查找。Register 时由既有字典构建（键集 = TableNames，
-/// 三个源字典经 Register 的键集校验对实体类型恒同时存在），读取零额外开销。</summary>
+/// 三个源字典经 Register 的键集校验对实体类型恒同时存在），读取零额外开销。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class EntityRuntimeInfo
 {
     /// <summary>行读取工厂委托（装箱为 object，调用方按实体类型还原泛型）。</summary>
@@ -153,7 +158,8 @@ public sealed class EntityRuntimeInfo
     public Action<IReadOnlyList<object>, int, int, Array>? FillVersionArray { get; init; }
 }
 
-/// <summary>编译时注册表。各模型程序集的 ModuleInitializer 通过 <see cref="Register"/> 合并片段。</summary>
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>编译时注册表。各模型程序集的 ModuleInitializer 通过 <see cref="Register"/> 合并片段。</para></summary>
 /// <remarks>
 /// 注册在锁内构造完整不可变状态，并通过一次引用交换发布；外部调用方只能读取快照。
 /// <para><b>触达时机契约（评审 2026-09-02 补记）</b>：ModuleInitializer 在其所在模块
@@ -162,6 +168,7 @@ public sealed class EntityRuntimeInfo
 /// "not registered"。跨程序集消费方请确保实体类型被真实引用（或触达该程序集的
 /// 任意 PalORM 生成类型）后再使用 <see cref="DataSession{TProvider}"/>。</para>
 /// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class PalORM_Runtime
 {
     private static readonly Lock _registrationLock = new();

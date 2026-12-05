@@ -1,9 +1,13 @@
+using System.ComponentModel;
+
 namespace PalORM;
 
-/// <summary>弹性执行器——重试+退避+超时+熔断。
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>弹性执行器——重试+退避+超时+熔断。</para>
 /// <para><b>重试策略</b>: 默认3次，指数退避(100ms→200ms→400ms)。仅重试 Provider 判定的瞬时异常和内部命令超时；调用方取消与确定性异常不重试。</para>
 /// <para><b>熔断器</b>: 连续失败≥阈值→快速失败(抛 CircuitBreakerOpenException)→resetAfter 后恢复。熔断状态机抽到独立的 <see cref="CircuitBreaker"/> 类。</para>
 /// <para><b>为什么不是 Polly</b>: 零外部依赖。核心弹性逻辑~100行, 引入 Polly(500K+)过度。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class ResilienceExecutor
 {
     private readonly int _maxRetries;

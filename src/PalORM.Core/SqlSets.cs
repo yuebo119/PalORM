@@ -1,6 +1,7 @@
 namespace PalORM;
 
-/// <summary>编译期生成的单方言 CRUD SQL 集。
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>编译期生成的单方言 CRUD SQL 集。</para>
 /// <para><b>哪些字段有值取决于方言族（v5.6 起）</b>：运行时按
 /// <c>TProvider.SupportsReturningClause</c> 分发——PostgreSQL/SQLite 读
 /// <see cref="InsertReturning"/> 与 <see cref="UpsertReturning"/>，MySQL 读
@@ -18,6 +19,7 @@ namespace PalORM;
 /// <param name="UpsertReturning">UPSERT + RETURNING（ON CONFLICT ... DO UPDATE/NOTHING RETURNING）。仅 PostgreSQL/SQLite 有值。</param>
 /// <param name="UpsertMySql">MySQL UPSERT 语句（ON DUPLICATE KEY UPDATE）。仅 MySQL 有值。</param>
 /// <param name="InsertWithLastInsertId">MySQL INSERT + SELECT LAST_INSERT_ID()。仅 MySQL 有值。</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public readonly record struct CommandSqlSet(
     string Insert,
     string Update,
@@ -27,10 +29,12 @@ public readonly record struct CommandSqlSet(
     string UpsertMySql,
     string InsertWithLastInsertId);
 
-/// <summary>编译期生成的三数据库方言 CRUD SQL。</summary>
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>编译期生成的三数据库方言 CRUD SQL。</para></summary>
 /// <param name="Sqlite">SQLite 方言 SQL 集。</param>
 /// <param name="PostgreSql">PostgreSQL 方言 SQL 集。</param>
 /// <param name="MySql">MySQL 方言 SQL 集。</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public readonly record struct CommandSqlByDialect(
     CommandSqlSet Sqlite,
     CommandSqlSet PostgreSql,
@@ -57,10 +61,12 @@ public readonly record struct CommandSqlByDialect(
     }
 }
 
-/// <summary>编译期生成的三数据库方言建表 DDL。</summary>
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>编译期生成的三数据库方言建表 DDL。</para></summary>
 /// <param name="Sqlite">SQLite 方言 CREATE TABLE。</param>
 /// <param name="PostgreSql">PostgreSQL 方言 CREATE TABLE。</param>
 /// <param name="MySql">MySQL 方言 CREATE TABLE。</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public readonly record struct CreateTableSqlSet(
     string Sqlite,
     string PostgreSql,
@@ -77,10 +83,12 @@ public readonly record struct CreateTableSqlSet(
         };
 }
 
-/// <summary>编译期生成的三数据库方言索引 DDL（ADR-B：[Index]/[Unique] 注解产物）。</summary>
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>编译期生成的三数据库方言索引 DDL（ADR-B：[Index]/[Unique] 注解产物）。</para></summary>
 /// <param name="Sqlite">SQLite 方言 CREATE INDEX 语句组。</param>
 /// <param name="PostgreSql">PostgreSQL 方言 CREATE INDEX 语句组。</param>
 /// <param name="MySql">MySQL 方言 CREATE INDEX 语句组。</param>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public readonly record struct CreateIndexSqlSet(
     IReadOnlyList<string> Sqlite,
     IReadOnlyList<string> PostgreSql,

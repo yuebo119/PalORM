@@ -336,8 +336,9 @@ public static class MultiValueBulkInsert
     }
 }
 
-/// <summary>多值 INSERT 批量骨架的 provider 能力 + 批次配置聚合——消除 9 参参数列表（S107）。
-/// 每次调用 new 一个；批量内部多次复用。
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>多值 INSERT 批量骨架的 provider 能力 + 批次配置聚合——消除 9 参参数列表（S107）。
+/// 每次调用 new 一个；批量内部多次复用。</para>
 /// <para><b>ITM-785(r21) 说明</b>：<see cref="CreateParameter"/> 执行内核当前不消费
 /// （v4.6 参数复用路径改用 batchCmd.CreateParameter）——保留是公共契约（第三方
 /// Provider 传递参数工厂的既有形态），构造点仍要求非 null。</para>

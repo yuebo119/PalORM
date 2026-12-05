@@ -3,8 +3,10 @@ using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>CRUD 委托与工厂聚合——4 个委托打包为单参数，避免 CrudMetadata ctor 参数过多（S107）。
-/// 与 CrudMetadata 同生命周期：注册时一次绑定，运行时按类型查找后调用。</summary>
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>CRUD 委托与工厂聚合——4 个委托打包为单参数，避免 CrudMetadata ctor 参数过多（S107）。
+/// 与 CrudMetadata 同生命周期：注册时一次绑定，运行时按类型查找后调用。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct CrudBindings
 {
     /// <summary>Insert 参数绑定委托（支持批量 paramOffset 偏移）。</summary>
@@ -244,7 +246,9 @@ public readonly struct CrudBindings
     }
 }
 
-/// <summary>INSERT/UPSERT/UPDATE 涉及的列名聚合——把三个 IReadOnlyList 打包为单参数。</summary>
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>INSERT/UPSERT/UPDATE 涉及的列名聚合——把三个 IReadOnlyList 打包为单参数。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct CrudColumns
 {
     /// <summary>INSERT 涉及的列名（排除自增主键与计算列）。</summary>

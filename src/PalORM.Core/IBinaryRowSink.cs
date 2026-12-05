@@ -1,6 +1,9 @@
+using System.ComponentModel;
+
 namespace PalORM;
 
-/// <summary>二进制批量写入的定型行槽（PG Binary COPY 专用抽象）。
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>二进制批量写入的定型行槽（PG Binary COPY 专用抽象）。</para>
 /// <para><b>为什么存在</b>：COPY 行写入原先经生成器 <c>BindInsertValues</c> 落到
 /// <see cref="System.Data.Common.DbParameter"/> 池再由 Provider 读出——每个值类型单元格
 /// 装箱一次（S1Row 形态实测 104 B/行）。本接口让生成代码按列的编译期 CLR 类型直写
@@ -10,6 +13,7 @@ namespace PalORM;
 /// Npgsql 类型，Provider 各自独立实现（ITM 架构约束：Provider 不跨引用）。</para>
 /// <para><b>AOT 契约</b>：全部实现为编译期生成的直调与 Provider 的泛型直调，
 /// 零反射、零 Expression.Compile、零运行时代码生成。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public interface IBinaryRowSink
 {
     /// <summary>当前行该列写 NULL（生成代码对可空列的 null 分支调用）。</summary>
