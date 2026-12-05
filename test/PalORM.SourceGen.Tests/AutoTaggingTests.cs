@@ -109,13 +109,15 @@ public class AutoTaggingTests
         await Assert.That(generated).Contains("global::System.Threading.CancellationToken ct = default");
     }
 
-    /// <summary>测试源码：含全部 10 个终态方法调用（ITM-909 哨兵——s_terminals 是 Core
-    /// QueryBuilderExtensions 签名的第二真源，本测试锁覆盖面；Core 新增终态时扩本清单）。
+    /// <summary>测试源码：含全部终态方法调用（ITM-909 哨兵——s_terminals 是 Core
+    /// 签名的第二真源，本测试锁覆盖面；Core 新增终态时扩本清单）。
     /// 调用形态按各终态真实签名（ForEachAsync 需 Func&lt;T,ct,ValueTask&gt;、ToPageAsync 需
-    /// orderBy 表达式、QueryMultipleAsync 需 FormattableString）。</summary>
+    /// orderBy 表达式、QueryMultipleAsync 需 FormattableString）。API-10 缺口收口：
+    /// 两个宿主（builder 扩展 + 会话实例方法）各一个 QueryMultipleAsync 调用点。</summary>
     private const string _sourceWithAllNineTerminals = """
         using PalORM;
         using System.Linq.Expressions;
+        using System.Threading.Tasks;
 
         [Table("users")]
         public class User
@@ -139,6 +141,12 @@ public class AutoTaggingTests
                 _ = await b.ToPageAsync(10, static u => u.Id);
                 _ = await b.QueryMultipleAsync($"SELECT 1");
             }
+
+            public static async Task ProbeSession<TProvider>(PalORM.DataSession<TProvider> session)
+                where TProvider : PalORM.IDbProvider
+            {
+                _ = await session.QueryMultipleAsync<User>($"SELECT 1");
+            }
         }
     """;
 
@@ -155,14 +163,19 @@ public class AutoTaggingTests
             _sourceWithAllNineTerminals, "AutoTaggingNine", options);
 
         string generated = result.GeneratedSources["PalORM_AutoTagging.g.cs"];
-        // 已知限制：GeneratorTestHost 未启用 InterceptorsNamespaces（CS9137），OutputCompilation
-        // 零错断言不可用——生成物可编译性由真实消费工程（AotTest.* 开 PalORMAutoTagging +
-        // InterceptorsNamespaces）验证；本测试锁拦截覆盖面与签名文本。
+        // API-10 缺口收口：GeneratorTestHost 已启用 InterceptorsNamespaces feature，
+        // 生成物（含会话宿主拦截器）现在可以断言可编译性——签名/约束/转发有误会撞 CS9144/CS9137。
+        await Assert.That(GeneratorTestHost.FormatErrors(result.OutputCompilation)).IsEmpty();
         int interceptCount = System.Text.RegularExpressions.Regex.Count(
             generated, @"\[global::System\.Runtime\.CompilerServices\.InterceptsLocationAttribute\(");
         string missing = string.Join(",", s_allNineTerminalNames
             .Where(t => !generated.Contains($"{t}_AutoTag_", StringComparison.Ordinal)));
-        await Assert.That($"count={interceptCount} missing=[{missing}]").IsEqualTo("count=10 missing=[]");
+        await Assert.That($"count={interceptCount} missing=[{missing}]").IsEqualTo("count=11 missing=[]");
+
+        // API-10 缺口收口：会话宿主拦截器签名与转发形态（无 Tag，泛型实参 <T> 显式）。
+        await Assert.That(generated.Contains(
+            "global::PalORM.DataSession<TProvider> session", StringComparison.Ordinal)
+            && generated.Contains("session.QueryMultipleAsync<T>(sql, readFromReplica, ct)", StringComparison.Ordinal)).IsTrue();
 
         // ITM-914 签名正确性锁（文本级）：三个多参/双泛型终态的拦截签名必须逐字含类型参数与
         // 全部参数。旧硬编码 <T> 两参模板（撤模板化）下生成的是错误签名——计数断言无判别力

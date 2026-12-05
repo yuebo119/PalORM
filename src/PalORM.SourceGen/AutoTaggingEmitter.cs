@@ -65,6 +65,18 @@ internal static class AutoTaggingEmitter
             ForwardArgs: "sql, ct",
             ExpectedTypeParamCount: 1,
             ExpectedParamCount: 3),
+        // API-10 缺口收口（2026-12-05）：会话实例方法宿主——DataSession<TProvider>.QueryMultipleAsync<T>。
+        // 目标方法 1 个类型参数（T；TProvider 来自类型），3 个参数；拦截器是扩展方法形态
+        // （this 接收者 = 会话实例），转发不带 Tag（DataSession 无 Tag 面）。
+        new TerminalMethod("QueryMultipleAsync", "global::System.Threading.Tasks.ValueTask<global::PalORM.GridReader>",
+            TypeParams: "<TProvider, T>",
+            Params: "(this global::PalORM.DataSession<TProvider> session, global::System.FormattableString sql, bool readFromReplica = false, global::System.Threading.CancellationToken ct = default)",
+            Constraints: "where TProvider : global::PalORM.IDbProvider where T : class, new()",
+            ForwardArgs: "sql, readFromReplica, ct",
+            ExpectedTypeParamCount: 1,
+            ExpectedParamCount: 3,
+            ContainingTypeName: "DataSession",
+            ForwardTemplate: "session.{name}<T>({args})"),
     }.ToImmutableArray();
 
     /// <summary>谓词：节点是 10 个终态方法之一的 InvocationExpression。</summary>
@@ -111,22 +123,25 @@ internal static class AutoTaggingEmitter
     {
         if (model.GetOperation(invocation, ct) is not IInvocationOperation op)
             return null;
-        // 过滤：必须是 PalORM.QueryBuilderExtensions 的方法（排除其他同名方法）。
+        // 过滤：宿主类型必须在 PalORM 命名空间（排除用户在其它命名空间的同名方法/同名静态类）。
         // ITM-631：裸类名比对可被用户自定义同名静态类穿透——命名空间全限定精确匹配。
-        if (op.TargetMethod.ContainingType is not { Name: "QueryBuilderExtensions" } containingType
-            || containingType.ContainingNamespace?.ToDisplayString() != "PalORM")
+        if (op.TargetMethod.ContainingType.ContainingNamespace?.ToDisplayString() != "PalORM")
             return null;
-        // ITM-818（r23 实修）+ H25（2026-12-03）：核对终态名、泛型参数个数与静态方法参数个数，
+        // ITM-818（r23 实修）+ H25（2026-12-03）：核对终态名、宿主类型、泛型参数个数与参数个数，
         // 避免命中新增重载（如 ToPageAsync<T, TKey>(..., TKey? lastValue) where TKey : struct）时
         // 发射签名不匹配的拦截方法导致 CS9144 编译错误。
+        // API-10 缺口收口：宿主从单一 QueryBuilderExtensions 扩展为 terminal.ContainingTypeName
+        // 声明（DataSession<TProvider>.QueryMultipleAsync 是会话实例方法）。
         IMethodSymbol originalMethod = op.TargetMethod.OriginalDefinition;
         string symbolName = originalMethod.Name;
         int actualTypeParamCount = originalMethod.TypeParameters.Length;
         int actualParamCount = originalMethod.Parameters.Length;
+        string containingTypeName = op.TargetMethod.ContainingType.Name;
         bool isKnownTerminal = false;
         foreach (var terminal in s_terminals)
         {
             if (symbolName == terminal.Name
+                && containingTypeName == terminal.ContainingTypeName
                 && actualTypeParamCount == terminal.ExpectedTypeParamCount
                 && actualParamCount == terminal.ExpectedParamCount
                 // H17 新增的 where TKey : struct 重载不与无约束模板匹配，跳过拦截防 CS9144
@@ -153,6 +168,7 @@ internal static class AutoTaggingEmitter
 
         return new InterceptionTarget(
             MethodName: op.TargetMethod.Name,
+            ContainingTypeName: containingTypeName,
             Location: location,
             RelativePath: relativePath,
             Line: line,
@@ -191,7 +207,7 @@ internal static class AutoTaggingEmitter
             // 评审 2026-09-02：IsTerminalCall 已按同一清单过滤方法名——未命中仅可能是管道
             // 回归。原 throw 让用户收到 CS8785 生成器崩溃；改为跳过该调用点
             // （无拦截器 = 该调用无自动标签），fail-safe 优于 crash。
-            if (!TryGetTerminal(target.MethodName, out TerminalMethod terminal)) continue;
+            if (!TryGetTerminal(target.MethodName, target.ContainingTypeName, out TerminalMethod terminal)) continue;
             AppendInterceptorMethod(sb, target, terminal, index);
             sb.AppendLine();
             index++;
@@ -237,16 +253,21 @@ internal static class AutoTaggingEmitter
         sb.AppendLine($"            {target.MethodName}_AutoTag_{index}{terminal.TypeParams}{terminal.Params}");
         sb.AppendLine($"            {terminal.Constraints}");
         sb.AppendLine("        {");
-        sb.AppendLine($"            return builder.Tag(\"{escapedTag}\").{target.MethodName}({terminal.ForwardArgs});");
+        // 转发模板：builder 宿主带 Tag（自动定位注释）；会话宿主无 Tag 面，直接转发。
+        string forward = terminal.ForwardTemplate
+            .Replace("{tag}", escapedTag)
+            .Replace("{name}", target.MethodName)
+            .Replace("{args}", terminal.ForwardArgs);
+        sb.AppendLine($"            return {forward};");
         sb.AppendLine("        }");
     }
 
-    /// <summary>根据方法名查终态定义（签名匹配用）。</summary>
-    private static bool TryGetTerminal(string methodName, out TerminalMethod terminal)
+    /// <summary>按方法名 + 宿主类型查终态定义（同名方法在不同宿主有不同模板）。</summary>
+    private static bool TryGetTerminal(string methodName, string containingTypeName, out TerminalMethod terminal)
     {
         foreach (TerminalMethod t in s_terminals)
         {
-            if (t.Name == methodName)
+            if (t.Name == methodName && t.ContainingTypeName == containingTypeName)
             {
                 terminal = t;
                 return true;
@@ -287,8 +308,11 @@ internal static class AutoTaggingEmitter
         return "unknown";
     }
 
-    /// <summary>终态方法定义（方法名 + 返回类型）。</summary>
-    /// <summary>终态方法定义（ITM-914 模板化：签名三要素显式声明，与 Core 第一真源对齐）。</summary>
+    /// <summary>终态方法定义（ITM-914 模板化：签名三要素显式声明，与 Core 第一真源对齐）。
+    /// <para>API-10 缺口收口（2026-12-05）：<see cref="ContainingTypeName"/> 与
+    /// <see cref="ForwardTemplate"/> 支持第二种宿主——会话实例方法
+    /// <c>DataSession&lt;TProvider&gt;.QueryMultipleAsync&lt;T&gt;</c>（无 builder.Tag 面，
+    /// 转发模板不含 Tag）。{tag}/{name}/{args} 是模板占位符。</para></summary>
     private readonly record struct TerminalMethod(
         string Name,
         string ReturnType,
@@ -297,7 +321,9 @@ internal static class AutoTaggingEmitter
         string Constraints = "where T : class, new()",
         string ForwardArgs = "ct",
         int ExpectedTypeParamCount = 1,
-        int ExpectedParamCount = 2);
+        int ExpectedParamCount = 2,
+        string ContainingTypeName = "QueryBuilderExtensions",
+        string ForwardTemplate = "builder.Tag(\"{tag}\").{name}({args})");
 
     /// <summary>
     /// 拦截目标。增量缓存相等性（审计 GEN-014 修正注释）：成员 <see cref="InterceptableLocation"/>
@@ -307,6 +333,7 @@ internal static class AutoTaggingEmitter
     /// </summary>
     public sealed record InterceptionTarget(
         string MethodName,
+        string ContainingTypeName,
         InterceptableLocation Location,
         string RelativePath,
         int Line,
