@@ -62,7 +62,7 @@ public sealed class TriDialectMultiResultTests
         List<CfBulkPlainEntity> first;
         List<CfBulkPlainEntity> second;
         // GridReader 持有命令与连接：必须先释放，手写侧才能在同一个连接上执行
-        await using (GridReader reader = await db.From<CfBulkPlainEntity>().QueryMultipleAsync(query))
+        await using (GridReader reader = await db.QueryMultipleAsync<CfBulkPlainEntity>(query))
         {
             first = await reader.ReadAsync<CfBulkPlainEntity>();
             second = await reader.ReadAsync<CfBulkPlainEntity>();

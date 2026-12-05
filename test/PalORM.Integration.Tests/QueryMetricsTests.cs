@@ -1,6 +1,10 @@
 using System.Diagnostics.Metrics;
 using PalORM.Testing;
 
+// 本文件验证 builder 级 WithMetrics 指标通道（多结果集收尾 outcome）——
+// 会话新入口不携带 builder 修饰，故保留旧宿主调用（预期 CS0618）。
+#pragma warning disable CS0618
+
 namespace PalORM.Integration.Tests;
 
 /// <summary>查询指标契约——低基数 outcome 标签、错误/取消分类、GridReader 收尾（原 FinalTests 拆分，审计 TEST-012）。

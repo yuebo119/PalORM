@@ -203,7 +203,7 @@ public sealed class MultiEntityTests
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
         await db.InsertAsync(new Product { Name = "G1", Price = 1m, Stock = 0 });
-        await using var gr = await db.From<Product>().QueryMultipleAsync($"SELECT * FROM products LIMIT 1");
+        await using var gr = await db.QueryMultipleAsync<Product>($"SELECT * FROM products LIMIT 1");
         var products = await gr.ReadAsync<Product>();
         await Assert.That(products.Count).IsEqualTo(1);
     }
@@ -356,8 +356,8 @@ public sealed class MultiEntityTests
         await db.MigrateAsync();
         await db.InsertAsync(new Product { Name = "parameter", Price = 1m, Stock = 1 });
 
-        await using var reader = await db.From<Product>()
-            .QueryMultipleAsync($"SELECT * FROM products WHERE name = {"parameter"}");
+        await using var reader = await db
+            .QueryMultipleAsync<Product>($"SELECT * FROM products WHERE name = {"parameter"}");
         var rows = await reader.ReadAsync<Product>();
 
         await Assert.That(rows.Count).IsEqualTo(1);
@@ -437,8 +437,8 @@ public sealed class MultiEntityTests
         await db.MigrateAsync();
         await db.InsertAsync(new Product { Name = "format", Price = 12.5m, Stock = 1 });
 
-        await using var reader = await db.From<Product>()
-            .QueryMultipleAsync($"SELECT * FROM products WHERE price = {12.5m:N1}");
+        await using var reader = await db
+            .QueryMultipleAsync<Product>($"SELECT * FROM products WHERE price = {12.5m:N1}");
         var rows = await reader.ReadAsync<Product>();
 
         await Assert.That(rows.Count).IsEqualTo(1);
@@ -492,7 +492,7 @@ public sealed class MultiEntityTests
         await db.MigrateAsync();
         await db.InsertAsync(new Product { Name = "grid", Price = 1m, Stock = 1 });
 
-        await using (var reader = await db.From<Product>().ForRead().QueryMultipleAsync($"SELECT * FROM products"))
+        await using (var reader = await db.QueryMultipleAsync<Product>($"SELECT * FROM products", readFromReplica: true))
         {
             var rows = await reader.ReadAsync<Product>();
             await Assert.That(rows.Count).IsEqualTo(1);

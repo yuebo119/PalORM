@@ -158,8 +158,8 @@ public sealed class GridReaderLifecycleTests
         // ITM-748 的行为面：SQL 只返回 1 个结果集，读第 2 次必须响亮失败，
         // 不能静默返回空列表（那会让调用方把"没有更多结果集"当成"该集合为空"）。
         await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
-        await using GridReader grid = await session.From<GridLifecycleEntity>()
-            .QueryMultipleAsync($"SELECT \"Id\" FROM grid_lifecycle");
+        await using GridReader grid = await session
+            .QueryMultipleAsync<GridLifecycleEntity>($"SELECT \"Id\" FROM grid_lifecycle");
         _ = await grid.ReadAsync<GridLifecycleEntity>();
         Exception? beyond = await Assert.ThrowsAsync<InvalidOperationException>(
             () => grid.ReadAsync<GridLifecycleEntity>().AsTask());
@@ -171,8 +171,8 @@ public sealed class GridReaderLifecycleTests
     {
         // 空结果集时 ReadFirstAsync 返回 null 而不是抛异常（"没有行"是合法结果）。
         await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
-        await using GridReader grid = await session.From<GridLifecycleEntity>()
-            .QueryMultipleAsync($"SELECT \"Id\" FROM grid_lifecycle WHERE 1 = 0");
+        await using GridReader grid = await session
+            .QueryMultipleAsync<GridLifecycleEntity>($"SELECT \"Id\" FROM grid_lifecycle WHERE 1 = 0");
         GridLifecycleEntity? first = await grid.ReadFirstAsync<GridLifecycleEntity>();
         await Assert.That(first).IsNull();
     }
@@ -182,8 +182,8 @@ public sealed class GridReaderLifecycleTests
     {
         // 与 ReadAsync 的同款守卫（ITM-748 在 ReadFirstAsync 的对应分支）
         await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
-        await using GridReader grid = await session.From<GridLifecycleEntity>()
-            .QueryMultipleAsync($"SELECT \"Id\" FROM grid_lifecycle");
+        await using GridReader grid = await session
+            .QueryMultipleAsync<GridLifecycleEntity>($"SELECT \"Id\" FROM grid_lifecycle");
         _ = await grid.ReadFirstAsync<GridLifecycleEntity>();
         Exception? beyond = await Assert.ThrowsAsync<InvalidOperationException>(
             () => grid.ReadFirstAsync<GridLifecycleEntity>().AsTask());
@@ -224,8 +224,8 @@ public sealed class GridReaderLifecycleTests
             for (int i = 0; i < 6; i++)
             {
 #pragma warning disable PALORM005 // 测试刻意循环执行以验证并行读连接归还复用
-                await using GridReader multi = await session.From<GridLifecycleEntity>()
-                    .QueryMultipleAsync($"SELECT \"Id\" FROM grid_lifecycle");
+                await using GridReader multi = await session
+                    .QueryMultipleAsync<GridLifecycleEntity>($"SELECT \"Id\" FROM grid_lifecycle");
 #pragma warning restore PALORM005
                 _ = await multi.ReadAsync<GridLifecycleEntity>();
             }

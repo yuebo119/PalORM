@@ -120,9 +120,9 @@ public sealed class SessionConcurrencyTests
 
         await session.WithTransaction(async ct =>
         {
-            GridReader grid = await session.From<SessionConcurrencyEntity>()
-                .QueryMultipleAsync(
-                    $"SELECT * FROM session_concurrency; SELECT * FROM session_concurrency", ct);
+            GridReader grid = await session
+                .QueryMultipleAsync<SessionConcurrencyEntity>(
+                    $"SELECT * FROM session_concurrency; SELECT * FROM session_concurrency", ct: ct);
             List<SessionConcurrencyEntity> first = await grid.ReadAsync<SessionConcurrencyEntity>(ct);
             await Assert.That(first.Count).IsEqualTo(1);
             // 故意不释放 grid——由事务收口兜底释放
@@ -401,8 +401,8 @@ public sealed class SessionConcurrencyTests
         await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
         await CreateConcurrencyTableAsync(session);
 
-        GridReader grid = await session.From<SessionConcurrencyEntity>()
-            .QueryMultipleAsync($"SELECT * FROM session_concurrency");
+        GridReader grid = await session
+            .QueryMultipleAsync<SessionConcurrencyEntity>($"SELECT * FROM session_concurrency");
         await Assert.That(async () => await session.ExecuteAsync($"SELECT 1"))
             .Throws<InvalidOperationException>()
             .WithMessage("DataSession already has an active database operation.", StringComparison.Ordinal);
@@ -685,9 +685,9 @@ public sealed class SessionConcurrencyTests
             {
                 await session.WithTransaction(async ct =>
                 {
-                    grid = await session.From<SessionConcurrencyEntity>()
-                        .QueryMultipleAsync(
-                            $"SELECT * FROM session_concurrency", ct);
+                    grid = await session
+                        .QueryMultipleAsync<SessionConcurrencyEntity>(
+                            $"SELECT * FROM session_concurrency", ct: ct);
                 });
             }
             catch (Exception caught)
@@ -730,9 +730,9 @@ public sealed class SessionConcurrencyTests
             exception = await Assert.ThrowsAsync<InvalidOperationException>(
                 async () => await session.WithTransaction<int>(async ct =>
                 {
-                    grid = await session.From<SessionConcurrencyEntity>()
-                        .QueryMultipleAsync(
-                            $"SELECT * FROM session_concurrency", ct);
+                    grid = await session
+                        .QueryMultipleAsync<SessionConcurrencyEntity>(
+                            $"SELECT * FROM session_concurrency", ct: ct);
                     throw actionFailure;
                 }));
             try
@@ -808,8 +808,10 @@ public sealed class SessionConcurrencyTests
                     "session_concurrency", ["id", "name"],
                     _ => ValueTask.FromResult<System.Data.Common.DbConnection>(connection))).ForRead();
 
+#pragma warning disable CS0618 // 手工构造 builder（无会话宿主）——验证并发租约，无迁移目标
             Task<GridReader> query = builder
                 .QueryMultipleAsync($"SELECT 1").AsTask();
+#pragma warning restore CS0618
             await connection.ReaderStarted;
             Task completing = state
                 .DisposeTransactionResourcesAsync(null).AsTask();

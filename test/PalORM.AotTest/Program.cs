@@ -382,8 +382,8 @@ internal static class Program
                 $"ForEachAsync failed: total={forEachTotal}, visited={forEachCount}");
 
         // CA2007：await using 的隐式 Dispose await 无法挂 ConfigureAwait，改 try/finally 显式释放
-        GridReader grid = await db.From<AotChildEntity>()
-            .QueryMultipleAsync($"SELECT * FROM aot_child; SELECT * FROM aot_child WHERE label = {"c0"}")
+        GridReader grid = await db
+            .QueryMultipleAsync<AotChildEntity>($"SELECT * FROM aot_child; SELECT * FROM aot_child WHERE label = {"c0"}")
             .ConfigureAwait(false);
         try
         {

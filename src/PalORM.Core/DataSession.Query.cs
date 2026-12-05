@@ -580,6 +580,22 @@ public sealed partial class DataSession<TProvider>
             return pk;
         throw new InvalidOperationException($"No primary key for '{typeof(T).Name}'.");
     }
+    /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：
+    /// 多结果集查询，SQL 逐字执行，租户会话可读到全部租户与已软删数据。
+    /// <para><b>宿主是会话</b>（API-10，2026-12-05）：多结果集不使用任何 builder 子句，
+    /// 因此入口从 <c>QueryBuilder&lt;T&gt;</c> 扩展方法迁到会话；旧 builder 版已 Obsolete。
+    /// <c>readFromReplica</c> 与原 builder 的 <c>ForRead()</c> 同义（读路由）。
+    /// 列映射与流式读取语义见 <see cref="GridReader"/>；流式结果集不经 IQueryInterceptor
+    ///（GridReader 无单一 rowCount，单端 OnBefore 会让 begin/end 配对型拦截器泄漏，ITM-548）。</para></summary>
+    public ValueTask<GridReader> QueryMultipleAsync<T>(
+        FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
+        where T : class, new()
+    {
+        QueryBuilder<T> builder = From<T>();
+        if (readFromReplica) builder = builder.ForRead();
+        return builder.QueryMultipleCoreAsync(sql, ct);
+    }
+
     /// <summary>直查实体列表——绕过 QueryBuilder 的原生 SQL 入口。
     /// <para><b>ITM-572/677/700 警告</b>：SQL 逐字执行，<b>默认过滤（[SoftDelete]/[TenantAware]）不适用</b>——
     /// 租户会话经此入口可读到全部租户与已软删数据（与 QueryAsyncEnumerable/QueryMultipleAsync 同契约）。

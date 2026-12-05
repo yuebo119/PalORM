@@ -236,8 +236,8 @@ internal static class ContractCatalog
                 await using SharedSqliteDb scope = shared;
                 await using DataSession<SqliteProvider> session = db;
                 await session.BulkInsertAsync([Plain(1, "a", 10), Plain(2, "b", 20)]);
-                await using GridReader reader = await session.From<CfBulkPlainEntity>()
-                    .QueryMultipleAsync(
+                await using GridReader reader = await session
+                    .QueryMultipleAsync<CfBulkPlainEntity>(
                         $"SELECT \"Id\", \"name\", \"amount\" FROM cf_bulk_plain WHERE \"amount\" > 0; SELECT \"Id\", \"name\", \"amount\" FROM cf_bulk_plain");
                 List<CfBulkPlainEntity> first = await reader.ReadAsync<CfBulkPlainEntity>();
                 List<CfBulkPlainEntity> second = await reader.ReadAsync<CfBulkPlainEntity>();

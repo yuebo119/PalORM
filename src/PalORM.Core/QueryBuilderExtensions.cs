@@ -1247,7 +1247,15 @@ public static class QueryBuilderExtensions
         }
     }
 
-    /// <summary>多结果集查询——执行调用方提供的完整 SQL。builder 仅供连接/方言/参数工厂，
+    /// <summary>旧宿主（API-10，2026-12-05）：挂 builder 却拒收全部子句，语义与宿主错位。
+    /// 转发到 <c>DataSession&lt;TProvider&gt;.QueryMultipleAsync&lt;T&gt;(sql, ct)</c>；
+    /// 保留子句守卫（含子句调用仍明确失败，ITM-332）。下个 MAJOR 删除。</summary>
+    [Obsolete("QueryMultipleAsync does not use builder clauses; call DataSession.QueryMultipleAsync instead.")]
+    public static ValueTask<GridReader> QueryMultipleAsync<T>(
+        this QueryBuilder<T> builder, FormattableString sql, CancellationToken ct = default) where T : class, new()
+        => builder.QueryMultipleCoreAsync(sql, ct);
+
+    /// <summary>多结果集查询执行内核（API-10）：连接/方言/参数工厂取自 builder 快照，
     /// 已构建的 Where/OrderBy 等子句不参与执行；含子句时明确失败防误用（ITM-332）。
     /// <para><b>ITM-572 警告</b>: SQL 逐字执行，<b>默认过滤（[SoftDelete]/[TenantAware]）不适用</b>——
     /// 租户会话经此入口可读到全部租户与已软删数据。多租户场景必须在 SQL 中自行携带
@@ -1255,7 +1263,7 @@ public static class QueryBuilderExtensions
     /// <para>ITM-548: 流式多结果集<b>不经过</b> IQueryInterceptor——GridReader 无单一 rowCount，
     /// 异常发生在调用方逐集读取阶段（本方法已返回），单端 OnBefore 会让 begin/end 配对型
     /// 拦截器泄漏。可观测性用 WithTracing/WithMetrics（QueryObservation 随 GridReader.DisposeAsync 收尾）。</para></summary>
-    public static async ValueTask<GridReader> QueryMultipleAsync<T>(this QueryBuilder<T> builder, FormattableString sql, CancellationToken ct = default) where T : class, new()
+    internal static async ValueTask<GridReader> QueryMultipleCoreAsync<T>(this QueryBuilder<T> builder, FormattableString sql, CancellationToken ct = default) where T : class, new()
     {
         ArgumentNullException.ThrowIfNull(sql);
         // ITM-523: 守卫只统计"用户实质子句"——Tag/TagWithCaller 产生的 Comment 类别与

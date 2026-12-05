@@ -70,7 +70,7 @@ internal sealed class SynchronousRowReadTests
             await session.ExecuteAsync(
                 $"INSERT INTO palorm_syncrow_probe (id, payload) VALUES (1, 'a'), (2, 'b')");
 
-            await using GridReader reader = await session.From<SyncReadProbeRow>().QueryMultipleAsync(
+            await using GridReader reader = await session.QueryMultipleAsync<SyncReadProbeRow>(
                 $"SELECT id, payload FROM palorm_syncrow_probe ORDER BY id; SELECT 1");
             SyncReadProbeRow? first = await reader.ReadFirstAsync<SyncReadProbeRow>();
             await Assert.That(first).IsNotNull();
