@@ -1,4 +1,5 @@
 F:PalORM.SourceGen.PalORMAnalyzer|BulkUpdateBatchOnVersionedEntity|Microsoft.CodeAnalysis.DiagnosticDescriptor
+F:PalORM.SourceGen.PalORMAnalyzer|ChainedResultDiscarded|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|ColumnNameMismatch|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|CompositePrimaryKey|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|ComputedAutoIncrementConflict|Microsoft.CodeAnalysis.DiagnosticDescriptor
@@ -24,6 +25,7 @@ F:PalORM.SourceGen.PalORMAnalyzer|MissingPrimaryKey|Microsoft.CodeAnalysis.Diagn
 F:PalORM.SourceGen.PalORMAnalyzer|MissingSoftDeleteColumn|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|MissingTenantColumn|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|MultipleConcurrencyTokens|Microsoft.CodeAnalysis.DiagnosticDescriptor
+F:PalORM.SourceGen.PalORMAnalyzer|MySqlIndexColumnMissingLength|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|MySqlIndexColumnTooLong|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|NPlusOneDetected|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|NoInsertableColumns|Microsoft.CodeAnalysis.DiagnosticDescriptor
@@ -34,6 +36,7 @@ F:PalORM.SourceGen.PalORMAnalyzer|ProjectionOwnedJsonUnsupported|Microsoft.CodeA
 F:PalORM.SourceGen.PalORMAnalyzer|ProjectionTableConflict|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|RequiredWithNullableAnnotation|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|SaveWithConcurrencyToken|Microsoft.CodeAnalysis.DiagnosticDescriptor
+F:PalORM.SourceGen.PalORMAnalyzer|SelectPreviewOnly|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|SelectProjectionWithToList|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|StoreAsMisuse|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|TenantColumnNullable|Microsoft.CodeAnalysis.DiagnosticDescriptor

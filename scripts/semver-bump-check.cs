@@ -13,6 +13,8 @@
 //      dotnet pack /p:ApiCompatGenerateSuppressionFile=true 生成，而它只在 Package Validation
 //      检测到二进制破坏时才产出条目，等于「本版确有破坏」的书面证据。
 //   2. MINOR：当前 API 基线相对 bench/baselines/public-api/v<上一版本>/ 有新增行。
+//      API-07（2026-12-05）：只读 surface 分片（<assembly>.surface.txt，用户 API 面）判定；
+//      内部契约（internal 分片）变更不触发 MINOR。旧版归档无分片时回退全量（打印提示）。
 //   3. PATCH：以上皆无。
 //
 // 前置条件（由 CI 保证，本脚本不复跑）:
@@ -119,7 +121,19 @@ if (missingArchive)
 }
 else
 {
-    foreach (var file in Directory.GetFiles(archiveDir, "*.txt").OrderBy(f => f, StringComparer.Ordinal))
+    // API-07：优先 surface 分片（用户 API 面）；内部契约（.internal.txt）变更不算 MINOR。
+    // 旧版归档（v7.2.0 及以前）只有全量基线，回退全量比对并在输出中提示。
+    string[] archiveSurfaces = [.. Directory.GetFiles(archiveDir, "*.surface.txt").OrderBy(f => f, StringComparer.Ordinal)];
+    bool useSurfaces = archiveSurfaces.Length > 0;
+    string[] files = useSurfaces
+        ? archiveSurfaces
+        : [.. Directory.GetFiles(archiveDir, "*.txt").OrderBy(f => f, StringComparer.Ordinal)
+            .Where(f => !f.EndsWith(".surface.txt", StringComparison.Ordinal)
+                && !f.EndsWith(".internal.txt", StringComparison.Ordinal))];
+    if (!useSurfaces)
+        Console.WriteLine("  提示：归档无 surface 分片（旧版），回退全量基线比对");
+
+    foreach (var file in files)
     {
         var name = Path.GetFileName(file);
         var currentPath = Path.Combine("bench", "baselines", "public-api", name);
@@ -132,7 +146,7 @@ else
         var now = File.ReadAllLines(currentPath);
         adds.AddRange(now.Where(line => !before.Contains(line)).Select(line => $"{name}: {line}"));
     }
-    Console.WriteLine($"  API 增量: 新增 {adds.Count} 行");
+    Console.WriteLine($"  API 增量: 新增 {adds.Count} 行（口径: {(useSurfaces ? "surface 分片" : "全量基线")}）");
 }
 
 if (missingArchive && !allowMissingBaseline)

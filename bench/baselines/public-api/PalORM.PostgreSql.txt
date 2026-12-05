@@ -10,6 +10,7 @@ M:PalORM.PostgreSql.PgNotificationErrorEventArgs|.ctor(System.Exception)
 M:PalORM.PostgreSql.PgNotificationEventArgs|.ctor(System.String, System.String)
 M:PalORM.PostgreSql.PgNotificationListener|.ctor(System.String, System.String[])
 M:PalORM.PostgreSql.PgNotificationListener|DisposeAsync()|System.Threading.Tasks.ValueTask|instance
+M:PalORM.PostgreSql.PgNotificationListener|NotifyAsync(System.String, System.String, System.String, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]], System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.PostgreSql.PgNotificationListener|NotifyAsync(System.String, System.String, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.PostgreSql.PgNotificationListener|StartAsync(System.Threading.CancellationToken)|System.Threading.Tasks.Task|instance
 M:PalORM.PostgreSql.PgNotificationListener|StopAsync()|System.Threading.Tasks.Task|instance

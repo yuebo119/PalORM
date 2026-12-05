@@ -1,0 +1,23 @@
+# Internal contract types（方案 §7.1，API-06 单一真源）
+# 这些类型位于 public 面（SourceGen 生成的用户程序集代码必须引用），但不是用户 API。
+# public-api-snapshot --split 按本名单把快照行分流到 <assembly>.surface.txt / .internal.txt；
+# semver-bump-check 只读 surface 分片判定 MINOR 段位。
+# 新增/移除条目时同步 PublicApiConventionTests 的 18 类型反射名单。
+PalORM.BulkOperationFramework
+PalORM.CrudMetadata
+PalORM.IdentifierSafety
+PalORM.MultiValueBulkInsert
+PalORM.RowPreparedBulkInsert
+PalORM.SqlLimits
+PalORM.CrudBindings
+PalORM.CrudColumns
+PalORM.RegistryFragment
+PalORM.EntityRuntimeInfo
+PalORM.PalORM_Runtime
+PalORM.IBinaryRowSink
+PalORM.CommandSqlSet
+PalORM.CommandSqlByDialect
+PalORM.BulkContext
+PalORM.CreateTableSqlSet
+PalORM.CreateIndexSqlSet
+PalORM.ResilienceExecutor

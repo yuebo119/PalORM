@@ -124,6 +124,7 @@ I:PalORM.MigrationResult|System.IEquatable`1[[PalORM.MigrationResult, PalORM.Cor
 I:PalORM.PalORMException|System.Runtime.Serialization.ISerializable
 I:PalORM.QueryContext|System.IEquatable`1[[PalORM.QueryContext, PalORM.Core]]
 I:PalORM.QueryPipeline`1|System.IDisposable
+I:PalORM.ScopedQueryCache|PalORM.IQueryCache
 I:PalORM.SessionBatch`1|System.IDisposable
 I:PalORM.SqlDialect|System.IComparable
 I:PalORM.SqlDialect|System.IConvertible
@@ -143,8 +144,8 @@ M:PalORM.BoundedQueryCache|.ctor(System.Int32)
 M:PalORM.BoundedQueryCache|Clear()|System.Void|instance
 M:PalORM.BoundedQueryCache|Set<1>(System.String, T, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]])|System.Void|instance
 M:PalORM.BoundedQueryCache|TryGet<1>(System.String, T&)|System.Boolean|instance
-M:PalORM.BulkContext|.ctor(System.Int32, System.Int32, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]], System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]], System.Int32, System.Data.IsolationLevel)
-M:PalORM.BulkContext|Deconstruct(System.Int32&, System.Int32&, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]&, System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]]&, System.Int32&, System.Data.IsolationLevel&)|System.Void|instance
+M:PalORM.BulkContext|.ctor(System.Int32, System.Int32, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]], System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]], System.Int32, System.Data.IsolationLevel, System.Action`1[[System.Data.Common.DbCommand, System.Data.Common]])
+M:PalORM.BulkContext|Deconstruct(System.Int32&, System.Int32&, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]&, System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]]&, System.Int32&, System.Data.IsolationLevel&, System.Action`1[[System.Data.Common.DbCommand, System.Data.Common]]&)|System.Void|instance
 M:PalORM.BulkContext|Equals(PalORM.BulkContext)|System.Boolean|instance
 M:PalORM.BulkContext|Equals(System.Object)|System.Boolean|instance
 M:PalORM.BulkContext|GetHashCode()|System.Int32|instance
@@ -469,6 +470,10 @@ M:PalORM.ResilienceExecutor|ExecuteWithTimeoutAsync<1>(Func`2, System.Threading.
 M:PalORM.ResilienceExecutor|ExecuteWithTimeoutAsync<2>(Func`3, TState, System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.RowPreparedBulkInsert|ExecuteAsync<1>(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, IReadOnlyList`1, PalORM.BulkContext, System.Threading.CancellationToken)|System.Threading.Tasks.Task`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.SchemaAttribute|.ctor(System.String)
+M:PalORM.ScopedQueryCache|.ctor()
+M:PalORM.ScopedQueryCache|Clear()|System.Void|instance
+M:PalORM.ScopedQueryCache|Set<1>(System.String, T, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]])|System.Void|instance
+M:PalORM.ScopedQueryCache|TryGet<1>(System.String, T&)|System.Boolean|instance
 M:PalORM.SensitiveDataAttribute|.ctor()
 M:PalORM.SessionBatch`1|Append(System.FormattableString)|PalORM.SessionBatch`1|instance
 M:PalORM.SessionBatch`1|Dispose()|System.Void|instance
@@ -492,6 +497,7 @@ P:PalORM.BulkContext|CommandTimeoutSeconds|System.Int32
 P:PalORM.BulkContext|CreateParameter|System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]]
 P:PalORM.BulkContext|IsolationLevel|System.Data.IsolationLevel
 P:PalORM.BulkContext|MaxParametersPerStatement|System.Int32
+P:PalORM.BulkContext|NormalizeParameters|System.Action`1[[System.Data.Common.DbCommand, System.Data.Common]]
 P:PalORM.BulkContext|QuoteIdentifier|System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.BulkOperationFramework|CapabilityProbeFailures|System.Int64
 P:PalORM.ColumnAttribute|Length|System.Int32
@@ -723,6 +729,7 @@ T:PalORM.RequiredAttribute|base=System.Attribute
 T:PalORM.ResilienceExecutor|base=System.Object
 T:PalORM.RowPreparedBulkInsert|base=System.Object
 T:PalORM.SchemaAttribute|base=System.Attribute
+T:PalORM.ScopedQueryCache|base=System.Object
 T:PalORM.SensitiveDataAttribute|base=System.Attribute
 T:PalORM.SessionBatch`1|base=System.Object
 T:PalORM.SoftDeleteAttribute|base=System.Attribute
