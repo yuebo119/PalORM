@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1909 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 1913 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -289,8 +289,9 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `[ConcurrencyCheck]` + Version | 乐观锁自动检查 |
 | `IgnoreFilters()` | 显式跳过全局过滤；会话内无复位 API，管理查询后换会话（池化归还重租即可） |
 | `WithTenant(id)` | 切换租户 |
-| `AddInterceptor(IQueryInterceptor)` | OnBefore/OnAfter/OnError + 优先级 |
-| `AddCommandInterceptor(ICommandInterceptor)` | 命令级 OnExecuting/OnExecuted/OnFailed——覆盖全部执行路径（S2，2026-12-05；`AuditCommandInterceptor` 为现成实现） |
+| `AddInterceptor(IQueryInterceptor)` | OnBefore/OnAfter/OnError + 优先级（v8 起接口标 `[Obsolete]`、v9 删除） |
+| `.AddCommandInterceptor(ICommandInterceptor)` | 命令级拦截：覆盖全部执行路径（S2，2026-12-05；`AuditCommandInterceptor` 为现成实现） |
+| `.OnExecuting(in CommandContext)` / `.OnExecuted(in CommandContext, in CommandResult)` / `.OnFailed(in CommandContext, Exception)` | `ICommandInterceptor` 的三个回调（接口默认无实现，必须全部实现）；`CommandContext` 携带 SQL/参数/种类/方言/事务/读路由/`SensitiveParameterMasks` |
 | `StoredProc("name").WithParam().WithOutputParam().ExecuteAsync()` | 存储过程 |
 | `QueryAsyncEnumerable<T>(sql)` → `IAsyncEnumerable<T>` | 流式读取 |
 | `HealthCheckAsync()` → `HealthResult` | SELECT 1 探活 |

@@ -24,6 +24,13 @@
 版本判定：v7.x 的 `[Obsolete]` 标注属 MINOR（行为不变）；v8 的删除与 `ScopedQueryCache` 改
 internal 属 MAJOR；v9 删除 `IQueryInterceptor`/`AuditInterceptor` 属 MAJOR。
 
+**v8 执行预演（2026-12-06 实测）**：把 `ScopedQueryCache` 临时改为 `internal` 后
+`PalORM.ci.slnf` 全量 Debug 构建零错误——改可见性没有代码阻塞（唯一内部使用点是
+`CacheStore.Default` 与 `QueryBuilder` 经 `IQueryCache` 接口的消费）。v8 执行时只需要：
+改可见性 → 删 `PalORM.Core.surface.txt` 的 6 行（`T:` / `I:` / `.ctor()` / `TryGet` / `Set` / `Clear`）
+→ 重录全量与分片 → `semver-bump-check` 自然判 MAJOR。`DeprecationContractTests` 锁定三项
+v7.x 标注与消息中的替代入口，`CommandInterceptorExceptionRegistryTests` 锁定 I2 的例外清单。
+
 ## v6.0 处置定案（2026-09-28 用户逐项裁决）
 
 | 成员 | 处置 | 依据（2026-09-28 复核证据） |
