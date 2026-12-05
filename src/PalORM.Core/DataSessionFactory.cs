@@ -15,31 +15,3 @@ public interface IDataSessionFactory<TProvider> where TProvider : IDbProvider
     /// <c>await using DataSession&lt;P&gt; session = await factory.RentAsync(ct);</c></summary>
     ValueTask<DataSession<TProvider>> RentAsync(CancellationToken ct = default);
 }
-
-/// <summary>基于 <see cref="DataSessionPool{TProvider}"/> 的默认工厂实现。
-/// <para><b>v8 删除</b>（P2-1/D3）：四个成员全是转发，<see cref="DataSessionPool{TProvider}"/>
-/// 自身已实现 <see cref="IDataSessionFactory{TProvider}"/>——直接用池即可，无需本包装。</para></summary>
-[Obsolete("DataSessionFactory is a pure forwarder; use DataSessionPool<TProvider> directly "
-    + "(it implements IDataSessionFactory<TProvider>). Removed in the next major version.")]
-public sealed class DataSessionFactory<TProvider> : IDataSessionFactory<TProvider>, IAsyncDisposable
-    where TProvider : IDbProvider
-{
-    private readonly DataSessionPool<TProvider> _pool;
-
-    /// <summary>创建工厂（内部即创建会话池）。<paramref name="maxIdleSize"/> 为池空闲上限。</summary>
-    public DataSessionFactory(DbOptions options, int maxIdleSize = 16)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        _pool = DataSessionPool<TProvider>.Create(options, maxIdleSize);
-    }
-
-    /// <inheritdoc />
-    public int IdleCount => _pool.IdleCount;
-
-    /// <inheritdoc />
-    public ValueTask<DataSession<TProvider>> RentAsync(CancellationToken ct = default)
-        => _pool.RentAsync(ct);
-
-    /// <summary>释放工厂与池内全部空闲会话。已租出的会话在归还时发现池已释放，自行真实释放。</summary>
-    public ValueTask DisposeAsync() => _pool.DisposeAsync();
-}

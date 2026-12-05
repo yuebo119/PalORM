@@ -1600,14 +1600,6 @@ public partial class DataSession<TProvider>
         return (total, increments);
     }
 
-    /// <summary>旧名（API-11，2026-12-05）：名字里的 Batch 指 SQL 形态（单语句）而非批宽，
-    /// 与 <c>BulkInsertAsync(entities, batchSize)</c> 的参数形态不一致，用户会选错形态。
-    /// 转发到 <see cref="BulkUpdateSetBasedAsync{T}"/>；下个 MAJOR 删除。</summary>
-    [Obsolete("BulkUpdateBatchAsync's 'Batch' refers to the SQL form, not the batch width; use BulkUpdateSetBasedAsync instead.")]
-    public ValueTask<long> BulkUpdateBatchAsync<T>(IReadOnlyList<T> entities, CancellationToken ct = default)
-        where T : class, new()
-        => BulkUpdateSetBasedAsync(entities, ct);
-
     /// <summary>v5.0 阶段 4.3b：批量更新（单语句批量 UPDATE，方案 Y 严格版）。
     /// <para><b>与 <see cref="BulkUpdateAsync{T}"/> 的差异</b>：本方法走批量 SQL
     /// （PG: UPDATE FROM VALUES；MySQL: CASE WHEN），单次 RTT 完成 N 行更新。</para>
@@ -1649,7 +1641,7 @@ public partial class DataSession<TProvider>
         // 生成物能力不全时回退逐条。
         if (metadata.IncrementVersion is not null)
             throw new NotSupportedException(
-                $"BulkUpdateBatchAsync cannot honor [ConcurrencyCheck] on '{typeof(T).Name}'; " +
+                $"BulkUpdateSetBasedAsync cannot honor [ConcurrencyCheck] on '{typeof(T).Name}'; " +
                 "batch UPDATE cannot express per-row version matching. " +
                 "Use BulkUpdateAsync (auto-routed versioned bulk update) instead.");
 

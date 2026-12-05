@@ -21,6 +21,9 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="PalORM.Core.Tests" />
+    <!-- Integration 测试夹具需在用例起止清进程级默认查询缓存（7.2.0 删除 CacheStore 后，
+         默认实例的唯一清理入口是 internal ScopedQueryCache.Default）。 -->
+    <InternalsVisibleTo Include="PalORM.Integration.Tests" />
     <!-- 一体发布的方言 Provider：local_infile 能力探测与 Core 的 MySQL 版本形态探测共用
          CapabilityProbeCache<T> 底座（EPSL 2026-10-11 审计 B 批 #2 两处同轮收敛，防 B120
          不对称族分叉），探测语义需同源。 -->

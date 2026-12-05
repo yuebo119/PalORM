@@ -89,71 +89,6 @@ public sealed class QueryMetricsTests
     }
 
     [Test]
-    public async Task QueryMultipleMetrics_CompletesWhenGridReaderIsDisposed()
-    {
-        long successCount = 0;
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, meterListener) =>
-        {
-            if (instrument.Meter.Name == PalORMMetrics.MeterName)
-                meterListener.EnableMeasurementEvents(instrument);
-        };
-        listener.SetMeasurementEventCallback<long>((instrument, measurement, measurementTags, _) =>
-        {
-            if (instrument.Name != "palorm.query.executions") return;
-            bool isSuccess = false;
-            foreach (KeyValuePair<string, object?> tag in measurementTags)
-                isSuccess |= tag.Key == "palorm.outcome" && Equals(tag.Value, "success");
-            if (isSuccess && HasQueryName(measurementTags, "multiple")) successCount += measurement;
-        });
-        listener.Start();
-        await using var db = await TestDb.SqliteAsync();
-        await db.MigrateAsync();
-
-        GridReader reader = await db.From<Product>()
-            .WithMetrics("multiple")
-            .QueryMultipleAsync($"SELECT * FROM products");
-        await Assert.That(successCount).IsEqualTo(0);
-        await reader.DisposeAsync();
-
-        await Assert.That(successCount).IsEqualTo(1);
-    }
-
-    [Test]
-    public async Task QueryMultiple_UnregisteredType_RecordsErrorWithoutSuccess()
-    {
-        var outcomes = new List<string>();
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, meterListener) =>
-        {
-            if (instrument.Meter.Name == PalORMMetrics.MeterName)
-                meterListener.EnableMeasurementEvents(instrument);
-        };
-        listener.SetMeasurementEventCallback<long>((instrument, _, measurementTags, _) =>
-        {
-            if (instrument.Name != "palorm.query.executions") return;
-            string? outcome = null;
-            foreach (KeyValuePair<string, object?> tag in measurementTags)
-            {
-                if (tag.Key == "palorm.outcome") outcome = tag.Value as string;
-            }
-            if (outcome is not null && HasQueryName(measurementTags, "multiple-error")) outcomes.Add(outcome);
-        });
-        listener.Start();
-        await using var db = await TestDb.SqliteAsync();
-        await db.MigrateAsync();
-
-        GridReader reader = await db.From<Product>()
-            .WithMetrics("multiple-error")
-            .QueryMultipleAsync($"SELECT 1");
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await reader.ReadAsync<UnregisteredResult>());
-        await reader.DisposeAsync();
-
-        await Assert.That(outcomes).IsEquivalentTo(["error"]);
-    }
-
-    [Test]
     public async Task WithMetrics_RecordsErrorAndCancellationOutcomes()
     {
         var outcomes = new List<string>();
@@ -199,6 +134,4 @@ public sealed class QueryMetricsTests
         await Assert.That(outcomes).Contains("error");
         await Assert.That(outcomes).Contains("cancelled");
     }
-
-    private sealed class UnregisteredResult;
 }

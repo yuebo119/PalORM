@@ -56,8 +56,7 @@ public sealed class ArchitectureInvariantTests
         ["SaveAsync"] = "UPSERT 委托 Insert/Update 路径",
         ["BulkInsertAsync"] = "同 InsertAsync（租户列值由实体携带）",
         ["BulkUpdateAsync"] = "逐条委托 UpdateCoreAsync（已过滤路由）",
-        ["BulkUpdateBatchAsync"] = "v5.0 阶段 4.3b：批量 UPDATE 单语句（CASE WHEN/FROM VALUES）。租户过滤在 SQL 末尾自动追加，与 BulkUpdateAsync 对齐",
-        ["BulkUpdateSetBasedAsync"] = "API-11：BulkUpdateBatchAsync 的新名（同一实现），租户过滤在 SQL 末尾自动追加",
+        ["BulkUpdateSetBasedAsync"] = "v5.0 阶段 4.3b：批量 UPDATE 单语句（CASE WHEN/FROM VALUES）。租户过滤在 SQL 末尾自动追加，与 BulkUpdateAsync 对齐（7.2.0 起唯一入口，旧名已删除）",
         ["BulkMergeAsync"] = "逐条委托 SaveCoreAsync（Insert/Update 语义）",
         ["SeedAsync"] = "委托 BulkMergeAsync",
         // ITM-677：实体物化原始 SQL 流式入口——与 QueryAsync 同族，文档已声明过滤不适用

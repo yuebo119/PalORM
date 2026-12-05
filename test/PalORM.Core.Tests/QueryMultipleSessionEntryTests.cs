@@ -60,13 +60,13 @@ public sealed class QueryMultipleSessionEntryTests
     }
 
     [Test]
-    public async Task LegacyBuilderEntry_StillEnforcesClauseGuard()
+    public async Task SessionEntry_RejectsRawSqlWithSubstantiveBuilderClauses()
     {
-        // 旧宿主转发到内核但保留 ITM-332 守卫：含用户子句调用明确失败（不是静默忽略）。
+        // 会话入口内部经 From<T>() 构造 builder；带用户子句时内核守卫必须明确失败（ITM-332）。
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
         await Assert.That(async () => await session.From<QmItem>()
                 .Where($"id > 0")
-                .QueryMultipleAsync($"SELECT id, label FROM qm_items"))
+                .QueryMultipleCoreAsync($"SELECT id, label FROM qm_items"))
             .Throws<InvalidOperationException>();
     }
 }

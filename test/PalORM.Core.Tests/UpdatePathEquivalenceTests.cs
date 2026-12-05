@@ -37,3 +37,13 @@ public sealed class UpdatePathEquivalenceTests
         await Assert.That((await session.GetAsync<BulkRenameItem>(2))!.Label).IsEqualTo("x");
     }
 }
+
+[Table("bulk_rename_items")]
+internal sealed partial class BulkRenameItem
+{
+    [Key]
+    [Column("id")]
+    public long Id { get; set; }
+    [Column("label")]
+    public string Label { get; set; } = string.Empty;
+}

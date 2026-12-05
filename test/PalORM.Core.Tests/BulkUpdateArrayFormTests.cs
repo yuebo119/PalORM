@@ -232,10 +232,10 @@ internal sealed class BulkUpdateArrayFormTests
         AssertAllStatementsAreUnnestForm(expectedBatchCount: 1, expectedColumnCount: 2);
     }
 
-    /// <summary>公开的 <c>BulkUpdateBatchAsync</c> 入口也走数组形态——两个 UPDATE 入口对称
+    /// <summary>公开的 <c>BulkUpdateSetBasedAsync</c> 入口也走数组形态——两个 UPDATE 入口对称
     /// （B120 族纪律：同操作两形态是不对称缺陷的温床，形状断言各自锁死）。</summary>
     [Test]
-    public async Task BulkUpdateBatchAsync_ArrayForm_UsesUnnestShape()
+    public async Task BulkUpdateSetBasedAsync_ArrayForm_UsesUnnestShape()
     {
         await using DataSession<ArrayFormDialectProvider> session = await CreateSessionAsync();
         await SeedAsync(session, 5);

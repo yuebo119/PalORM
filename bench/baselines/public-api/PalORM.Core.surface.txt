@@ -48,8 +48,6 @@ I:PalORM.CommandKind|System.IFormattable
 I:PalORM.CommandKind|System.ISpanFormattable
 I:PalORM.CompiledQuery`2|System.IDisposable
 I:PalORM.ConcurrencyConflictException|System.Runtime.Serialization.ISerializable
-I:PalORM.DataSessionFactory`1|
-I:PalORM.DataSessionFactory`1|System.IAsyncDisposable
 I:PalORM.DataSessionPool`1|
 I:PalORM.DataSessionPool`1|System.IAsyncDisposable
 I:PalORM.DataSession`1+ParallelReadScope|System.IAsyncDisposable
@@ -67,7 +65,6 @@ I:PalORM.MigrationResult|System.IEquatable`1[[PalORM.MigrationResult, PalORM.Cor
 I:PalORM.PalORMException|System.Runtime.Serialization.ISerializable
 I:PalORM.QueryContext|System.IEquatable`1[[PalORM.QueryContext, PalORM.Core]]
 I:PalORM.QueryPipeline`1|System.IDisposable
-I:PalORM.ScopedQueryCache|PalORM.IQueryCache
 I:PalORM.SessionBatch`1|System.IDisposable
 I:PalORM.SqlDialect|System.IComparable
 I:PalORM.SqlDialect|System.IConvertible
@@ -91,9 +88,6 @@ M:PalORM.BoundedQueryCache|.ctor(System.Int32)
 M:PalORM.BoundedQueryCache|Clear()|System.Void|instance
 M:PalORM.BoundedQueryCache|Set<1>(System.String, T, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]])|System.Void|instance
 M:PalORM.BoundedQueryCache|TryGet<1>(System.String, T&)|System.Boolean|instance
-M:PalORM.CacheStore|Clear()|System.Void|static
-M:PalORM.CacheStore|Set<1>(System.String, T, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]])|System.Void|static
-M:PalORM.CacheStore|TryGet<1>(System.String, T&)|System.Boolean|static
 M:PalORM.CircuitBreakerOpenException|.ctor(System.String)
 M:PalORM.ColumnAttribute|.ctor(System.String)
 M:PalORM.CompiledQuery`2|Dispose()|System.Void|instance
@@ -107,9 +101,6 @@ M:PalORM.ComputedAttribute|.ctor(System.String)
 M:PalORM.ConcurrencyCheckAttribute|.ctor()
 M:PalORM.ConcurrencyConflictException|.ctor(System.String)
 M:PalORM.ConverterAttribute|.ctor(System.Type)
-M:PalORM.DataSessionFactory`1|.ctor(PalORM.DbOptions, System.Int32)
-M:PalORM.DataSessionFactory`1|DisposeAsync()|System.Threading.Tasks.ValueTask|instance
-M:PalORM.DataSessionFactory`1|RentAsync(System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSessionPool`1|Create(PalORM.DbOptions, System.Int32)|PalORM.DataSessionPool`1|static
 M:PalORM.DataSessionPool`1|DisposeAsync()|System.Threading.Tasks.ValueTask|instance
 M:PalORM.DataSessionPool`1|RentAsync(System.Threading.CancellationToken)|ValueTask`1|instance
@@ -127,7 +118,6 @@ M:PalORM.DataSession`1|BulkInsertAsync<1>(IReadOnlyList`1, System.Threading.Canc
 M:PalORM.DataSession`1|BulkInsertReturningAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|BulkMergeAsync<1>(IReadOnlyList`1, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|BulkUpdateAsync<1>(IReadOnlyList`1, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
-M:PalORM.DataSession`1|BulkUpdateBatchAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|BulkUpdateSetBasedAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|Compile<1>(System.String, System.String[])|CompiledQuery`2|instance
 M:PalORM.DataSession`1|CountAsync<1>(System.FormattableString, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
@@ -281,14 +271,12 @@ M:PalORM.QueryBuilderExtensions|AnyAsync<1>(QueryBuilder`1, System.Threading.Can
 M:PalORM.QueryBuilderExtensions|AvgAsync<1>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Double, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|CountAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|ExecuteDeleteAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|static
-M:PalORM.QueryBuilderExtensions|ExecuteNonQueryAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|ExecuteUpdateAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|FirstAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|FirstOrDefaultAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ForEachAsync<1>(QueryBuilder`1, Func`3, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|MaxAsync<2>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|MinAsync<2>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|ValueTask`1|static
-M:PalORM.QueryBuilderExtensions|QueryMultipleAsync<1>(QueryBuilder`1, System.FormattableString, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[PalORM.GridReader, PalORM.Core]]|static
 M:PalORM.QueryBuilderExtensions|SingleAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|SingleOrDefaultAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|SumAsync<1>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Decimal, System.Private.CoreLib]]|static
@@ -297,7 +285,6 @@ M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Exp
 M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, TKey, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilder`1|AsDryRun()|PalORM.DryRunResult|instance
 M:PalORM.QueryBuilder`1|AsPrepared()|PalORM.QueryBuilder`1|instance
-M:PalORM.QueryBuilder`1|AsSplitQuery()|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ForRead()|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ForShare()|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ForUpdate(System.Boolean)|PalORM.QueryBuilder`1|instance
@@ -305,7 +292,6 @@ M:PalORM.QueryBuilder`1|ForWrite()|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|GroupBy(Expression`1)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|GroupBy(System.String)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|Having(System.FormattableString)|PalORM.QueryBuilder`1|instance
-M:PalORM.QueryBuilder`1|Include<1>(Expression`1, Expression`1)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|InnerJoin<1>(System.FormattableString)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|JoinRelated<1>(Expression`1, Expression`1)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|LeftJoin<1>(System.FormattableString)|PalORM.QueryBuilder`1|instance
@@ -329,7 +315,6 @@ M:PalORM.QueryBuilder`1|ThenBy(System.String, System.Boolean)|PalORM.QueryBuilde
 M:PalORM.QueryBuilder`1|ThenBy<1>(Expression`1, System.Boolean)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ThenByDescending(System.String)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ThenByDescending<1>(Expression`1)|PalORM.QueryBuilder`1|instance
-M:PalORM.QueryBuilder`1|ThenInclude<2>(Expression`1, Expression`1)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ThenJoinRelated<2>(Expression`1, Expression`1)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ToSql()|System.String|instance
 M:PalORM.QueryBuilder`1|UnsafeWindowOver(System.String, System.String)|PalORM.QueryBuilder`1|instance
@@ -358,10 +343,6 @@ M:PalORM.QueryPipeline`1|QueryFirst<1>(QueryBuilder`1)|PipelineFirst`2|instance
 M:PalORM.QueryPipeline`1|QueryStructs<1>(System.FormattableString)|PipelineStructQuery`2|instance
 M:PalORM.RequiredAttribute|.ctor()
 M:PalORM.SchemaAttribute|.ctor(System.String)
-M:PalORM.ScopedQueryCache|.ctor()
-M:PalORM.ScopedQueryCache|Clear()|System.Void|instance
-M:PalORM.ScopedQueryCache|Set<1>(System.String, T, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]])|System.Void|instance
-M:PalORM.ScopedQueryCache|TryGet<1>(System.String, T&)|System.Boolean|instance
 M:PalORM.SensitiveDataAttribute|.ctor()
 M:PalORM.SessionBatch`1|Append(System.FormattableString)|PalORM.SessionBatch`1|instance
 M:PalORM.SessionBatch`1|Dispose()|System.Void|instance
@@ -398,7 +379,6 @@ P:PalORM.CommandResult|Rows|System.Nullable`1[[System.Int32, System.Private.Core
 P:PalORM.CompiledQuery`2|Sql|System.String
 P:PalORM.ComputedAttribute|Expression|System.String
 P:PalORM.ConverterAttribute|ConverterType|System.Type
-P:PalORM.DataSessionFactory`1|IdleCount|System.Int32
 P:PalORM.DataSessionPool`1|IdleCount|System.Int32
 P:PalORM.DataSession`1|IsInTransaction|System.Boolean
 P:PalORM.DataSession`1|LastMigrationResult|PalORM.MigrationResult
@@ -489,7 +469,6 @@ P:PalORM.TableAttribute|Schema|System.String
 T:PalORM.AuditCommandInterceptor|base=System.Object
 T:PalORM.AuditInterceptor|base=System.Object
 T:PalORM.BoundedQueryCache|base=System.Object
-T:PalORM.CacheStore|base=System.Object
 T:PalORM.CircuitBreakerOpenException|base=PalORM.PalORMException
 T:PalORM.CircuitBreakerScope|base=System.Enum
 T:PalORM.ColumnAttribute|base=System.Attribute
@@ -501,7 +480,6 @@ T:PalORM.ComputedAttribute|base=System.Attribute
 T:PalORM.ConcurrencyCheckAttribute|base=System.Attribute
 T:PalORM.ConcurrencyConflictException|base=PalORM.PalORMException
 T:PalORM.ConverterAttribute|base=System.Attribute
-T:PalORM.DataSessionFactory`1|base=System.Object
 T:PalORM.DataSessionPool`1|base=System.Object
 T:PalORM.DataSession`1+ParallelReadScope|base=System.Object
 T:PalORM.DataSession`1|base=System.Object
@@ -539,7 +517,6 @@ T:PalORM.QueryContext|base=System.ValueType
 T:PalORM.QueryPipeline`1|base=System.Object
 T:PalORM.RequiredAttribute|base=System.Attribute
 T:PalORM.SchemaAttribute|base=System.Attribute
-T:PalORM.ScopedQueryCache|base=System.Object
 T:PalORM.SensitiveDataAttribute|base=System.Attribute
 T:PalORM.SessionBatch`1|base=System.Object
 T:PalORM.SoftDeleteAttribute|base=System.Attribute

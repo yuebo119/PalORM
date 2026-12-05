@@ -43,8 +43,6 @@ internal static class AutoTaggingEmitter
         new TerminalMethod("FirstOrDefaultAsync", "global::System.Threading.Tasks.ValueTask<T?>"),
         new TerminalMethod("SingleAsync", "global::System.Threading.Tasks.ValueTask<T>"),
         new TerminalMethod("SingleOrDefaultAsync", "global::System.Threading.Tasks.ValueTask<T?>"),
-        new TerminalMethod("ExecuteNonQueryAsync", "global::System.Threading.Tasks.ValueTask<int>"),
-        // API-12：旧名的替代（同一实现）——两个名字都拦截，迁移期调用点不漏 tag。
         new TerminalMethod("ExecuteUpdateAsync", "global::System.Threading.Tasks.ValueTask<int>"),
         // ITM-818（r23 实修）：补齐三个漏登记的终态——此前这些调用点 SQL 无源码定位注释，
         // 与自动加定位注释的承诺不一致（ForEachAsync/ToPageAsync/QueryMultipleAsync）。
@@ -60,12 +58,8 @@ internal static class AutoTaggingEmitter
             ForwardArgs: "pageSize, orderBy, lastValue, descending, ct",
             ExpectedTypeParamCount: 2,
             ExpectedParamCount: 6),
-        new TerminalMethod("QueryMultipleAsync", "global::System.Threading.Tasks.ValueTask<global::PalORM.GridReader>",
-            Params: "(this global::PalORM.QueryBuilder<T> builder, global::System.FormattableString sql, global::System.Threading.CancellationToken ct = default)",
-            ForwardArgs: "sql, ct",
-            ExpectedTypeParamCount: 1,
-            ExpectedParamCount: 3),
         // API-10 缺口收口（2026-12-05）：会话实例方法宿主——DataSession<TProvider>.QueryMultipleAsync<T>。
+        // 7.2.0 删除 builder 旧宿主后，这是多结果集的唯一入口（自动标签只覆盖此形态）。
         // 目标方法 1 个类型参数（T；TProvider 来自类型），3 个参数；拦截器是扩展方法形态
         // （this 接收者 = 会话实例），转发不带 Tag（DataSession 无 Tag 面）。
         new TerminalMethod("QueryMultipleAsync", "global::System.Threading.Tasks.ValueTask<global::PalORM.GridReader>",

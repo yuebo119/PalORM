@@ -21,6 +21,7 @@
 //   public-api-snapshot --check 通过，即「当前基线 == 当前构建产物」。
 //   缺这条前提时 MINOR 判定会失真，因此在末尾打印该前提。
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 Console.OutputEncoding = new UTF8Encoding(false);
@@ -29,13 +30,14 @@ Console.SetError(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(
 
 if (args.Length < 1)
 {
-    Console.Error.WriteLine("usage: semver-bump-check.cs <new-version> [--prev <version>] [--allow-missing-baseline]");
+    Console.Error.WriteLine("usage: semver-bump-check.cs <new-version> [--prev <version>] [--allow-missing-baseline] [--exception <path>]");
     return 2;
 }
 
 var newVersion = args[0];
 var prevArg = "";
 var allowMissingBaseline = false;
+var exceptionPath = Path.Combine("bench", "baselines", "semver-exceptions.json");
 for (var i = 1; i < args.Length; i++)
 {
     switch (args[i])
@@ -45,6 +47,9 @@ for (var i = 1; i < args.Length; i++)
             break;
         case "--allow-missing-baseline":
             allowMissingBaseline = true;
+            break;
+        case "--exception":
+            exceptionPath = args[++i];
             break;
         default:
             Console.Error.WriteLine($"::error::未知参数 {args[i]}");
@@ -205,23 +210,43 @@ var requiredRank = order[required];
 
 if (declaredRank < requiredRank)
 {
-    Console.Error.WriteLine(
-        $"::error::升版类型不足：本版实际需要 {required}，但版本号只升了 {declared}（{prevVersion} → {newVersion}）");
-    if (required == "MAJOR")
+    // ── 5b. 规范例外（用户裁决留痕）──
+    // 破坏是事实、版本号由用户指定不升 MAJOR 时，唯一合法路径是登记例外：
+    // bench/baselines/semver-exceptions.json 的条目必须同时给出 version/declared/required
+    // 与 approvedBy/approvedAt/reason 五个字段——任何一项缺失或与本次判定不符都视为无效，
+    // 防止“空例外”或跨版本复用把门禁变成摆设。例外放行降级为 warning，CI 日志可见。
+    var exception = FindSemverException(exceptionPath, newVersion, declared, required);
+    if (exception is not null)
     {
-        Console.Error.WriteLine(internalBreaks.Count > 0
-            ? "  依据：internal 分片相对上一版有删除/改形——生成代码的二进制契约破坏（用户程序集缺方法/类型）。"
-            : "  依据：src/ 下存在 CompatibilitySuppressions 条目，证明本版有二进制破坏。");
-        Console.Error.WriteLine("  确认这是有意破坏则升 MAJOR；否则修掉破坏并删除抑制文件。");
+        Console.WriteLine(
+            $"::warning::升版类型不足（声明 {declared}，要求 {required}）——已按登记的规范例外放行");
+        Console.WriteLine($"          批准：{exception.Value.ApprovedBy} @ {exception.Value.ApprovedAt}");
+        Console.WriteLine($"          理由：{exception.Value.Reason}");
+        Console.WriteLine($"          例外登记：{exceptionPath}");
+        Console.WriteLine("          注意：本版含二进制破坏，CHANGELOG 💔 段必须列全迁移动作。");
     }
     else
     {
-        if (behaviorBreak)
-            Console.Error.WriteLine("  依据：CHANGELOG 顶部版本段的 💔 破坏性/行为变更段有条目（项目政策：行为变更走 MINOR + 💔 段，见发布变更日志规范 §二）。");
+        Console.Error.WriteLine(
+            $"::error::升版类型不足：本版实际需要 {required}，但版本号只升了 {declared}（{prevVersion} → {newVersion}）");
+        if (required == "MAJOR")
+        {
+            Console.Error.WriteLine(internalBreaks.Count > 0
+                ? "  依据：internal 分片相对上一版有删除/改形——生成代码的二进制契约破坏（用户程序集缺方法/类型）。"
+                : "  依据：src/ 下存在 CompatibilitySuppressions 条目，证明本版有二进制破坏。");
+            Console.Error.WriteLine("  确认这是有意破坏则升 MAJOR；否则修掉破坏并删除抑制文件。");
+            Console.Error.WriteLine(
+                $"  用户裁决不升 MAJOR 时：在 {exceptionPath} 登记 {{version, declared, required, approvedBy, approvedAt, reason}} 后重跑。");
+        }
         else
-            Console.Error.WriteLine("  依据：API 基线相对上一版有新增成员，属于向后兼容的新功能（规则 7）。");
+        {
+            if (behaviorBreak)
+                Console.Error.WriteLine("  依据：CHANGELOG 顶部版本段的 💔 破坏性/行为变更段有条目（项目政策：行为变更走 MINOR + 💔 段，见发布变更日志规范 §二）。");
+            else
+                Console.Error.WriteLine("  依据：API 基线相对上一版有新增成员，属于向后兼容的新功能（规则 7）。");
+        }
+        return 1;
     }
-    return 1;
 }
 
 if (declaredRank > requiredRank)
@@ -368,4 +393,47 @@ static string FindRepoRoot()
     Console.Error.WriteLine("::error::未找到仓库根（PalORM.slnx）——请在仓库内运行");
     Environment.Exit(2);
     return "";
+}
+
+// 规范例外登记（用户裁决不升 MAJOR 时的唯一合法路径）。
+// 条目必须与本次判定（version/declared/required）完全匹配且五个字段齐全——
+// 空条目、跨版本复用、字段缺失一律视为无效（不匹配返回 null，调用方回退 FAIL）。
+static (string ApprovedBy, string ApprovedAt, string Reason)? FindSemverException(
+    string path, string version, string declared, string required)
+{
+    if (!File.Exists(path))
+    {
+        return null;
+    }
+    try
+    {
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+        if (!doc.RootElement.TryGetProperty("exceptions", out JsonElement list)
+            || list.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+        foreach (JsonElement entry in list.EnumerateArray())
+        {
+            string? v = entry.TryGetProperty("version", out JsonElement vv) ? vv.GetString() : null;
+            string? dec = entry.TryGetProperty("declared", out JsonElement dd) ? dd.GetString() : null;
+            string? req = entry.TryGetProperty("required", out JsonElement rr) ? rr.GetString() : null;
+            string? by = entry.TryGetProperty("approvedBy", out JsonElement bb) ? bb.GetString() : null;
+            string? at = entry.TryGetProperty("approvedAt", out JsonElement aa) ? aa.GetString() : null;
+            string? why = entry.TryGetProperty("reason", out JsonElement ww) ? ww.GetString() : null;
+            if (v == version && dec == declared && req == required
+                && !string.IsNullOrWhiteSpace(by)
+                && !string.IsNullOrWhiteSpace(at)
+                && !string.IsNullOrWhiteSpace(why))
+            {
+                return (by!, at!, why!);
+            }
+        }
+        return null;
+    }
+    catch (JsonException)
+    {
+        Console.Error.WriteLine($"::error::例外文件不是合法 JSON：{path}");
+        return null;
+    }
 }

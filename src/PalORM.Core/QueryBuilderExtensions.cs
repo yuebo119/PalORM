@@ -1317,14 +1317,6 @@ public static class QueryBuilderExtensions
         }
     }
 
-    /// <summary>旧宿主（API-10，2026-12-05）：挂 builder 却拒收全部子句，语义与宿主错位。
-    /// 转发到 <c>DataSession&lt;TProvider&gt;.QueryMultipleAsync&lt;T&gt;(sql, ct)</c>；
-    /// 保留子句守卫（含子句调用仍明确失败，ITM-332）。下个 MAJOR 删除。</summary>
-    [Obsolete("QueryMultipleAsync does not use builder clauses; call DataSession.QueryMultipleAsync instead.")]
-    public static ValueTask<GridReader> QueryMultipleAsync<T>(
-        this QueryBuilder<T> builder, FormattableString sql, CancellationToken ct = default) where T : class, new()
-        => builder.QueryMultipleCoreAsync(sql, ct);
-
     /// <summary>多结果集查询执行内核（API-10）：连接/方言/参数工厂取自 builder 快照，
     /// 已构建的 Where/OrderBy 等子句不参与执行；含子句时明确失败防误用（ITM-332）。
     /// <para><b>ITM-572 警告</b>: SQL 逐字执行，<b>默认过滤（[SoftDelete]/[TenantAware]）不适用</b>——
@@ -1456,12 +1448,6 @@ public static class QueryBuilderExtensions
     /// <para>要求至少一个 <c>Set</c> 子句；WHERE 段含默认过滤（软删/租户）。写操作恒走主连接，不受 ForRead 影响。</para></summary>
     public static ValueTask<int> ExecuteUpdateAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
         => ExecuteWriteCoreAsync(builder, "update", CommandKind.Update, builder.BuildUpdateSql(), builder.GetUpdateParameterBindings(), ct);
-
-    /// <summary>旧名（API-12，2026-12-05）：名称与 <see cref="ExecuteDeleteAsync{T}"/> 不对称，
-    /// 且 ExecuteNonQuery 是 ADO.NET 命令层术语。转发到 <see cref="ExecuteUpdateAsync{T}"/>；下个 MAJOR 删除。</summary>
-    [Obsolete("ExecuteNonQueryAsync is an ADO.NET command-level name; use ExecuteUpdateAsync instead.")]
-    public static ValueTask<int> ExecuteNonQueryAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
-        => builder.ExecuteUpdateAsync(ct);
 
     /// <summary>构建并执行 DELETE 语句，返回受影响行数。
     /// <para>至少一个用户 <c>Where</c> 子句是硬要求：默认过滤不计入，表级清空必须显式表达

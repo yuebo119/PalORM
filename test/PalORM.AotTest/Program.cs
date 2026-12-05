@@ -336,7 +336,7 @@ internal static class Program
             .SplitJoinQuery();
         if (split.AsDryRun().Sql.Contains("JOIN", StringComparison.Ordinal)
             || (await split.ToListAsync().ConfigureAwait(false)).Count != 1)
-            throw new InvalidOperationException("AsSplitQuery failed");
+            throw new InvalidOperationException("SplitJoinQuery failed");
     }
 
     /// <summary>聚合、键集分页、流式物化、多结果集 GridReader、部分更新、更新形态 DryRun 的

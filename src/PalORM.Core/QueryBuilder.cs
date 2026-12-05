@@ -230,7 +230,7 @@ public struct QueryBuilder<T> where T : class, new()
         _readConnReturner = ctx.ReadConnReturner;
         ulong cacheScopeKey = ComputeCacheScopeKey(ctx.Connection, ctx.Services.Dialect);
         _cacheScopeKey = cacheScopeKey;
-        _queryCache = ctx.QueryCache ?? CacheStore.ResolveDefaultBucket(cacheScopeKey);
+        _queryCache = ctx.QueryCache ?? ScopedQueryCache.ResolveDefaultBucket(cacheScopeKey);
         _dialect = ctx.Services.Dialect;
         _isolationLevel = ctx.Services.IsolationLevel;
         _quoteIdentifier = ctx.Services.QuoteIdentifier;
@@ -769,13 +769,6 @@ public struct QueryBuilder<T> where T : class, new()
         return this;
     }
 
-    /// <summary>旧名（API-09）：仅生成 JOIN，不装配导航对象。转发到 <see cref="JoinRelated{TChild}"/>。</summary>
-    [Obsolete("Include does not materialize navigation properties; it only generates a JOIN clause. Use JoinRelated instead.")]
-    [MustUseReturnValue]
-    public QueryBuilder<T> Include<TChild>(Expression<Func<T, object?>> fk,
-        Expression<Func<TChild, object?>> pk) where TChild : class, new()
-        => JoinRelated<TChild>(fk, pk);
-
     /// <summary>在 <see cref="JoinRelated{TChild}"/> 基础上按两端键继续 INNER JOIN 孙实体 TGrandChild 的表。
     /// 两实体均需已注册；仅生成 JOIN 子句，不装配导航对象。</summary>
     [MustUseReturnValue]
@@ -797,16 +790,6 @@ public struct QueryBuilder<T> where T : class, new()
             $"{_quoteIdentifier(parentSource)}.{_quoteIdentifier(GetColumnName(parentKey))})", qualifyColumn: true);
         return this;
     }
-
-    /// <summary>旧名（API-09）：仅生成 JOIN，不装配导航对象。转发到 <see cref="ThenJoinRelated{TGrandChild, TParent}"/>。</summary>
-    [Obsolete("ThenInclude does not materialize navigation properties; it only generates a JOIN clause. Use ThenJoinRelated instead.")]
-    [MustUseReturnValue]
-    public QueryBuilder<T> ThenInclude<TGrandChild, TParent>(
-        Expression<Func<TGrandChild, object?>> grandChildKey,
-        Expression<Func<TParent, object?>> parentKey)
-        where TGrandChild : class, new()
-        where TParent : class, new()
-        => ThenJoinRelated<TGrandChild, TParent>(grandChildKey, parentKey);
 
     /// <summary>追加调用方负责安全性的窗口 SQL 片段。不得传入不可信内容。
     /// <para><b>ITM-886</b>：与 <see cref="Raw(string)"/> 同款控制字符防线（ITM-584 NUL 截断
@@ -868,11 +851,6 @@ public struct QueryBuilder<T> where T : class, new()
         _splitQuery = true;
         return this;
     }
-
-    /// <summary>旧名（API-09）：标记为拆分查询。转发到 <see cref="SplitJoinQuery"/>。</summary>
-    [Obsolete("AsSplitQuery implies navigation loading that PalORM does not perform; use SplitJoinQuery instead.")]
-    [MustUseReturnValue]
-    public QueryBuilder<T> AsSplitQuery() => SplitJoinQuery();
 
     /// <summary>追加 FOR UPDATE 行锁；skipLocked 为 true 时附加 SKIP LOCKED 跳过已锁行。需在事务内使用才有意义。
     /// <para><b>SQLite 上构建期拒绝</b>（ITM-639 终态）：SQLite 没有行级锁，'FOR UPDATE'/'FOR SHARE'
@@ -1506,8 +1484,8 @@ public struct QueryBuilder<T> where T : class, new()
         // WithCache/AsSplitQuery 在 UPDATE 路径同样静默丢弃，此前只拒 Take/Skip。
         if (_selectColumns is not null || _cacheKey is not null || _splitQuery)
             throw new NotSupportedException(
-                "UPDATE does not support Select/WithCache/AsSplitQuery; they would be silently dropped. " +
-                "Use ExecuteNonQueryAsync with the full entity mapping, or remove the modifier.");
+                "UPDATE does not support Select/WithCache/SplitJoinQuery; they would be silently dropped. " +
+                "Use ExecuteUpdateAsync with the full entity mapping, or remove the modifier.");
         var sb = new ValueStringBuilder(stackalloc char[256]);
         try
         {
@@ -1554,7 +1532,7 @@ public struct QueryBuilder<T> where T : class, new()
                 "Remove them, or express the filter via Where.");
         if (HasIgnoredExecutionModifiers)
             throw new NotSupportedException(
-                "DELETE does not support Take/Skip/Select/WithCache/AsSplitQuery; they would be silently dropped " +
+                "DELETE does not support Take/Skip/Select/WithCache/SplitJoinQuery; they would be silently dropped " +
                 "and widen the affected rows. Use Where() to bound the deletion, or BulkDeleteAsync for key lists.");
         // [SoftDelete] 实体与 DataSession.DeleteAsync 同语义：改写成 UPDATE deleted_at。
         // 默认过滤里的 "deleted_at IS NULL" 天然构成幂等条件（重复删除返回 0 行）。

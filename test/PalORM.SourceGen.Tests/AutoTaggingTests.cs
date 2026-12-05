@@ -135,11 +135,9 @@ public class AutoTaggingTests
                 _ = await b.FirstOrDefaultAsync();
                 _ = await b.SingleAsync();
                 _ = await b.SingleOrDefaultAsync();
-                _ = await b.ExecuteNonQueryAsync();
                 _ = await b.ExecuteUpdateAsync();
                 _ = await b.ForEachAsync(static (u, ct) => System.Threading.Tasks.ValueTask.CompletedTask);
                 _ = await b.ToPageAsync(10, static u => u.Id);
-                _ = await b.QueryMultipleAsync($"SELECT 1");
             }
 
             public static async Task ProbeSession<TProvider>(PalORM.DataSession<TProvider> session)
@@ -170,7 +168,7 @@ public class AutoTaggingTests
             generated, @"\[global::System\.Runtime\.CompilerServices\.InterceptsLocationAttribute\(");
         string missing = string.Join(",", s_allNineTerminalNames
             .Where(t => !generated.Contains($"{t}_AutoTag_", StringComparison.Ordinal)));
-        await Assert.That($"count={interceptCount} missing=[{missing}]").IsEqualTo("count=11 missing=[]");
+        await Assert.That($"count={interceptCount} missing=[{missing}]").IsEqualTo("count=9 missing=[]");
 
         // API-10 缺口收口：会话宿主拦截器签名与转发形态（无 Tag，泛型实参 <T> 显式）。
         await Assert.That(generated.Contains(
@@ -191,13 +189,13 @@ public class AutoTaggingTests
         await Assert.That(generated.Contains(
             "QueryMultipleAsync_AutoTag_", StringComparison.Ordinal)
             && generated.Contains("global::System.FormattableString sql", StringComparison.Ordinal)
-            && generated.Contains(".QueryMultipleAsync(sql, ct)", StringComparison.Ordinal)).IsTrue();
+            && generated.Contains(".QueryMultipleAsync<T>(sql, readFromReplica, ct)", StringComparison.Ordinal)).IsTrue();
     }
 
     private static readonly string[] s_allNineTerminalNames =
     [
         "ToListAsync", "FirstAsync", "FirstOrDefaultAsync", "SingleAsync",
-        "SingleOrDefaultAsync", "ExecuteNonQueryAsync", "ExecuteUpdateAsync", "ForEachAsync",
+        "SingleOrDefaultAsync", "ExecuteUpdateAsync", "ForEachAsync",
         "ToPageAsync", "QueryMultipleAsync",
     ];
 }

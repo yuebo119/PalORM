@@ -4,7 +4,7 @@ using System.Diagnostics.Metrics;
 namespace PalORM;
 
 /// <summary>查询缓存抽象（ADR-C）。经 <see cref="DbOptions.QueryCache"/> 注入到会话；
-/// 未注入时的默认实例由 <see cref="CacheStore.Default"/> 内部持有（<c>ScopedQueryCache</c>，
+/// 未注入时的默认实例由 <see cref="ScopedQueryCache.Default"/> 内部持有（<c>ScopedQueryCache</c>，
 /// 按连接指纹与方言分桶）——不是 <see cref="BoundedQueryCache"/> 单实例（P2-5/T28 订正：
 /// 原摘要称"默认 BoundedQueryCache"，与分桶实现不符）。</summary>
 public interface IQueryCache
@@ -245,7 +245,7 @@ public sealed class BoundedQueryCache : IQueryCache
 }
 
 /// <summary>按连接指纹与方言分桶的查询缓存（F02，2026-12-04，P0-02）。
-/// <para><b>为什么需要分桶</b>：进程级默认缓存（<see cref="CacheStore.Default"/>）原为单一
+/// <para><b>为什么需要分桶</b>：进程级默认缓存（<see cref="ScopedQueryCache.Default"/>）原为单一
 /// <see cref="BoundedQueryCache"/> 实例——多库部署（同进程连多个数据库/多个连接串）下，
 /// 两个库上的同名表 + 同 key 查询会互相命中对方的结果集（静默串库数据）。分桶后
 /// 跨连接结构性不命中。</para>
@@ -255,13 +255,18 @@ public sealed class BoundedQueryCache : IQueryCache
 /// <para><b>容量纪律</b>：每桶继承 <see cref="BoundedQueryCache"/> 的 1024 上限；
 /// 桶总数上限 <see cref="MaxBuckets"/>，超限的新连接回退到共享桶（退化为现状，不会更差）。
 /// 桶表本身以 <see cref="ConcurrentDictionary{TKey,TValue}"/> 承载，稳态命中零锁。</para>
-/// <para><b>v8 收敛（P2-6/T28）</b>：类型将改为 internal——公共形态误导外部注入
+/// <para><b>7.2.0 收敛（P2-6/T28）</b>：本版起改为 internal——公共形态误导外部注入
 ///（接口方法只读写共享桶，<c>Resolve</c> 是 internal，外部 <c>new ScopedQueryCache()</c>
-/// 永远拿不到分桶能力）。默认实例由 <see cref="CacheStore.Default"/> 内部持有，用户无需创建。</para></summary>
-[Obsolete("ScopedQueryCache is an implementation detail of the default cache; inject DbOptions.QueryCache "
-    + "instead. The public type becomes internal in v8. Default instance is owned by CacheStore.Default.")]
-public sealed class ScopedQueryCache : IQueryCache
+/// 永远拿不到分桶能力）。默认实例由 <see cref="Default"/> 内部持有，用户无需创建。</para></summary>
+internal sealed class ScopedQueryCache : IQueryCache
 {
+    /// <summary>未注入 QueryCache 的会话共享的默认实例（按连接指纹与方言分桶）。
+    /// 每个连接桶容量 1024；桶总数上限见 <see cref="MaxBuckets"/>。</summary>
+    internal static ScopedQueryCache Default { get; } = new();
+
+    /// <summary>解析默认缓存的连接桶——QueryBuilder 构造时按主连接串指纹 + 方言调用。</summary>
+    internal static IQueryCache ResolveDefaultBucket(ulong scopeKey) => Default.Resolve(scopeKey);
+
     /// <summary>桶总数上限——超限的新连接回退共享桶。</summary>
     internal const int MaxBuckets = 32;
 
@@ -307,38 +312,3 @@ public sealed class ScopedQueryCache : IQueryCache
     }
 }
 
-/// <summary>进程级静态缓存外观——<b>v8 删除</b>（P2-2/P2-5，D8）。
-/// <para><b>与 DbOptions.QueryCache 不共享存储（D8 的关键差异）</b>：本类的
-/// <see cref="Set{T}"/> / <see cref="TryGet{T}"/> 读写默认实例的<b>共享单桶</b>
-///（<c>ScopedQueryCache</c> 的 <c>_shared</c>，无连接指纹），而 builder 的
-/// <c>WithCache</c> 走按连接指纹分桶的桶（<see cref="ResolveDefaultBucket"/>）——老用户
-/// <c>CacheStore.Set</c> 后期望 <c>WithCache</c> 命中会永远 miss。需要跨请求共享缓存时
-/// 注入 <see cref="DbOptions.QueryCache"/>，或在每租户/每库上提供独立实例（ADR-C）。</para></summary>
-public static class CacheStore
-{
-    /// <summary>未注入 QueryCache 的会话共享的默认实例（F02：按连接指纹与方言分桶）。
-    /// 每个连接桶容量 1024；桶总数上限见 <see cref="ScopedQueryCache.MaxBuckets"/>。</summary>
-#pragma warning disable CS0618 // ScopedQueryCache 标 Obsolete（v8 改 internal）——默认实例由本类内部持有，
-                              // 用户不可创建；此处是唯一的框架内构造点。
-    internal static ScopedQueryCache Default { get; } = new();
-#pragma warning restore CS0618
-
-    /// <summary>解析默认缓存的连接桶——QueryBuilder 构造时按主连接串指纹 + 方言调用。</summary>
-    internal static IQueryCache ResolveDefaultBucket(ulong scopeKey) => Default.Resolve(scopeKey);
-
-    /// <summary>尝试获取缓存值。过期条目在读取时移除，避免无界驻留。</summary>
-    [Obsolete("CacheStore does not share storage with DbOptions.QueryCache/WithCache (the static entry reads "
-        + "the shared bucket, not the per-connection bucket). Inject DbOptions.QueryCache instead. Removed in v8.")]
-    public static bool TryGet<T>(string key, out T? value) where T : class
-        => Default.TryGet(key, out value);
-
-    /// <summary>设置缓存值。</summary>
-    [Obsolete("CacheStore does not share storage with DbOptions.QueryCache/WithCache (the static entry reads "
-        + "the shared bucket, not the per-connection bucket). Inject DbOptions.QueryCache instead. Removed in v8.")]
-    public static void Set<T>(string key, T value, TimeSpan? ttl = null) where T : class
-        => Default.Set(key, value, ttl);
-
-    /// <summary>清除所有缓存。</summary>
-    [Obsolete("CacheStore is removed in v8; clear the DbOptions.QueryCache instance you own instead.")]
-    public static void Clear() => Default.Clear();
-}

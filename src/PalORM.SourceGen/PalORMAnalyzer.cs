@@ -474,11 +474,11 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            // PALORM031: BulkUpdateBatchAsync<T> 对 [ConcurrencyCheck] 实体调用——必崩
+            // PALORM031: BulkUpdateSetBasedAsync<T> 对 [ConcurrencyCheck] 实体调用——必崩
             // PALORM032: Include/Join/ThenInclude 引用未注册实体
             switch (methodName)
             {
-                case "BulkUpdateBatchAsync" or "BulkUpdateSetBasedAsync":
+                case "BulkUpdateSetBasedAsync":
                     CheckBulkUpdateBatchConcurrency(ctx, ma, invocation);
                     break;
                 case "Include" or "InnerJoin" or "LeftJoin" or "RightJoin" or "ThenInclude"

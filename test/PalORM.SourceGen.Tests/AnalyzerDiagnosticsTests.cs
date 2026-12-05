@@ -1377,7 +1377,7 @@ public sealed class AnalyzerDiagnosticsTests
                 static void M<TProvider>(DataSession<TProvider> s, List<E> list)
                     where TProvider : IDbProvider
                 {
-                    _ = s.BulkUpdateBatchAsync<E>(list);
+                    _ = s.BulkUpdateSetBasedAsync<E>(list);
                 }
             }
             """;
@@ -1403,7 +1403,7 @@ public sealed class AnalyzerDiagnosticsTests
                 static void M<TProvider>(DataSession<TProvider> s)
                     where TProvider : IDbProvider
                 {
-                    _ = s.From<E>().Include((E e) => e.AuthorId, (Author a) => a.Id);
+                    _ = s.From<E>().JoinRelated((E e) => e.AuthorId, (Author a) => a.Id);
                 }
             }
             """;
