@@ -1,7 +1,18 @@
 # ADR-U：IQueryInterceptor 覆盖边界与 ICommandInterceptor 窗口
 
-- 状态：已采纳（2026-10-31）
-- 适用范围：`src/PalORM.Core/IQueryInterceptor.cs`、README 中英文审计边界说明
+- 状态：**已修订（2026-12-05）：`ICommandInterceptor` 改为 v8 前实施**（原"7.0 候选、本版本不实现"作废）
+- 适用范围：`src/PalORM.Core/IQueryInterceptor.cs`、README 中英文审计边界说明、`docs/架构与API终态方案-2026-12-05.md`
+
+> **2026-12-05 修订说明**：原决策把 `ICommandInterceptor` 列为 7.0 候选，理由是"需要新的抽象、
+> 性能预算与语义设计"。第二轮深度审计（`docs/架构与API终态方案-2026-12-05.md`）完成了三项设计，
+> 并经用户裁决"按最优方案处理"，改为在 v8 之前实施：
+> 1. 抽象：`CommandContext`（SQL、参数、命令种类、方言、事务态）与 `CommandResult`（耗时、行数），只读 struct；
+> 2. 性能预算：空拦截器列表短路，有拦截器时每命令一次接口调用与一次 struct 复制；端到端门槛小于 1%；
+> 3. 批量语义：按数据库命令计数，不逐行；批量族每批次一次事件。
+> 原决策 1（`IQueryInterceptor` 名称不变）继续有效；原覆盖矩阵由入口级矩阵取代。
+> 实施后 `IQueryInterceptor` 定位为"查询语义钩子"（携带物化行数与 `QueryContext`），
+> `ICommandInterceptor` 定位为"命令审计入口"（覆盖全部执行路径，含写入、批量、存储过程）。
+
 
 ## 背景
 

@@ -627,6 +627,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         ArgumentNullException.ThrowIfNull(tenantId);
         // ITM-568: 门禁保护（同 AddInterceptor）——飞行查询期间切换租户是竞态
         using SessionOperationState.SessionOperationLease operation = _operationState.EnterConfigGate();
+        // P1-5（2026-12-05）：租户切换必须失效直查复用槽。槽的参数类型快照在建参时捕获、
+        // 执行时只刷新值不校验类型；不失效则租户值类型变化会把新类型写进旧类型参数
+        //（强类型驱动拒绝，或隐式转换后过滤值不等价）。理由与代价见 ReleaseReusableQuerySlot。
+        ReleaseReusableQuerySlot();
         _tenantId = tenantId;
         _tenantScopeEntry = null;  // T6：作用域判别式含 _tenantId，切换即失效单条目缓存
         _rentDirtyMask |= DirtyTenant;
@@ -1771,13 +1775,22 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         {
             try { slot.Command.Dispose(); } catch { /* 单条失败不阻塞其余清空 */ }
         }
-        if (_querySlot?.Command is { } command)
-        {
-            try { command.Dispose(); } catch { /* 单槽失败不阻塞其余清空 */ }
-            _querySlot.Command = null;
-            _querySlot.Connection = null;
-            _querySlot.ParameterTypes = null;
-        }
+        ReleaseReusableQuerySlot();
+    }
+
+    /// <summary>同步释放直查复用槽（租户切换 P1-5 与连接重建共用）。
+    /// <para><b>为什么租户切换要失效槽</b>：直查槽的参数类型快照在首次绑定时捕获，之后每次执行
+    /// 只就地刷新参数值、不校验类型。租户值类型变化（同一会话 <c>WithTenant("a")</c> 后
+    /// <c>WithTenant(42)</c>，或池化会话跨租期换了租户类型）时，新类型值会写进旧类型参数：
+    /// 强类型驱动（PG）拒绝，SQLite/MySQL 可能隐式转换后使租户过滤值不等价。统一失效是
+    /// 无状态、确定性的修法；代价仅是下一次直查重建一条命令。</para></summary>
+    private void ReleaseReusableQuerySlot()
+    {
+        if (_querySlot?.Command is not { } command) return;
+        try { command.Dispose(); } catch { /* 单槽失败不阻塞调用方 */ }
+        _querySlot.Command = null;
+        _querySlot.Connection = null;
+        _querySlot.ParameterTypes = null;
     }
 
     /// <summary>执行失败时判定是否连接判死（<see cref="IDbProvider.IsConnectionFailure"/>）。
