@@ -369,7 +369,10 @@ public struct QueryBuilder<T> where T : class, new()
     public QueryBuilder<T> ThenByDescending(string propertyName)
         => ThenBy(propertyName, descending: true);
 
-    /// <summary>配置 SQL 投影。当前仅支持 DryRun/ToSql；实体执行需完整 RowFactory，部分投影会明确失败。</summary>
+    /// <summary>仅用于 ToSql/AsDryRun 预览；实体执行入口（ToListAsync/FirstAsync/...）会抛 NotSupportedException。
+    /// <para><b>投影查询请用 <c>QueryStructsAsync&lt;T&gt;</c> 配合 <c>[Projection]</c> struct</b>——AOT 下
+    /// 任意列子集的实体物化需要编译期预生成全部形态，与来源生成器定位冲突，故实体路径不提供部分投影。
+    /// 本方法只影响生成的 SELECT 列清单（预览/自定义 SQL 拼接），运行期守卫见各终结符。</para></summary>
     [MustUseReturnValue]
     public QueryBuilder<T> Select(params Expression<Func<T, object?>>[] members)
     {

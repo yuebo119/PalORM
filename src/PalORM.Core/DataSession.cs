@@ -619,6 +619,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     }
 
     /// <summary>设置当前租户 ID。标注 [TenantAware] 的实体自动附加 WHERE tenant_id = @value。</summary>
+    /// <para><b>变异语义</b>：就地修改本会话并返回 <c>this</c>（所有操作共享同一实例）；与 <see cref="DbOptions.WithPool"/>（record <c>with</c>，返回新对象）不同——不要依赖链式返回值拿到副本。</para>
     public DataSession<TProvider> WithTenant(object tenantId)
     {
         // 拒绝 null（ITM-532）：null 使 HasTenantFilter 恒 false 静默关闭租户过滤，
@@ -669,6 +670,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // ─── 弹性配置链式 API ────────────────────────────────
 
     /// <summary>设置事务隔离级别。</summary>
+    /// <para><b>变异语义</b>：就地修改本会话并返回 <c>this</c>（所有操作共享同一实例）；与 <see cref="DbOptions.WithPool"/>（record <c>with</c>，返回新对象）不同——不要依赖链式返回值拿到副本。</para>
     public DataSession<TProvider> WithIsolationLevel(IsolationLevel level)
     {
         using SessionOperationState.SessionOperationLease operation = _operationState.EnterConfigGate();
@@ -679,6 +681,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private IsolationLevel _isolationLevel = IsolationLevel.ReadCommitted;
 
     /// <summary>设置会话默认命令超时，并以**合并后的当前配置**重建弹性执行器。
+    /// <para><b>变异语义</b>：就地修改本会话并返回 <c>this</c>（所有操作共享同一实例）；与 <see cref="DbOptions.WithPool"/>（record <c>with</c>，返回新对象）不同——不要依赖链式返回值拿到副本。</para>
     /// <para>"重建"意味着：此前经 <see cref="WithRetry"/>/<see cref="WithCircuitBreaker"/>
     /// 做过的会话级配置**保留**（三者都落到同一份 <c>_options</c>，叠加而非互相清空）；
     /// 已通过 <c>From&lt;T&gt;()</c> 创建的 builder 因快照语义不受影响（继续用旧执行器）。</para>
@@ -694,6 +697,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     }
 
     /// <summary>启用重试策略——仅重试 Provider 判定的瞬时数据库故障和内部命令超时，并重置当前弹性策略状态。
+    /// <para><b>变异语义</b>：就地修改本会话并返回 <c>this</c>（所有操作共享同一实例）；与 <see cref="DbOptions.WithPool"/>（record <c>with</c>，返回新对象）不同——不要依赖链式返回值拿到副本。</para>
     /// <para><b>作用域（v5.4 起）</b>: 覆盖 ① 连接建立（<see cref="CreateAsync"/> 自有循环）
     /// ② 只读查询内置管线——From&lt;T&gt;() SELECT 家族（ToList/First/Single）、GetAsync、GetAllAsync、
     /// Count/Sum/Max/Min/Avg。<b>不覆盖</b>写入路径（Insert/Update/Delete/Save/ExecuteNonQueryAsync/
@@ -710,6 +714,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     }
 
     /// <summary>启用熔断器——连续最终失败达到阈值后快速失败，并重置当前弹性策略状态。
+    /// <para><b>变异语义</b>：就地修改本会话并返回 <c>this</c>（所有操作共享同一实例）；与 <see cref="DbOptions.WithPool"/>（record <c>with</c>，返回新对象）不同——不要依赖链式返回值拿到副本。</para>
     /// <para><b>作用域（v5.4 起）</b>: 与 <see cref="WithRetry"/> 同口径——覆盖连接建立与
     /// 只读查询内置管线；写入路径与事务内查询不计入熔断也不受开闸影响（直连语义）。</para>
     /// <para>ITM-582: <paramref name="failureThreshold"/> = 0 表示<b>禁用熔断</b>（非"零容忍

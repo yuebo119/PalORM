@@ -2,6 +2,23 @@
 
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/) 规范。
 
+## [Unreleased]
+
+API 表面设计审计（2026-12-05）落地：新增防误用门禁与分层治理，命名收敛以 Obsolete 过渡，旧名保留一个 MINOR 周期。
+
+### 💔 破坏性/行为变更
+
+- **四个旧名进入 Obsolete 过渡期（下个 MAJOR 删除）**：`Include`/`ThenInclude`/`AsSplitQuery` → `JoinRelated`/`ThenJoinRelated`/`SplitJoinQuery`（旧名消息明确"不装配导航"）；`BulkUpdateBatchAsync` → `BulkUpdateSetBasedAsync`；`ExecuteNonQueryAsync` → `ExecuteUpdateAsync`；builder 版 `QueryMultipleAsync` → 会话级 `DataSession.QueryMultipleAsync<T>`（旧 builder 版保留子句守卫）。**升级动作**：按编译警告替换名称，行为不变。
+- **`[Schema]`/`[Database]` 与 `Table.Schema`/`Table.Database` 使用即编译错误**（`Obsolete(error: true)`，下个 MAJOR 删除属性与 PALORM011）。**升级动作**：移除限定名配置，改用默认 schema/库。
+- **`Select` 调用点提示能力边界（PALORM060，Info 级）**：仅 `ToSql`/`AsDryRun` 可用，实体终结符抛 `NotSupportedException`；投影查询用 `QueryStructsAsync<T>` + `[Projection] struct`。
+
+### 变更要点
+
+- **新增 API**：`DataSession.QueryMultipleAsync<T>(sql, readFromReplica, ct)`；`JoinRelated`/`ThenJoinRelated`/`SplitJoinQuery`/`BulkUpdateSetBasedAsync`/`ExecuteUpdateAsync`；builder 聚合终结符见后续提交。
+- **新增诊断**：PALORM059（链式返回值作为语句丢弃，Warning）、PALORM060（Select 预览语义，Info）；两条都限定 PalORM.Core 程序集，用户扩展方法豁免。
+- **防误用**：44 个 `QueryBuilder<T>` 链式方法加 `[MustUseReturnValue]`（Core 内 internal polyfill，net11.0 BCL 无该类型），反射测试锁 44/44 覆盖。
+- **治理**：`public-api-snapshot --split` 把 5 个程序集快照分为 surface/internal 两分片（`semver-bump-check` 只读 surface 判定 MINOR）；18 个内部契约类型补 `[EditorBrowsable(Never)]` 与统一 doc 标记；`doc-consistency-check` 新增 D18 文档控制字符检查（`docs/API参考.md` 的 NUL 已清除）。
+
 ## [7.2.0] - 2026-12-04
 
 修复 2026-12-03 全量审查的 52 条缺陷（含 9 条 Critical），优化 16 项热路径，新增零装箱 API 与三条编译期诊断。本版含多条调用方可观察的行为变更，升级前请过一遍下方 💔 段。

@@ -216,6 +216,30 @@
 
 实际数字与复现命令见 README「调用形态对照」。
 
+### 入口选择矩阵（先看过滤语义）
+
+PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动附加 `[SoftDelete]`/`[TenantAware]` 条件；原始 SQL 入口逐字执行 SQL，**不应用任何默认过滤**（租户会话可读到全部租户与已软删数据）。
+
+| 目标 | 推荐入口 | 默认过滤 |
+|------|----------|----------|
+| 按主键/条件读实体（常规） | `GetAsync` / `From<T>().Where(...).ToListAsync()` | 自动（软删 + 租户） |
+| 按主键集合读实体 | `GetByKeyManyAsync(keys)`（按主键集合，顺序不承诺） | 自动 |
+| 全表/条件聚合 | `CountAsync` / `AnyAsync` / `SumAsync` / `MaxAsync` / `MinAsync` / `AvgAsync` | 自动 |
+| 原始 SQL 读实体 | `QueryAsync<T>(sql)` / `QueryFirstAsync` / `QuerySingleAsync` | **不应用**（SQL 自带条件） |
+| 原始 SQL 结构体投影 | `QueryStructsAsync<T>(sql)`（`[Projection] struct`） | **不应用** |
+| 原始 SQL 流式 | `QueryAsyncEnumerable<T>(sql)` | **不应用** |
+| 原始 SQL 标量 | `ScalarAsync<T>(sql)` | **不应用** |
+| 原始 SQL DDL/DML | `ExecuteAsync(sql)` | **不应用** |
+| 多结果集（会话级） | `QueryMultipleAsync<T>(sql)` | **不应用** |
+
+写入口：`InsertAsync` / `UpdateAsync` / `SaveAsync`（UPSERT）/ `UpdateColumnsAsync`（部分列）。删除入口：`DeleteAsync`（软删）/ `HardDeleteAsync` / `ExecuteDeleteAsync`（按条件）/ `BulkDeleteAsync`。批量族：`BulkInsertAsync` / `BulkUpdateAsync`（能力支持时自动路由到版本化单语句）/ `BulkUpdateSetBasedAsync`（强制单语句；旧名 `BulkUpdateBatchAsync`）/ `BulkMergeAsync` / `SeedAsync`。
+
+更新终结符：`From<T>().Set(...).ExecuteUpdateAsync()`（旧名 `ExecuteNonQueryAsync`）；需要 builder 级修饰（`WithMetrics`/`WithTracing`/`WithCommandTimeout`）时在 builder 上设置后调用同一终结符。
+
+事务双入口：`session.UseTransaction(tran)` 是会话级绑定（后续所有操作复用，`null` 清除）；`builder.WithTransaction(tran)` 是单查询级绑定（事务须属于 builder 主连接）。EF Core 用户可对照其 `UseTransaction` 与查询级 `Transaction` 参数。
+
+会话创建三形态：per-op `DataSession.CreateAsync`、per-request `DataSessionPool.Create`、DI 抽象 `DataSessionFactory`。选择判据见上一节。
+
 ### 查询管道（QueryPipeline，请求级单往返）
 
 把多条彼此独立的**只读**查询合并为一次数据库往返。PostgreSQL 走 `NpgsqlBatch`（本机实测 4 条单键查询 249µs → 72~79µs/条，约 3.2~3.4×），MySQL 走 `MySqlBatch`（本机执行耗时时与顺序持平，WAN 下省 RTT）；SQLite 回退顺序执行（语义一致、无往返收益）。

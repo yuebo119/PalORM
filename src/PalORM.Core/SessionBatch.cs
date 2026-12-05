@@ -2,7 +2,8 @@ using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>事务/多语句场景的显式批量执行器——把 N 条语句的往返压成一次（方言支持时）。
+/// <summary><b>写批</b>执行器（SessionBatch = 写批；读批见 <see cref="QueryPipeline{TProvider}"/>）——
+/// 事务/多语句场景把 N 条语句的往返压成一次（方言支持时）。
 /// <para><b>收益实测（PG 远程，事务内 10 条 INSERT，60 轮中位）</b>：逐条 4.56 ms →
 /// 批量 1.33 ms（**3.4×**，每语句消除 ~324µs RTT）。语句数越多、RTT 越大，收益越大。</para>
 /// <para><b>方言行为</b>：PostgreSQL 走 <c>DbBatch</c> 真单往返；MySQL 走 <c>DbBatch</c>

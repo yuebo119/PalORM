@@ -6,7 +6,7 @@ namespace PalORM;
 /// <para><b>覆盖矩阵（ITM-513/547；R3/v5.6.0 扩展）</b>：</para>
 /// <list type="bullet">
 /// <item><b>覆盖</b>：实体 SELECT 执行管线（ToListAsync/First/Single 族）、QueryBuilder UPDATE
-/// （ExecuteNonQueryAsync）、<see cref="DataSession{TProvider}.ExecuteAsync"/>（原始 DDL/DML）与
+/// （ExecuteUpdateAsync，旧名 ExecuteNonQueryAsync）、<see cref="DataSession{TProvider}.ExecuteAsync"/>（原始 DDL/DML）与
 /// 查询管道（QueryPipeline）。</item>
 /// <item><b>不覆盖</b>：实体 Insert/Update/Delete/Save、Bulk 家族、StoredProc、
 /// QueryMultiple 流式多结果集。</item>

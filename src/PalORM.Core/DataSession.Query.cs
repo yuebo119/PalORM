@@ -442,7 +442,7 @@ public sealed partial class DataSession<TProvider>
             connectionProvider: () => ((IQuerySessionResilience)this).GetPrimaryConnectionForExecution());
     }
 
-    /// <summary>流式查询——IAsyncEnumerable 恒定内存。
+    /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：流式查询，IAsyncEnumerable 恒定内存；租户会话可读到全部租户与已软删数据。
     /// <para><b>ITM-572/677 警告</b>：SQL 逐字执行，<b>默认过滤（[SoftDelete]/[TenantAware]）不适用</b>——
     /// 租户会话经此入口可读到全部租户与已软删数据（与 QueryMultipleAsync 同契约）。
     /// 多租户场景必须在 SQL 中自行携带 tenant_id/deleted_at 条件，或改用受过滤保护的常规查询入口。</para>
@@ -596,7 +596,7 @@ public sealed partial class DataSession<TProvider>
         return builder.QueryMultipleCoreAsync(sql, ct);
     }
 
-    /// <summary>直查实体列表——绕过 QueryBuilder 的原生 SQL 入口。
+    /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：直查实体列表（绕过 QueryBuilder），租户会话可读到全部租户与已软删数据。
     /// <para><b>ITM-572/677/700 警告</b>：SQL 逐字执行，<b>默认过滤（[SoftDelete]/[TenantAware]）不适用</b>——
     /// 租户会话经此入口可读到全部租户与已软删数据（与 QueryAsyncEnumerable/QueryMultipleAsync 同契约）。
     /// 多租户场景必须在 SQL 中自行携带 tenant_id/deleted_at 条件，或改用受过滤保护的常规查询入口。</para>
@@ -671,7 +671,7 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    /// <summary>直查结构体投影——把结果行物化为 <c>[Projection] struct</c>（每行零堆对象，
+    /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：直查结构体投影——把结果行物化为 <c>[Projection] struct</c>（每行零堆对象，
     /// <see cref="List{T}"/> 背衬为连续结构体数组），适合报表/聚合大结果集。
     /// <para><b>契约</b>：SQL 逐字执行，默认过滤（软删/租户）不适用（与 <see cref="QueryAsync{T}"/>
     /// 同口径）；结果按序号映射到结构体属性声明序，列序由调用方保证。结构体投影只进
@@ -739,7 +739,7 @@ public sealed partial class DataSession<TProvider>
     private void ValidateColumnOrder<T>(DbDataReader reader) where T : class, new()
         => ColumnOrderValidator.Validate<T>(reader, _options.ValidateQueryColumnOrder);
 
-    /// <summary>直查首行——无结果抛 InvalidOperationException。
+    /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：直查首行，无结果抛 InvalidOperationException。
     /// <para>review R4：流式读取首行后立即释放 reader，不物化全表（大结果集场景省分配）。</para></summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Bugprone", "S1751",
         Justification = "「循环内 return」是有意为之的流式首行模式——取首行后立即跳出并释放 reader。")]
@@ -751,7 +751,7 @@ public sealed partial class DataSession<TProvider>
         throw new InvalidOperationException($"QueryFirstAsync: no rows for '{typeof(T).Name}'.");
     }
 
-    /// <summary>直查精确单行——0 或 >1 行均抛异常。
+    /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：直查精确单行，0 或 >1 行均抛异常。
     /// <para>评审 2026-09-02：流式精确单行——读到第 2 行立即失败并释放 reader，
     /// 不再经 <see cref="QueryAsync{T}"/> 物化全表（大表上的隐式全读）。因流式提前终止，
     /// 多于 1 行时报告 "at least 2" 而非精确总数。</para>
@@ -773,7 +773,7 @@ public sealed partial class DataSession<TProvider>
             : throw new InvalidOperationException($"QuerySingleAsync: expected 1 row, got {count}.");
     }
 
-    /// <summary>直查标量。数据库返回类型与 <typeparamref name="T"/> 不同时按 Convert.ChangeType 转换
+    /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：直查标量。数据库返回类型与 <typeparamref name="T"/> 不同时按 Convert.ChangeType 转换
     /// （PG COUNT 返回 long、MySQL SUM 返回 decimal 等常见情形）；无法转换时抛 InvalidCastException 而非静默返回 default。
     /// <para><b>ITM-700 警告</b>：原始 SQL 入口，默认过滤（[SoftDelete]/[TenantAware]）不适用（同 QueryAsync 契约）。</para>
     /// <para><b>类型支持范围</b>（与 MaxAsync/MinAsync 一致）：<typeparamref name="T"/> 限 IConvertible 基元类型
@@ -845,7 +845,7 @@ public sealed partial class DataSession<TProvider>
         return ConvertScalar<T>(result);
     }
 
-    /// <summary>执行任意 DDL/DML。
+    /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：执行任意 DDL/DML。
     /// <para><b>ITM-700 警告</b>：原始 SQL 入口，默认过滤（[SoftDelete]/[TenantAware]）不适用（同 QueryAsync 契约）。</para>
     /// <para><b>R3（v5.6.0）</b>：拦截器三段式接入（此前为覆盖面缺口）——OnBefore/OnAfter/OnError
     /// 与 ToListAsync 同语义；参数表仅在拦截器非空时物化，默认会话零开销。</para></summary>

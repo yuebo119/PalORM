@@ -4,11 +4,12 @@ using System.Globalization;
 
 namespace PalORM;
 
-/// <summary>请求级只读查询管道——把多条彼此独立的查询合并为一次数据库往返。
+/// <summary><b>读批</b>管道（QueryPipeline = 读批；写批见 <c>SessionBatch</c>）——
+/// 请求级只读查询把多条彼此独立的查询合并为一次数据库往返。
 /// <para><b>为什么需要</b>：远程数据库的请求延迟由往返次数主导。本机实测 PostgreSQL 4 条
 /// 独立单键查询，顺序执行 232~340 µs/条，经 <c>NpgsqlBatch</c> 单次往返降到 73~118 µs/条
 /// （约 3 倍）。批量写已有 <c>SessionBatch</c>，本类型补的是读侧且返回类型化结果。</para>
-/// <para><b>语义契约</b>：① 只读（Query/QueryFirst/Count），写操作仍走 <c>ExecuteNonQueryAsync</c>/
+/// <para><b>语义契约</b>：① 只读（Query/QueryFirst/Count），写操作仍走 <c>ExecuteUpdateAsync</c>/
 /// <c>SessionBatch</c>；② 结果按入队顺序存放，<c>ExecuteAsync</c> 完成后经各句柄的
 /// <c>Value</c> 读取；③ 每个 builder 只允许入队一次，入队即视为被消费（参数对象会挂到批命令上，
 /// 不得再执行同一 builder）；④ 活动事务绑定到整批；⑤ 默认过滤/租户条件随 builder 的
