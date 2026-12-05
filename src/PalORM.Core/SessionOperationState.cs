@@ -326,6 +326,15 @@ internal sealed class SessionOperationState
                     "Cannot enter a parallel read scope while a transaction is active on this DataSession. "
                     + "Complete or dispose the transaction before using ForParallelReads.");
             }
+            // P1-6（2026-12-05）：手动 BeginTransactionAsync 发布的事务只设 _transaction，
+            // 不设 _transactionOwner——上面的守卫看不见它，并行读会走池连接在事务外执行，
+            // 与同一会话内的写入形成读写不一致。事务是否"活动"以句柄存活为准。
+            if (_transaction is not null && IsTransactionAlive(_transaction))
+            {
+                throw new InvalidOperationException(
+                    "Cannot enter a parallel read scope while a transaction is active on this DataSession. "
+                    + "Complete or dispose the transaction before using ForParallelReads.");
+            }
             AtomicTransformState(static s =>
             {
                 int depth = GetParallelScopes(s);
@@ -965,6 +974,13 @@ internal sealed class SessionOperationState
                 lifecycle is LifecycleDisposed or LifecycleParked
                 || (lifecycle == LifecycleDisposing && !ownedOperation && !currentTransaction),
                 this);
+            // P1-6（2026-12-05）：手动 Begin 也必须与并行读作用域互斥；作用域内的读走池连接，
+            // 事务内写走主连接，两者不一致。
+            if (GetParallelScopes(Volatile.Read(ref _packedState)) > 0)
+            {
+                throw new InvalidOperationException(
+                    "Cannot begin a transaction inside a parallel read scope; complete the scope first.");
+            }
             _externalTransaction = false;
             _transaction = transaction;
             _transactionOperationOwner = ownedOperation ? operationOwner : null;
