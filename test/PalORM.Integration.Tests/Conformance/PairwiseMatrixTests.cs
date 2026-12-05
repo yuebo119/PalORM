@@ -296,7 +296,7 @@ public sealed class PairwiseMatrixTests
                 await db.BulkInsertAsync([spec.Create(), spec.Create()], ct);
                 List<TEntity> rows = await db.GetAllAsync<TEntity>(ct);
                 await Assert.That(rows.Count).IsEqualTo(2);
-                long affected = await db.BulkUpdateBatchAsync(rows, ct);
+                long affected = await db.BulkUpdateSetBasedAsync(rows, ct);
                 await Assert.That(affected).IsEqualTo(2L);
                 await Assert.That(await db.CountAsync<TEntity>(ct: ct)).IsEqualTo(2L);
                 break;

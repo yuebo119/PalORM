@@ -63,7 +63,7 @@ public sealed class BulkMultiRowPoolInitTests
 
         // 3) BulkUpdateBatchAsync（3 行，每行 3 列：opt_num, payload, id）
         CapturedPoolDbTypes.Clear();
-        await session.BulkUpdateBatchAsync(rows);
+        await session.BulkUpdateSetBasedAsync(rows);
         await Assert.That(CapturedPoolDbTypes.Count).IsGreaterThanOrEqualTo(1);
         DbType[] updateTypes = CapturedPoolDbTypes[^1];
         await Assert.That(updateTypes.Length).IsEqualTo(9);

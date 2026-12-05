@@ -165,8 +165,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     // 对纯 SQLite 项目按 Error 阻断合法编译即误报。降为 Warning 并订正文案
     //（与同族 PALORM032 因"多程序集/方言局限"取 Warning 的口径一致）。
     public static readonly DiagnosticDescriptor BulkUpdateBatchOnVersionedEntity = new(
-        "PALORM031", "BulkUpdateBatchAsync on [ConcurrencyCheck] entity throws on PostgreSQL/MySQL",
-        "BulkUpdateBatchAsync<{0}> is called but {0} has [ConcurrencyCheck]; the PostgreSQL/MySQL batch path throws NotSupportedException at runtime (SQLite falls back to row-by-row and is unaffected)", "PalORM", DiagnosticSeverity.Warning, true);
+        "PALORM031", "Set-based bulk update on [ConcurrencyCheck] entity throws on PostgreSQL/MySQL",
+        "BulkUpdateSetBasedAsync<{0}> (formerly BulkUpdateBatchAsync) is called but {0} has [ConcurrencyCheck]; the PostgreSQL/MySQL set-based path throws NotSupportedException at runtime (SQLite falls back to row-by-row and is unaffected)", "PalORM", DiagnosticSeverity.Warning, true);
 
     // PALORM054（D5，2026-10-29）：SaveAsync<T> 对 [ConcurrencyCheck] 实体——UPSERT 会无条件覆盖、
     // 无法遵守乐观锁，产品在所有方言上显式抛 NotSupportedException（DataSession.Crud.cs 的 SaveCoreAsync
@@ -477,7 +477,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             // PALORM032: Include/Join/ThenInclude 引用未注册实体
             switch (methodName)
             {
-                case "BulkUpdateBatchAsync":
+                case "BulkUpdateBatchAsync" or "BulkUpdateSetBasedAsync":
                     CheckBulkUpdateBatchConcurrency(ctx, ma, invocation);
                     break;
                 case "Include" or "InnerJoin" or "LeftJoin" or "RightJoin" or "ThenInclude"

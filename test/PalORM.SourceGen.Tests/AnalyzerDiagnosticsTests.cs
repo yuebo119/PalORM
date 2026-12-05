@@ -1346,7 +1346,7 @@ public sealed class AnalyzerDiagnosticsTests
                 static void M<TProvider>(DataSession<TProvider> s, List<E> list)
                     where TProvider : IDbProvider
                 {
-                    _ = s.BulkUpdateBatchAsync(list);
+                    _ = s.BulkUpdateSetBasedAsync(list);
                 }
             }
             """;
@@ -1463,7 +1463,7 @@ public sealed class AnalyzerDiagnosticsTests
             {
                 static void M(FakeOrm.Repo r, System.Collections.Generic.List<E> list)
                 {
-                    r.BulkUpdateBatchAsync(list);
+                    r.BulkUpdateSetBasedAsync(list);
                 }
             }
             """;

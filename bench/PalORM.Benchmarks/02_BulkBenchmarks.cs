@@ -177,6 +177,6 @@ public class BulkBenchmarks : IAsyncDisposable
         await using var db = await DataSession<SqliteProvider>.CreateAsync(_options);
         var entities = Enumerable.Range(0, RowCount)
             .Select(i => new BenchOrder { id = i + 1, status = "U", total = i, created_at = i }).ToList();
-        return await db.BulkUpdateBatchAsync(entities);
+        return await db.BulkUpdateSetBasedAsync(entities);
     }
 }

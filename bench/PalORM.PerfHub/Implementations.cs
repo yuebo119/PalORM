@@ -3040,7 +3040,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     {
         // Include 生成 INNER JOIN；Select 列含父全列 + 子两列，行按父 Id 去重计数
         List<S1Row> flat = await Session<TProvider>(conn).From<S1Row>()
-            .Include<ChildRow>(static p => p.Id, static c => c.ParentId)
+            .JoinRelated<ChildRow>(static p => p.Id, static c => c.ParentId)
             .Where(Dataset.WhereIdLe(DialectOf<TProvider>(), parentCount))
             .ToListAsync(ct).ConfigureAwait(false);
         long last = 0;

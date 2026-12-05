@@ -226,6 +226,7 @@ M:PalORM.DataSession`1|BulkInsertReturningAsync<1>(IReadOnlyList`1, System.Threa
 M:PalORM.DataSession`1|BulkMergeAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|BulkUpdateAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|BulkUpdateBatchAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
+M:PalORM.DataSession`1|BulkUpdateSetBasedAsync<1>(IReadOnlyList`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|Compile<1>(System.String, System.String[])|CompiledQuery`2|instance
 M:PalORM.DataSession`1|CountAsync<1>(System.FormattableString, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|CreateAsync(PalORM.DbOptions, System.Threading.CancellationToken)|Task`1|static

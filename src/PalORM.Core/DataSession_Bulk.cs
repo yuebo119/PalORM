@@ -1597,6 +1597,14 @@ public partial class DataSession<TProvider>
         return (total, increments);
     }
 
+    /// <summary>旧名（API-11，2026-12-05）：名字里的 Batch 指 SQL 形态（单语句）而非批宽，
+    /// 与 <c>BulkInsertAsync(entities, batchSize)</c> 的参数形态不一致，用户会选错形态。
+    /// 转发到 <see cref="BulkUpdateSetBasedAsync{T}"/>；下个 MAJOR 删除。</summary>
+    [Obsolete("BulkUpdateBatchAsync's 'Batch' refers to the SQL form, not the batch width; use BulkUpdateSetBasedAsync instead.")]
+    public ValueTask<long> BulkUpdateBatchAsync<T>(IReadOnlyList<T> entities, CancellationToken ct = default)
+        where T : class, new()
+        => BulkUpdateSetBasedAsync(entities, ct);
+
     /// <summary>v5.0 阶段 4.3b：批量更新（单语句批量 UPDATE，方案 Y 严格版）。
     /// <para><b>与 <see cref="BulkUpdateAsync{T}"/> 的差异</b>：本方法走批量 SQL
     /// （PG: UPDATE FROM VALUES；MySQL: CASE WHEN），单次 RTT 完成 N 行更新。</para>
@@ -1611,7 +1619,7 @@ public partial class DataSession<TProvider>
     /// （与 BulkInsertAsync / BulkUpdateAsync 的 IReadOnlyList&lt;T&gt; 契约一致）。</para>
     /// <para><b>租户过滤</b>：自动追加 <c>AND tenant_id = @p</c>（与 BulkUpdateAsync 对齐）。</para>
     /// <para><b>参数上限</b>：按驱动上限分批执行（PG/MySQL 65535；SQLite 走上文逐条回退路径、不分批）。物理约束非性能阈值。</para></summary>
-    public async ValueTask<long> BulkUpdateBatchAsync<T>(
+    public async ValueTask<long> BulkUpdateSetBasedAsync<T>(
         IReadOnlyList<T> entities, CancellationToken ct = default)
         where T : class, new()
     {

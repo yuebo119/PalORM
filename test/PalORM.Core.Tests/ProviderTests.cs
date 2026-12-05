@@ -544,7 +544,7 @@ public sealed class ProviderTests
         // r14-S3：UpdateBatch 侧同族（r12-B1 修复的行为面）
         await using var session = await PalORM.DataSession<PalORM.Sqlite.SqliteProvider>.CreateAsync(
             new DbOptions { ConnectionString = "DataSource=:memory:" });
-        await Assert.That(async () => await session.BulkUpdateBatchAsync(new List<UnregisteredEntity>()))
+        await Assert.That(async () => await session.BulkUpdateSetBasedAsync(new List<UnregisteredEntity>()))
             .Throws<InvalidOperationException>();
     }
 

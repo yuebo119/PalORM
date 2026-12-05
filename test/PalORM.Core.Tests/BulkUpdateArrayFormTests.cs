@@ -247,7 +247,7 @@ internal sealed class BulkUpdateArrayFormTests
         }
         Shapes.Clear();
 
-        long affected = await session.BulkUpdateBatchAsync(rows);
+        long affected = await session.BulkUpdateSetBasedAsync(rows);
 
         await Assert.That(affected).IsEqualTo(5);
         List<UnnestRow> updated = await session.From<UnnestRow>().OrderBy(r => r.Id).ToListAsync();

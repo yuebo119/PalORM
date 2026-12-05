@@ -202,7 +202,7 @@ internal static class ContractCatalog
                 await session.BulkInsertAsync(rows);
                 rows[0].Amount = 11;
                 rows[1].Amount = 12;
-                long affected = await session.BulkUpdateBatchAsync(rows);
+                long affected = await session.BulkUpdateSetBasedAsync(rows);
                 await Assert.That(affected).IsEqualTo(2L);
                 await Assert.That((await session.GetAsync<CfBulkPlainEntity>(2L))!.Amount).IsEqualTo(12L);
             }),

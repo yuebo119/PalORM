@@ -75,7 +75,7 @@ public sealed class BulkDataTests
         List<Product> inserted = await db.From<Product>().ToListAsync();
 
         foreach (Product p in inserted) p.Price *= 100;
-        long affected = await db.BulkUpdateBatchAsync(inserted);
+        long affected = await db.BulkUpdateSetBasedAsync(inserted);
         await Assert.That(affected).IsEqualTo(3);
 
         List<Product> updated = await db.From<Product>().ToListAsync();
@@ -94,7 +94,7 @@ public sealed class BulkDataTests
         List<Product> list = await db.From<Product>().ToListAsync();
         list[0].Price = 999m;
 
-        long affected = await db.BulkUpdateBatchAsync([list[0]]);
+        long affected = await db.BulkUpdateSetBasedAsync([list[0]]);
         await Assert.That(affected).IsEqualTo(1);
         Product loaded = (await db.From<Product>().ToListAsync())[0];
         await Assert.That(loaded.Price).IsEqualTo(999m);
@@ -105,7 +105,7 @@ public sealed class BulkDataTests
     {
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
-        long affected = await db.BulkUpdateBatchAsync<Product>([]);
+        long affected = await db.BulkUpdateSetBasedAsync<Product>([]);
         await Assert.That(affected).IsEqualTo(0);
     }
 

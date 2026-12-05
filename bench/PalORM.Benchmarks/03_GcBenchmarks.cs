@@ -132,7 +132,7 @@ public class GcBenchmarks : IAsyncDisposable
     public async Task<long> BulkUpdateBatch_SingleStatement()
     {
         await using var db = await DataSession<SqliteProvider>.CreateAsync(_options);
-        return await db.BulkUpdateBatchAsync(_entities);
+        return await db.BulkUpdateSetBasedAsync(_entities);
     }
 
     private async Task EnsureTableAsync()

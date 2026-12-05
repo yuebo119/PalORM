@@ -137,7 +137,7 @@ public sealed class BulkOperationDualSideTests
 
         rows[0].Amount = 11;
         rows[1].Amount = 12;
-        await db.BulkUpdateBatchAsync(rows);
+        await db.BulkUpdateSetBasedAsync(rows);
         await shared.ExecuteRawAsync(
             """UPDATE cf_bulk_plain_mirror SET "amount" = @p0 WHERE "Id" = @p1""",
             [("@p0", 11L), ("@p1", 1L)]);
@@ -241,7 +241,7 @@ public sealed class BulkOperationDualSideTests
 
         await Assert.That(await db.BulkInsertAsync(empty)).IsEqualTo(0L);
         await Assert.That(await db.BulkUpdateAsync(empty)).IsEqualTo(0L);
-        await Assert.That(await db.BulkUpdateBatchAsync(empty)).IsEqualTo(0L);
+        await Assert.That(await db.BulkUpdateSetBasedAsync(empty)).IsEqualTo(0L);
         await Assert.That(await db.BulkMergeAsync(empty)).IsEqualTo(0L);
         await Assert.That(await db.BulkDeleteAsync<CfBulkPlainEntity, long>([])).IsEqualTo(0L);
 
@@ -282,7 +282,7 @@ public sealed class BulkOperationDualSideTests
             Project(await db.From<CfBulkPlainEntity>().ToListAsync()));
 
         single.Amount = 70;
-        await Assert.That(await db.BulkUpdateBatchAsync([single])).IsEqualTo(1L);
+        await Assert.That(await db.BulkUpdateSetBasedAsync([single])).IsEqualTo(1L);
         await shared.ExecuteRawAsync(
             """UPDATE cf_bulk_plain_mirror SET "amount" = @p0 WHERE "Id" = @p1""",
             [("@p0", 70L), ("@p1", 7L)]);
