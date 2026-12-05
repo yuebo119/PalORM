@@ -147,6 +147,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         _interceptors = interceptors.Count == 0
             ? interceptors
             : interceptors.OrderBy(i => i.Priority).ToList();
+        // S2（2026-12-05）：命令拦截器与命令级观测开关——构造期快照（与 options 的
+        // 其它执行期常量同口径；改配置请新建会话）。空列表复用共享空表（只读路径无写）。
+        _commandInterceptors = options.CommandInterceptors is { Count: > 0 } commandInterceptors
+            ? [.. commandInterceptors.OrderBy(static i => i.Priority)]
+            : [];
+        _interceptInternalCommands = options.InterceptInternalCommands;
+        _commandTracing = options.EnableCommandTracing;
+        _commandMetrics = options.EnableCommandMetrics;
         _logger = logger ?? NullLogger.Instance;
         // ITM-624 同型面（修复侧纪律卡第三问实证）：读连接每次创建都读 _options 字段而非
         // 捕获构造期 options——WithTimeout/WithRetry 后读连接与主连接的池参数/超时口径一致。
@@ -856,6 +864,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         _poolBaseInterceptors = _options.Interceptors is { Count: > 0 } baseInterceptors
             ? [.. baseInterceptors.OrderBy(static i => i.Priority)]
             : [];
+        _poolBaseCommandInterceptors = _options.CommandInterceptors is { Count: > 0 } baseCommandInterceptors
+            ? [.. baseCommandInterceptors.OrderBy(static i => i.Priority)]
+            : [];
         _poolBaseResilience = Resilience;
     }
 
@@ -979,8 +990,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         _operationState.DiscardPostCommitBackfills();
         _operationState.DefersPostCommitActions = false;
 
-        if ((dirty & DirtyInterceptors) != 0)
-            return ReturnToPoolWithAddedInterceptorsAsync();
+        if ((dirty & (DirtyInterceptors | DirtyCommandInterceptors)) != 0)
+            return ReturnToPoolWithAddedInterceptorsAsync(dirty);
 
         Volatile.Write(ref _lastReturnedTimestamp, Environment.TickCount64);
         // H4（2026-12-03）：已判死或连接非 Open 的会话不入池，直接走真实释放
@@ -989,10 +1000,18 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return _operationState.DisposeAsync(DisposeCoreAsync, _interceptors.Count == 0);
     }
 
-    private async ValueTask ReturnToPoolWithAddedInterceptorsAsync()
+    private async ValueTask ReturnToPoolWithAddedInterceptorsAsync(uint dirty)
     {
-        await DisposeSessionAddedInterceptorsAsync().ConfigureAwait(false);
-        ResetInterceptorsToPoolBase();
+        if ((dirty & DirtyInterceptors) != 0)
+        {
+            await DisposeSessionAddedInterceptorsAsync().ConfigureAwait(false);
+            ResetInterceptorsToPoolBase();
+        }
+        if ((dirty & DirtyCommandInterceptors) != 0)
+        {
+            await DisposeSessionAddedCommandInterceptorsAsync().ConfigureAwait(false);
+            ResetCommandInterceptorsToPoolBase();
+        }
         Volatile.Write(ref _lastReturnedTimestamp, Environment.TickCount64);
         if (IsConnectionHealthyForRent && _pool!.TryReturn(this))
             return;
@@ -2200,7 +2219,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return command.ExecuteNonQuery();
     }
 
-    /// <summary>读命令执行叶子——同步/异步按 Provider 能力分流（同 <see cref="ExecuteRowsCoreAsync"/>）。
+    /// <summary>读命令执行叶子——同步/异步按 Provider 能力分流（同 <see cref="ExecuteRowsCoreAsync(DbCommand, CancellationToken)"/>）。
     /// <para>R1（2026-11-24）：与写叶子同口径，执行前按方言归一已绑定参数。INSERT … RETURNING 走本叶子
     ///（非 key-only 分支），其生成 binder 用驱动工厂建参、绕过 <c>CreateParameter</c> 的创建期归一——
     /// 缺这一支会让 PG 上 <c>Kind != Utc</c> 的 DateTime 参数被驱动拒绝或按会话时区静默写错。</para></summary>

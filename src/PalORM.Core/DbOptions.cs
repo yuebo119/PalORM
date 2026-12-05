@@ -43,6 +43,10 @@ public sealed record DbOptions
         CircuitBreakerResetAfter = original.CircuitBreakerResetAfter;
         CircuitBreakerScope = original.CircuitBreakerScope;
         Interceptors = original.Interceptors;
+        CommandInterceptors = original.CommandInterceptors;
+        InterceptInternalCommands = original.InterceptInternalCommands;
+        EnableCommandTracing = original.EnableCommandTracing;
+        EnableCommandMetrics = original.EnableCommandMetrics;
         ValidateQueryColumnOrder = original.ValidateQueryColumnOrder;
         ValidateMigrationDrift = original.ValidateMigrationDrift;
         IgnoreSoftDeleteOnUpdate = original.IgnoreSoftDeleteOnUpdate;
@@ -165,6 +169,27 @@ public sealed record DbOptions
 
     /// <summary>查询拦截器列表。</summary>
     public IReadOnlyList<IQueryInterceptor>? Interceptors { get; init; }
+
+    /// <summary>命令拦截器列表（S2，2026-12-05）——覆盖全部执行路径（读/写/批量/存储过程/原始 SQL）。
+    /// <para>与 <see cref="Interceptors"/> 分工：本项是命令审计入口，<see cref="Interceptors"/> 是
+    /// 查询语义钩子（覆盖 builder 读/写等既有面）。两者同时注册会产生两份事件，不要叠加。</para></summary>
+    public IReadOnlyList<ICommandInterceptor>? CommandInterceptors { get; init; }
+
+    /// <summary>框架内部命令（迁移 DDL、会话 setup SQL、健康检查探针）是否也触发命令拦截器（默认 false）。
+    /// 打开后内部命令以 <see cref="CommandKind.Ddl"/> / <see cref="CommandKind.Setup"/> /
+    /// <see cref="CommandKind.HealthCheck"/> 出现在事件流中。</summary>
+    public bool InterceptInternalCommands { get; init; }
+
+    /// <summary>命令级 Activity 观测（默认 false）——开启后每个公共执行入口产生一个
+    /// <c>PalORM.Query</c> Activity（含 db.system.name / db.operation.name / palorm.outcome 标签）。
+    /// <para>builder 面的 <c>WithTracing()</c> 是逐查询开关；本项是会话级默认，两者互不冲突
+    /// （同一命令可能产生两个 Activity：命令级与会话级开关同时开启时）。</para></summary>
+    public bool EnableCommandTracing { get; init; }
+
+    /// <summary>命令级 Meter 观测（默认 false）——开启后每个公共执行入口记录
+    /// <c>palorm.query.executions</c> / <c>palorm.query.duration</c>（tag = provider/operation/outcome）。
+    /// 无 <see cref="System.Diagnostics.Metrics.MeterListener"/> 监听时指标上报自身短路，开销仅一次开关判断。</summary>
+    public bool EnableCommandMetrics { get; init; }
 
     /// <summary>原生 SQL 查询（QueryAsync 家族）首行列名校验（默认开启，ADR-A）。
     /// 结果集按 ordinal 映射实体，列序错位会静默交换同型列数据；开启后首行比对

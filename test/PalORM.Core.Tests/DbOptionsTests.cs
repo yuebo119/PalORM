@@ -302,6 +302,10 @@ public sealed class DbOptionsTests
             CircuitBreakerResetAfter = TimeSpan.FromSeconds(15),
             CircuitBreakerScope = CircuitBreakerScope.Process,
             Interceptors = interceptors,
+            CommandInterceptors = Array.Empty<ICommandInterceptor>(),
+            InterceptInternalCommands = true,
+            EnableCommandTracing = true,
+            EnableCommandMetrics = true,
             ValidateQueryColumnOrder = false,
             ValidateMigrationDrift = false,
             IgnoreSoftDeleteOnUpdate = true,
@@ -339,6 +343,10 @@ public sealed class DbOptionsTests
         await Assert.That(copy.CircuitBreakerResetAfter).IsEqualTo(TimeSpan.FromSeconds(15));
         await Assert.That(copy.CircuitBreakerScope).IsEqualTo(CircuitBreakerScope.Process);
         await Assert.That(ReferenceEquals(copy.Interceptors, interceptors)).IsTrue();
+        await Assert.That(copy.CommandInterceptors).IsNotNull();
+        await Assert.That(copy.InterceptInternalCommands).IsTrue();
+        await Assert.That(copy.EnableCommandTracing).IsTrue();
+        await Assert.That(copy.EnableCommandMetrics).IsTrue();
         await Assert.That(copy.ValidateQueryColumnOrder).IsFalse();
         await Assert.That(copy.ValidateMigrationDrift).IsFalse();
         await Assert.That(copy.IgnoreSoftDeleteOnUpdate).IsTrue();

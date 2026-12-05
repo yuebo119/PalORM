@@ -37,7 +37,9 @@ public sealed class PoolResetCompletenessTests
     /// 跨租期存活以触发下一次租出复位，PrepareForRentAsync 复位成功后清零）；
     /// _lastReturnedTimestamp（空闲探活时刻：归还时写 TickCount64，跨租期保留以判定空闲时长）；
     /// _pool/_poolBaseOptions/_poolBaseResilience（池标记与
-    /// 复位基准，永不复位）；ResilienceGeneration（单调代际，仅用于 builder 的弹性配置
+    /// 复位基准，永不复位）；_poolBaseCommandInterceptors（S2 命令拦截器池基准，同上——
+    /// 租期加项在 dirty 位置位时释放并复位回本基准）；
+    /// ResilienceGeneration（单调代际，仅用于 builder 的弹性配置
     /// 快照判定；builder 不跨租期存活，代际无需随池基准复位）。</summary>
     private static readonly HashSet<string> KeptAcrossRentals =
     [
@@ -62,7 +64,7 @@ public sealed class PoolResetCompletenessTests
         // F10（2026-12-04）：异步重建单飞完成信号——只在重建进行中非 null，重建 finally
         // 即置 null；Park 前置校验保证归还时无活动操作（重建是操作内行为），故恒 null。
         "_rebuildCompletion",
-        "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseResilience",
+        "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseCommandInterceptors", "_poolBaseResilience",
         "ResilienceGeneration",
     ];
 
