@@ -203,7 +203,10 @@ public static class PalORM_Runtime
     /// <summary>类型 → 数据库表名。</summary>
     public static FrozenDictionary<Type, string> TableNames => Volatile.Read(ref _state)._tableNames;
 
-    /// <summary>类型 → CRUD SQL 集（legacy 兼容载荷，仅旧版本生成器片段写入；运行时不消费）。</summary>
+    /// <summary>类型 → CRUD SQL 集（legacy 兼容载荷，仅旧版本生成器片段写入；运行时不消费）。
+    /// <b>下个 MAJOR 删除</b>（API-26，2026-12-05）：方言 SQL 走 <see cref="CommandSqlsByDialect"/>。</summary>
+    [Obsolete("CommandSqls is a legacy payload the runtime never consumes; use CommandSqlsByDialect. "
+        + "Removed in the next major version.")]
     public static FrozenDictionary<Type, CommandSqlSet> CommandSqls => Volatile.Read(ref _state)._commandSqls;
 
     /// <summary>类型 → 按数据库方言生成的 CRUD SQL。</summary>
@@ -228,7 +231,10 @@ public static class PalORM_Runtime
     /// <summary>类型 → (属性名→列名) 映射 (用于 Include JOIN ON 子句翻译)。</summary>
     public static FrozenDictionary<Type, FrozenDictionary<string, string>> PropertyToColumn => Volatile.Read(ref _state)._propertyToColumn;
 
-    /// <summary>类型 → CREATE TABLE DDL（legacy 兼容载荷，仅旧版本生成器片段写入；运行时不执行）。</summary>
+    /// <summary>类型 → CREATE TABLE DDL（legacy 兼容载荷，仅旧版本生成器片段写入；运行时不执行）。
+    /// <b>下个 MAJOR 删除</b>（API-26，2026-12-05）：方言 DDL 走 <see cref="CreateTableSqlByDialect"/>。</summary>
+    [Obsolete("CreateTableSql is a legacy payload the runtime never executes; use CreateTableSqlByDialect. "
+        + "Removed in the next major version.")]
     public static FrozenDictionary<Type, string> CreateTableSql => Volatile.Read(ref _state)._createTableSql;
 
     /// <summary>类型 → 按数据库方言生成的 CREATE TABLE DDL。</summary>

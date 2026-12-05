@@ -427,9 +427,15 @@ public sealed partial class DataSession<TProvider>
 
     // ─── 存储过程 ──────────────────────────────────────
 
-    /// <summary>存储过程入口。</summary>
+    /// <summary>存储过程入口。SQLite 无存储过程——该方言调用即抛 <see cref="NotSupportedException"/>（API-24）。</summary>
     public StoredProcBuilder StoredProc(string name)
     {
+        // API-24（2026-12-05）：SQLite 没有存储过程/可执行过程对象，入口即拒绝——原形态让
+        // 调用方在构建 CALL 语句并由驱动报语法错时才发现，错误定位远离调用点。
+        if (TProvider.Dialect == SqlDialect.Sqlite)
+            throw new NotSupportedException(
+                "SQLite has no stored procedures; StoredProc is not supported on this dialect. "
+                + "Use QueryAsync/ExecuteAsync with plain SQL instead.");
         // 存储过程可任意改写连接态（会话设置/临时表）——入口即标脏，下次会话初始化统一复位。
         MarkConnectionStateUnknownForRawSql();
         return new StoredProcBuilder(

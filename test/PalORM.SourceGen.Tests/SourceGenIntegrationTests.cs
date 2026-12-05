@@ -328,7 +328,9 @@ internal sealed class SourceGenIntegrationTests
         await Assert.That(sqls.Update).Contains("UPDATE \"test_users\"");
         await Assert.That(sqls.Delete).Contains("DELETE FROM \"test_users\"");
         // 新生成器片段不再携带 legacy 载荷
+#pragma warning disable CS0618 // API-26 只标 Obsolete，字典仍在注册面内供断言
         await Assert.That(PalORM_Runtime.CommandSqls.ContainsKey(typeof(TestUser))).IsFalse();
+#pragma warning restore CS0618
     }
 
     [Test]
@@ -410,7 +412,9 @@ internal sealed class SourceGenIntegrationTests
         await Assert.That(ddl).Contains("INTEGER PRIMARY KEY");
         await Assert.That(ddl).DoesNotContain("AUTOINCREMENT");
         // 新生成器片段不再携带 legacy 载荷
+#pragma warning disable CS0618 // API-26 只标 Obsolete，字典仍在注册面内供断言
         await Assert.That(PalORM_Runtime.CreateTableSql.ContainsKey(typeof(TestUser))).IsFalse();
+#pragma warning restore CS0618
     }
 
     [Test]

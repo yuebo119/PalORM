@@ -622,19 +622,9 @@ public sealed class SessionConcurrencyTests
         await Assert.That(ex.Message.Contains("主连接", StringComparison.Ordinal)).IsFalse();
     }
 
-    [Test]
-    public async Task StoredProc_UsesCurrentSessionTransaction()
-    {
-        await using var resources = new ConcurrencyResources();
-        await using DbTransaction transaction =
-            await resources.Session.BeginTransactionAsync();
-
-        await resources.Session.StoredProc("test_proc").ExecuteAsync();
-
-        await Assert.That(resources.Connection.LastCommandTransaction)
-            .IsSameReferenceAs(transaction);
-        await transaction.CommitAsync();
-    }
+    // API-24（2026-12-05）：原 StoredProc_UsesCurrentSessionTransaction 依赖 SQLite 上的
+    // StoredProcBuilder 执行路径；SQLite 无存储过程、入口现在即抛 NotSupportedException。
+    // 事务绑定契约需在 PG/MySQL 真库用例中覆盖（登记缺口见 API 设计审计方案 §8）。
 
     [Test]
     public async Task QueryBuilder_CreatedBeforeTransaction_UsesTransactionAtExecution()

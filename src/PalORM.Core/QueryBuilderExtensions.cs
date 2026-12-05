@@ -401,6 +401,7 @@ public static class QueryBuilderExtensions
     /// 未命中则执行查询并将副本写入缓存。</para></summary>
     public static ValueTask<List<T>> ToListAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         // R4（2026-10-12）：读预热（写路径 step16-P1 同型）——Enter 的 AsyncLocal 写落在
         // 调用方持久 EC，体内守卫命中免写（每读省一次 EC 拷贝，探针 readprewarm A/B -72B/op）
         if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
@@ -410,6 +411,7 @@ public static class QueryBuilderExtensions
 
     private static async ValueTask<List<T>> ToListEntryAsync<T>(QueryBuilder<T> builder, CancellationToken ct) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
         // E8-01（2026-11-24）：投影守卫必须在缓存命中之前——原守卫只在 ExecuteListCoreAsync
@@ -447,6 +449,7 @@ public static class QueryBuilderExtensions
         Func<T, CancellationToken, ValueTask> action,
         CancellationToken ct = default) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(action);
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
@@ -463,6 +466,7 @@ public static class QueryBuilderExtensions
         CancellationToken ct,
         object? operationOwner = null) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Partial Select projection is not supported for entity queries; use the full entity query or an explicit QueryAsync projection type.");
@@ -696,6 +700,7 @@ public static class QueryBuilderExtensions
     /// <para>内部限制 Take(1) 并跳过缓存写入——截断结果写入用户缓存键会导致同键 ToListAsync 静默丢行。</para></summary>
     public static ValueTask<T?> FirstOrDefaultAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             builder._operationState.PrewarmCurrentOperationOwner();
         return FirstOrDefaultEntryAsync(builder, ct);
@@ -717,6 +722,7 @@ public static class QueryBuilderExtensions
     /// <para>内部限制 Take(2) 检测多行并跳过缓存写入（同 FirstOrDefaultAsync 的截断防护）。</para></summary>
     public static async ValueTask<T> SingleAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         var limited = builder;
         limited._take = 2;
         limited._takeLiteral = true;   // SQLite 上内联成 LIMIT 2（同 FirstOrDefaultAsync）
@@ -730,6 +736,7 @@ public static class QueryBuilderExtensions
     /// <para>内部限制 Take(2) 检测多行并跳过缓存写入（同 FirstOrDefaultAsync 的截断防护）。</para></summary>
     public static async ValueTask<T?> SingleOrDefaultAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         var limited = builder;
         limited._take = 2;
         limited._takeLiteral = true;   // SQLite 上内联成 LIMIT 2（同 FirstOrDefaultAsync）
@@ -754,6 +761,7 @@ public static class QueryBuilderExtensions
         QueryBuilder<T> builder, int maxRows, CancellationToken ct, object? operationOwner = null)
         where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Partial Select projection is not supported for entity queries; use the full entity query or an explicit QueryAsync projection type.");
@@ -853,6 +861,7 @@ public static class QueryBuilderExtensions
     public static ValueTask<(List<T> Rows, long Total)> ToPageAsync<T, TKey>(this QueryBuilder<T> builder,
         int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue = default, bool descending = true, CancellationToken ct = default) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         if (builder.HasClause(QueryClauseKind.OrderBy))
             throw new InvalidOperationException(
                 "ToPageAsync performs keyset pagination on the orderBy argument and cannot be combined with a pre-configured OrderBy; remove the existing OrderBy call.");
@@ -896,6 +905,7 @@ public static class QueryBuilderExtensions
     private static async ValueTask<(List<T> Rows, long Total)> ToPageEntryAsync<T, TKey>(QueryBuilder<T> builder,
         int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue, bool hasCursor, bool descending, CancellationToken ct) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
         // DIG-B2（2026-11-24）：ToPageAsync 是第五个执行入口，投影守卫必须与 ToList/
@@ -1265,6 +1275,7 @@ public static class QueryBuilderExtensions
     /// 拦截器泄漏。可观测性用 WithTracing/WithMetrics（QueryObservation 随 GridReader.DisposeAsync 收尾）。</para></summary>
     internal static async ValueTask<GridReader> QueryMultipleCoreAsync<T>(this QueryBuilder<T> builder, FormattableString sql, CancellationToken ct = default) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(sql);
         // ITM-523: 守卫只统计"用户实质子句"——Tag/TagWithCaller 产生的 Comment 类别与
         // From<T>() 注入的 DefaultFilter 均应豁免，否则加个 Tag 就误触误用异常。
@@ -1406,6 +1417,9 @@ public static class QueryBuilderExtensions
     public static async ValueTask<long> CountAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default)
         where T : class, new()
     {
+        builder.ThrowIfUninitialized();
+        builder.ThrowIfUninitialized();
+        builder.ThrowIfUninitialized();
         // Count 走 BuildCountSql（ToPage 的通用内核支持 GroupBy），但聚合终结符与 session
         // Count 语义对齐——分组/排序等子句在此显式拒绝。
         builder.ThrowIfAggregateUnsupported();
@@ -1422,6 +1436,7 @@ public static class QueryBuilderExtensions
     public static async ValueTask<bool> AnyAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default)
         where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         object? value = await ExecuteAggregateScalarAsync(
             builder, builder.BuildAnySql(), "any", ct).ConfigureAwait(false);
         return value is not null;
@@ -1432,6 +1447,7 @@ public static class QueryBuilderExtensions
         this QueryBuilder<T> builder, Expression<Func<T, object?>> member, CancellationToken ct = default)
         where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(member);
         string propertyName = MemberResolver.GetMemberName(member);
         object? value = await ExecuteAggregateScalarAsync(
@@ -1447,6 +1463,7 @@ public static class QueryBuilderExtensions
         this QueryBuilder<T> builder, Expression<Func<T, TValue>> member, CancellationToken ct = default)
         where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(member);
         string propertyName = MemberResolver.GetMemberName(member);
         object? value = await ExecuteAggregateScalarAsync(
@@ -1459,6 +1476,7 @@ public static class QueryBuilderExtensions
         this QueryBuilder<T> builder, Expression<Func<T, TValue>> member, CancellationToken ct = default)
         where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(member);
         string propertyName = MemberResolver.GetMemberName(member);
         object? value = await ExecuteAggregateScalarAsync(
@@ -1471,6 +1489,7 @@ public static class QueryBuilderExtensions
         this QueryBuilder<T> builder, Expression<Func<T, object?>> member, CancellationToken ct = default)
         where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(member);
         string propertyName = MemberResolver.GetMemberName(member);
         object? value = await ExecuteAggregateScalarAsync(
@@ -1486,6 +1505,7 @@ public static class QueryBuilderExtensions
         QueryBuilder<T> builder, string sql, string operation, CancellationToken ct)
         where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         DbConnection connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
         await using DbCommand command = connection.CreateCommand();
         command.Transaction = builder.GetActiveTransaction();
@@ -1516,6 +1536,7 @@ public static class QueryBuilderExtensions
         QueryBuilder<T> builder, string operation, string sql,
         IReadOnlyList<ParameterBinding> updateParameters, CancellationToken ct) where T : class, new()
     {
+        builder.ThrowIfUninitialized();
         string provider = builder._dialect.GetName();
         List<IQueryInterceptor> interceptors = builder._interceptors;
         bool observed = builder._tracing || builder._metrics;

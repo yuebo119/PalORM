@@ -1064,6 +1064,16 @@ public struct QueryBuilder<T> where T : class, new()
             : _operationState.GetActiveTransaction();
     }
 
+    /// <summary>API-25（2026-12-05）：未初始化守卫——<c>default(QueryBuilder&lt;T&gt;)</c> 没有连接、
+    /// 方言与元数据，终结符执行会在深处 NRE；读/写/聚合/多结果集内核入口统一给出明确异常。</summary>
+    internal void ThrowIfUninitialized()
+    {
+        if (_conn is null && _readConnProvider is null)
+            throw new InvalidOperationException(
+                "This QueryBuilder is uninitialized (default(QueryBuilder<T>)); it has no connection or dialect. "
+                + "Create it with session.From<T>() before executing.");
+    }
+
     /// <summary>A9（2026-10-01 全 API 逐项轮）：读查询命令的惰性晋升复用（PL-2 泛化）——
     /// 同 SQL 文本（形状缓存命中即同文本）+ 同连接 + 非并行读作用域时返回晋升命令
     ///（调用方负责逐位置就地写参数值与"不 Dispose 归还"）；未晋升返回 null（调用方走新建路径）。

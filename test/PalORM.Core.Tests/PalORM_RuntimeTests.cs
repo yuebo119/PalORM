@@ -84,7 +84,9 @@ public sealed class PalORM_RuntimeTests
 
         Type entityType = typeof(InconsistentFragmentEntity);
         await Assert.That(PalORM_Runtime.TableNames.ContainsKey(entityType)).IsFalse();
+#pragma warning disable CS0618 // legacy 字典仍在注册原子性断言面内（API-26 只标 Obsolete，未删除）
         await Assert.That(PalORM_Runtime.CommandSqls.ContainsKey(entityType)).IsFalse();
+#pragma warning restore CS0618
         await Assert.That(PalORM_Runtime.BindInsert.ContainsKey(entityType)).IsFalse();
         await Assert.That(PalORM_Runtime.PropertyToColumn.ContainsKey(entityType)).IsFalse();
         await Assert.That(PalORM_Runtime.CrudMetadatas.ContainsKey(entityType)).IsFalse();
