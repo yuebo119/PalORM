@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 
@@ -263,6 +264,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>链式追加 WHERE/AND 条件。用户条件整体括号包裹并与默认过滤（软删/租户）
     /// 分组组合：WHERE defaults AND ((A) OR (B))——用户 OR 无法绕过默认过滤（ITM-401 根治）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Where(FormattableString clause)
     {
         ArgumentNullException.ThrowIfNull(clause);  // ITM-664：null 在 BindFormattableString 处 NRE，入口显式拒绝
@@ -276,6 +278,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>链式追加 OR 条件——仅与既有用户条件 OR 组合；默认过滤（软删/租户）恒以 AND 前置，不受影响。
     /// <para>首个用户子句使用 OrWhere 时无既有条件可 OR，语义等价 <see cref="Where"/>。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrWhere(FormattableString clause)
     {
         ArgumentNullException.ThrowIfNull(clause);  // ITM-664
@@ -299,6 +302,7 @@ public struct QueryBuilder<T> where T : class, new()
         => FormattableSqlFormatter.CloseParenthesisSuffix(sql, dialect);
 
     /// <summary>排序。重复调用退化为多键续排（等价 ThenBy）——避免生成双 ORDER BY 非法 SQL（ITM-306）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrderBy<TKey>(Expression<Func<T, TKey>> member, bool descending = false)
     {
         AddOrderBy(member, descending);
@@ -311,6 +315,7 @@ public struct QueryBuilder<T> where T : class, new()
     // 属性名不在映射内时在构建期抛 InvalidOperationException（与表达式重载同一错误消息）。
 
     /// <summary>按属性名排序（字符串重载）——省略调用点表达式树，列名仍走 [Column] 映射校验。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrderBy(string propertyName, bool descending = false)
     {
         MemberResolver.GetColumnName<T>(propertyName);   // 未映射属性构建期失败（与表达式重载同口径）
@@ -323,14 +328,17 @@ public struct QueryBuilder<T> where T : class, new()
     /// 列为可用 API，而源码里从未存在：调用方写出 <c>.OrderByDescending(x =&gt; x.Id)</c> 时，
     /// 编译器会去匹配 LINQ 的 <c>OrderByDescending</c> 扩展并抛出难以归因的
     /// CS0411「无法推断类型参数」，而不是"方法不存在"。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrderByDescending<TKey>(Expression<Func<T, TKey>> member)
         => OrderBy(member, descending: true);
 
     /// <summary>按属性名降序排序（字符串重载）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrderByDescending(string propertyName)
         => OrderBy(propertyName, descending: true);
 
     /// <summary>在既有排序上追加次级排序键。无前置 <see cref="OrderBy{TKey}"/> 时抛 <see cref="InvalidOperationException"/>。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ThenBy<TKey>(Expression<Func<T, TKey>> member, bool descending = false)
     {
         ArgumentNullException.ThrowIfNull(member);
@@ -341,6 +349,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>按属性名追加次级排序键（字符串重载）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ThenBy(string propertyName, bool descending = false)
     {
         if (!HasClause(QueryClauseKind.OrderBy))
@@ -351,14 +360,17 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>降序次级排序键——<see cref="ThenBy{TKey}"/> 的 <c>descending: true</c> 便捷形态。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ThenByDescending<TKey>(Expression<Func<T, TKey>> member)
         => ThenBy(member, descending: true);
 
     /// <summary>按属性名降序追加次级排序键（字符串重载）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ThenByDescending(string propertyName)
         => ThenBy(propertyName, descending: true);
 
     /// <summary>配置 SQL 投影。当前仅支持 DryRun/ToSql；实体执行需完整 RowFactory，部分投影会明确失败。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Select(params Expression<Func<T, object?>>[] members)
     {
         ArgumentNullException.ThrowIfNull(members);
@@ -375,6 +387,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>按属性名配置 SQL 投影（字符串重载）——省略调用点表达式树，列名仍走 [Column] 映射校验。
     /// 与表达式重载同一存储形态（裸列名），限定名在构建时按当前 FROM 源求值。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Select(params string[] propertyNames)
     {
         ArgumentNullException.ThrowIfNull(propertyNames);
@@ -388,6 +401,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>限制返回行数（LIMIT）。n 必须为正数。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Take(int n)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(n);
@@ -396,6 +410,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>跳过前 n 行（OFFSET）。n 不能为负；裸 OFFSET 的方言差异（SQLite/MySQL）由构建器自动处理。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Skip(int n)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(n);
@@ -407,21 +422,25 @@ public struct QueryBuilder<T> where T : class, new()
     /// <para>列名经表名/CTE 名限定（ITM-641——JOIN 下与关联表同名列不再产生 ambiguous column，
     /// 与 OrderBy/GroupBy/AddWhereComparison 的 GetQualifiedColumnName 口径对齐）。</para>
     /// <para>空集合生成恒假条件 1=0（IN () 是非法 SQL）；超过 500 个值按批次切分为多个 IN 片段 OR 组合，规避各数据库参数上限。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WhereIn<TValue>(Expression<Func<T, TValue>> member, IEnumerable<TValue> values)
         => AddInClause(member, values, negated: false, nameof(WhereIn));
 
     /// <summary>按属性名追加参数化 IN 条件（字符串重载）——列名走 [Column] 映射校验，
     /// 与表达式重载同一内核与同一 SQL 文本。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WhereIn<TValue>(string propertyName, IEnumerable<TValue> values)
         => AddInClause(GetQualifiedColumnName(propertyName), values, negated: false, nameof(WhereIn));
 
     /// <summary>追加参数化 NOT IN 条件，与既有条件 AND 组合。
     /// <para>列名经表名/CTE 名限定（同 <c>WhereIn</c>，ITM-641）。</para>
     /// <para>空集合为 no-op（排除空集等于不过滤）；超过 500 个值按批次切分为多个 NOT IN 片段 AND 组合。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WhereNotIn<TValue>(Expression<Func<T, TValue>> member, IEnumerable<TValue> values)
         => AddInClause(member, values, negated: true, nameof(WhereNotIn));
 
     /// <summary>按属性名追加参数化 NOT IN 条件（字符串重载）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WhereNotIn<TValue>(string propertyName, IEnumerable<TValue> values)
         => AddInClause(GetQualifiedColumnName(propertyName), values, negated: true, nameof(WhereNotIn));
 
@@ -569,18 +588,22 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>INNER JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> InnerJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
         => AddJoin<TJoin>("INNER", onClause);
 
     /// <summary>LEFT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> LeftJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
         => AddJoin<TJoin>("LEFT", onClause);
 
     /// <summary>RIGHT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> RightJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
         => AddJoin<TJoin>("RIGHT", onClause);
 
     /// <summary>追加 GROUP BY 分组列。重复调用追加多列；列名带表限定，JOIN 下不产生 ambiguous column。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> GroupBy(Expression<Func<T, object?>> member)
     {
         ArgumentNullException.ThrowIfNull(member);
@@ -590,6 +613,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>按属性名追加 GROUP BY 分组列（字符串重载）——列名走 [Column] 映射校验，
     /// 与表达式重载同一表限定与拼接规则。文本与 ORDER BY 同款按输入六元组记忆化。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> GroupBy(string propertyName)
     {
         MemberResolver.GetColumnName<T>(propertyName);   // 未映射属性构建期失败
@@ -617,6 +641,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>追加 HAVING 条件（作用于分组后），参数化绑定；重复调用以 AND 组合。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Having(FormattableString clause)
     {
         ArgumentNullException.ThrowIfNull(clause);  // ITM-664
@@ -626,6 +651,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>追加 UPDATE 的 SET 赋值项，值参数化绑定。至少一个 Set 才能执行 ExecuteNonQueryAsync。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Set<TValue>(Expression<Func<T, TValue>> member, TValue value)
     {
         ArgumentNullException.ThrowIfNull(member);
@@ -634,6 +660,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>按属性名追加 UPDATE 的 SET 赋值项（字符串重载）——列名走 [Column] 映射校验，
     /// 与表达式重载同一参数化与敏感列掩码登记。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Set<TValue>(string propertyName, TValue value)
     {
         // PT-1（2026-12-03）：不再标脏连接态。UPDATE 的 SET 值全部经 @pN 参数化、列名经
@@ -665,6 +692,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>按外键/主键 INNER JOIN 已注册子实体 TChild 的表。仅生成 JOIN 子句，不装配导航对象。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Include<TChild>(Expression<Func<T, object?>> fk,
         Expression<Func<TChild, object?>> pk) where TChild : class, new()
     {
@@ -681,6 +709,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>在 <see cref="Include{TChild}"/> 基础上按两端键继续 INNER JOIN 孙实体 TGrandChild 的表。
     /// 两实体均需已注册；仅生成 JOIN 子句，不装配导航对象。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ThenInclude<TGrandChild, TParent>(
         Expression<Func<TGrandChild, object?>> grandChildKey,
         Expression<Func<TParent, object?>> parentKey)
@@ -703,6 +732,7 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>追加调用方负责安全性的窗口 SQL 片段。不得传入不可信内容。
     /// <para><b>ITM-886</b>：与 <see cref="Raw(string)"/> 同款控制字符防线（ITM-584 NUL 截断
     /// 向量）——"调用方负责"约定下仍拒绝驱动/服务端 C 层可截断/重定界的字符，三入口防线一致。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> UnsafeWindowOver(string func, string over)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(func);
@@ -731,6 +761,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>定义 CTE（WITH cteName AS (subquery)），子查询参数化绑定；后续主查询 FROM 该 CTE 而非实体表。
     /// <para>列名限定与 OrderBy/GroupBy 也切换为 CTE 名——子查询需输出实体全部列。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> With(string cteName, FormattableString subquery)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cteName);
@@ -752,6 +783,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>标记为拆分查询：构建 SQL 时移除 JOIN 只查根实体，JOIN 参数同步排除。
     /// <para>当前不执行导航对象装配，仅影响根查询构建。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> AsSplitQuery()
     {
         _splitQuery = true;
@@ -762,6 +794,7 @@ public struct QueryBuilder<T> where T : class, new()
     /// <para><b>SQLite 上构建期拒绝</b>（ITM-639 终态）：SQLite 没有行级锁，'FOR UPDATE'/'FOR SHARE'
     /// 是非法语法。旧形态是构建期放过、执行期由数据库报语法错；现在改为调用即抛
     /// <see cref="NotSupportedException"/>，错误定位到调用点而不是执行期。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ForUpdate(bool skipLocked = false)
     {
         ThrowIfRowLockUnsupported(nameof(ForUpdate));
@@ -771,6 +804,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>追加 FOR SHARE 共享锁——允许并发读、阻止并发写。需在事务内使用才有意义。
     /// <para><b>SQLite 上构建期拒绝</b>：同 <see cref="ForUpdate"/>（ITM-639 终态）。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ForShare()
     {
         ThrowIfRowLockUnsupported(nameof(ForShare));
@@ -799,6 +833,7 @@ public struct QueryBuilder<T> where T : class, new()
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3267:LoopsShouldBeSimplifiedWithLinq",
         Justification = "构建器热路径上的防线：LINQ Where+Any 分配委托+迭代器。手写循环零分配（同 SqlShapeCache.FindMatch 口径）。")]
+    [MustUseReturnValue]
     public QueryBuilder<T> Raw(string literal)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(literal);
@@ -819,6 +854,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>为 SQL 附加块注释标记（业务标识/排查关联）。拒绝注释定界符与 NUL 字符。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Tag(string name)
     {
         AddClause(QueryClauseKind.Comment, $"/* {ValidateSqlComment(name)} */");
@@ -829,17 +865,21 @@ public struct QueryBuilder<T> where T : class, new()
     /// r19/ITM-705：只取文件名（[CallerFilePath] 是编译机绝对路径——完整路径随 SQL 注释
     /// 发送到数据库服务器会泄露内部目录结构）；行号+成员名保留排查价值。
     /// 生产环境仍建议使用 Tag(name) 传业务标识。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> TagWithCaller([CallerMemberName] string? member = null,
         [CallerFilePath] string? file = null, [CallerLineNumber] int line = 0)
         => Tag($"{System.IO.Path.GetFileName(file)}:{line} {member}");
 
     /// <summary>路由到只读连接（若配置了读连接工厂）。活跃事务或写操作时自动回退主连接。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ForRead() { _useReadRoute = true; return this; }
 
     /// <summary>强制路由回主（写）连接，撤销 <see cref="ForRead"/> 的读路由。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ForWrite() { _useReadRoute = false; return this; }
 
     /// <summary>覆盖本查询的命令超时（秒）。必须为正数；仅影响当前构建器。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithCommandTimeout(int seconds)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(seconds);
@@ -857,6 +897,7 @@ public struct QueryBuilder<T> where T : class, new()
     /// 诊断工具中可见）。单租户会话 key 原样。进程级默认实例（未注入
     /// <c>DbOptions.QueryCache</c>）仍为全局共享——需要按租户控制容量/TTL 时，为每租户注入
     /// 独立缓存实例（推荐路径，容量语义按租户独立）。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithCache(string cacheKey, TimeSpan? ttl = null)
     {
         _cacheKey = cacheKey;
@@ -865,6 +906,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>在参数绑定完成后调用 Provider 的 <see cref="DbCommand.PrepareAsync(CancellationToken)"/>。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> AsPrepared()
     {
         _prepared = true;
@@ -872,6 +914,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>绑定既有事务。事务必须属于本构建器的主连接，否则抛 <see cref="ArgumentException"/>。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithTransaction(DbTransaction tran)
     {
         ArgumentNullException.ThrowIfNull(tran);
@@ -888,6 +931,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>为查询执行启用 PalORM Activity。追踪数据不包含 SQL、参数或调用方路径。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithTracing()
     {
         _tracing = true;
@@ -899,6 +943,7 @@ public struct QueryBuilder<T> where T : class, new()
     /// 禁止拼接动态值（Id/时间戳等）——高基数会在指标后端（Prometheus 等）裂出海量时间序列。</para>
     /// <para>name 透传为 metrics tag <c>palorm.query.name</c>（Activity tracing 的 tag 集不变）；
     /// 指标维度原有 operation/provider/outcome 三维保持。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithMetrics(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
