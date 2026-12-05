@@ -73,12 +73,31 @@ public sealed class DataSessionPool<TProvider> : IAsyncDisposable
         }
         if (discarded is null && rented is not null)
         {
-            ValueTask prep = rented.PrepareForRentAsync(ct);
+            ValueTask prep;
+            try
+            {
+                prep = rented.PrepareForRentAsync(ct);
+            }
+            catch
+            {
+                // L-6（2026-12-05）：PrepareForRentAsync 的同步路径可能直接抛出（非返回
+                // faulted ValueTask）——此时会话已从空闲队列弹出，不销毁会让它脱离池管理
+                // （既不驻留也不归还）。走与异步失败相同的销毁重建路径。
+                return RentAfterPrepareFailureAsync(rented, ct);
+            }
             if (prep.IsCompletedSuccessfully)
                 return new ValueTask<DataSession<TProvider>>(rented);
             return FinishRentedPrepareAsync(rented, prep, ct);
         }
         return RentSlowAsync(rented, discarded, ct);
+    }
+
+    private async ValueTask<DataSession<TProvider>> RentAfterPrepareFailureAsync(
+        DataSession<TProvider> rented, CancellationToken ct)
+    {
+        try { await rented.TearDownFromPoolAsync().ConfigureAwait(false); }
+        catch (Exception cleanupException) { _ = cleanupException; }
+        return await CreateFreshSessionAsync(ct).ConfigureAwait(false);
     }
 
     private async ValueTask<DataSession<TProvider>> FinishRentedPrepareAsync(

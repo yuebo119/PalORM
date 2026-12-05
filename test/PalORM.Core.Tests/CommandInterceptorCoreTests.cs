@@ -144,7 +144,7 @@ public sealed class CommandInterceptorCoreTests
         await using SqliteCommand command = keeper.CreateCommand();
         command.CommandText = "SELECT id, name FROM cmd_sink ORDER BY id";
 
-        DataSession<SqliteProvider>.CommandReader result = await session.ExecuteReaderCoreAsync(
+        CommandReader result = await session.ExecuteReaderCoreAsync(
             command, ContextFor(command, CommandKind.Select), default);
         await using DbDataReader reader = result.Reader;
         int count = 0;

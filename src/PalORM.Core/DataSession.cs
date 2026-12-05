@@ -673,8 +673,11 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
         private static string CreateScope(object tenantId)
         {
+            // L-2（2026-12-05）：类型名入键——int 1 与 string "1" 的 ToString 相同，
+            // 同进程内两个租户会共享缓存命名空间（跨租户命中）。类型名使映射回到单射。
+            string typeName = tenantId.GetType().FullName ?? tenantId.GetType().Name;
             string value = tenantId.ToString() ?? string.Empty;
-            return $"__t:{value.Length}:{value}";
+            return $"__t:{typeName.Length}:{typeName}:{value.Length}:{value}";
         }
     }
     internal object? _tenantId;
@@ -981,6 +984,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 Volatile.Write(ref _options, _poolBaseOptions!);
                 _commandTimeoutSeconds = _poolBaseOptions!.CommandTimeoutSeconds;
                 Volatile.Write(ref _resilience, _poolBaseResilience!);
+                // L-9（2026-12-05）：配置代际随复位推进——旧代际 builder 跨租期使用时
+                // 代际判断失真（配置已变但代际未动，builder 会误用旧执行器）。
+                ResilienceGeneration++;
             }
             _rentDirtyMask = 0;
         }
@@ -1667,6 +1673,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
     }
 
+    /// <summary>L-7（2026-12-05）：跟随者醒来后的复查——首领重建失败时完成信号仍会
+    /// TrySetResult（finally 不区分成败）；不复查则跟随者继续用死连接，错误延迟而非暴露。</summary>
+    private void ThrowIfRebuildLeftConnectionPoisoned()
+    {
+        if (Volatile.Read(ref _connectionPoisoned) != 0)
+            throw new InvalidOperationException(
+                "The connection rebuild initiated by a concurrent operation did not complete; "
+                + "the session's connection is unusable. Retry the operation or create a new session.");
+    }
+
     /// <summary>C7（2026-12-03）：异步带超时判死重建，接入 <see cref="DbOptions.ConnectionTimeout"/> 与调用方 <paramref name="ct"/>。</summary>
     internal async ValueTask RebuildConnectionIfNeededAsync(CancellationToken ct = default)
     {
@@ -1692,6 +1708,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         if (waitTask is not null)
         {
             await waitTask.WaitAsync(ct).ConfigureAwait(false);
+            ThrowIfRebuildLeftConnectionPoisoned();
             return;
         }
         try
@@ -1827,46 +1844,54 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // 直接 await ExecuteNonQueryAsync/ExecuteReaderAsync/ExecuteScalarAsync，异步异常不进
     // 任何 catch → 判死标记从不置位，外部关连接后这些路径不会自愈。统一走包装方法，
     // 命中 IsConnectionFailure 即置位（MarkConnectionPoisoned 内置过滤，不误伤其他异常）。
-    internal async ValueTask<int> ExecuteRowsWithPoisonAsync(DbCommand command, CancellationToken ct)
-    {
-        // DEC-4 兜底面（2026-11-23）：批量/单条写入的 binder 绕过 CreateParameter 的创建期归一，
-        // 执行前统一补一次（幂等；非 PG 方言为空实现，闭式泛型下不产生调用）。
-        TProvider.NormalizeCommandParameters(command);
-        try { return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false); }
-        catch (Exception ex) { MarkConnectionPoisoned(ex); throw; }
-    }
+    // S2b（2026-12-05）：包装方法改为统一执行内核的适配器——归一/拦截/判死/分流只在
+    // DataSession.Commands.cs 的五个内核里实现一次；此处只负责把命令与种类映射为 context。
+    internal ValueTask<int> ExecuteRowsWithPoisonAsync(
+        DbCommand command, CommandKind kind, CancellationToken ct, bool isInternal = false)
+        => ExecuteRowsCoreAsync(command, CreateCommandContext(command, kind, isInternal: isInternal), ct);
 
-    internal async ValueTask<DbDataReader> ExecuteReaderWithPoisonAsync(DbCommand command, CancellationToken ct)
-    {
-        // DEC-4 归一（2026-11-24 补面）：INSERT…RETURNING 走 reader 叶子，其 binder 用驱动工厂
-        // 建参、绕过 CreateParameter 的创建期归一——此前只在 ExecuteNonQuery 叶子补，reader 侧
-        // 漏掉会让 RETURNING 路径的 DateTime 参数保持原 Kind（真库实测：PG 直接拒绝写入）。
-        TProvider.NormalizeCommandParameters(command);
-        try { return await command.ExecuteReaderAsync(ct).ConfigureAwait(false); }
-        catch (Exception ex) { MarkConnectionPoisoned(ex); throw; }
-    }
+    internal ValueTask<CommandReader> ExecuteReaderWithPoisonAsync(
+        DbCommand command, CommandKind kind, CancellationToken ct, bool isInternal = false)
+        => ExecuteReaderCoreAsync(command, CreateCommandContext(command, kind, isInternal: isInternal), ct);
 
-    internal async ValueTask<object?> ExecuteScalarWithPoisonAsync(DbCommand command, CancellationToken ct)
-    {
-        // 同上：窄 RETURNING（只回主键）走 scalar 叶子。
-        TProvider.NormalizeCommandParameters(command);
-        try { return await command.ExecuteScalarAsync(ct).ConfigureAwait(false); }
-        catch (Exception ex) { MarkConnectionPoisoned(ex); throw; }
-    }
+    internal ValueTask<object?> ExecuteScalarWithPoisonAsync(
+        DbCommand command, CommandKind kind, CancellationToken ct, bool isInternal = false)
+        => ExecuteScalarCoreAsync(command, CreateCommandContext(command, kind, isInternal: isInternal), ct);
 
-    internal async ValueTask<int> ExecuteBatchWithPoisonAsync(DbBatch batch, CancellationToken ct)
-    {
-        // DbBatch 的参数挂在各 BatchCommand 上（外层 batch 无参数集合），归一必须逐个命令做。
-        NormalizeBatchCommands(batch);
-        try { return await batch.ExecuteNonQueryAsync(ct).ConfigureAwait(false); }
-        catch (Exception ex) { MarkConnectionPoisoned(ex); throw; }
-    }
+    internal ValueTask<int> ExecuteBatchWithPoisonAsync(DbBatch batch, CommandKind kind, CancellationToken ct)
+        => ExecuteBatchRowsCoreAsync(batch, CreateBatchCommandContext(batch, kind), ct);
 
-    internal async ValueTask<DbDataReader> ExecuteBatchReaderWithPoisonAsync(DbBatch batch, CancellationToken ct)
+    internal ValueTask<CommandReader> ExecuteBatchReaderWithPoisonAsync(DbBatch batch, CommandKind kind, CancellationToken ct)
+        => ExecuteBatchReaderCoreAsync(batch, CreateBatchCommandContext(batch, kind), ct);
+
+    /// <summary>命令 → 上下文映射（Sql/参数取命令现值；事务与方言取会话现值）。
+    /// <paramref name="isReadRoute"/> 由读路由调用点显式传入，其余路径为 false。</summary>
+    private CommandContext CreateCommandContext(
+        DbCommand command, CommandKind kind, bool isReadRoute = false, bool isInternal = false)
+        => new()
+        {
+            Sql = command.CommandText,
+            Parameters = command.Parameters,
+            Kind = kind,
+            Dialect = TProvider.Dialect,
+            InTransaction = IsInTransaction,
+            IsReadRoute = isReadRoute,
+            IsInternal = isInternal,
+        };
+
+    /// <summary>DbBatch → 上下文（外层只承载种类/方言/事务；Sql 与参数由内核逐 BatchCommand 替换）。</summary>
+    private CommandContext CreateBatchCommandContext(DbBatch batch, CommandKind kind)
     {
-        NormalizeBatchCommands(batch);
-        try { return await batch.ExecuteReaderAsync(ct).ConfigureAwait(false); }
-        catch (Exception ex) { MarkConnectionPoisoned(ex); throw; }
+        DbBatchCommandCollection commands = batch.BatchCommands;
+        return new CommandContext
+        {
+            Sql = commands.Count > 0 ? commands[0].CommandText : string.Empty,
+            // 外层 DbBatch 无参数集合；内核的 ForBatchCommand 会按批内命令替换，外层值不外露。
+            Parameters = commands.Count > 0 ? commands[0].Parameters : null!,
+            Kind = kind,
+            Dialect = TProvider.Dialect,
+            InTransaction = IsInTransaction,
+        };
     }
 
     /// <summary>DbBatch 的逐命令归一（DEC-4 补面，2026-11-24）：外层 DbBatch 无参数集合，
@@ -2169,7 +2194,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // FLT4-2（2026-11-09）：原实现只包 ValueTask 构造不 await，异步异常（如连接判死）
     // 落在返回的 ValueTask 里、根本进不了 catch——写路径的连接判死标记从未置位。
     // 改 async + await 后异步异常可被 MarkConnectionPoisoned 捕获。
-    private async ValueTask<int> ExecuteWriteRowsAsync(DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
+    private async ValueTask<int> ExecuteWriteRowsAsync(
+        DbCommand command, DbTransaction? activeTransaction, CommandKind kind, CancellationToken ct)
     {
         // A01（2026-12-04，P2-01，§7.3 裁决）：写路径成功路径不租 CTS——原实现（W3 前置判定后
         // 非直通配置仍走执行器）每写操作租一次 CTS 并包一层状态机。写命令不重试、不触熔断；
@@ -2178,9 +2204,12 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         // 超时归一是异常路径行为：D4 解包 + 驱动超时内层 + MySQL 耗时判定统一在 catch。
         long startTimestamp = CommandTimeoutNormalizer.Begin(
             CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
+        // S2b：事务句柄只用于调用方可读性（命令的 Transaction 属性由调用方设置）。
+        _ = activeTransaction;
         try
         {
-            return await ExecuteWriteRowsCoreAsync(command, activeTransaction, ct).ConfigureAwait(false);
+            return await ExecuteRowsCoreAsync(
+                command, CreateCommandContext(command, kind), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -2191,35 +2220,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
     }
 
-    private static ValueTask<int> ExecuteWriteRowsCoreAsync(DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
-    {
-        // A01：事务内与事务外同构直调（执行器不再参与写路径；activeTransaction 仅为签名
-        // 兼容与调用点可读性保留——命令的 Transaction 属性由调用方设置）。
-        _ = activeTransaction;
-        return ExecuteRowsCoreAsync(command, ct);
-    }
-
-    /// <summary>A2（2026-10-01 全 API 逐项轮）：`new ValueTask&lt;int&gt;(task)` 直包替代
-    /// async 方法——写路径直通分支（每操作必经）省一个异步状态机；ConfigureAwait
-    /// 由消费端覆盖（ValueTask 包装 Task 的 awaiter 即 Task 的 awaiter）。
-    /// <para>Provider 覆写 <see cref="IDbProvider.PreferSynchronousIo"/> 时走同步叶子
-    /// （进程内引擎的异步 API 本就是同步执行，异步形态只多付脚手架）。</para></summary>
-    private static ValueTask<int> ExecuteRowsCoreAsync(DbCommand command, CancellationToken ct)
-    {
-        // DEC-4 兜底面（2026-11-23）：单条写入的生成 binder 用驱动工厂建参，绕过创建期归一。
-        TProvider.NormalizeCommandParameters(command);
-        return TProvider.PreferSynchronousIo
-            ? new ValueTask<int>(ExecuteRowsSync(command, ct))
-            : new ValueTask<int>(command.ExecuteNonQueryAsync(ct));
-    }
-
-    private static int ExecuteRowsSync(DbCommand command, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        return command.ExecuteNonQuery();
-    }
-
-    /// <summary>读命令执行叶子——同步/异步按 Provider 能力分流（同 <see cref="ExecuteRowsCoreAsync(DbCommand, CancellationToken)"/>）。
+    /// <summary>读命令执行叶子——同步/异步按 Provider 能力分流（同执行内核）。
     /// <para>R1（2026-11-24）：与写叶子同口径，执行前按方言归一已绑定参数。INSERT … RETURNING 走本叶子
     ///（非 key-only 分支），其生成 binder 用驱动工厂建参、绕过 <c>CreateParameter</c> 的创建期归一——
     /// 缺这一支会让 PG 上 <c>Kind != Utc</c> 的 DateTime 参数被驱动拒绝或按会话时区静默写错。</para></summary>

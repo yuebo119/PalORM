@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics;
 
 namespace PalORM;
 
@@ -50,6 +51,10 @@ public enum CommandKind
 
     /// <summary>健康检查探针。默认不触发用户拦截器。</summary>
     HealthCheck,
+
+    /// <summary>原始 SQL 或形态未知的用户语句批（<c>ExecuteAsync</c>/<c>SessionBatch</c>）——
+    /// 框架不解析语句形态，不猜测 DML 种类，统一报此值。</summary>
+    Raw,
 }
 
 /// <summary>命令上下文——传给 <see cref="ICommandInterceptor"/> 的只读信息。
@@ -120,4 +125,62 @@ public interface ICommandInterceptor
 
     /// <summary>命令失败时调用（此时不调用 <see cref="OnExecuted"/>）。实现抛出的异常被吞掉。</summary>
     void OnFailed(in CommandContext context, Exception exception);
+}
+
+/// <summary>Internal contract: not a public API. 命令完成句柄——读路径在物化完成后调
+/// <see cref="Complete"/> 回填行数；异常路径调 <see cref="Fail"/>。写路径由内核直接完成。
+/// <b>只能调用一次</b>（重复调用会重复通知）。default 实例（未配置拦截器与观测）为全空操作。</summary>
+internal readonly struct CommandCompletion
+{
+    private readonly List<ICommandInterceptor>? _interceptors;
+    private readonly CommandContext _context;
+    private readonly QueryObservation? _observation;
+    private readonly long _startTimestamp;
+
+    internal CommandCompletion(
+        List<ICommandInterceptor>? interceptors, in CommandContext context,
+        QueryObservation? observation, long startTimestamp)
+    {
+        _interceptors = interceptors;
+        _context = context;
+        _observation = observation;
+        _startTimestamp = startTimestamp;
+    }
+
+    internal bool IsActive => _interceptors is not null || _observation is not null;
+
+    internal void Complete(int? rows)
+    {
+        if (_interceptors is { Count: > 0 } interceptors)
+        {
+            var result = new CommandResult
+            {
+                Elapsed = Stopwatch.GetElapsedTime(_startTimestamp),
+                Rows = rows,
+            };
+            for (int i = 0; i < interceptors.Count; i++)
+                interceptors[i].OnExecuted(in _context, in result);
+        }
+        _observation?.Complete("success");
+    }
+
+    internal void Fail(Exception exception)
+    {
+        if (_interceptors is { Count: > 0 } interceptors)
+        {
+            for (int i = 0; i < interceptors.Count; i++)
+            {
+                try { interceptors[i].OnFailed(in _context, exception); }
+                catch { PalORMMetrics.RecordInterceptorOnErrorFailure(); }
+            }
+        }
+        _observation?.Complete("error");
+    }
+}
+
+/// <summary>Internal contract: not a public API. 读内核返回：reader + 物化完成回填句柄。</summary>
+internal readonly struct CommandReader
+{
+    internal DbDataReader Reader { get; init; }
+    internal CommandCompletion Completion { get; init; }
 }

@@ -196,7 +196,7 @@ public sealed partial class DataSession<TProvider>
         if (tenantFiltered)
             BindDefaultFilterParameters(cmd, info.Features);
 
-        int affectedRows = await ExecuteWriteRowsAsync(cmd, transaction, ct).ConfigureAwait(false);
+        int affectedRows = await ExecuteWriteRowsAsync(cmd, transaction, CommandKind.Update, ct).ConfigureAwait(false);
         return ApplyUpdateOutcome(plan, entity, affectedRows, deferredVersionIncrements: null);
     }
 
@@ -267,7 +267,7 @@ public sealed partial class DataSession<TProvider>
         if (tenantFiltered)
             BindDefaultFilterParameters(cmd, info.Features);
 
-        int affectedRows = await ExecuteWriteRowsAsync(cmd, transaction, ct).ConfigureAwait(false);
+        int affectedRows = await ExecuteWriteRowsAsync(cmd, transaction, CommandKind.Update, ct).ConfigureAwait(false);
         return ApplyUpdateOutcome(plan, entity, affectedRows, deferredVersionIncrements: null);
     }
 

@@ -70,63 +70,26 @@ public sealed partial class DataSession<TProvider>
         _ => "other",
     };
 
-    /// <summary>命令完成句柄——读路径在物化完成后调 <see cref="Complete"/> 回填行数；异常路径调
-    /// <see cref="Fail"/>。写路径由内核直接完成。<b>只能调用一次</b>（重复调用会重复通知）。
-    /// default 实例（未配置拦截器与观测）为全空操作。</summary>
-    internal readonly struct CommandCompletion
-    {
-        private readonly List<ICommandInterceptor>? _interceptors;
-        private readonly CommandContext _context;
-        private readonly QueryObservation? _observation;
-        private readonly long _startTimestamp;
+    // IQuerySessionResilience 的命令级执行入口——builder 路径经此走统一内核。
+    ValueTask<int> IQuerySessionResilience.ExecuteRowsCommandAsync(
+        DbCommand command, CommandKind kind, CancellationToken ct)
+        => ExecuteRowsWithPoisonAsync(command, kind, ct);
 
-        internal CommandCompletion(
-            List<ICommandInterceptor>? interceptors, in CommandContext context,
-            QueryObservation? observation, long startTimestamp)
-        {
-            _interceptors = interceptors;
-            _context = context;
-            _observation = observation;
-            _startTimestamp = startTimestamp;
-        }
+    ValueTask<CommandReader> IQuerySessionResilience.ExecuteReaderCommandAsync(
+        DbCommand command, CommandKind kind, CancellationToken ct)
+        => ExecuteReaderWithPoisonAsync(command, kind, ct);
 
-        internal bool IsActive => _interceptors is not null || _observation is not null;
+    ValueTask<object?> IQuerySessionResilience.ExecuteScalarCommandAsync(
+        DbCommand command, CommandKind kind, CancellationToken ct)
+        => ExecuteScalarWithPoisonAsync(command, kind, ct);
 
-        internal void Complete(int? rows)
-        {
-            if (_interceptors is { Count: > 0 } interceptors)
-            {
-                var result = new CommandResult
-                {
-                    Elapsed = Stopwatch.GetElapsedTime(_startTimestamp),
-                    Rows = rows,
-                };
-                for (int i = 0; i < interceptors.Count; i++)
-                    interceptors[i].OnExecuted(in _context, in result);
-            }
-            _observation?.Complete("success");
-        }
+    ValueTask<int> IQuerySessionResilience.ExecuteBatchRowsCommandAsync(
+        DbBatch batch, CommandKind kind, CancellationToken ct)
+        => ExecuteBatchWithPoisonAsync(batch, kind, ct);
 
-        internal void Fail(Exception exception)
-        {
-            if (_interceptors is { Count: > 0 } interceptors)
-            {
-                for (int i = 0; i < interceptors.Count; i++)
-                {
-                    try { interceptors[i].OnFailed(in _context, exception); }
-                    catch { PalORMMetrics.RecordInterceptorOnErrorFailure(); }
-                }
-            }
-            _observation?.Complete("error");
-        }
-    }
-
-    /// <summary>读内核返回：reader + 物化完成回填句柄。</summary>
-    internal readonly struct CommandReader
-    {
-        internal DbDataReader Reader { get; init; }
-        internal CommandCompletion Completion { get; init; }
-    }
+    ValueTask<CommandReader> IQuerySessionResilience.ExecuteBatchReaderCommandAsync(
+        DbBatch batch, CommandKind kind, CancellationToken ct)
+        => ExecuteBatchReaderWithPoisonAsync(batch, kind, ct);
 
     /// <summary>探针观测点（测试用）：当前注册的命令拦截器数。</summary>
     internal int CommandInterceptorCountForTests => _commandInterceptors.Count;

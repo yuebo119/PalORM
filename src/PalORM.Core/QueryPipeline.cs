@@ -80,6 +80,9 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     {
         ArgumentNullException.ThrowIfNull(sql);
         ValidateAdd();
+        // L-3（2026-12-05）：原始 SQL 可任意改写连接态（SET/PRAGMA）——入队即标脏，
+        // 池化租出路径据此复位（与 QueryAsync/ExecuteAsync 的标脏口径一致）。
+        _session.MarkConnectionStateUnknownForRawSql(null);
         string text = FormattableSqlFormatter.FormatCached(sql.Format, 0, sql.ArgumentCount, TProvider.Dialect);
         var parameters = new DbParameter[sql.ArgumentCount];
         for (int i = 0; i < sql.ArgumentCount; i++)
@@ -119,8 +122,11 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             throw new InvalidOperationException(
                 "A query pipeline cannot run inside a parallel-read scope; complete that scope first.");
 
-        _executed = true;
+        // L-8（2026-12-05）：_executed 在租约获取之后置位——EnterPipelineRead 可能因
+        // 并行读作用域/活动操作直接抛出（前置检查只覆盖作用域，门禁还有其它拒绝面），
+        // 原顺序会让一次失败的启动消耗掉管道的一次性语义。
         using SessionOperationState.SessionOperationLease lease = _session.EnterPipelineRead();
+        _executed = true;
         DbTransaction? transaction = _session.PipelineTransaction;
         _results = new object?[_items.Count];
         _scalarResults = new long[_items.Count];
@@ -246,7 +252,10 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         // 到物化完成计为该项 Elapsed（首项含批派发，后续项含前一结果集读完后服务端
         // 执行本语句的时间）。旧实现整批共用一个起点，OnAfter 报的是批累计。
         long? firstStart = _items[0].Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
-        await using DbDataReader reader = await _session.ExecuteBatchReaderWithPoisonAsync(batch, ct).ConfigureAwait(false);
+        CommandReader execution =
+            await _session.ExecuteBatchReaderWithPoisonAsync(batch, CommandKind.Select, ct).ConfigureAwait(false);
+        await using DbDataReader reader = execution.Reader;
+        int pipelineRows = 0;
         for (int index = 0; index < _items.Count; index++)
         {
             PipelineItem item = _items[index];
@@ -264,8 +273,10 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             _scalarResults[index] = materialization.ScalarValue;
             QueryBuilderExtensions.NotifyInterceptorsOnAfter(
                 item.Interceptors, item.Context, itemStart, materialization.Rows);
+            pipelineRows += materialization.Rows;
             completed = index + 1;
         }
+        execution.Completion.Complete(pipelineRows);
         }
         catch (Exception exception)
         {
@@ -297,10 +308,12 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             try
             {
                 QueryBuilderExtensions.NotifyInterceptorsOnBefore(item.Interceptors, item.Context);
-                await using DbDataReader reader =
-                    await _session.ExecuteReaderWithPoisonAsync(command, ct).ConfigureAwait(false);
-                PipelineMaterialization materialization =
-                    await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
+                CommandReader execution =
+                    await _session.ExecuteReaderWithPoisonAsync(command, CommandKind.Select, ct).ConfigureAwait(false);
+                PipelineMaterialization materialization;
+                await using (DbDataReader reader = execution.Reader)
+                    materialization = await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
+                execution.Completion.Complete(materialization.Rows);
                 _results[index] = materialization.Payload;
                 _scalarResults[index] = materialization.ScalarValue;
                 QueryBuilderExtensions.NotifyInterceptorsOnAfter(

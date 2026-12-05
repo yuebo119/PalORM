@@ -371,11 +371,19 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
                     + $"{ex.GetType().Name}: {ex.Message}");
             }
         }
-        await using DbDataReader reader =
-            await _session.ExecuteReaderWithPoisonAsync(command, ct).ConfigureAwait(false);
-        List<T> list = await ResultListReader.ReadAllAsync(
-            reader, _rowFactory, _session.CompiledCapacity<T>(), ct,
-            syncRead: _session.CompiledSyncRowRead).ConfigureAwait(false);
+        // L-4（2026-12-05）：编译计划可执行任意 SQL（入口不限定 SELECT）——执行前标脏
+        // 连接态，池化租出路径据此复位（与原始 SQL 入口同口径）。
+        _session.MarkConnectionStateUnknownForRawSql(command.Connection);
+        CommandReader execution =
+            await _session.ExecuteReaderWithPoisonAsync(command, CommandKind.Select, ct).ConfigureAwait(false);
+        List<T> list;
+        await using (DbDataReader reader = execution.Reader)
+        {
+            list = await ResultListReader.ReadAllAsync(
+                reader, _rowFactory, _session.CompiledCapacity<T>(), ct,
+                syncRead: _session.CompiledSyncRowRead).ConfigureAwait(false);
+        }
+        execution.Completion.Complete(list.Count);
         _session.CompiledRecordCount<T>(list.Count);
         return list;
     }

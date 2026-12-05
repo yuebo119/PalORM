@@ -37,6 +37,22 @@ internal interface IQuerySessionResilience
     DbConnection GetPrimaryConnectionForExecution();
     /// <summary>C7（2026-12-03）：异步带超时判死重建并取会话当前主连接。</summary>
     ValueTask<DbConnection> GetPrimaryConnectionForExecutionAsync(CancellationToken ct);
+
+    /// <summary>命令级拦截（S2b，2026-12-05）：builder 路径把命令交给会话内核——参数归一、
+    /// 命令拦截、判死、观测在核心里一次性完成（不再于 builder 侧各自补）。</summary>
+    ValueTask<int> ExecuteRowsCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct);
+
+    /// <summary>命令级拦截（读路径）：返回 reader 与物化完成回填句柄。</summary>
+    ValueTask<CommandReader> ExecuteReaderCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct);
+
+    /// <summary>命令级拦截（标量路径）。</summary>
+    ValueTask<object?> ExecuteScalarCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct);
+
+    /// <summary>命令级拦截（批写路径）。</summary>
+    ValueTask<int> ExecuteBatchRowsCommandAsync(DbBatch batch, CommandKind kind, CancellationToken ct);
+
+    /// <summary>命令级拦截（批读路径）。</summary>
+    ValueTask<CommandReader> ExecuteBatchReaderCommandAsync(DbBatch batch, CommandKind kind, CancellationToken ct);
 }
 
 /// <summary>类型安全链式查询构建器——struct（值类型）。

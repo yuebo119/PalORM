@@ -948,7 +948,7 @@ public sealed partial class DataSession<TProvider>
             {
                 if (plan.InsertNoReturning)
                 {
-                    int affected = await ExecuteRowsCoreAsync(cmd, ct).ConfigureAwait(false);
+                    int affected = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.Insert, ct).ConfigureAwait(false);
                     if (affected != 1)
                         throw new InvalidOperationException(
                             $"INSERT failed for '{typeof(T).Name}' (affected {affected} rows).");
@@ -993,18 +993,20 @@ public sealed partial class DataSession<TProvider>
         // 标量读取省去 reader 行缓冲与整行物化（宽表实体分配 −1 实体 −N 列读取）。
         if (plan.InsertReturningKeyOnly)
         {
-            long? narrowId = NormalizeGeneratedId(await ExecuteScalarCoreAsync(cmd, ct).ConfigureAwait(false));
+            long? narrowId = NormalizeGeneratedId(await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Insert, ct).ConfigureAwait(false));
             if (narrowId is null)
                 throw new InvalidOperationException($"INSERT failed for '{typeof(T).Name}'.");
             if (info.SetId is { } narrowBackfill)
                 BackfillGeneratedId(narrowBackfill, entity, narrowId.Value);
             return entity;
         }
-        await using DbDataReader reader = await ExecuteReaderAsync(cmd, ct).ConfigureAwait(false);
+        CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Insert, ct).ConfigureAwait(false);
+        await using DbDataReader reader = execution.Reader;
         if (!await ReadAsync(reader, ct).ConfigureAwait(false))
             throw new InvalidOperationException($"INSERT failed for '{typeof(T).Name}'.");
 
         T materialized = ((Func<DbDataReader, T>)plan.RowFactory)(reader);
+        execution.Completion.Complete(1);
         // 回填对齐 MySQL 路径（ITM-325）；S1：回填委托与主键列名来自同一注册期静态视图；
         // 2026-10-20：ordinal 也在注册期算好（RowFactory 与 RETURNING 同列序），命中路径免名称查找。
         if (info.SetId is { } backfill && info.PkColumn is { } pkColumn)
@@ -1053,7 +1055,7 @@ public sealed partial class DataSession<TProvider>
 
         // PL-2：语句文本、超时与参数绑定已由 TryAcquireInsertCommand 完成——本方法只执行
         long? generatedId = NormalizeGeneratedId(
-            await ExecuteScalarCoreAsync(cmd, ct).ConfigureAwait(false));
+            await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Insert, ct).ConfigureAwait(false));
         if (generatedId is not { } id)
             throw new InvalidOperationException($"INSERT failed for '{typeof(T).Name}'.");
         if (info.SetId is { } setId)
@@ -1134,7 +1136,7 @@ public sealed partial class DataSession<TProvider>
         if (reusedUpdate is not null)
         {
             await PreparePromotedCommandAsync(reusedUpdate, prepareUpdate, ct).ConfigureAwait(false);
-            int reusedRows = await ExecuteWriteRowsAsync(reusedUpdate, activeTransaction, ct).ConfigureAwait(false);
+            int reusedRows = await ExecuteWriteRowsAsync(reusedUpdate, activeTransaction, CommandKind.Update, ct).ConfigureAwait(false);
             return ApplyUpdateOutcome(plan, entity, reusedRows, deferredVersionIncrements);
         }
 
@@ -1145,7 +1147,7 @@ public sealed partial class DataSession<TProvider>
         BindDefaultFilterParameters(cmd, info.Features);
 
         // P2-1：直调重载——省掉 async lambda 的委托与 display class（实测约 208 B/行）
-        int affectedRows = await ExecuteWriteRowsAsync(cmd, activeTransaction, ct).ConfigureAwait(false);
+        int affectedRows = await ExecuteWriteRowsAsync(cmd, activeTransaction, CommandKind.Update, ct).ConfigureAwait(false);
         return ApplyUpdateOutcome(plan, entity, affectedRows, deferredVersionIncrements);
     }
 
@@ -1175,14 +1177,14 @@ public sealed partial class DataSession<TProvider>
                     softDeleteSql, key, deletePlan, deleteInfo, deleteTransaction, out bool prepareSoftDelete) is { } reusedSoftDelete)
             {
                 await PreparePromotedCommandAsync(reusedSoftDelete, prepareSoftDelete, ct).ConfigureAwait(false);
-                return await ExecuteWriteRowsAsync(reusedSoftDelete, deleteTransaction, ct).ConfigureAwait(false);
+                return await ExecuteWriteRowsAsync(reusedSoftDelete, deleteTransaction, CommandKind.Delete, ct).ConfigureAwait(false);
             }
             await using DbCommand cmd = CreateCommand(deleteTransaction);
             cmd.CommandText = softDeleteSql;
             cmd.CommandTimeout = _commandTimeoutSeconds;
             BindGeneratedKeyParameter<T>(deleteInfo, cmd, key);
             BindDefaultFilterParameters(cmd, deleteInfo.Features);
-            return await ExecuteWriteRowsAsync(cmd, deleteTransaction, ct).ConfigureAwait(false);
+            return await ExecuteWriteRowsAsync(cmd, deleteTransaction, CommandKind.Delete, ct).ConfigureAwait(false);
         }
 
         return await DeletePhysicalAsync<T>(key, deleteInfo, deletePlan, sqls, deleteTransaction, ct)
@@ -1205,7 +1207,7 @@ public sealed partial class DataSession<TProvider>
                 commandText, key, plan, info, activeTransaction, out bool prepareDelete) is { } reusedDelete)
         {
             await PreparePromotedCommandAsync(reusedDelete, prepareDelete, ct).ConfigureAwait(false);
-            return await ExecuteWriteRowsAsync(reusedDelete, activeTransaction, ct).ConfigureAwait(false);
+            return await ExecuteWriteRowsAsync(reusedDelete, activeTransaction, CommandKind.Delete, ct).ConfigureAwait(false);
         }
 
         await using DbCommand delCmd = CreateCommand(activeTransaction);
@@ -1214,7 +1216,7 @@ public sealed partial class DataSession<TProvider>
         delCmd.CommandTimeout = _commandTimeoutSeconds;
         BindGeneratedKeyParameter<T>(info, delCmd, key);
         BindDefaultFilterParameters(delCmd, info.Features);
-        return await ExecuteWriteRowsAsync(delCmd, activeTransaction, ct).ConfigureAwait(false);
+        return await ExecuteWriteRowsAsync(delCmd, activeTransaction, CommandKind.Delete, ct).ConfigureAwait(false);
     }
 
     /// <summary>物理删除单行，绕过 [SoftDelete] 的软删改写。
@@ -1258,7 +1260,7 @@ public sealed partial class DataSession<TProvider>
         cmd.CommandTimeout = _commandTimeoutSeconds;
         BindGeneratedKeyParameter<T>(info, cmd, key);
         BindDefaultFilterParameters(cmd, info.Features);
-        return await ExecuteWriteRowsAsync(cmd, activeTransaction, ct).ConfigureAwait(false);
+        return await ExecuteWriteRowsAsync(cmd, activeTransaction, CommandKind.Update, ct).ConfigureAwait(false);
     }
 
     // v4.1 极致降内存：per-(Type, Dialect) 缓存 selectColumns，消除每次 Get/GetAll 的 N 次 QuoteIdentifier + string.Join
@@ -1663,9 +1665,14 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandTimeout = _commandTimeoutSeconds;
             BindGeneratedKeyParameter<T>(info, cmd, key);
             BindDefaultFilterParameters(cmd, info.Features);
-            await using DbDataReader reader = await ExecuteReaderAsync(cmd, token).ConfigureAwait(false);
-            T? row = await ReadRowAsync(reader, token).ConfigureAwait(false)
-                ? ((Func<DbDataReader, T>)info.RowFactory)(reader) : default;
+            CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, token).ConfigureAwait(false);
+            T? row;
+            await using (DbDataReader reader = execution.Reader)
+            {
+                row = await ReadRowAsync(reader, token).ConfigureAwait(false)
+                    ? ((Func<DbDataReader, T>)info.RowFactory)(reader) : default;
+            }
+            execution.Completion.Complete(row is null ? 0 : 1);
             healthy = true;
             return CommandTimeoutNormalizer.Complete(row, startTimestamp, _commandTimeoutSeconds);
         }
@@ -1706,9 +1713,14 @@ public sealed partial class DataSession<TProvider>
             if (reused is not null)
             {
                 await PreparePromotedCommandAsync(reused, prepareGetByKey, token).ConfigureAwait(false);
-                await using DbDataReader reusedReader = await ExecuteReaderAsync(reused, token).ConfigureAwait(false);
-                T? result = await ReadRowAsync(reusedReader, token).ConfigureAwait(false)
-                    ? ((Func<DbDataReader, T>)info.RowFactory)(reusedReader) : default;
+                CommandReader reusedExecution = await ExecuteReaderWithPoisonAsync(reused, CommandKind.Select, token).ConfigureAwait(false);
+                T? result;
+                await using (DbDataReader reusedReader = reusedExecution.Reader)
+                {
+                    result = await ReadRowAsync(reusedReader, token).ConfigureAwait(false)
+                        ? ((Func<DbDataReader, T>)info.RowFactory)(reusedReader) : default;
+                }
+                reusedExecution.Completion.Complete(result is null ? 0 : 1);
                 return CommandTimeoutNormalizer.Complete(result, startTimestamp, _commandTimeoutSeconds);
             }
 
@@ -1718,9 +1730,14 @@ public sealed partial class DataSession<TProvider>
             BindGeneratedKeyParameter<T>(info, cmd, key);
             BindDefaultFilterParameters(cmd, info.Features);
 
-            await using DbDataReader reader = await ExecuteReaderAsync(cmd, token).ConfigureAwait(false);
-            T? result2 = await ReadRowAsync(reader, token).ConfigureAwait(false)
-                ? ((Func<DbDataReader, T>)info.RowFactory)(reader) : default;
+            CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, token).ConfigureAwait(false);
+            T? result2;
+            await using (DbDataReader reader = execution.Reader)
+            {
+                result2 = await ReadRowAsync(reader, token).ConfigureAwait(false)
+                    ? ((Func<DbDataReader, T>)info.RowFactory)(reader) : default;
+            }
+            execution.Completion.Complete(result2 is null ? 0 : 1);
             return CommandTimeoutNormalizer.Complete(result2, startTimestamp, _commandTimeoutSeconds);
         }
         catch (Exception ex) when (CommandTimeoutNormalizer.NormalizeOnce(ex, startTimestamp, _commandTimeoutSeconds) is { } mapped)
@@ -1827,10 +1844,15 @@ public sealed partial class DataSession<TProvider>
                         await getAllSlot.EnsurePreparedAsync(token).ConfigureAwait(false);
                     if (tenantSlots > 0)
                         reused.Parameters[^1].Value = _tenantId;
-                    await using DbDataReader reusedReader = await ExecuteReaderAsync(reused, token).ConfigureAwait(false);
-                    List<T> reusedList = await ResultListReader.ReadAllAsync(
-                        reusedReader, (Func<DbDataReader, T>)info.RowFactory, GetMaterializedCapacity<T>(), token,
-                        syncRead: PreferSynchronousRowRead).ConfigureAwait(false);
+                    CommandReader reusedExecution = await ExecuteReaderWithPoisonAsync(reused, CommandKind.Select, token).ConfigureAwait(false);
+                    List<T> reusedList;
+                    await using (DbDataReader reusedReader = reusedExecution.Reader)
+                    {
+                        reusedList = await ResultListReader.ReadAllAsync(
+                            reusedReader, (Func<DbDataReader, T>)info.RowFactory, GetMaterializedCapacity<T>(), token,
+                            syncRead: PreferSynchronousRowRead).ConfigureAwait(false);
+                    }
+                    reusedExecution.Completion.Complete(reusedList.Count);
                     RecordMaterializedCount<T>(reusedList.Count);
                     return CommandTimeoutNormalizer.Complete(reusedList, startTimestamp, _commandTimeoutSeconds);
                 }
@@ -1844,11 +1866,16 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandTimeout = _commandTimeoutSeconds;
             BindDefaultFilterParameters(cmd, info.Features);
 
-            await using DbDataReader reader = await ExecuteReaderAsync(cmd, token).ConfigureAwait(false);
+            CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, token).ConfigureAwait(false);
             // 初始容量取会话内上次行数（无记录 16）；超出部分池化收集后一次精确分配
-            List<T> list = await ResultListReader.ReadAllAsync(
-                reader, (Func<DbDataReader, T>)info.RowFactory, GetMaterializedCapacity<T>(), token,
-                syncRead: PreferSynchronousRowRead).ConfigureAwait(false);
+            List<T> list;
+            await using (DbDataReader reader = execution.Reader)
+            {
+                list = await ResultListReader.ReadAllAsync(
+                    reader, (Func<DbDataReader, T>)info.RowFactory, GetMaterializedCapacity<T>(), token,
+                    syncRead: PreferSynchronousRowRead).ConfigureAwait(false);
+            }
+            execution.Completion.Complete(list.Count);
             RecordMaterializedCount<T>(list.Count);
             lease.MarkHealthy();
             return CommandTimeoutNormalizer.Complete(list, startTimestamp, _commandTimeoutSeconds);
@@ -2359,11 +2386,16 @@ public sealed partial class DataSession<TProvider>
         EntityRuntimeInfo info, DbCommand cmd, int capacityHint, ReadCommandLease lease, CancellationToken token)
         where T : class, new()
     {
-        await using DbDataReader reader = await ExecuteReaderAsync(cmd, token).ConfigureAwait(false);
-        List<T> rows = await ResultListReader.ReadAllAsync(
-            reader, (Func<DbDataReader, T>)info.RowFactory,
-            Math.Min(Math.Max(1, capacityHint), SqlLimits.MaxMaterializedCapacityHint), token,
-            syncRead: PreferSynchronousRowRead).ConfigureAwait(false);
+        CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, token).ConfigureAwait(false);
+        List<T> rows;
+        await using (DbDataReader reader = execution.Reader)
+        {
+            rows = await ResultListReader.ReadAllAsync(
+                reader, (Func<DbDataReader, T>)info.RowFactory,
+                Math.Min(Math.Max(1, capacityHint), SqlLimits.MaxMaterializedCapacityHint), token,
+                syncRead: PreferSynchronousRowRead).ConfigureAwait(false);
+        }
+        execution.Completion.Complete(rows.Count);
         lease.MarkHealthy();
         return rows;
     }
@@ -2604,12 +2636,15 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
     {
         cmd.CommandText = UpsertGuardedSql<T>(sqls.UpsertReturning, tenantGuarded, softDeleteGuarded);
-        await using DbDataReader reader = await ExecuteReaderAsync(cmd, ct).ConfigureAwait(false);
+        CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Upsert, ct).ConfigureAwait(false);
         // B08（2026-12-04，P2-12）：首行走同步分流叶子——与 GetAsync/GetAllAsync 同口径
         //（进程内引擎 PreferSynchronousIo 时免除驱动异步外壳的每行 Task 分配）。
-        if (await ReadRowAsync(reader, ct).ConfigureAwait(false))
-            return ((Func<DbDataReader, T>)plan.RowFactory)(reader);
-        return entity;
+        await using (DbDataReader reader = execution.Reader)
+        {
+            bool hasRow = await ReadRowAsync(reader, ct).ConfigureAwait(false);
+            execution.Completion.Complete(hasRow ? 1 : 0);
+            return hasRow ? ((Func<DbDataReader, T>)plan.RowFactory)(reader) : entity;
+        }
     }
 
     /// <summary>MySQL UPSERT--ON DUPLICATE KEY UPDATE。非默认键路径不回填主键：
@@ -2618,7 +2653,7 @@ public sealed partial class DataSession<TProvider>
     /// 并让后续 SaveAsync 覆盖该行）。
     /// v4.1：SQL 改用编译期预构建的 const（sqls.UpsertMySql）。
     /// 租户护栏（2026-10-06）：tenantGuarded 时逐赋值项包 IF(tenant_id = @p, …)（ODKU 无 WHERE）。</summary>
-    private static async ValueTask<T> UpsertWithMySqlAsync<T>(
+    private async ValueTask<T> UpsertWithMySqlAsync<T>(
         DbCommand cmd, CommandSqlSet sqls,
         T entity, bool tenantGuarded, bool softDeleteGuarded, CancellationToken ct)
         where T : class, new()
@@ -2632,7 +2667,7 @@ public sealed partial class DataSession<TProvider>
 
         // 消费结果集但不回填：非默认键 UPSERT 的实体键已由入参确定，LAST_INSERT_ID 在
         // 租户护栏假分支下是会话陈旧值。ExecuteScalar 与既有 SQL 后缀保持兼容。
-        _ = await ExecuteScalarCoreAsync(cmd, ct).ConfigureAwait(false);
+        _ = await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Upsert, ct).ConfigureAwait(false);
         return entity;
     }
 

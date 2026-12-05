@@ -357,12 +357,12 @@ public sealed partial class DataSession<TProvider>
     private async ValueTask<object?> ExecuteReadScalarCoreAsync(DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
     {
         if (activeTransaction is not null || !ResilienceConfigured)
-            return await ExecuteScalarCoreAsync(command, ct).ConfigureAwait(false);
+            return await ExecuteScalarWithPoisonAsync(command, CommandKind.Aggregate, ct).ConfigureAwait(false);
         if (DirectFirstReadAllowed)
         {
             try
             {
-                return await ExecuteScalarCoreAsync(command, ct).ConfigureAwait(false);
+                return await ExecuteScalarWithPoisonAsync(command, CommandKind.Aggregate, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && TProvider.IsTransient(ex))
             {
@@ -370,7 +370,7 @@ public sealed partial class DataSession<TProvider>
                 if (_options.MaxRetries > 0)
                 {
                     return await executor.ExecuteAfterFirstFailureAsync(
-                        static (cmd, token) => ExecuteScalarCoreAsync(cmd, token).AsTask(),
+                        (cmd, token) => ExecuteScalarWithPoisonAsync(cmd, CommandKind.Aggregate, token).AsTask(),
                         command,
                         ct).ConfigureAwait(false);
                 }
@@ -386,24 +386,12 @@ public sealed partial class DataSession<TProvider>
         }
         ResilienceExecutor fallback = Resilience;
         if (fallback.IsPassThrough)
-            return await ExecuteScalarCoreAsync(command, ct).ConfigureAwait(false);
+            return await ExecuteScalarWithPoisonAsync(command, CommandKind.Aggregate, ct).ConfigureAwait(false);
         // R4-λ:static lambda + 命令状态,闭包归零(原捕获 command 的 display class ~56B/读)
         return await fallback.ExecuteAsync(
-            static (cmd, token) => ExecuteScalarCoreAsync(cmd, token).AsTask(),
+            (cmd, token) => ExecuteScalarWithPoisonAsync(cmd, CommandKind.Aggregate, token).AsTask(),
             command,
             ct).ConfigureAwait(false);
-    }
-
-    /// <summary>R1（2026-11-24）：与读/写叶子同口径，执行前按方言归一已绑定参数。
-    /// INSERT … RETURNING 的 key-only 分支（自增主键实体默认走此路）经本叶子取回主键；
-    /// 这里是 8c4b7e3「5 叶子全归一」遗漏的静态标量叶子，真库实测 <c>Kind=Local</c> + 非 UTC 会话
-    /// 直接抛 <c>InvalidCastException</c>。归一幂等，重复调用无副作用。</summary>
-    private static ValueTask<object?> ExecuteScalarCoreAsync(DbCommand command, CancellationToken ct)
-    {
-        TProvider.NormalizeCommandParameters(command);
-        return TProvider.PreferSynchronousIo
-            ? new ValueTask<object?>(ExecuteScalarSync(command, ct))
-            : new ValueTask<object?>(command.ExecuteScalarAsync(ct));
     }
 
     private static object? ExecuteScalarSync(DbCommand command, CancellationToken ct)
@@ -448,8 +436,16 @@ public sealed partial class DataSession<TProvider>
             connectionFailureHandler: MarkConnectionPoisoned,
             // FLT-5 同族（E9-01）：builder 构造与执行可跨操作，其间会话若判死重建会整体换 _conn；
             // 取现值避免对已释放快照建命令。与 LINQ 栈同源。
-            connectionProvider: () => ((IQuerySessionResilience)this).GetPrimaryConnectionForExecution());
+            connectionProvider: () => ((IQuerySessionResilience)this).GetPrimaryConnectionForExecution(),
+            rowsExecutor: ExecuteStoredProcRowsAsync,
+            readerExecutor: ExecuteStoredProcReaderAsync);
     }
+
+    private ValueTask<int> ExecuteStoredProcRowsAsync(DbCommand command, CancellationToken ct)
+        => ExecuteRowsWithPoisonAsync(command, CommandKind.StoredProcedure, ct);
+
+    private ValueTask<CommandReader> ExecuteStoredProcReaderAsync(DbCommand command, CancellationToken ct)
+        => ExecuteReaderWithPoisonAsync(command, CommandKind.StoredProcedure, ct);
 
     /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：流式查询，IAsyncEnumerable 恒定内存；租户会话可读到全部租户与已软删数据。
     /// <para><b>ITM-572/677 警告</b>：SQL 逐字执行，<b>默认过滤（[SoftDelete]/[TenantAware]）不适用</b>——
@@ -516,10 +512,10 @@ public sealed partial class DataSession<TProvider>
             // FLT-5 同族（2026-11-24 补）：打开阶段的异常原先直接从 generator 穿出——
             // 既不置判死，也不经下一轮重建。yield 不能进带 catch 的 try，故只把
             // ExecuteReaderAsync 包进局部 try/catch，reader 的消费放到 catch 之外。
-            DbDataReader reader;
+            CommandReader execution;
             try
             {
-                reader = await ExecuteReaderAsync(cmd, ct).ConfigureAwait(false);
+                execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -528,6 +524,8 @@ public sealed partial class DataSession<TProvider>
                 throw;
             }
 
+            DbDataReader reader = execution.Reader;
+            int streamed = 0;
             await using (reader.ConfigureAwait(false))
             {
                 // A1：reader 成功打开即证明连接本轮可用——先标记健康（早终止消费如 First/Single 族
@@ -555,9 +553,11 @@ public sealed partial class DataSession<TProvider>
                         ValidateColumnOrder<T>(reader);
                         firstRow = false;
                     }
+                    streamed++;
                     yield return tf(reader);
                 }
             }
+            execution.Completion.Complete(streamed);
         }
         finally
         {
@@ -644,12 +644,17 @@ public sealed partial class DataSession<TProvider>
                 ApplyReusableCommandState(reusedQuery, activeTransaction, queryCommandText);
                 if (_querySlot is { } querySlot)
                     await querySlot.EnsurePreparedAsync(ct).ConfigureAwait(false);
-                await using DbDataReader reusedReader = await ExecuteReaderAsync(reusedQuery, ct).ConfigureAwait(false);
-                List<T> reusedList = await ResultListReader.ReadAllAsync(
-                    reusedReader, rowFactory, GetMaterializedCapacity<T>(), ct,
-                    _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
-                    PreferSynchronousRowRead)
-                    .ConfigureAwait(false);
+                CommandReader reusedExecution = await ExecuteReaderWithPoisonAsync(reusedQuery, CommandKind.Select, ct).ConfigureAwait(false);
+                List<T> reusedList;
+                await using (DbDataReader reusedReader = reusedExecution.Reader)
+                {
+                    reusedList = await ResultListReader.ReadAllAsync(
+                        reusedReader, rowFactory, GetMaterializedCapacity<T>(), ct,
+                        _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                        PreferSynchronousRowRead)
+                        .ConfigureAwait(false);
+                }
+                reusedExecution.Completion.Complete(reusedList.Count);
                 RecordMaterializedCount<T>(reusedList.Count);
                 return reusedList;
             }
@@ -660,14 +665,19 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandTimeout = _commandTimeoutSeconds;
             BindFormattableParameters(cmd, sql);
 
-            await using DbDataReader reader = await ExecuteReaderAsync(cmd, ct).ConfigureAwait(false);
+            CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, ct).ConfigureAwait(false);
             // ADR-A 首行列序校验经 onFirstRow 保持"仅在有首行时执行一次"；关闭校验时传 null
             //（Validate 关闭即空操作，省掉每次调用的委托判断）。static lambda 按泛型实例缓存，零分配。
-            List<T> list = await ResultListReader.ReadAllAsync(
-                reader, rowFactory, GetMaterializedCapacity<T>(), ct,
-                _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
-                PreferSynchronousRowRead)
-                .ConfigureAwait(false);
+            List<T> list;
+            await using (DbDataReader reader = execution.Reader)
+            {
+                list = await ResultListReader.ReadAllAsync(
+                    reader, rowFactory, GetMaterializedCapacity<T>(), ct,
+                    _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                    PreferSynchronousRowRead)
+                    .ConfigureAwait(false);
+            }
+            execution.Completion.Complete(list.Count);
             RecordMaterializedCount<T>(list.Count);
             lease.MarkHealthy();
             return list;
@@ -714,11 +724,17 @@ public sealed partial class DataSession<TProvider>
                 ApplyReusableCommandState(reused, activeTransaction, commandText);
                 if (_querySlot is { } structSlot)
                     await structSlot.EnsurePreparedAsync(ct).ConfigureAwait(false);
-                await using DbDataReader reusedReader = await ExecuteReaderAsync(reused, ct).ConfigureAwait(false);
-                return await ResultListReader.ReadAllAsync(
-                    reusedReader, rowFactory, 16, ct,
-                    _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
-                    PreferSynchronousRowRead).ConfigureAwait(false);
+                CommandReader reusedExecution = await ExecuteReaderWithPoisonAsync(reused, CommandKind.Select, ct).ConfigureAwait(false);
+                List<T> structRows;
+                await using (DbDataReader reusedReader = reusedExecution.Reader)
+                {
+                    structRows = await ResultListReader.ReadAllAsync(
+                        reusedReader, rowFactory, 16, ct,
+                        _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                        PreferSynchronousRowRead).ConfigureAwait(false);
+                }
+                reusedExecution.Completion.Complete(structRows.Count);
+                return structRows;
             }
 
             await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
@@ -727,11 +743,16 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandText = commandText;
             cmd.CommandTimeout = _commandTimeoutSeconds;
             BindFormattableParameters(cmd, sql);
-            await using DbDataReader reader = await ExecuteReaderAsync(cmd, ct).ConfigureAwait(false);
-            List<T> list = await ResultListReader.ReadAllAsync(
-                reader, rowFactory, 16, ct,
-                _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
-                PreferSynchronousRowRead).ConfigureAwait(false);
+            CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, ct).ConfigureAwait(false);
+            List<T> list;
+            await using (DbDataReader reader = execution.Reader)
+            {
+                list = await ResultListReader.ReadAllAsync(
+                    reader, rowFactory, 16, ct,
+                    _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                    PreferSynchronousRowRead).ConfigureAwait(false);
+            }
+            execution.Completion.Complete(list.Count);
             lease.MarkHealthy();
             return list;
         }
@@ -816,7 +837,7 @@ public sealed partial class DataSession<TProvider>
                 ApplyReusableCommandState(reusedScalar, scalarTransaction, scalarCommandText);
                 if (_querySlot is { } scalarSlot)
                     await scalarSlot.EnsurePreparedAsync(ct).ConfigureAwait(false);
-                object? reusedResult = await ExecuteScalarCoreAsync(reusedScalar, ct).ConfigureAwait(false);
+                object? reusedResult = await ExecuteScalarWithPoisonAsync(reusedScalar, CommandKind.Select, ct).ConfigureAwait(false);
                 return CommandTimeoutNormalizer.Complete(
                     NormalizeScalarResult<T>(reusedResult), startTimestamp, _commandTimeoutSeconds);
             }
@@ -826,7 +847,7 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandText = scalarCommandText;
             cmd.CommandTimeout = _commandTimeoutSeconds;
             BindFormattableParameters(cmd, sql);
-            object? result = await ExecuteScalarCoreAsync(cmd, ct).ConfigureAwait(false);
+            object? result = await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Select, ct).ConfigureAwait(false);
             lease.MarkHealthy();
             return CommandTimeoutNormalizer.Complete(
                 NormalizeScalarResult<T>(result), startTimestamp, _commandTimeoutSeconds);
@@ -907,7 +928,7 @@ public sealed partial class DataSession<TProvider>
             int affected;
             try
             {
-                affected = await ExecuteWriteRowsAsync(cmd, executeTransaction, ct).ConfigureAwait(false);
+                affected = await ExecuteWriteRowsAsync(cmd, executeTransaction, CommandKind.Raw, ct).ConfigureAwait(false);
                 // ITM-865（r23）：OnAfter 移入 try——拦截器 OnAfter 抛异常时同样经 OnError 通知
                 // 后上抛（与 ExecuteNonQueryAsync/ExecuteQueryAsync 口径一致；原形态在 try 外
                 // 直接逃逸，调用方会误判"执行失败"而实际 DML 已成功）。

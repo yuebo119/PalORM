@@ -110,11 +110,13 @@ internal static class TransactionCleanup
             timeoutCts = linked
                 ? CancellationTokenSource.CreateLinkedTokenSource(ct)
                 : PooledCts.Rent();
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(rollbackTimeoutSeconds));
             effectiveCt = timeoutCts.Token;
         }
         try
         {
+            // L-10（2026-12-05）：CancelAfter 移入 try——它在 try 外抛异常时 finally 不执行，
+            // CTS 既不归还也不释放（每事务一个泄漏）。
+            timeoutCts?.CancelAfter(TimeSpan.FromSeconds(rollbackTimeoutSeconds));
             await transaction.RollbackAsync(effectiveCt).ConfigureAwait(false);
         }
         catch (OperationCanceledException cancelledException) when (ct.IsCancellationRequested)

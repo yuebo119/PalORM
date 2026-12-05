@@ -35,10 +35,13 @@ public sealed class StoredProcBuilder
     /// 与 LINQ 栈经 IQuerySessionResilience.GetPrimaryConnectionForExecution 同源。未提供时回退快照
     /// （保持旧形态兼容）。</summary>
     private readonly Func<DbConnection>? _connectionProvider;
+    /// <summary>S2b：命令执行委托（会话内核）。null = 无会话直执行（测试/裸构造形态）。</summary>
+    private readonly Func<DbCommand, CancellationToken, ValueTask<int>>? _rowsExecutor;
+    private readonly Func<DbCommand, CancellationToken, ValueTask<CommandReader>>? _readerExecutor;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S107:Constructor should not have more than 7 parameters",
-        Justification = "末位两个可选能力位（syncIo/syncRowRead）由 DataSession 注入；拆聚合会把参数列表问题转移回调用方。")]
+        Justification = "能力位与执行委托均由 DataSession 注入（单一构造点）；拆聚合会把参数列表问题转移回调用方。")]
     internal StoredProcBuilder(DbConnection conn, string name, TimeSpan timeout,
         Func<string, object?, DbParameter> paramFactory,
         SessionOperationState operationState,
@@ -46,7 +49,9 @@ public sealed class StoredProcBuilder
         bool syncIo = false,
         bool syncRowRead = false,
         Action<Exception>? connectionFailureHandler = null,
-        Func<DbConnection>? connectionProvider = null)
+        Func<DbConnection>? connectionProvider = null,
+        Func<DbCommand, CancellationToken, ValueTask<int>>? rowsExecutor = null,
+        Func<DbCommand, CancellationToken, ValueTask<CommandReader>>? readerExecutor = null)
     {
         _validateColumnOrder = validateColumnOrder;
         _conn = conn;
@@ -58,6 +63,8 @@ public sealed class StoredProcBuilder
         _syncRowRead = syncRowRead;
         _connectionFailureHandler = connectionFailureHandler;
         _connectionProvider = connectionProvider;
+        _rowsExecutor = rowsExecutor;
+        _readerExecutor = readerExecutor;
     }
 
     /// <summary>执行时取会话现值连接——判死重建后不再指向已释放的构造期快照。</summary>
@@ -225,28 +232,35 @@ public sealed class StoredProcBuilder
         cmd.Transaction = _operationState.GetActiveTransaction();
         foreach (var p in _parameters) cmd.Parameters.Add(p);
 
-        DbDataReader reader;
-        if (_syncIo)
+        CommandReader execution;
+        if (_readerExecutor is { } readerExecutor)
         {
-            try { reader = OpenReaderSynchronously(cmd, ct); }
+            execution = await readerExecutor(cmd, ct).ConfigureAwait(false);
+        }
+        else if (_syncIo)
+        {
+            try { execution = new CommandReader { Reader = OpenReaderSynchronously(cmd, ct) }; }
             catch (Exception ex) { _connectionFailureHandler?.Invoke(ex); throw; }
         }
         else
         {
-            try { reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false); }
+            try { execution = new CommandReader { Reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false) }; }
             catch (Exception ex) { _connectionFailureHandler?.Invoke(ex); throw; }
         }
-        await using (reader)
+        await using (execution.Reader)
         {
             try
             {
-                ColumnOrderValidator.Validate<T>(reader, _validateColumnOrder);
-                return await ResultListReader.ReadAllAsync(
-                    reader, (Func<DbDataReader, T>)factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+                ColumnOrderValidator.Validate<T>(execution.Reader, _validateColumnOrder);
+                List<T> list = await ResultListReader.ReadAllAsync(
+                    execution.Reader, (Func<DbDataReader, T>)factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+                execution.Completion.Complete(list.Count);
+                return list;
             }
             catch (Exception ex)
             {
                 // M12（2026-12-03）：补齐读阶段断连判死
+                execution.Completion.Fail(ex);
                 _connectionFailureHandler?.Invoke(ex);
                 throw;
             }
@@ -266,7 +280,12 @@ public sealed class StoredProcBuilder
         cmd.Transaction = _operationState.GetActiveTransaction();
         foreach (var p in _parameters) cmd.Parameters.Add(p);
         int result;
-        try { result = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false); }
+        try
+        {
+            result = _rowsExecutor is { } rowsExecutor
+                ? await rowsExecutor(cmd, ct).ConfigureAwait(false)
+                : await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
         catch (Exception ex) { _connectionFailureHandler?.Invoke(ex); throw; }
         return result;
     }

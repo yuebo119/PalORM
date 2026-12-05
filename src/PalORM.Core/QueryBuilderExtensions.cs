@@ -205,13 +205,18 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            await using DbDataReader reader = await OpenReaderAsync(cmd, state.SyncIo, token).ConfigureAwait(false);
-            List<T> list = await ResultListReader.ReadAllAsync(
-                reader, state.Factory,
-                state.Take.HasValue
-                    ? Math.Min(state.Take.Value, MaxPreallocatedCapacity)
-                    : state.OperationState.GetMaterializedCapacity<T>(),
-                token, syncRead: state.SyncRowRead).ConfigureAwait(false);
+            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token).ConfigureAwait(false);
+            List<T> list;
+            await using (DbDataReader reader = execution.Reader)
+            {
+                list = await ResultListReader.ReadAllAsync(
+                    reader, state.Factory,
+                    state.Take.HasValue
+                        ? Math.Min(state.Take.Value, MaxPreallocatedCapacity)
+                        : state.OperationState.GetMaterializedCapacity<T>(),
+                    token, syncRead: state.SyncRowRead).ConfigureAwait(false);
+            }
+            execution.Completion.Complete(list.Count);
             state.OperationState.RecordMaterializedCount<T>(list.Count);
             healthy = true;
             return list;
@@ -272,7 +277,8 @@ public static class QueryBuilderExtensions
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
             long rowCount = 0;
-            await using DbDataReader reader = await OpenReaderAsync(cmd, state.SyncIo, token).ConfigureAwait(false);
+            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token).ConfigureAwait(false);
+            await using DbDataReader reader = execution.Reader;
             while (await ReadRow(reader, state.SyncRowRead, token).ConfigureAwait(false))
             {
                 T row = state.Factory(reader);
@@ -285,10 +291,12 @@ public static class QueryBuilderExtensions
                     // H16（2026-12-03）：已开始向用户回调交付行后，回调抛出的异常不可触发外层重试
                     //（重放会重复消费前 N 行）。存入 holder 正常返回以绕过重试循环，外层原栈重抛。
                     callbackFailure.Failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackException);
+                    execution.Completion.Complete((int)rowCount);
                     return rowCount;
                 }
                 rowCount++;
             }
+            execution.Completion.Complete((int)rowCount);
             healthy = true;
             return rowCount;
         }
@@ -342,15 +350,19 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            await using DbDataReader reader = await OpenReaderAsync(cmd, state.SyncIo, token).ConfigureAwait(false);
+            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token).ConfigureAwait(false);
             T? first = null;
             int rows = 0;
-            while (rows < maxRows && await ReadRow(reader, state.SyncRowRead, token).ConfigureAwait(false))
+            await using (DbDataReader reader = execution.Reader)
             {
-                if (rows == 0)
-                    first = state.Factory(reader);
-                rows++;
+                while (rows < maxRows && await ReadRow(reader, state.SyncRowRead, token).ConfigureAwait(false))
+                {
+                    if (rows == 0)
+                        first = state.Factory(reader);
+                    rows++;
+                }
             }
+            execution.Completion.Complete(rows);
             healthy = true;
             return (first, rows);
         }
@@ -372,10 +384,20 @@ public static class QueryBuilderExtensions
     /// （Provider PreferSynchronousIo，进程内引擎恒真）时走同步 <c>ExecuteReader</c>，
     /// 免除驱动异步外壳的每查询 Task 分配（实测 SQLite 每 reader 打开省 144B/147ns）；
     /// 网络 Provider 保持真异步。</summary>
-    private static ValueTask<DbDataReader> OpenReaderAsync(DbCommand cmd, bool syncIo, CancellationToken token)
-        => syncIo
-            ? new ValueTask<DbDataReader>(OpenReaderSync(cmd, token))
-            : new ValueTask<DbDataReader>(cmd.ExecuteReaderAsync(token));
+    private static ValueTask<CommandReader> OpenReaderAsync(
+        DbCommand cmd, bool syncIo, IQuerySessionResilience? session, CancellationToken token)
+        => session is not null
+            ? session.ExecuteReaderCommandAsync(cmd, CommandKind.Select, token)
+            : OpenReaderWithoutSessionAsync(cmd, syncIo, token);
+
+    private static async ValueTask<CommandReader> OpenReaderWithoutSessionAsync(
+        DbCommand cmd, bool syncIo, CancellationToken token)
+    {
+        DbDataReader reader = syncIo
+            ? OpenReaderSync(cmd, token)
+            : await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+        return new CommandReader { Reader = reader };
+    }
 
     private static DbDataReader OpenReaderSync(DbCommand cmd, CancellationToken token)
     {
@@ -1201,7 +1223,10 @@ public static class QueryBuilderExtensions
 
         try
         {
-            await using DbDataReader reader = await batch.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            CommandReader execution = paged._session is { } batchSession
+                ? await batchSession.ExecuteBatchReaderCommandAsync(batch, CommandKind.Select, ct).ConfigureAwait(false)
+                : new CommandReader { Reader = await batch.ExecuteReaderAsync(ct).ConfigureAwait(false) };
+            await using DbDataReader reader = execution.Reader;
             // 第一结果集：COUNT 标量（ITM-637 同型面：null/零行显式报错不静默 0）
             if (!await reader.ReadAsync(ct).ConfigureAwait(false))
                 throw new InvalidOperationException("COUNT query returned no row — the ADO.NET driver behaved unexpectedly.");
@@ -1216,6 +1241,7 @@ public static class QueryBuilderExtensions
             List<T> rows = await ResultListReader.ReadAllAsync(
                 reader, paged._factory, Math.Min(pageSize, MaxPreallocatedCapacity), ct,
                 syncRead: paged._syncRowRead).ConfigureAwait(false);
+            execution.Completion.Complete(rows.Count);
             return (rows, total);
         }
         catch (Exception exception)
@@ -1310,7 +1336,9 @@ public static class QueryBuilderExtensions
                 command.Parameters.Add(builder._paramFactory(QueryBuilder<T>.GetParameterName(i), sql.GetArgument(i)));
             builder._session?.NormalizeCommandParameters(command);
             await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
-            DbDataReader reader = await OpenReaderAsync(command, builder._syncIo, ct).ConfigureAwait(false);
+            // S2b：流式多结果集（GridReader）的物化行数无单一值，按方案 §4.3 的流式豁免
+            // 保留直执行（无会话内核路径）；命令级 OnExecuting 覆盖由此处登记为已知缺口。
+            DbDataReader reader = (await OpenReaderAsync(command, builder._syncIo, null, ct).ConfigureAwait(false)).Reader;
             grid = new GridReader(
                 reader, command, new GridReader.GridReaderContext(
                     observation, operationLease,
@@ -1608,7 +1636,9 @@ public static class QueryBuilderExtensions
                     .ConfigureAwait(false);
                 NotifyInterceptorsOnBefore(interceptors, context);
                 await PrepareCommandAsync(command, prepared, ct).ConfigureAwait(false);
-                int affectedRows = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                int affectedRows = builder._session is { } updateSession
+                    ? await updateSession.ExecuteRowsCommandAsync(command, CommandKind.Update, ct).ConfigureAwait(false)
+                    : await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 outcome = "success";
                 NotifyInterceptorsOnAfter(interceptors, context, swStart, affectedRows);
                 return affectedRows;
@@ -1639,6 +1669,13 @@ public static class QueryBuilderExtensions
         }
     }
 
+    /// <summary>标量执行：有会话走命令内核（S2b），无会话直执行（builder 直连形态）。</summary>
+    private static ValueTask<object?> ExecuteScalarForBuilderAsync(
+        IQuerySessionResilience? session, DbCommand command, CancellationToken ct)
+        => session is not null
+            ? session.ExecuteScalarCommandAsync(command, CommandKind.Select, ct)
+            : new ValueTask<object?>(command.ExecuteScalarAsync(ct));
+
     private static async ValueTask<object?> ExecuteScalarObservedAsync<T>(
         DbCommand command,
         QueryBuilder<T> builder,
@@ -1659,7 +1696,7 @@ public static class QueryBuilderExtensions
             long startTimestamp = CommandTimeoutNormalizer.Begin(
                 CommandTimeoutNormalizer.RequiresElapsedCheck(builder._dialect, timeoutSeconds));
             object? result = await CommandTimeoutNormalizer.RunAsync(
-                new ValueTask<object?>(command.ExecuteScalarAsync(cancellationToken)),
+                ExecuteScalarForBuilderAsync(builder._session, command, cancellationToken),
                 startTimestamp, timeoutSeconds).ConfigureAwait(false);
             observation?.Complete("success");
             return result;

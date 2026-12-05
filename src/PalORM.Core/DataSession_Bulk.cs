@@ -414,7 +414,7 @@ public partial class DataSession<TProvider>
         {
             int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);
             idsParameter.Value = BuildJsonKeyArrayTextTyped(keys, start, batchLen);
-            total += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
         }
         return total;
     }
@@ -551,7 +551,7 @@ public partial class DataSession<TProvider>
                     $"Provider '{TProvider.Name}' returned a null array parameter for element type "
                     + $"'{typeof(TKey).Name}' (batch length {batchLen}); the capability probe and the "
                     + "execution path disagree.")).Value;
-            total += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
         }
         return total;
     }
@@ -610,7 +610,7 @@ public partial class DataSession<TProvider>
         {
             int batchLen = Math.Min(batchSize, keys.Count - start);
             idsParameter.Value = BuildArrayParameter<T>(buildKeyArray, keys, start, batchLen).Value;
-            total += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
         }
         return total;
     }
@@ -663,7 +663,7 @@ public partial class DataSession<TProvider>
                     // 后续满批：参数实例不变，只写 Value（见方法级 R-UNNESTB 说明）
                     WriteInFormValues<T>(scratch, keyBinding, cmd, keys, start, batchSize);
                 }
-                total += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+                total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
             }
         }
 
@@ -676,7 +676,7 @@ public partial class DataSession<TProvider>
             tail.CommandText = BuildBulkDeleteSql(tailLen, identifiers, isSoftDelete);
             BindInFormParameters<T>(tail, scratch, keyBinding.Build, keys, start, tailLen);
             BindDefaultFilterParameters<T>(tail);
-            total += await ExecuteRowsWithPoisonAsync(tail, ct).ConfigureAwait(false);
+            total += await ExecuteRowsWithPoisonAsync(tail, CommandKind.BulkDelete, ct).ConfigureAwait(false);
         }
         return total;
     }
@@ -820,7 +820,7 @@ public partial class DataSession<TProvider>
         {
             int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);
             idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);
-            total += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
         }
 
         return total;
@@ -1434,7 +1434,7 @@ public partial class DataSession<TProvider>
             // 只写 Value——零 CreateParameter（P0-1 的核心）
             valuesBinder(pool, entities[i], 0);
 
-            int affectedRows = await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            int affectedRows = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkUpdate, ct).ConfigureAwait(false);
 
             if (metadata.IncrementVersion is { } incrementVersion)
             {
@@ -1518,7 +1518,7 @@ public partial class DataSession<TProvider>
                 batch.BatchCommands.Add(batchCommand);
             }
 
-            int affectedRows = await ExecuteBatchWithPoisonAsync(batch, ct).ConfigureAwait(false);
+            int affectedRows = await ExecuteBatchWithPoisonAsync(batch, CommandKind.BulkUpdate, ct).ConfigureAwait(false);
             total += affectedRows;
 
             // 批总和判定 + 延迟回填登记（见方法 summary 与乐观锁语义说明）
@@ -1844,7 +1844,7 @@ public partial class DataSession<TProvider>
                     versionSlot.BindValue(pool, entities[i], (i - start) * paramsPerRow + setColumnCount + 1);
             }
 
-            int affectedRows = await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            int affectedRows = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkUpdate, ct).ConfigureAwait(false);
             totalAffected += affectedRows;
             if (version is not null)
                 VerifyBatchConcurrencyRows<T>(affectedRows, batchLen, batchIndex);
@@ -2004,7 +2004,7 @@ public partial class DataSession<TProvider>
                     columnCount, versionArray, slotForBatch.ElementType, batchLen, "concurrency token").Value;
             }
 
-            int affectedRows = await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            int affectedRows = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkUpdate, ct).ConfigureAwait(false);
             totalAffected += affectedRows;
             if (version is not null)
                 VerifyBatchConcurrencyRows<T>(affectedRows, batchLen, batchIndex);
@@ -2174,7 +2174,7 @@ public partial class DataSession<TProvider>
                     await using DbCommand cmd = CreateCommand();
                     cmd.CommandTimeout = 3;  // SELECT VERSION() 是即时查询，3 秒足够
                     cmd.CommandText = "SELECT VERSION()";
-                    object? scalar = await ExecuteScalarWithPoisonAsync(cmd, token).ConfigureAwait(false);
+                    object? scalar = await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Setup, token, isInternal: true).ConfigureAwait(false);
                     bool supportsValuesRow = SupportsValuesRowForm(scalar as string);
                     return new MySqlUpdateFormCacheHolder.MySqlUpdateFormProbe(
                         supportsValuesRow
@@ -2561,7 +2561,8 @@ public partial class DataSession<TProvider>
 
                 try
                 {
-                    await using DbDataReader reader = await ExecuteReaderWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+                    CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.BulkMerge, ct).ConfigureAwait(false);
+                    await using DbDataReader reader = execution.Reader;
                     int returned = 0;
                     List<long>? returnedIds = backfill is null ? null : new List<long>(rowCount);
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -2623,6 +2624,7 @@ public partial class DataSession<TProvider>
                             BackfillGeneratedId(backfill!, entities[start + i], returnedIds[i]);
                     }
                     processed += rowCount;
+                    execution.Completion.Complete(returned);
                 }
                 finally
                 {
@@ -2827,7 +2829,7 @@ public partial class DataSession<TProvider>
             // S-04（2026-12-04）：累加驱动返回的受影响行数，不再按输入行数记成功——
             // 租户守卫（ON CONFLICT … DO UPDATE … WHERE tenant_id = @p）不命中的行返回 0，
             // 旧口径把它们计入返回值会虚报成功。
-            processed += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            processed += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkMerge, ct).ConfigureAwait(false);
         }
         return processed;
     }
@@ -2888,7 +2890,7 @@ public partial class DataSession<TProvider>
 
             // S-04（2026-12-04）：逐行累加驱动受影响行数——租户守卫不命中的冲突行返回 0，
             // 旧口径按输入行数 processed++ 会把被跳过的行计入成功。
-            processed += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            processed += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkMerge, ct).ConfigureAwait(false);
         }
 
         return processed;
@@ -3056,7 +3058,7 @@ public partial class DataSession<TProvider>
                     c, columns[c], arrayElementTypes[c], batchLen).Value;
             }
             // S-04（2026-12-04）：累加驱动受影响行数，租户守卫跳到冲突更新的行不计成功。
-            processed += await ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+            processed += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkMerge, ct).ConfigureAwait(false);
         }
         return processed;
     }
