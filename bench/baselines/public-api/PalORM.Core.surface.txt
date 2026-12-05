@@ -1,6 +1,22 @@
 F:PalORM.CircuitBreakerScope|Process|PalORM.CircuitBreakerScope
 F:PalORM.CircuitBreakerScope|Session|PalORM.CircuitBreakerScope
 F:PalORM.CircuitBreakerScope|value__|System.Int32
+F:PalORM.CommandKind|Aggregate|PalORM.CommandKind
+F:PalORM.CommandKind|BulkDelete|PalORM.CommandKind
+F:PalORM.CommandKind|BulkInsert|PalORM.CommandKind
+F:PalORM.CommandKind|BulkMerge|PalORM.CommandKind
+F:PalORM.CommandKind|BulkUpdate|PalORM.CommandKind
+F:PalORM.CommandKind|Ddl|PalORM.CommandKind
+F:PalORM.CommandKind|Delete|PalORM.CommandKind
+F:PalORM.CommandKind|HealthCheck|PalORM.CommandKind
+F:PalORM.CommandKind|Insert|PalORM.CommandKind
+F:PalORM.CommandKind|Raw|PalORM.CommandKind
+F:PalORM.CommandKind|Select|PalORM.CommandKind
+F:PalORM.CommandKind|Setup|PalORM.CommandKind
+F:PalORM.CommandKind|StoredProcedure|PalORM.CommandKind
+F:PalORM.CommandKind|Update|PalORM.CommandKind
+F:PalORM.CommandKind|Upsert|PalORM.CommandKind
+F:PalORM.CommandKind|value__|System.Int32
 F:PalORM.DbOptions|DefaultCommandTimeout|System.TimeSpan
 F:PalORM.DeleteAction|Cascade|PalORM.DeleteAction
 F:PalORM.DeleteAction|NoAction|PalORM.DeleteAction
@@ -22,6 +38,7 @@ F:PalORM.StoreAs|AsInt64|PalORM.StoreAs
 F:PalORM.StoreAs|AsString|PalORM.StoreAs
 F:PalORM.StoreAs|Default|PalORM.StoreAs
 F:PalORM.StoreAs|value__|System.Int32
+I:PalORM.AuditCommandInterceptor|PalORM.ICommandInterceptor
 I:PalORM.AuditInterceptor|PalORM.IQueryInterceptor
 I:PalORM.BoundedQueryCache|PalORM.IQueryCache
 I:PalORM.CircuitBreakerOpenException|System.Runtime.Serialization.ISerializable
@@ -29,13 +46,16 @@ I:PalORM.CircuitBreakerScope|System.IComparable
 I:PalORM.CircuitBreakerScope|System.IConvertible
 I:PalORM.CircuitBreakerScope|System.IFormattable
 I:PalORM.CircuitBreakerScope|System.ISpanFormattable
+I:PalORM.CommandKind|System.IComparable
+I:PalORM.CommandKind|System.IConvertible
+I:PalORM.CommandKind|System.IFormattable
+I:PalORM.CommandKind|System.ISpanFormattable
 I:PalORM.CompiledQuery`2|System.IDisposable
 I:PalORM.ConcurrencyConflictException|System.Runtime.Serialization.ISerializable
 I:PalORM.DataSessionFactory`1|
 I:PalORM.DataSessionFactory`1|System.IAsyncDisposable
 I:PalORM.DataSessionPool`1|System.IAsyncDisposable
 I:PalORM.DataSession`1+ParallelReadScope|System.IAsyncDisposable
-I:PalORM.DataSession`1|PalORM.IQuerySessionResilience
 I:PalORM.DataSession`1|System.IAsyncDisposable
 I:PalORM.DbOptions|System.IEquatable`1[[PalORM.DbOptions, PalORM.Core]]
 I:PalORM.DeleteAction|System.IComparable
@@ -65,6 +85,10 @@ I:PalORM.StoreAs|System.IConvertible
 I:PalORM.StoreAs|System.IFormattable
 I:PalORM.StoreAs|System.ISpanFormattable
 I:PalORM.UniqueConstraintViolationException|System.Runtime.Serialization.ISerializable
+M:PalORM.AuditCommandInterceptor|.ctor(Microsoft.Extensions.Logging.ILogger, System.Boolean)
+M:PalORM.AuditCommandInterceptor|OnExecuted(PalORM.CommandContext&, PalORM.CommandResult&)|System.Void|instance
+M:PalORM.AuditCommandInterceptor|OnExecuting(PalORM.CommandContext&)|System.Void|instance
+M:PalORM.AuditCommandInterceptor|OnFailed(PalORM.CommandContext&, System.Exception)|System.Void|instance
 M:PalORM.AuditInterceptor|.ctor(Microsoft.Extensions.Logging.ILogger, System.Boolean)
 M:PalORM.AuditInterceptor|GetLoggableValue(System.Data.Common.DbParameter, System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]])|System.Object|static
 M:PalORM.AuditInterceptor|OnAfter(PalORM.QueryContext, System.TimeSpan, System.Int32)|System.Void|instance
@@ -98,6 +122,7 @@ M:PalORM.DataSessionPool`1|DisposeAsync()|System.Threading.Tasks.ValueTask|insta
 M:PalORM.DataSessionPool`1|RentAsync(System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSession`1+ParallelReadScope|.ctor(DataSession`1)
 M:PalORM.DataSession`1+ParallelReadScope|DisposeAsync()|System.Threading.Tasks.ValueTask|instance
+M:PalORM.DataSession`1|AddCommandInterceptor(PalORM.ICommandInterceptor)|PalORM.DataSession`1|instance
 M:PalORM.DataSession`1|AddInterceptor(PalORM.IQueryInterceptor)|PalORM.DataSession`1|instance
 M:PalORM.DataSession`1|AnyAsync<1>(System.FormattableString, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Boolean, System.Private.CoreLib]]|instance
 M:PalORM.DataSession`1|AvgAsync<1>(System.FormattableString, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Double, System.Private.CoreLib]]|instance
@@ -200,6 +225,9 @@ M:PalORM.HealthResult|Equals(PalORM.HealthResult)|System.Boolean|instance
 M:PalORM.HealthResult|Equals(System.Object)|System.Boolean|instance
 M:PalORM.HealthResult|GetHashCode()|System.Int32|instance
 M:PalORM.HealthResult|ToString()|System.String|instance
+M:PalORM.ICommandInterceptor|OnExecuted(PalORM.CommandContext&, PalORM.CommandResult&)|System.Void|instance
+M:PalORM.ICommandInterceptor|OnExecuting(PalORM.CommandContext&)|System.Void|instance
+M:PalORM.ICommandInterceptor|OnFailed(PalORM.CommandContext&, System.Exception)|System.Void|instance
 M:PalORM.IDataSessionFactory`1|RentAsync(System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.IDbProvider|BulkInsertAsync<1>(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, IReadOnlyList`1, System.Int32, System.Int32, System.Threading.CancellationToken, System.Data.IsolationLevel)|System.Threading.Tasks.Task`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.IDbProvider|ConfigureSchemaCommand(System.Data.Common.DbCommand, System.String, System.String)|System.Int32|static
@@ -358,6 +386,7 @@ M:PalORM.TableAttribute|.ctor(System.String)
 M:PalORM.TenantAwareAttribute|.ctor()
 M:PalORM.TimestampAttribute|.ctor()
 M:PalORM.UniqueAttribute|.ctor()
+P:PalORM.AuditCommandInterceptor|Priority|System.Int32
 P:PalORM.AuditInterceptor|Priority|System.Int32
 P:PalORM.ColumnAttribute|Length|System.Int32
 P:PalORM.ColumnAttribute|Name|System.String
@@ -365,6 +394,14 @@ P:PalORM.ColumnAttribute|Precision|System.Int32
 P:PalORM.ColumnAttribute|Scale|System.Int32
 P:PalORM.ColumnAttribute|StoreAs|PalORM.StoreAs
 P:PalORM.ColumnAttribute|TypeName|System.String
+P:PalORM.CommandContext|Dialect|PalORM.SqlDialect
+P:PalORM.CommandContext|InTransaction|System.Boolean
+P:PalORM.CommandContext|IsReadRoute|System.Boolean
+P:PalORM.CommandContext|Kind|PalORM.CommandKind
+P:PalORM.CommandContext|Parameters|System.Data.Common.DbParameterCollection
+P:PalORM.CommandContext|Sql|System.String
+P:PalORM.CommandResult|Elapsed|System.TimeSpan
+P:PalORM.CommandResult|Rows|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
 P:PalORM.CompiledQuery`2|Sql|System.String
 P:PalORM.ComputedAttribute|Expression|System.String
 P:PalORM.ConverterAttribute|ConverterType|System.Type
@@ -377,10 +414,14 @@ P:PalORM.DatabaseAttribute|Name|System.String
 P:PalORM.DbOptions|CircuitBreakerResetAfter|System.TimeSpan
 P:PalORM.DbOptions|CircuitBreakerScope|PalORM.CircuitBreakerScope
 P:PalORM.DbOptions|CircuitBreakerThreshold|System.Int32
+P:PalORM.DbOptions|CommandInterceptors|System.Collections.Generic.IReadOnlyList`1[[PalORM.ICommandInterceptor, PalORM.Core]]
 P:PalORM.DbOptions|CommandTimeout|System.TimeSpan
 P:PalORM.DbOptions|ConnectionString|System.String
 P:PalORM.DbOptions|ConnectionTimeout|System.TimeSpan
+P:PalORM.DbOptions|EnableCommandMetrics|System.Boolean
+P:PalORM.DbOptions|EnableCommandTracing|System.Boolean
 P:PalORM.DbOptions|IgnoreSoftDeleteOnUpdate|System.Boolean
+P:PalORM.DbOptions|InterceptInternalCommands|System.Boolean
 P:PalORM.DbOptions|Interceptors|System.Collections.Generic.IReadOnlyList`1[[PalORM.IQueryInterceptor, PalORM.Core]]
 P:PalORM.DbOptions|LoggerFactory|Microsoft.Extensions.Logging.ILoggerFactory
 P:PalORM.DbOptions|MaxPoolSize|System.Int32
@@ -409,6 +450,7 @@ P:PalORM.ForeignKeyAttribute|ReferencedTable|System.String
 P:PalORM.HealthResult|Error|System.String
 P:PalORM.HealthResult|IsHealthy|System.Boolean
 P:PalORM.HealthResult|Latency|System.TimeSpan
+P:PalORM.ICommandInterceptor|Priority|System.Int32
 P:PalORM.IDataSessionFactory`1|IdleCount|System.Int32
 P:PalORM.IDbProvider|CurrentTimestampExpression|System.String
 P:PalORM.IDbProvider|Dialect|PalORM.SqlDialect
@@ -451,12 +493,16 @@ P:PalORM.SqlTemplateAttribute|Name|System.String
 P:PalORM.TableAttribute|Database|System.String
 P:PalORM.TableAttribute|Name|System.String
 P:PalORM.TableAttribute|Schema|System.String
+T:PalORM.AuditCommandInterceptor|base=System.Object
 T:PalORM.AuditInterceptor|base=System.Object
 T:PalORM.BoundedQueryCache|base=System.Object
 T:PalORM.CacheStore|base=System.Object
 T:PalORM.CircuitBreakerOpenException|base=PalORM.PalORMException
 T:PalORM.CircuitBreakerScope|base=System.Enum
 T:PalORM.ColumnAttribute|base=System.Attribute
+T:PalORM.CommandContext|base=System.ValueType
+T:PalORM.CommandKind|base=System.Enum
+T:PalORM.CommandResult|base=System.ValueType
 T:PalORM.CompiledQuery`2|base=System.Object
 T:PalORM.ComputedAttribute|base=System.Attribute
 T:PalORM.ConcurrencyCheckAttribute|base=System.Attribute
@@ -475,6 +521,7 @@ T:PalORM.EntityFeatures|base=System.Enum
 T:PalORM.ForeignKeyAttribute|base=System.Attribute
 T:PalORM.GridReader|base=System.Object
 T:PalORM.HealthResult|base=System.ValueType
+T:PalORM.ICommandInterceptor|base=-
 T:PalORM.IDataSessionFactory`1|base=-
 T:PalORM.IDbProvider|base=-
 T:PalORM.IQueryCache|base=-

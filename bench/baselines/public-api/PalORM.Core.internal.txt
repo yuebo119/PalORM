@@ -68,6 +68,7 @@ I:PalORM.CommandSqlByDialect|System.IEquatable`1[[PalORM.CommandSqlByDialect, Pa
 I:PalORM.CommandSqlSet|System.IEquatable`1[[PalORM.CommandSqlSet, PalORM.Core]]
 I:PalORM.CreateIndexSqlSet|System.IEquatable`1[[PalORM.CreateIndexSqlSet, PalORM.Core]]
 I:PalORM.CreateTableSqlSet|System.IEquatable`1[[PalORM.CreateTableSqlSet, PalORM.Core]]
+I:PalORM.DataSession`1|PalORM.IQuerySessionResilience
 M:PalORM.BulkContext|.ctor(System.Int32, System.Int32, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]], System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]], System.Int32, System.Data.IsolationLevel, System.Action`1[[System.Data.Common.DbCommand, System.Data.Common]])
 M:PalORM.BulkContext|Deconstruct(System.Int32&, System.Int32&, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]&, System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]]&, System.Int32&, System.Data.IsolationLevel&, System.Action`1[[System.Data.Common.DbCommand, System.Data.Common]]&)|System.Void|instance
 M:PalORM.BulkContext|Equals(PalORM.BulkContext)|System.Boolean|instance
