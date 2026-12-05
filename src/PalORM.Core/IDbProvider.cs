@@ -209,7 +209,9 @@ public interface IDbProvider
     /// 不使用本开关。</para></summary>
     static virtual bool SupportsSynchronousRowRead => false;
 
-    /// <summary>批量插入默认实现。由 DataSession.BulkInsertAsync 直接处理，各 Provider 可覆盖为高效实现。
+    /// <summary>批量插入默认实现：<b>必须覆写</b>（P3-16，API 设计规范 Provider 扩展点层）。
+    /// 默认实现直接抛 <see cref="NotSupportedException"/>，第三方 Provider 漏覆写时在首次
+    /// 批量插入运行期失败；各 Provider 应覆盖为驱动级高效实现。
     /// <para>ITM-557: <paramref name="commandTimeoutSeconds"/> 为会话 CommandTimeout——
     /// 批量命令必须应用，否则慢库上按驱动默认（约 30s）超时，与配置意图相反。</para>
     /// <para>r6-N2: <paramref name="isolationLevel"/> 为会话 WithIsolationLevel 值——自开事务遵从（原裸驱动默认）。</para>

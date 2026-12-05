@@ -41,7 +41,9 @@
 
 约束：
 
-- 公开 async 方法名以 `Async` 结尾（`IDbProvider` 的源码生成器约定方法除外）。
+- 公开 async 方法名以 `Async` 结尾（`IDbProvider` 的源码生成器约定方法除外）。既有例外：
+  `WithTransaction` / `WithTransactionRetry` 是事务作用域 API（语义是"在事务内执行委托"），
+  `ExecuteWithResilience` 是弹性执行器入口；三者改名属 MAJOR，新 API 不得效仿。
 - 不为"好看"把标量包进 `record`；需要多值返回时用元组（`(List<T> Rows, long Total)`）。
 - `ValueTask` 只能消费一次——文档对可重复等待的场景显式说明 `AsTask()`。
 

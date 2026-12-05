@@ -986,9 +986,11 @@ public struct QueryBuilder<T> where T : class, new()
     /// WhereJson）据此守卫——误用于其他方言的会话时明确失败而非生成静默错误的 SQL。</summary>
     public SqlDialect Dialect => _dialect;
 
-    /// <summary>不执行查询，返回构建好的 SQL 与参数快照（<see cref="DryRunResult"/>），用于预览/测试断言。
+    /// <summary>仅用于预览：不执行查询，返回构建好的 SQL 与参数快照（<see cref="DryRunResult"/>），用于预览/测试断言。
     /// 参数为防御性副本——修改快照参数不影响后续对同一 builder 的真实执行（ITM-511）。
-    /// <para>ITM-563: 含 Set 子句时返回 UPDATE 预览（与 ExecuteNonQueryAsync 实际执行一致），
+    /// <para><b>P3-11 持有警示</b>：<see cref="DryRunResult.Parameters"/> 中的 <c>DbParameter</c> 是活对象，
+    /// 只保证在本次调用返回值内有效——不要跨调用持有或放进长期缓存（会话复用槽可能覆盖其 Value）。</para>
+    /// <para>ITM-563: 含 Set 子句时返回 UPDATE 预览（与 ExecuteUpdateAsync 实际执行一致），
     /// 不再返回丢弃 Set 的 SELECT 误导预览。</para></summary>
     public DryRunResult AsDryRun()
     {

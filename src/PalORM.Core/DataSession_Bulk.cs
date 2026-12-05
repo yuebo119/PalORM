@@ -122,7 +122,9 @@ public partial class DataSession<TProvider>
     }
 
     /// <summary>批量删除——数组形态单批 20000 行；IN 形态按方言参数上限与 5000 行/批取较小者
-    /// （SQLite 999，PG/MySQL 5000）；软删除实体更新 deleted_at，其他实体物理删除。</summary>
+    /// （SQLite 999，PG/MySQL 5000）；软删除实体更新 deleted_at，其他实体物理删除。
+    /// <para><b>P3-08 装箱警示</b>：本重载的键集合是 <c>IReadOnlyList&lt;object&gt;</c>，值类型主键
+    /// 逐键装箱；主键类型已知时优先用泛型重载 <c>BulkDeleteAsync&lt;T, TKey&gt;</c>（零装箱）。</para></summary>
     /// <returns><b>数据库受影响行数</b>（各批次 ExecuteNonQuery 之和，驱动口径）。
     /// 软删除路径返回被标记删除的行数（UPDATE 计数），与物理删除的 DELETE 计数口径一致。</returns>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",

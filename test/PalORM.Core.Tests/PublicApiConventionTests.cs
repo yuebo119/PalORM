@@ -80,4 +80,55 @@ public sealed class PublicApiConventionTests
 
         await Assert.That(string.Join(", ", missing)).IsEmpty();
     }
+
+    /// <summary>§7.3 第 2 条：公开 awaitable 方法名以 Async 结尾。排除两类：
+    /// ① IDbProvider 的 static virtual 约定方法（名字由接口契约定义）；
+    /// ② 事务作用域 API <c>WithTransaction</c>/<c>WithTransactionRetry</c>（既有公开名，
+    /// 语义是"在事务作用域内执行委托"而非异步动词；改名属 MAJOR，登记于 API 设计规范 §2）。</summary>
+    [Test]
+    public async Task PublicAwaitableMethods_AreNamedAsync()
+    {
+        Assembly core = typeof(QueryBuilder<>).Assembly;
+        Type[] providerContracts = [typeof(IDbProvider)];
+        string[] violations = core.GetExportedTypes()
+            .Where(t => !providerContracts.Contains(t))
+            .SelectMany(t => t.GetMethods(
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            .Where(m => !m.IsSpecialName)
+            .Where(m => ReturnsAwaitable(m.ReturnType))
+            .Where(m => !m.Name.EndsWith("Async", StringComparison.Ordinal))
+            .Where(m => m.Name is not ("ExecuteWithResilience" or "WithTransaction" or "WithTransactionRetry"))
+            .Select(m => $"{m.DeclaringType!.Name}.{m.Name}")
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        await Assert.That(string.Join(", ", violations)).IsEmpty();
+    }
+
+    private static bool ReturnsAwaitable(Type type)
+        => type == typeof(Task) || type == typeof(ValueTask)
+            || (type.IsGenericType
+                && (type.GetGenericTypeDefinition() == typeof(Task<>)
+                    || type.GetGenericTypeDefinition() == typeof(ValueTask<>)));
+
+    /// <summary>§7.3 第 4 条：公开类型都有 XML doc 条目（构建开启 GenerateDocumentationFile）。
+    /// 断言读取与程序集同名的 .xml（构建输出目录），泛型/嵌套名的 XML 形态按反射全名转换。</summary>
+    [Test]
+    public async Task PublicTypes_AllHaveXmlDocEntries()
+    {
+        Assembly core = typeof(QueryBuilder<>).Assembly;
+        string xmlPath = Path.ChangeExtension(core.Location, ".xml");
+        await Assert.That(File.Exists(xmlPath)).IsTrue();
+        string xml = await File.ReadAllTextAsync(xmlPath);
+
+        string[] missing = core.GetExportedTypes()
+            .Where(t => !t.IsNested)
+            .Select(t => t.FullName ?? t.Name)
+            .Where(fullName => !xml.Contains($"name=\"T:{fullName.Replace('+', '.')}\"", StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        await Assert.That(string.Join(", ", missing)).IsEmpty();
+    }
 }
