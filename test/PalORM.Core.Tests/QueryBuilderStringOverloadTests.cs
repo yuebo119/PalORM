@@ -147,7 +147,7 @@ internal sealed class QueryBuilderStringOverloadTests
         int affected = await session.From<StringOverloadRow>()
             .Where($"id = {1L}")
             .Set(nameof(StringOverloadRow.Age), 99)
-            .ExecuteNonQueryAsync();
+            .ExecuteUpdateAsync();
         await Assert.That(affected).IsEqualTo(1);
         StringOverloadRow updated = (await session.From<StringOverloadRow>().Where($"id = {1L}").ToListAsync())[0];
         await Assert.That(updated.Age).IsEqualTo(99);

@@ -48,7 +48,7 @@ internal sealed class ExpressionBuilderSmokeTests
         int renamed = await db.From<SmokeChild>()
             .Set(x => x.Label, "renamed")
             .Where($"label = {"c2"}")
-            .ExecuteNonQueryAsync();
+            .ExecuteUpdateAsync();
         await Assert.That(renamed).IsEqualTo(1);
         var renamedRow = (await db.From<SmokeChild>().Where($"label = {"renamed"}").ToListAsync()).Single();
         await Assert.That(renamedRow.Id).IsGreaterThan(0);

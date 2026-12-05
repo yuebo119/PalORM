@@ -68,6 +68,24 @@ public sealed class QueryBuilderRenameCompatibilityTests
             }
         }
     }
+
+    /// <summary>API-12：ExecuteNonQueryAsync 旧名转发到 ExecuteUpdateAsync，执行结果一致。</summary>
+    [Test]
+    public async Task ExecuteNonQueryLegacy_ForwardsToExecuteUpdate()
+    {
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await session.ExecuteAsync(
+            $"CREATE TABLE rename_children (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL)");
+        await session.InsertAsync(new RenameChildEntity { Id = 1, ParentId = 2 });
+
+        int legacy = await session.From<RenameChildEntity>()
+            .Set(c => c.ParentId, 3L).Where($"id = {1L}").ExecuteNonQueryAsync();
+        int current = await session.From<RenameChildEntity>()
+            .Set(c => c.ParentId, 4L).Where($"id = {1L}").ExecuteUpdateAsync();
+
+        await Assert.That(legacy).IsEqualTo(1);
+        await Assert.That(current).IsEqualTo(1);
+    }
 }
 
 [Table("rename_parents")]

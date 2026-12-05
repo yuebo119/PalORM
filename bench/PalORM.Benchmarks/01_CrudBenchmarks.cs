@@ -208,7 +208,7 @@ public class CrudBenchmarks : IAsyncDisposable
             .Set(o => o.status, "U")
             .Set(o => o.total, 999m)
             .Where($"id = {5000L}")
-            .ExecuteNonQueryAsync();
+            .ExecuteUpdateAsync();
     }
 
     [Benchmark, BenchmarkCategory("Update")]
@@ -219,7 +219,7 @@ public class CrudBenchmarks : IAsyncDisposable
         return await db.From<BenchVersioned>()
             .Set(o => o.name, "updated")
             .Where($"id = {1L}")
-            .ExecuteNonQueryAsync();
+            .ExecuteUpdateAsync();
     }
 
     // ═══════ 删除（统一：先插入一行再删除——保证幂等）═══════

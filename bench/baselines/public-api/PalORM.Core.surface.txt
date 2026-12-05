@@ -259,6 +259,7 @@ M:PalORM.ParameterNameCache|GetName(System.Int32)|System.String|static
 M:PalORM.ProjectionAttribute|.ctor()
 M:PalORM.QueryBuilderExtensions|ExecuteDeleteAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|ExecuteNonQueryAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|static
+M:PalORM.QueryBuilderExtensions|ExecuteUpdateAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|FirstAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|FirstOrDefaultAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ForEachAsync<1>(QueryBuilder`1, Func`3, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int64, System.Private.CoreLib]]|static

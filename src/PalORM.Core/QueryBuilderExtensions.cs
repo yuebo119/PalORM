@@ -1379,10 +1379,16 @@ public static class QueryBuilderExtensions
         }
     }
 
-    /// <summary>构建并执行 UPDATE 语句，返回受影响行数。
+    /// <summary>构建并执行 UPDATE 语句，返回受影响行数（API-12：与 ExecuteDeleteAsync 对称的更新终结符）。
     /// <para>要求至少一个 <c>Set</c> 子句；WHERE 段含默认过滤（软删/租户）。写操作恒走主连接，不受 ForRead 影响。</para></summary>
-    public static ValueTask<int> ExecuteNonQueryAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
+    public static ValueTask<int> ExecuteUpdateAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
         => ExecuteWriteCoreAsync(builder, "update", builder.BuildUpdateSql(), builder.GetUpdateParameterBindings(), ct);
+
+    /// <summary>旧名（API-12，2026-12-05）：名称与 <see cref="ExecuteDeleteAsync{T}"/> 不对称，
+    /// 且 ExecuteNonQuery 是 ADO.NET 命令层术语。转发到 <see cref="ExecuteUpdateAsync{T}"/>；下个 MAJOR 删除。</summary>
+    [Obsolete("ExecuteNonQueryAsync is an ADO.NET command-level name; use ExecuteUpdateAsync instead.")]
+    public static ValueTask<int> ExecuteNonQueryAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
+        => builder.ExecuteUpdateAsync(ct);
 
     /// <summary>构建并执行 DELETE 语句，返回受影响行数。
     /// <para>至少一个用户 <c>Where</c> 子句是硬要求：默认过滤不计入，表级清空必须显式表达

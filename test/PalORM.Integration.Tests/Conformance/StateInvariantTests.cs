@@ -194,7 +194,7 @@ public sealed class StateInvariantTests
         await Assert.That(counter.After).IsEqualTo(1);
 
         // 族 2：QueryBuilder UPDATE
-        await db.From<CfBulkPlainEntity>().Set(e => e.Name, "b").ExecuteNonQueryAsync();
+        await db.From<CfBulkPlainEntity>().Set(e => e.Name, "b").ExecuteUpdateAsync();
         await Assert.That(counter.Before).IsEqualTo(2);
         await Assert.That(counter.After).IsEqualTo(2);
 

@@ -558,7 +558,7 @@ public sealed class QueryTests
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
         var order = await db.InsertAsync(new Order { Status = "Old", Total = 1m, CreatedAt = 0 });
-        int rows = await db.From<Order>().Set(item => item.Status, "New").Set(item => item.Total, 2m).Where($"id = {order.Id}").ExecuteNonQueryAsync();
+        int rows = await db.From<Order>().Set(item => item.Status, "New").Set(item => item.Total, 2m).Where($"id = {order.Id}").ExecuteUpdateAsync();
         var updated = await db.GetAsync<Order>(order.Id);
         await Assert.That(rows).IsEqualTo(1);
         await Assert.That(updated!.Status).IsEqualTo("New");
@@ -566,10 +566,10 @@ public sealed class QueryTests
     }
 
     [Test]
-    public async Task ExecuteNonQuery_WithoutSetFailsBeforeDatabase()
+    public async Task ExecuteUpdate_WithoutSetFailsBeforeDatabase()
     {
         await using var db = await TestDb.SqliteAsync();
-        await Assert.That(async () => await db.From<Order>().Where($"id = {1}").ExecuteNonQueryAsync()).Throws<InvalidOperationException>();
+        await Assert.That(async () => await db.From<Order>().Where($"id = {1}").ExecuteUpdateAsync()).Throws<InvalidOperationException>();
     }
 
     [Test]

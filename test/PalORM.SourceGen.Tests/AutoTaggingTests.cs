@@ -109,7 +109,7 @@ public class AutoTaggingTests
         await Assert.That(generated).Contains("global::System.Threading.CancellationToken ct = default");
     }
 
-    /// <summary>测试源码：含全部 9 个终态方法调用（ITM-909 哨兵——s_terminals 是 Core
+    /// <summary>测试源码：含全部 10 个终态方法调用（ITM-909 哨兵——s_terminals 是 Core
     /// QueryBuilderExtensions 签名的第二真源，本测试锁覆盖面；Core 新增终态时扩本清单）。
     /// 调用形态按各终态真实签名（ForEachAsync 需 Func&lt;T,ct,ValueTask&gt;、ToPageAsync 需
     /// orderBy 表达式、QueryMultipleAsync 需 FormattableString）。</summary>
@@ -134,6 +134,7 @@ public class AutoTaggingTests
                 _ = await b.SingleAsync();
                 _ = await b.SingleOrDefaultAsync();
                 _ = await b.ExecuteNonQueryAsync();
+                _ = await b.ExecuteUpdateAsync();
                 _ = await b.ForEachAsync(static (u, ct) => System.Threading.Tasks.ValueTask.CompletedTask);
                 _ = await b.ToPageAsync(10, static u => u.Id);
                 _ = await b.QueryMultipleAsync($"SELECT 1");
@@ -144,7 +145,7 @@ public class AutoTaggingTests
     [Test]
     public async Task AutoTagging_AllNineTerminals_Intercepted()
     {
-        // ITM-909：九终态全覆盖哨兵——9 个调用点各生成一个拦截方法。
+        // ITM-909：终态全覆盖哨兵——每个调用点各生成一个拦截方法。
         // Emitter 漏登某个终态（s_terminals 与 Core 漂移）时该测试红。
         var options = new Dictionary<string, string>
         {
@@ -161,7 +162,7 @@ public class AutoTaggingTests
             generated, @"\[global::System\.Runtime\.CompilerServices\.InterceptsLocationAttribute\(");
         string missing = string.Join(",", s_allNineTerminalNames
             .Where(t => !generated.Contains($"{t}_AutoTag_", StringComparison.Ordinal)));
-        await Assert.That($"count={interceptCount} missing=[{missing}]").IsEqualTo("count=9 missing=[]");
+        await Assert.That($"count={interceptCount} missing=[{missing}]").IsEqualTo("count=10 missing=[]");
 
         // ITM-914 签名正确性锁（文本级）：三个多参/双泛型终态的拦截签名必须逐字含类型参数与
         // 全部参数。旧硬编码 <T> 两参模板（撤模板化）下生成的是错误签名——计数断言无判别力
@@ -183,7 +184,7 @@ public class AutoTaggingTests
     private static readonly string[] s_allNineTerminalNames =
     [
         "ToListAsync", "FirstAsync", "FirstOrDefaultAsync", "SingleAsync",
-        "SingleOrDefaultAsync", "ExecuteNonQueryAsync", "ForEachAsync",
+        "SingleOrDefaultAsync", "ExecuteNonQueryAsync", "ExecuteUpdateAsync", "ForEachAsync",
         "ToPageAsync", "QueryMultipleAsync",
     ];
 }

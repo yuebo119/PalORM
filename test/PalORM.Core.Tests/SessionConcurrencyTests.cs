@@ -646,7 +646,7 @@ public sealed class SessionConcurrencyTests
         await using DbTransaction transaction =
             await resources.Session.BeginTransactionAsync();
 
-        await query.ExecuteNonQueryAsync();
+        await query.ExecuteUpdateAsync();
 
         await Assert.That(resources.Connection.LastCommandTransaction)
             .IsSameReferenceAs(transaction);

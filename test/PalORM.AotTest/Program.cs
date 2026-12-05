@@ -251,7 +251,7 @@ internal static class Program
         int renamed = await db.From<AotChildEntity>()
             .Set(x => x.Label, "renamed")
             .Where($"label = {"c2"}")
-            .ExecuteNonQueryAsync().ConfigureAwait(false);
+            .ExecuteUpdateAsync().ConfigureAwait(false);
         if (renamed != 1)
             throw new InvalidOperationException("Set/ExecuteNonQueryAsync failed");
 
