@@ -2,7 +2,10 @@ using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>查询拦截器接口——在查询执行前后注入自定义行为。
+/// <summary>查询拦截器接口——在查询执行前后注入自定义行为（<b>查询语义钩子</b>）。
+/// <para><b>全路径命令审计请用 <see cref="ICommandInterceptor"/></b>（S2，2026-12-05）：
+/// 它覆盖读、写、批量、存储过程、原始 SQL 与聚合；本接口保留既有覆盖面（下表）以兼容
+/// 已实现者，两者同时注册会产生两份事件，不要叠加。</para>
 /// <para><b>覆盖矩阵（ITM-513/547；R3/v5.6.0 扩展）</b>：</para>
 /// <list type="bullet">
 /// <item><b>覆盖</b>：实体 SELECT 执行管线（ToListAsync/First/Single 族）、QueryBuilder UPDATE

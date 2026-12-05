@@ -1,6 +1,6 @@
 # ADR-U：IQueryInterceptor 覆盖边界与 ICommandInterceptor 窗口
 
-- 状态：**已修订（2026-12-05）：`ICommandInterceptor` 改为 v8 前实施**（原"7.0 候选、本版本不实现"作废）
+- 状态：**已实施（2026-12-05）：`ICommandInterceptor` 已落地（S2a/S2b/S2c，提交 74507d2/92537db 及 S2c 提交）**（原"7.0 候选、本版本不实现"作废）
 - 适用范围：`src/PalORM.Core/IQueryInterceptor.cs`、README 中英文审计边界说明、`docs/架构与API终态方案-2026-12-05.md`
 
 > **2026-12-05 修订说明**：原决策把 `ICommandInterceptor` 列为 7.0 候选，理由是"需要新的抽象、
@@ -12,6 +12,15 @@
 > 原决策 1（`IQueryInterceptor` 名称不变）继续有效；原覆盖矩阵由入口级矩阵取代。
 > 实施后 `IQueryInterceptor` 定位为"查询语义钩子"（携带物化行数与 `QueryContext`），
 > `ICommandInterceptor` 定位为"命令审计入口"（覆盖全部执行路径，含写入、批量、存储过程）。
+>
+> **实施锚点**：`src/PalORM.Core/CommandInterceptor.cs`（公共契约）、
+> `src/PalORM.Core/DataSession.Commands.cs`（五个统一执行内核）、
+> `src/PalORM.Core/AuditCommandInterceptor.cs`（全路径审计实现）、
+> `test/PalORM.Core.Tests/CommandInterceptorCoverageTests.cs`（覆盖矩阵，8 组入口族）、
+> `test/PalORM.Core.Tests/CommandInterceptorCoreTests.cs`（内核触发语义 6 条）。
+> **已知覆盖缺口**：Provider 内部 COPY 骨架（`MultiValueBulkInsert`/`RowPreparedBulkInsert`，
+> 方案 §4.7 Provider 白名单）、`GridReader` 流式多结果集（无单一物化行数）、迁移 DDL 与会话
+> setup（`InterceptInternalCommands=false` 时按设计不触发）。
 
 
 ## 背景
@@ -45,5 +54,7 @@ Bulk 家族、存储过程与多结果集不经过拦截器。使用者若把它
 ## 后果
 
 - 现有实现者不受影响；使用者能从文档判断拦截器是否满足审计需求。
-- 写审计场景需要数据库层审计或 OpenTelemetry，README 已给出指引。
-- 7.0 若引入 `ICommandInterceptor`，应同时评估批量路径的逐命令开销与拦截顺序。
+- 写审计场景需要数据库层审计或 OpenTelemetry（旧结论）；2026-12-05 起写审计可用
+  `ICommandInterceptor`（`AuditCommandInterceptor` 为现成实现）。
+- 批量路径的逐命令开销与拦截顺序已按方案 §4.4 落实：按数据库命令计数（不逐行）、
+  空列表短路、Priority 升序；Provider 内部 COPY 骨架仍不在覆盖面内（白名单，见上）。

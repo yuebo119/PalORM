@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1884 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 1889 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -290,11 +290,35 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `IgnoreFilters()` | 显式跳过全局过滤；会话内无复位 API，管理查询后换会话（池化归还重租即可） |
 | `WithTenant(id)` | 切换租户 |
 | `AddInterceptor(IQueryInterceptor)` | OnBefore/OnAfter/OnError + 优先级 |
+| `AddCommandInterceptor(ICommandInterceptor)` | 命令级 OnExecuting/OnExecuted/OnFailed——覆盖全部执行路径（S2，2026-12-05；`AuditCommandInterceptor` 为现成实现） |
 | `StoredProc("name").WithParam().WithOutputParam().ExecuteAsync()` | 存储过程 |
 | `QueryAsyncEnumerable<T>(sql)` → `IAsyncEnumerable<T>` | 流式读取 |
 | `HealthCheckAsync()` → `HealthResult` | SELECT 1 探活 |
 | `GetRawConnection()` → `DbConnection` | 逃生舱 |
 | `EvictQueryCache()` | 清空本会话使用的缓存实例（未注入 `QueryCache` 时为进程级默认实例；ADR-O C3：写后显式失效，口径同查询路径） |
+
+#### 拦截器与观测覆盖矩阵（2026-12-05）
+
+两套拦截器分工：`IQueryInterceptor` 是查询语义钩子（既有覆盖面），`ICommandInterceptor` 是命令审计入口（全路径）。同时注册会产生两份事件，不要叠加。命令观测由 `DbOptions.EnableCommandTracing` / `EnableCommandMetrics` 开启（会话级默认）；builder 的 `WithTracing()` / `WithMetrics()` 是逐查询开关。
+
+| 入口 | `IQueryInterceptor` | `ICommandInterceptor` | 命令级 Activity/Meter |
+|---|:--:|:--:|:--:|
+| builder 读终结符（ToList/First/Single/ForEach/ToPage） | 是 | 是 | 开关开启时 |
+| builder 写终结符（ExecuteUpdate/ExecuteDelete） | 是 | 是 | 开关开启时 |
+| builder 聚合（Count/Any/Sum/Max/Min/Avg） | 否 | 是 | 开关开启时 |
+| `GetAsync` / `GetAllAsync` / `GetByKeyManyAsync` | 否 | 是 | 开关开启时 |
+| 会话原始 SQL 读（Query/First/Single/Scalar/Structs/Enumerable） | 否 | 是 | 开关开启时 |
+| 会话聚合（Count/Any/Sum/Max/Min/Avg） | 否 | 是 | 开关开启时 |
+| 单行写（Insert/Update/UpdateColumns/Delete/HardDelete/Restore/Save） | 否 | 是 | 开关开启时 |
+| 批量族（BulkInsert/BulkUpdate/BulkDelete/BulkMerge/Seed） | 否 | 是（按批命令计数；Provider 内部 COPY 骨架除外） | 开关开启时 |
+| `StoredProc` | 否 | 是 | 开关开启时 |
+| `SessionBatch` | 否 | 是（`CommandKind.Raw`） | 开关开启时 |
+| `QueryPipeline` | 是（读项） | 是 | builder 开关 |
+| `CompiledQuery` | 否 | 是 | 开关开启时 |
+| `GridReader` 流式多结果集 | 否 | 否（无单一物化行数，登记缺口） | 否 |
+| 迁移 DDL / 会话 setup / 健康检查 | 否 | 仅 `InterceptInternalCommands=true` | 否 |
+
+数据由 `CommandInterceptorCoverageTests`（8 组入口族）与 `CommandInterceptorCoreTests`（内核语义 6 条）机械锁定；矩阵变更须同步测试。
 
 ### 横切注解
 
@@ -319,7 +343,10 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `MaxRetries` / `RetryBackoff` | 重试策略 |
 | `CircuitBreakerThreshold` / `CircuitBreakerResetAfter` | 熔断策略 |
 | `MaxPoolSize` / `PoolIdleTimeoutSeconds` / `PoolLifetimeMinutes` | 连接池（PG/MySQL） |
-| `Interceptors` | `List<IQueryInterceptor>` |
+| `Interceptors` | `List<IQueryInterceptor>`——查询级钩子（既有覆盖面） |
+| `CommandInterceptors` | `List<ICommandInterceptor>`——命令级审计入口（全路径，S2 2026-12-05） |
+| `InterceptInternalCommands` | 内部命令（Ddl/Setup/HealthCheck）是否也触发命令拦截器（默认 false） |
+| `EnableCommandTracing` / `EnableCommandMetrics` | 命令级 Activity / Meter 观测（默认 false；builder 的 WithTracing/WithMetrics 是逐查询开关） |
 | `LoggerFactory` | `ILoggerFactory?` |
 | `QueryCache` | `IQueryCache?`——未注入时各会话共享进程级 `BoundedQueryCache` 默认实例（容量 1024）。`BoundedQueryCache` 自 .NET 11 起暴露 OTel 指标（对齐 MemoryCache 标准口径）：`palorm.cache.requests{outcome=hit\|miss}`、`palorm.cache.evictions`、`palorm.cache.entries`、`palorm.cache.estimated_size`，经 `PalORM` Meter 上游 OTLP 导出。 |
 | `ValidateQueryColumnOrder` | ADR-A 列序契约 |
