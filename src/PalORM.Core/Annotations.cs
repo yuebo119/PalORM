@@ -10,9 +10,13 @@ public sealed class TableAttribute(string name) : Attribute
 {
     /// <summary>数据库表名。</summary>
     public string Name { get; } = name;
-    /// <summary>保留的 Schema 配置。当前源生成器通过 PALORM011 拒绝使用。</summary>
+    /// <summary>保留的 Schema 配置。当前源生成器通过 PALORM011 拒绝使用。
+    /// <b>下个 MAJOR 删除</b>（API-04，2026-12-05）：使用即编译错误（CS0619）。</summary>
+    [Obsolete("Schema-qualified tables are not supported by PalORM; Table.Schema will be removed in the next major version.", error: true)]
     public string? Schema { get; init; }
-    /// <summary>保留的 Database 配置。当前源生成器通过 PALORM011 拒绝使用。</summary>
+    /// <summary>保留的 Database 配置。当前源生成器通过 PALORM011 拒绝使用。
+    /// <b>下个 MAJOR 删除</b>（API-04，2026-12-05）：使用即编译错误（CS0619）。</summary>
+    [Obsolete("Database-qualified tables are not supported by PalORM; Table.Database will be removed in the next major version.", error: true)]
     public string? Database { get; init; }
 }
 
@@ -238,7 +242,9 @@ public sealed class SqlFileAttribute : Attribute
     public SqlFileAttribute(string path) => Path = path;
 }
 
-/// <summary>保留的数据库 Schema 注解。当前源生成器通过 PALORM011 拒绝使用。</summary>
+/// <summary>保留的数据库 Schema 注解。当前源生成器通过 PALORM011 拒绝使用。
+/// <b>下个 MAJOR 删除</b>（API-04，2026-12-05）：使用即编译错误（CS0619）。</summary>
+[Obsolete("Schema-qualified tables are not supported by PalORM; [Schema] will be removed in the next major version.", error: true)]
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
 public sealed class SchemaAttribute : Attribute
 {
@@ -249,7 +255,9 @@ public sealed class SchemaAttribute : Attribute
     public SchemaAttribute(string name) => Name = name;
 }
 
-/// <summary>保留的数据库名称注解。当前源生成器通过 PALORM011 拒绝使用。</summary>
+/// <summary>保留的数据库名称注解。当前源生成器通过 PALORM011 拒绝使用。
+/// <b>下个 MAJOR 删除</b>（API-04，2026-12-05）：使用即编译错误（CS0619）。</summary>
+[Obsolete("Database-qualified tables are not supported by PalORM; [Database] will be removed in the next major version.", error: true)]
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
 public sealed class DatabaseAttribute : Attribute
 {

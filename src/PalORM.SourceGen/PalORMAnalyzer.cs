@@ -68,7 +68,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
     public static readonly DiagnosticDescriptor UnsupportedQualifiedTable = new(
         "PALORM011", "Schema and database-qualified tables are not supported",
-        "Type '{0}' configures Schema or Database, but qualified table names are not supported by the generated CRUD and migration pipeline",
+        "Type '{0}' configures Schema or Database, but qualified table names are not supported by the generated CRUD and migration pipeline. "
+        + "The [Schema]/[Database] attributes and Table.Schema/Table.Database properties are obsolete and will be removed in the next major version.",
         "PalORM", DiagnosticSeverity.Error, true);
 
     // F5（消息精准化）：补"emitter 用 ++ 自增，需整型"理由说明。

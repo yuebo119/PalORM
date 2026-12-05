@@ -5,9 +5,30 @@ public sealed class AnnotationsTests
     [Test]
     public async Task TableAttribute_SetsName()
     {
-        var attr = new TableAttribute("users") { Schema = "public" };
+        var attr = new TableAttribute("users");
         await Assert.That(attr.Name).IsEqualTo("users");
-        await Assert.That(attr.Schema).IsEqualTo("public");
+    }
+
+    [Test]
+    public async Task SchemaAndDatabaseSurface_IsObsoleteError()
+    {
+        // API-04（2026-12-05）：Table.Schema/Table.Database 与 [Schema]/[Database] 使用即
+        // 编译错误（CS0619），下个 MAJOR 删除。这里用反射锁定 Obsolete(error:true) 契约
+        //（直接赋值/标注会触发 CS0619，测试代码本身无法引用）。
+        System.Reflection.MemberInfo[] members =
+        [
+            typeof(TableAttribute).GetProperty("Schema")!,
+            typeof(TableAttribute).GetProperty("Database")!,
+            // 类型引用本身也触发 CS0619，用程序集反射字符串取类型。
+            typeof(TableAttribute).Assembly.GetType("PalORM.SchemaAttribute", throwOnError: true)!,
+            typeof(TableAttribute).Assembly.GetType("PalORM.DatabaseAttribute", throwOnError: true)!,
+        ];
+        foreach (System.Reflection.MemberInfo member in members)
+        {
+            var obsolete = (ObsoleteAttribute?)Attribute.GetCustomAttribute(member, typeof(ObsoleteAttribute));
+            await Assert.That(obsolete).IsNotNull();
+            await Assert.That(obsolete!.IsError).IsTrue();
+        }
     }
 
     [Test]
@@ -91,11 +112,8 @@ public sealed class AnnotationsTests
         var sqlFile = new SqlFileAttribute("queries/get_user.sql");
         await Assert.That(sqlFile.Path).IsEqualTo("queries/get_user.sql");
 
-        var schema = new SchemaAttribute("public");
-        await Assert.That(schema.Name).IsEqualTo("public");
-
-        var database = new DatabaseAttribute("analytics");
-        await Assert.That(database.Name).IsEqualTo("analytics");
+        // API-04：[Schema]/[Database] 已标 Obsolete(error:true)，实例化会 CS0619，
+        // 契约由 SchemaAndDatabaseSurface_IsObsoleteError 反射锁定。
 
         var sqlTemplate = new SqlTemplateAttribute("GetById");
         await Assert.That(sqlTemplate.Name).IsEqualTo("GetById");
