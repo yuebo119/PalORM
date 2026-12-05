@@ -3,7 +3,7 @@ using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>批量写入骨架共享助手——三 Provider（SQLite/MySQL/PG）的 probe + cleanup 模式收敛。
+/// <summary>Internal contract: not a public API. 批量写入骨架共享助手——三 Provider（SQLite/MySQL/PG）的 probe + cleanup 模式收敛。
 /// <para><b>ITM-412 防漂移锚点</b>：此前 MultiValueBulkInsert 与 PostgreSqlProvider 各自复制
 /// ProbeBinderAsync + DisposePreservingAsync，两侧分叉即温床。本类作为单一实现点，修改一处全生效。</para>
 /// <para>异常保留模式：cleanup 失败的异常挂到主异常的 Data 字典（不替换原始失败）——

@@ -147,11 +147,18 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         _interceptors = interceptors.Count == 0
             ? interceptors
             : interceptors.OrderBy(i => i.Priority).ToList();
+        // P1-7（2026-12-06）：构造期即快照「调用方持有」清单——非池化会话没有 MarkPooled，
+        // 缺少本快照时无法区分 DbOptions 提供的拦截器（调用方持有）与 AddInterceptor 加项
+        //（会话持有），DisposeCoreAsync 会误释放前者、漏释放后者。池化会话 MarkPooled 会
+        // 以同一内容重排覆盖（_poolBaseOptions 的 Interceptors），语义一致。
+        _poolBaseInterceptors = [.. _interceptors];
         // S2（2026-12-05）：命令拦截器与命令级观测开关——构造期快照（与 options 的
         // 其它执行期常量同口径；改配置请新建会话）。空列表复用共享空表（只读路径无写）。
         _commandInterceptors = options.CommandInterceptors is { Count: > 0 } commandInterceptors
             ? [.. commandInterceptors.OrderBy(static i => i.Priority)]
             : [];
+        // P1-7：命令侧同口径的「调用方持有」快照（非池化路径的所有权判定依据）。
+        _poolBaseCommandInterceptors = [.. _commandInterceptors];
         _interceptInternalCommands = options.InterceptInternalCommands;
         _commandTracing = options.EnableCommandTracing;
         _commandMetrics = options.EnableCommandMetrics;
@@ -991,6 +998,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             _rentDirtyMask = 0;
         }
         _lastMigrationResult = null;
+        // P2-8（2026-12-06）：两个 Last* 都是「本会话最近一次迁移操作的产物」，统一在归还时复位——
+        // 原实现只清 Result、跳过清单跨租期保留，违背「租期干净起步」的池语义（索引是否已建
+        // 可用 ValidateSchemaAsync 查询，不需要靠属性跨租期传递）。
+        _lastMigrationSkippedIndexes = [];
         // F07：晋升计数是"本租期"的诊断量——归还复位，避免跨租期累积掩盖抖动。
         _reusableCommandPromotions = 0;
         _operationState.DiscardPostCommitBackfills();
@@ -1075,9 +1086,11 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
     private bool IsPoolBaseInterceptor(IQueryInterceptor interceptor)
     {
-        IReadOnlyList<IQueryInterceptor>? baseInterceptors = _poolBaseOptions?.Interceptors;
+        // P1-7（2026-12-06）：改用构造/MarkPooled 时预排的数组——原实现查
+        // _poolBaseOptions?.Interceptors（非池化会话为 null，导致所有拦截器都被当作加项释放）。
+        IQueryInterceptor[]? baseInterceptors = _poolBaseInterceptors;
         if (baseInterceptors is null) return false;
-        for (int i = 0; i < baseInterceptors.Count; i++)
+        for (int i = 0; i < baseInterceptors.Length; i++)
         {
             if (ReferenceEquals(baseInterceptors[i], interceptor)) return true;
         }
@@ -1089,11 +1102,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         // 主异常保留模式：首个清理异常作为主异常抛出，后续异常挂 Exception.Data 不丢弃
         //（与 GridReader/三 Provider 的清理约定一致）。
         Exception? cleanupException = null;
+        // P1-7（2026-12-06）：统一所有权规则——DbOptions.*Interceptors 归调用方，会话从不 Dispose；
+        // Add*Interceptor 加项归会话，池化（归还复位）与非池化（本方法）都在会话释放时 Dispose。
+        // 命令侧原先在 _pool is null 时早退，非池化加项永不释放；查询侧原先无条件释放全部
+        //（非池化会话会把调用方持有的 DbOptions.Interceptors 一并释放）。两侧在此对齐。
+        await DisposeSessionAddedCommandInterceptorsAsync().ConfigureAwait(false);
         foreach (IQueryInterceptor interceptor in _interceptors)
         {
-            // 2026-10-22 终审 P1-5：池基准拦截器由调用方持有，会话真实释放时不 Dispose；
-            // 租期 AddInterceptor 加项已在 ReturnToPoolAsync 中释放。
-            if (_pool is not null && IsPoolBaseInterceptor(interceptor)) continue;
+            if (IsPoolBaseInterceptor(interceptor)) continue;
             if (await DisposeInterceptorCoreAsync(interceptor).ConfigureAwait(false) is { } exception)
                 RecordCleanupException(ref cleanupException, exception);
         }
@@ -1847,27 +1863,35 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // S2b（2026-12-05）：包装方法改为统一执行内核的适配器——归一/拦截/判死/分流只在
     // DataSession.Commands.cs 的五个内核里实现一次；此处只负责把命令与种类映射为 context。
     internal ValueTask<int> ExecuteRowsWithPoisonAsync(
-        DbCommand command, CommandKind kind, CancellationToken ct, bool isInternal = false)
-        => ExecuteRowsCoreAsync(command, CreateCommandContext(command, kind, isInternal: isInternal), ct);
+        DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options = default,
+        bool isInternal = false)
+        => ExecuteRowsCoreAsync(command, CreateCommandContext(command, kind, options, isInternal: isInternal), ct);
 
     internal ValueTask<CommandReader> ExecuteReaderWithPoisonAsync(
-        DbCommand command, CommandKind kind, CancellationToken ct, bool isInternal = false)
-        => ExecuteReaderCoreAsync(command, CreateCommandContext(command, kind, isInternal: isInternal), ct);
+        DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options = default,
+        bool isInternal = false)
+        => ExecuteReaderCoreAsync(command, CreateCommandContext(command, kind, options, isInternal: isInternal), ct);
 
     internal ValueTask<object?> ExecuteScalarWithPoisonAsync(
-        DbCommand command, CommandKind kind, CancellationToken ct, bool isInternal = false)
-        => ExecuteScalarCoreAsync(command, CreateCommandContext(command, kind, isInternal: isInternal), ct);
+        DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options = default,
+        bool isInternal = false)
+        => ExecuteScalarCoreAsync(command, CreateCommandContext(command, kind, options, isInternal: isInternal), ct);
 
-    internal ValueTask<int> ExecuteBatchWithPoisonAsync(DbBatch batch, CommandKind kind, CancellationToken ct)
-        => ExecuteBatchRowsCoreAsync(batch, CreateBatchCommandContext(batch, kind), ct);
+    internal ValueTask<int> ExecuteBatchWithPoisonAsync(
+        DbBatch batch, CommandKind kind, CancellationToken ct, QueryExecutionOptions options = default,
+        bool isInternal = false)
+        => ExecuteBatchRowsCoreAsync(batch, CreateBatchCommandContext(batch, kind, options, isInternal), ct);
 
-    internal ValueTask<CommandReader> ExecuteBatchReaderWithPoisonAsync(DbBatch batch, CommandKind kind, CancellationToken ct)
-        => ExecuteBatchReaderCoreAsync(batch, CreateBatchCommandContext(batch, kind), ct);
+    internal ValueTask<CommandReader> ExecuteBatchReaderWithPoisonAsync(
+        DbBatch batch, CommandKind kind, CancellationToken ct, QueryExecutionOptions options = default,
+        bool isInternal = false)
+        => ExecuteBatchReaderCoreAsync(batch, CreateBatchCommandContext(batch, kind, options, isInternal), ct);
 
     /// <summary>命令 → 上下文映射（Sql/参数取命令现值；事务与方言取会话现值）。
     /// <paramref name="isReadRoute"/> 由读路由调用点显式传入，其余路径为 false。</summary>
     private CommandContext CreateCommandContext(
-        DbCommand command, CommandKind kind, bool isReadRoute = false, bool isInternal = false)
+        DbCommand command, CommandKind kind, QueryExecutionOptions options = default,
+        bool isReadRoute = false, bool isInternal = false)
         => new()
         {
             Sql = command.CommandText,
@@ -1877,10 +1901,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             InTransaction = IsInTransaction,
             IsReadRoute = isReadRoute,
             IsInternal = isInternal,
+            SensitiveParameterMasks = options.SensitiveMasks,
+            Tracing = options.Tracing,
+            Metrics = options.Metrics,
+            MetricName = options.MetricName,
+            Operation = options.Operation,
         };
 
     /// <summary>DbBatch → 上下文（外层只承载种类/方言/事务；Sql 与参数由内核逐 BatchCommand 替换）。</summary>
-    private CommandContext CreateBatchCommandContext(DbBatch batch, CommandKind kind)
+    private CommandContext CreateBatchCommandContext(
+        DbBatch batch, CommandKind kind, QueryExecutionOptions options = default, bool isInternal = false)
     {
         DbBatchCommandCollection commands = batch.BatchCommands;
         return new CommandContext
@@ -1891,6 +1921,12 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             Kind = kind,
             Dialect = TProvider.Dialect,
             InTransaction = IsInTransaction,
+            IsInternal = isInternal,
+            SensitiveParameterMasks = options.SensitiveMasks,
+            Tracing = options.Tracing,
+            Metrics = options.Metrics,
+            MetricName = options.MetricName,
+            Operation = options.Operation,
         };
     }
 

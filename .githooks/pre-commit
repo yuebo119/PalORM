@@ -113,5 +113,9 @@ dotnet run --file "$(git rev-parse --show-toplevel)/scripts/doc-consistency-chec
 # 登记 SQLite 豁免、条目被掏空都报。纯文本解析，约 1 秒。
 echo "── pre-commit: 契约覆盖账本 ──"
 dotnet run --file "$(git rev-parse --show-toplevel)/scripts/assert-conformance-contracts.cs" || exit 1
+# 内部契约发射面扫描（T27，2026-12-06）：生成器在用户程序集里发射的 PalORM 类型引用必须
+# 全部分类——内部契约名单（internal-contract-types.txt）或用户 API 白名单。差集非空即
+# "生成代码依赖了未登记的契约类型"（SemVer 与快照分片都会漏判）。纯文本扫描，约 1 秒。
+dotnet run --file "$(git rev-parse --show-toplevel)/scripts/internal-contract-scan.cs" -- --check || exit 1
 
 exit 0

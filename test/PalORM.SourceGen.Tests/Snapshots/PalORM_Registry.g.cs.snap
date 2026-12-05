@@ -674,6 +674,7 @@ internal static class PalORM_RegistryInitializer
     {
         global::PalORM.PalORM_Runtime.Register(new global::PalORM.RegistryFragment
         {
+            ApiVersion = 1,
             RowFactories = draft.RowFactories,
             TableNames = draft.TableNames,
             CommandSqlsByDialect = draft.CommandSqlsByDialect,

@@ -17,8 +17,9 @@ namespace PalORM;
 /// 结果集行数、OnError 覆盖整批失败）。</para>
 /// <para><b>能力门禁</b>：Provider 未声明 <see cref="IDbProvider.SupportsQueryPipeline"/> 时回退
 /// 顺序执行（SQLite 当前即此路径，语义一致、无往返收益）。<c>WithCache</c>/<c>AsPrepared</c>/
-/// <c>WithTracing</c>/<c>WithMetrics</c>/<c>ForRead</c>/builder 级 <c>WithTransaction</c> 在管道内
-/// 不受支持——入队时明确拒绝，避免静默丢弃。</para>
+/// <c>ForRead</c>/builder 级 <c>WithTransaction</c> 在管道内不受支持——入队时明确拒绝，避免静默丢弃。
+/// <c>WithTracing</c>/<c>WithMetrics</c> 受支持：各入队 builder 的开关合并为批级开关，由统一内核
+/// 发射一份批级观测（P1-6，2026-12-06）。</para>
 /// <para><b>线程安全</b>：实例非线程安全（入队/执行/释放应在单异步流上顺序进行）。</para></summary>
 /// <typeparam name="TProvider">数据库 Provider 类型。</typeparam>
 public sealed class QueryPipeline<TProvider> : IDisposable
@@ -31,6 +32,15 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     private bool _executed;
     private bool _executionSucceeded;
     private bool _disposed;
+    /// <summary>管道级观测开关（P1-6，2026-12-06）：入队 builder 的 WithTracing/WithMetrics
+    /// 合并为批级开关（任一项开启即开启），由内核统一发射一份批级观测——原实现直接拒绝，
+    /// 与单查询入口对开关的响应相反。</summary>
+    private bool _tracing;
+    private bool _metrics;
+    private string? _metricName;
+    /// <summary>管道级掩码合并表（各入队 builder 的敏感列掩码取并集；批级命令上下文只有一份，
+    /// 逐项掩码仍经 <see cref="QueryContext"/> 精确传递）。</summary>
+    private Dictionary<string, string>? _sensitiveMasks;
 
     internal QueryPipeline(DataSession<TProvider> session) => _session = session;
 
@@ -193,9 +203,8 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             throw new NotSupportedException("WithCache is not supported inside a query pipeline.");
         if (builder._prepared)
             throw new NotSupportedException("AsPrepared is not supported inside a query pipeline.");
-        if (builder._tracing || builder._metrics)
-            throw new NotSupportedException(
-                "WithTracing/WithMetrics are not supported inside a query pipeline; observe the batch instead.");
+        // P1-6（2026-12-06）：WithTracing/WithMetrics 不再拒绝——合并为批级开关，执行时交给
+        // 统一内核发射（与 ToListAsync 等单查询入口对开关的响应一致）。
         if (builder._useReadRoute)
             throw new NotSupportedException("ForRead is not supported inside a query pipeline.");
         if (builder._transaction is not null)
@@ -221,6 +230,16 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         item.Context = context;
         item.Interceptors = builder._interceptors;
         item.Timeout = builder._commandTimeout;
+        // P1-6：批级开关与掩码取并集（批只有一份命令上下文；逐项精度由 item.Context 承载）。
+        if (builder._tracing) _tracing = true;
+        if (builder._metrics) _metrics = true;
+        _metricName ??= builder._metricsName;
+        if (builder._sensitiveMasks is { Count: > 0 } masks)
+        {
+            _sensitiveMasks ??= [];
+            foreach ((string name, string mask) in masks)
+                _sensitiveMasks[name] = mask;
+        }
         _items.Add(item);
         return _items.Count - 1;
     }
@@ -253,7 +272,8 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         // 执行本语句的时间）。旧实现整批共用一个起点，OnAfter 报的是批累计。
         long? firstStart = _items[0].Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
         CommandReader execution =
-            await _session.ExecuteBatchReaderWithPoisonAsync(batch, CommandKind.Select, ct).ConfigureAwait(false);
+            await _session.ExecuteBatchReaderWithPoisonAsync(
+                batch, CommandKind.Select, ct, PipelineExecutionOptions()).ConfigureAwait(false);
         await using DbDataReader reader = execution.Reader;
         int pipelineRows = 0;
         for (int index = 0; index < _items.Count; index++)
@@ -309,7 +329,8 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             {
                 QueryBuilderExtensions.NotifyInterceptorsOnBefore(item.Interceptors, item.Context);
                 CommandReader execution =
-                    await _session.ExecuteReaderWithPoisonAsync(command, CommandKind.Select, ct).ConfigureAwait(false);
+                    await _session.ExecuteReaderWithPoisonAsync(
+                        command, CommandKind.Select, ct, PipelineExecutionOptions()).ConfigureAwait(false);
                 PipelineMaterialization materialization;
                 await using (DbDataReader reader = execution.Reader)
                     materialization = await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
@@ -341,6 +362,18 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         }
         return timeout;
     }
+
+    /// <summary>管道级执行选项（P1-6）：批级观测开关 + 掩码并集，交给统一内核一次性发射。</summary>
+    private QueryExecutionOptions PipelineExecutionOptions()
+        => new()
+        {
+            SensitiveMasks = _sensitiveMasks,
+            Tracing = _tracing,
+            Metrics = _metrics,
+            MetricName = _metricName,
+            // 管道操作名保持既有 "query_pipeline" 口径（T21：指标项名不变）。
+            Operation = "query_pipeline",
+        };
 
     /// <summary>批命令参数直接挂接原参数实例——builder 入队即视为被消费（见类型文档契约③）。
     /// 不克隆：Npgsql 的数组参数类型信息（<c>NpgsqlDbType.Array | …</c>）不在 <see cref="DbParameter"/>

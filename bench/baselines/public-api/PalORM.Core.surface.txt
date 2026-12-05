@@ -23,10 +23,6 @@ F:PalORM.DeleteAction|NoAction|PalORM.DeleteAction
 F:PalORM.DeleteAction|Restrict|PalORM.DeleteAction
 F:PalORM.DeleteAction|SetNull|PalORM.DeleteAction
 F:PalORM.DeleteAction|value__|System.Int32
-F:PalORM.EntityFeatures|None|PalORM.EntityFeatures
-F:PalORM.EntityFeatures|SoftDelete|PalORM.EntityFeatures
-F:PalORM.EntityFeatures|TenantAware|PalORM.EntityFeatures
-F:PalORM.EntityFeatures|value__|System.Int32
 F:PalORM.PalORMMetrics|ActivitySourceName|System.String
 F:PalORM.PalORMMetrics|MeterName|System.String
 F:PalORM.SqlDialect|MySql|PalORM.SqlDialect
@@ -63,10 +59,6 @@ I:PalORM.DeleteAction|System.IConvertible
 I:PalORM.DeleteAction|System.IFormattable
 I:PalORM.DeleteAction|System.ISpanFormattable
 I:PalORM.DryRunResult|System.IEquatable`1[[PalORM.DryRunResult, PalORM.Core]]
-I:PalORM.EntityFeatures|System.IComparable
-I:PalORM.EntityFeatures|System.IConvertible
-I:PalORM.EntityFeatures|System.IFormattable
-I:PalORM.EntityFeatures|System.ISpanFormattable
 I:PalORM.GridReader|System.IAsyncDisposable
 I:PalORM.HealthResult|System.IEquatable`1[[PalORM.HealthResult, PalORM.Core]]
 I:PalORM.MigrationFailure|System.IEquatable`1[[PalORM.MigrationFailure, PalORM.Core]]
@@ -283,7 +275,6 @@ M:PalORM.OwnedJsonAttribute|.ctor()
 M:PalORM.OwnedJsonAttribute|.ctor(System.Type)
 M:PalORM.PalORMException|.ctor(System.String)
 M:PalORM.PalORMException|.ctor(System.String, System.Exception)
-M:PalORM.ParameterNameCache|GetName(System.Int32)|System.String|static
 M:PalORM.ProjectionAttribute|.ctor()
 M:PalORM.QueryBuilderExtensions|AnyAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Boolean, System.Private.CoreLib]]|static
 M:PalORM.QueryBuilderExtensions|AvgAsync<1>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Double, System.Private.CoreLib]]|static
@@ -399,6 +390,7 @@ P:PalORM.CommandContext|InTransaction|System.Boolean
 P:PalORM.CommandContext|IsReadRoute|System.Boolean
 P:PalORM.CommandContext|Kind|PalORM.CommandKind
 P:PalORM.CommandContext|Parameters|System.Data.Common.DbParameterCollection
+P:PalORM.CommandContext|SensitiveParameterMasks|System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.CommandContext|Sql|System.String
 P:PalORM.CommandResult|Elapsed|System.TimeSpan
 P:PalORM.CommandResult|Rows|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
@@ -517,7 +509,6 @@ T:PalORM.DbOptions|base=System.Object
 T:PalORM.DefaultValueAttribute|base=System.Attribute
 T:PalORM.DeleteAction|base=System.Enum
 T:PalORM.DryRunResult|base=System.ValueType
-T:PalORM.EntityFeatures|base=System.Enum
 T:PalORM.ForeignKeyAttribute|base=System.Attribute
 T:PalORM.GridReader|base=System.Object
 T:PalORM.HealthResult|base=System.ValueType
@@ -536,7 +527,6 @@ T:PalORM.NotMappedAttribute|base=System.Attribute
 T:PalORM.OwnedJsonAttribute|base=System.Attribute
 T:PalORM.PalORMException|base=System.Exception
 T:PalORM.PalORMMetrics|base=System.Object
-T:PalORM.ParameterNameCache|base=System.Object
 T:PalORM.PipelineFirst`2|base=System.ValueType
 T:PalORM.PipelineQuery`2|base=System.ValueType
 T:PalORM.PipelineScalar`1|base=System.ValueType

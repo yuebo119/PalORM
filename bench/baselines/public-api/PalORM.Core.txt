@@ -89,6 +89,7 @@ F:PalORM.EntityFeatures|TenantAware|PalORM.EntityFeatures
 F:PalORM.EntityFeatures|value__|System.Int32
 F:PalORM.PalORMMetrics|ActivitySourceName|System.String
 F:PalORM.PalORMMetrics|MeterName|System.String
+F:PalORM.PalORM_Runtime|ContractApiVersion|System.Int32
 F:PalORM.SqlDialect|MySql|PalORM.SqlDialect
 F:PalORM.SqlDialect|PostgreSql|PalORM.SqlDialect
 F:PalORM.SqlDialect|Sqlite|PalORM.SqlDialect
@@ -553,6 +554,7 @@ P:PalORM.CommandContext|InTransaction|System.Boolean
 P:PalORM.CommandContext|IsReadRoute|System.Boolean
 P:PalORM.CommandContext|Kind|PalORM.CommandKind
 P:PalORM.CommandContext|Parameters|System.Data.Common.DbParameterCollection
+P:PalORM.CommandContext|SensitiveParameterMasks|System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.CommandContext|Sql|System.String
 P:PalORM.CommandResult|Elapsed|System.TimeSpan
 P:PalORM.CommandResult|Rows|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
@@ -686,6 +688,7 @@ P:PalORM.QueryBuilder`1|Dialect|PalORM.SqlDialect
 P:PalORM.QueryContext|Parameters|System.Collections.Generic.IReadOnlyList`1[[System.Data.Common.DbParameter, System.Data.Common]]
 P:PalORM.QueryContext|SensitiveParameterMasks|System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.QueryContext|Sql|System.String
+P:PalORM.RegistryFragment|ApiVersion|System.Int32
 P:PalORM.RegistryFragment|BindDelete|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|BindInsert|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`3[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|BindUpdate|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Private.CoreLib]]

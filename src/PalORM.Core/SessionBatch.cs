@@ -38,10 +38,24 @@ public sealed class SessionBatch<TProvider> : IDisposable
     /// 不做 await（本仓库"lock 内无 await"纪律）。</summary>
     private readonly Lock _gate = new();
     private bool _disposed;
+    /// <summary>框架内部批（迁移 DDL 等）——以 <see cref="CommandKind.Ddl"/> 走内核并标
+    /// <see cref="CommandContext.IsInternal"/>，默认不触发用户命令拦截器（P1-5/T20，2026-12-06）。
+    /// 公开 <see cref="SessionBatch{TProvider}"/> 的用户语句保持 Raw + 非内部。</summary>
+    private bool _isInternal;
+    private CommandKind _kind = CommandKind.Raw;
 
     internal SessionBatch(DataSession<TProvider> session)
     {
         _session = session;
+    }
+
+    /// <summary>把本批标记为框架内部 DDL 批（迁移建表）：内核按 <see cref="CommandKind.Ddl"/> +
+    /// 内部命令处理（默认不进用户拦截器，打开 <see cref="DbOptions.InterceptInternalCommands"/>
+    /// 时可见）。internal——只有迁移路径调用。</summary>
+    internal void MarkInternalDdl()
+    {
+        _isInternal = true;
+        _kind = CommandKind.Ddl;
     }
 
     /// <summary>追加一条非查询语句（编译期参数化）。可链式。</summary>
@@ -125,7 +139,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
                     AddParameters(command.Parameters, values);
                     batch.BatchCommands.Add(command);
                 }
-                return await _session.ExecuteBatchWithPoisonAsync(batch, CommandKind.Raw, ct).ConfigureAwait(false);
+                return await _session.ExecuteBatchWithPoisonAsync(batch, _kind, ct, isInternal: _isInternal).ConfigureAwait(false);
             }
             finally
             {
@@ -171,7 +185,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
         mergedCmd.Transaction = transaction;
         mergedCmd.CommandTimeout = _session.BatchCommandTimeoutSeconds;
         mergedCmd.CommandText = mergedSql.ToString();
-        return await _session.ExecuteRowsWithPoisonAsync(mergedCmd, CommandKind.Raw, ct).ConfigureAwait(false);
+        return await _session.ExecuteRowsWithPoisonAsync(mergedCmd, _kind, ct, isInternal: _isInternal).ConfigureAwait(false);
     }
 
     /// <summary>回退：顺序执行（语句顺序 = 追加顺序，行为与分别 ExecuteAsync 等价）。
@@ -208,7 +222,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
                     // 非 SQLite 走逐条新建命令（cmd 每条新实例，无复用面）
                     cmd.Parameters.Clear();
                     AddParameters(cmd.Parameters, values);
-                    total += await _session.ExecuteRowsWithPoisonAsync(cmd, CommandKind.Raw, ct).ConfigureAwait(false);
+                    total += await _session.ExecuteRowsWithPoisonAsync(cmd, _kind, ct, isInternal: _isInternal).ConfigureAwait(false);
                 }
                 finally
                 {

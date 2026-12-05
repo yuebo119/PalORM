@@ -3,7 +3,7 @@ using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>行预编译批量 INSERT 骨架——SQLite 专属（A 方案，2026-10-25 立项）。
+/// <summary>Internal contract: not a public API. 行预编译批量 INSERT 骨架——SQLite 专属（A 方案，2026-10-25 立项）。
 /// <para>形态：单行 INSERT 语句 + columnCount 个参数一次建立挂命令，事务内逐行只写
 /// <c>Value</c> 执行。命令文本恒定命中 Microsoft.Data.Sqlite 的连接级语句缓存，
 /// 每行成本从"巨型多值语句解析"（多值路径，探针实测 8.6~9.4µs/行）降到

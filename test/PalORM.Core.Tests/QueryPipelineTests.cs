@@ -177,8 +177,9 @@ public sealed class QueryPipelineTests
         var pipeline = fixture.Session.CreatePipeline();
         Assert.Throws<NotSupportedException>(() =>
             _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>().WithCache("pipeline-key")));
-        Assert.Throws<NotSupportedException>(() =>
-            _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>().WithTracing()));
+        // P1-6（2026-12-06）：WithTracing/WithMetrics 不再拒绝——各入队 builder 的开关合并为
+        // 批级开关，由统一内核发射一份批级观测（原实现与单查询入口响应相反）。
+        _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>().WithTracing().WithMetrics("pipeline"));
         // 2026-10-22 终审 P2-1：Select 少列 SQL 与完整实体 RowFactory 不匹配，常规路径
         // 已拒绝；管道此前漏守卫，执行期抛 ArgumentOutOfRangeException。
         Assert.Throws<NotSupportedException>(() =>

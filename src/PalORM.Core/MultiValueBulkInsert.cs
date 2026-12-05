@@ -3,7 +3,7 @@ using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>多值 INSERT 批量骨架——SQLite/MySQL Provider 共享（ITM-304：两份逐字复制已发生
+/// <summary>Internal contract: not a public API. 多值 INSERT 批量骨架——SQLite/MySQL Provider 共享（ITM-304：两份逐字复制已发生
 /// 参数钳制漂移，收敛为单一实现）。PG 的 Binary COPY 是真实方言差异，不并入此骨架。
 /// <para>职责：binder 参数数 probe 校验 → 按单语句参数上限钳制批次 →
 /// 多值 INSERT 分批执行 → 事务生命周期与异常保留清理。</para>

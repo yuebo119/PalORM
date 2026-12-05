@@ -5,6 +5,29 @@ using System.Runtime.CompilerServices;
 
 namespace PalORM;
 
+/// <summary>builder → 内核的执行选项（P1-2/P1-6，2026-12-06）：查询构建期已知、
+/// 执行期内核需要的横切信息——敏感列掩码与逐查询观测开关。全部可选（default = 无掩码、
+/// 不额外开观测），非 builder 入口保持原行为。</summary>
+internal readonly struct QueryExecutionOptions
+{
+    /// <summary><c>[SensitiveData]</c> 列掩码（见 <see cref="CommandContext.SensitiveParameterMasks"/>）。</summary>
+    internal IReadOnlyDictionary<string, string>? SensitiveMasks { get; init; }
+
+    /// <summary>builder 的 <c>WithTracing</c>。</summary>
+    internal bool Tracing { get; init; }
+
+    /// <summary>builder 的 <c>WithMetrics</c>。</summary>
+    internal bool Metrics { get; init; }
+
+    /// <summary>builder 的业务名（<c>palorm.query.name</c>）。</summary>
+    internal string? MetricName { get; init; }
+
+    /// <summary>观测操作名覆盖（P1-6）：聚合/分页等入口的 operation 名（count/avg/sum…）与
+    /// <see cref="CommandKind"/> 分类是两个轴——Kind 报入口语义，观测名保持既有取值不变
+    /// （T21 要求 PerfHub 指标项名不变）。null = 用内核按 Kind 推导的名字。</summary>
+    internal string? Operation { get; init; }
+}
+
 /// <summary>S3b：QueryBuilder 与具体会话之间的最小弹性契约（QueryBuilder 是顶层泛型类型，
 /// 不能直接命名 DataSession&lt;TProvider&gt;；会话实现此接口后 builder 只持一个引用）。</summary>
 internal interface IQuerySessionResilience
@@ -39,20 +62,27 @@ internal interface IQuerySessionResilience
     ValueTask<DbConnection> GetPrimaryConnectionForExecutionAsync(CancellationToken ct);
 
     /// <summary>命令级拦截（S2b，2026-12-05）：builder 路径把命令交给会话内核——参数归一、
-    /// 命令拦截、判死、观测在核心里一次性完成（不再于 builder 侧各自补）。</summary>
-    ValueTask<int> ExecuteRowsCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct);
+    /// 命令拦截、判死、观测在核心里一次性完成（不再于 builder 侧各自补）。
+    /// <para>P1-2/P1-6（2026-12-06）：<paramref name="options"/> 携带构建期掩码与逐查询观测开关，
+    /// 由内核合并后统一交给拦截器与观测（同一命令只产生一份样本）。</para></summary>
+    ValueTask<int> ExecuteRowsCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
 
     /// <summary>命令级拦截（读路径）：返回 reader 与物化完成回填句柄。</summary>
-    ValueTask<CommandReader> ExecuteReaderCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct);
+    ValueTask<CommandReader> ExecuteReaderCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
 
     /// <summary>命令级拦截（标量路径）。</summary>
-    ValueTask<object?> ExecuteScalarCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct);
+    ValueTask<object?> ExecuteScalarCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
 
     /// <summary>命令级拦截（批写路径）。</summary>
-    ValueTask<int> ExecuteBatchRowsCommandAsync(DbBatch batch, CommandKind kind, CancellationToken ct);
+    ValueTask<int> ExecuteBatchRowsCommandAsync(DbBatch batch, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
 
     /// <summary>命令级拦截（批读路径）。</summary>
-    ValueTask<CommandReader> ExecuteBatchReaderCommandAsync(DbBatch batch, CommandKind kind, CancellationToken ct);
+    ValueTask<CommandReader> ExecuteBatchReaderCommandAsync(DbBatch batch, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
 }
 
 /// <summary>类型安全链式查询构建器——struct（值类型）。
@@ -937,8 +967,12 @@ public struct QueryBuilder<T> where T : class, new()
         return this;
     }
 
-    /// <summary>结果缓存。<b>浅拷贝契约</b>：命中返回新 List，但元素为共享实体实例——
-    /// 命中实体应视为只读；需要修改时先自行深拷贝，否则会污染缓存与其他调用方（ITM-308）。
+    /// <summary>结果缓存。<b>key 必须唯一标识本次查询的全部参数值</b>——框架的键包含连接指纹、
+    /// SQL 形状、租户作用域与调用方字符串，但<b>不含参数值</b>；同一 key 用于不同参数值时
+    /// 第二次调用直接返回第一次的结果（false hit，静默数据错误）。把区分参数的值编入 key
+    ///（如 <c>$"order:{orderId}"</c>），或改用不含参数的查询。
+    /// <para><b>浅拷贝契约</b>：命中返回新 List，但元素为共享实体实例——
+    /// 命中实体应视为只读；需要修改时先自行深拷贝，否则会污染缓存与其他调用方（ITM-308）。</para>
     /// <para><b>多租户结构性隔离（ADR-L）</b>：多租户会话（<see cref="DataSession{TProvider}.WithTenant"/>）
     /// 下实际缓存 key 由框架自动前缀化——租户过滤查询用 <c>__t:{tenantIdLength}:{tenantId}:</c> 前缀，
     /// <c>IgnoreFilters()</c> 的全量查询（无论会话是否有租户）用 <c>__all__:</c> 独立命名空间，
@@ -947,9 +981,13 @@ public struct QueryBuilder<T> where T : class, new()
     /// 诊断工具中可见）。单租户会话 key 原样。进程级默认实例（未注入
     /// <c>DbOptions.QueryCache</c>）仍为全局共享——需要按租户控制容量/TTL 时，为每租户注入
     /// 独立缓存实例（推荐路径，容量语义按租户独立）。</para></summary>
+    /// <exception cref="ArgumentException"><paramref name="cacheKey"/> 为 null 或空白。</exception>
     [MustUseReturnValue]
     public QueryBuilder<T> WithCache(string cacheKey, TimeSpan? ttl = null)
     {
+        // P1-4（2026-12-06）：空 key 会让所有未命名查询共用一个缓存桶（false hit 的极端形态），
+        // 与 WithMetrics(name) 的校验口径对齐。
+        ArgumentException.ThrowIfNullOrWhiteSpace(cacheKey);
         _cacheKey = cacheKey;
         _cacheTtl = ttl;
         return this;
@@ -1598,9 +1636,11 @@ public struct QueryBuilder<T> where T : class, new()
     /// 用于不同查询串（不同 Where/OrderBy/投影表名）时，原实现按 key 直接命中，
     /// 返回另一个查询的结果集（P0-01 串数据）。并入形状哈希后，同 key 不同形状结构性不命中；
     /// 同形状同 key 仍命中（缓存语义不变）。</para>
-    /// <para>哈希只用于分桶/键前缀，碰撞表现为一次误命中旧结果——概率与
-    /// <see cref="SqlShapeCache"/> 一致（同 HashCode 机制），且形状哈希在缓存键中仅作
-    /// 命名空间，不做 SQL 复用核对，故碰撞后果止于一次缓存 miss 级别的错误结果。
+    /// <para>哈希只用于分桶/键前缀，碰撞表现为一次<b>误命中旧结果</b>（false hit，返回错误的
+    /// 缓存数据）——概率与 <see cref="SqlShapeCache"/> 一致（同 HashCode 机制），且形状哈希在
+    /// 缓存键中仅作命名空间，不做 SQL 复用核对。原注释把后果描述为"一次缓存 miss"，
+    /// 与实际形态相反：miss 是良性，false hit 是数据错误（P1-4/T18 订正）。真正的常态风险
+    /// 不在哈希碰撞而在调用方把不同参数值复用同一 key——见 <see cref="WithCache"/> 的契约首句。
     /// 为进一步区分，键前缀同时携带方言与实体类型（均已含在哈希输入内）。</para></summary>
     internal int ComputeShapeHash()
     {

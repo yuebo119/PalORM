@@ -56,7 +56,7 @@ public sealed class PublicApiConventionTests
         await Assert.That(HasMustUseReturnValue(unannotated)).IsFalse();
     }
 
-    /// <summary>方案 §7.1 的 18 个内部契约类型（已标 6 + 补标 12）。类型必须存在且带
+    /// <summary>方案 §7.1 的 20 个内部契约类型（已标 6 + 补标 12 + T12 增补 2）。类型必须存在且带
     /// <c>[EditorBrowsable(Never)]</c>——清单随 §7.1 演进时在这里同步，缺类型同样判红。</summary>
     private static readonly string[] _internalContractTypeNames =
     [
@@ -65,6 +65,8 @@ public sealed class PublicApiConventionTests
         "CrudBindings", "CrudColumns", "RegistryFragment", "EntityRuntimeInfo", "PalORM_Runtime",
         "IBinaryRowSink", "CommandSqlSet", "CommandSqlByDialect", "BulkContext",
         "CreateTableSqlSet", "CreateIndexSqlSet", "ResilienceExecutor",
+        // T12（2026-12-06）：生成代码引用但此前漏名单（P2-3）。
+        "ParameterNameCache", "EntityFeatures",
     ];
 
     [Test]

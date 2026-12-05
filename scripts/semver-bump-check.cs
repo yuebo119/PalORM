@@ -159,12 +159,44 @@ if (missingArchive && !allowMissingBaseline)
     return 1;
 }
 
+// ── 4b. 内部契约破坏证据（P1-9/T27，2026-12-06）──
+// 生成代码引用的 internal 契约类型（RegistryFragment/CrudMetadata/PalORM_Runtime 等）是用户
+// 程序集的二进制依赖：删除、改名、改类型、改构造签名都表现为「基线有、当前没有」的行。
+// 纯加法（新增可选成员）不算破坏——与 surface 分片的 MINOR 判定相反。
+var internalBreaks = new List<string>();
+if (!missingArchive)
+{
+    string[] archiveInternals = [.. Directory
+        .GetFiles(archiveDir, "*.internal.txt").OrderBy(f => f, StringComparer.Ordinal)];
+    foreach (var file in archiveInternals)
+    {
+        var name = Path.GetFileName(file);
+        var currentPath = Path.Combine("bench", "baselines", "public-api", name);
+        if (!File.Exists(currentPath)) continue;
+        var before = new HashSet<string>(File.ReadAllLines(file), StringComparer.Ordinal);
+        var now = new HashSet<string>(File.ReadAllLines(currentPath), StringComparer.Ordinal);
+        internalBreaks.AddRange(before.Where(line => !now.Contains(line)).Select(line => $"{name}: {line}"));
+    }
+    if (archiveInternals.Length > 0)
+    {
+        Console.WriteLine($"  内部契约破坏证据: {internalBreaks.Count} 行删除/改形");
+        foreach (var hit in internalBreaks.Take(10)) Console.WriteLine($"    {hit}");
+        Console.WriteLine("  提示: 内部契约的新增 required 成员无法从快照行判定——"
+            + "必须同时递增 PalORM_Runtime.ContractApiVersion 与 SourceGen 的 GeneratorContract.ApiVersion"
+            + "（由 ContractApiVersionTests 锁定）。");
+    }
+}
+
 // ── 5. 要求段与对账 ──
 // 2026-11-09（综合根治方案 GATE-3）：行为变更（CHANGELOG 💔 段）不改二进制签名，Package
 // Validation 拦不住，原判据只认抑制文件 → 行为变更可静默走 PATCH。项目政策（发布变更日志
 // 规范 §二/§28）：行为变更走 MINOR + 💔 段 + 升级指南；签名破坏才 MAJOR。
 var behaviorBreak = HasBehaviorBreakSection();
-var required = suppressions.Count > 0 ? "MAJOR" : (adds.Count > 0 || behaviorBreak) ? "MINOR" : "PATCH";
+// P1-9/T27：内部契约的删除/改形同样是二进制破坏（用户程序集里的生成代码直接引用），
+// 与 Package Validation 抑制条目同级 → 要求 MAJOR。
+var required = suppressions.Count > 0 || internalBreaks.Count > 0
+    ? "MAJOR"
+    : (adds.Count > 0 || behaviorBreak) ? "MINOR" : "PATCH";
 Console.WriteLine($"  要求升版: {required}" + (behaviorBreak ? "（含行为变更 💔 段）" : ""));
 
 var order = new Dictionary<string, int>(StringComparer.Ordinal) { ["PATCH"] = 1, ["MINOR"] = 2, ["MAJOR"] = 3 };
@@ -177,7 +209,9 @@ if (declaredRank < requiredRank)
         $"::error::升版类型不足：本版实际需要 {required}，但版本号只升了 {declared}（{prevVersion} → {newVersion}）");
     if (required == "MAJOR")
     {
-        Console.Error.WriteLine("  依据：src/ 下存在 CompatibilitySuppressions 条目，证明本版有二进制破坏。");
+        Console.Error.WriteLine(internalBreaks.Count > 0
+            ? "  依据：internal 分片相对上一版有删除/改形——生成代码的二进制契约破坏（用户程序集缺方法/类型）。"
+            : "  依据：src/ 下存在 CompatibilitySuppressions 条目，证明本版有二进制破坏。");
         Console.Error.WriteLine("  确认这是有意破坏则升 MAJOR；否则修掉破坏并删除抑制文件。");
     }
     else

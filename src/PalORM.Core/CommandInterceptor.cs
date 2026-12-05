@@ -62,7 +62,10 @@ public enum CommandKind
 /// <para><b>参数</b>：<see cref="Parameters"/> 是即将执行的实际参数集合引用，拦截器<b>不得</b>修改
 /// <see cref="DbParameter.Value"/>——修改会直接改变随后执行的 SQL 语义。仅可读取用于日志/审计。
 /// 类型为 <see cref="DbParameterCollection"/>（驱动原生集合，零复制）；<c>foreach</c> 请按
-/// <see cref="DbParameter"/> 遍历。</para></summary>
+/// <see cref="DbParameter"/> 遍历。</para>
+/// <para><b>脱敏</b>：<see cref="SensitiveParameterMasks"/> 携带构建期已知的列掩码
+/// （<c>[SensitiveData]</c> 列经 <c>Set(member, value)</c> 写入的参数），审计实现应经
+/// <see cref="AuditInterceptor.GetLoggableValue"/> 统一替换后再记录。</para></summary>
 public readonly struct CommandContext
 {
     /// <summary>完整 SQL 文本（DbBatch 场景为当前批内命令的文本）。</summary>
@@ -83,9 +86,27 @@ public readonly struct CommandContext
     /// <summary>是否走读路由连接（<c>ForRead</c> 且配置了副本连接串）。</summary>
     public bool IsReadRoute { get; init; }
 
+    /// <summary>参数名 → 脱敏掩码（P1-2，2026-12-06）：构建期已知的 <c>[SensitiveData]</c> 列
+    /// 掩码表——builder 写路径（<c>Set(member, value)</c>）与批量写登记，其余入口为 null。
+    /// 记录参数值时以掩码替代真实值（<see cref="AuditInterceptor.GetLoggableValue"/> 是统一实现）。
+    /// <b>边界</b>：手写 SQL 片段的洞值与列无映射关系，不在本表内。</summary>
+    public IReadOnlyDictionary<string, string>? SensitiveParameterMasks { get; init; }
+
     /// <summary>框架内部命令（Ddl/Setup/HealthCheck）——<see cref="DbOptions.InterceptInternalCommands"/>
     /// 为 false 时跳过用户命令拦截器。</summary>
     internal bool IsInternal { get; init; }
+
+    /// <summary>builder 的 <c>WithTracing</c> 开关（内核与会话开关合并后统一发射观测）。</summary>
+    internal bool Tracing { get; init; }
+
+    /// <summary>builder 的 <c>WithMetrics</c> 开关（同上）。</summary>
+    internal bool Metrics { get; init; }
+
+    /// <summary>builder 的业务名——作为 <c>palorm.query.name</c> 附加到指标与 Activity。</summary>
+    internal string? MetricName { get; init; }
+
+    /// <summary>观测操作名覆盖（聚合/分页 COUNT 等入口的既有名称）——null 时按 <see cref="Kind"/> 推导。</summary>
+    internal string? Operation { get; init; }
 }
 
 /// <summary>命令执行结果——传给 <see cref="ICommandInterceptor.OnExecuted"/>。</summary>
@@ -164,7 +185,7 @@ internal readonly struct CommandCompletion
         _observation?.Complete("success");
     }
 
-    internal void Fail(Exception exception)
+    internal void Fail(Exception exception, bool cancelled = false)
     {
         if (_interceptors is { Count: > 0 } interceptors)
         {
@@ -174,7 +195,9 @@ internal readonly struct CommandCompletion
                 catch { PalORMMetrics.RecordInterceptorOnErrorFailure(); }
             }
         }
-        _observation?.Complete("error");
+        // P1-6：取消归类沿用 builder 既有口径——用户取消（ct 已置位）记 cancelled，
+        // 其余失败记 error（原内核一律记 error，WithMetrics 的取消维度在归内核后丢失）。
+        _observation?.Complete(cancelled ? "cancelled" : "error");
     }
 }
 

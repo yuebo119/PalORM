@@ -502,6 +502,9 @@ public sealed partial class DataSession<TProvider>
         }
 
         using SessionBatch<TProvider> batch = CreateBatch();
+        // P1-5/T20：迁移建表 DDL 是框架内部命令——标 IsInternal 后默认不触发用户命令拦截器
+        // （打开 InterceptInternalCommands 时以 CommandKind.Ddl 可见）。原实现按 Raw 非内部执行。
+        batch.MarkInternalDdl();
         foreach (string ddl in tableDdls)
             _ = batch.AppendRaw(ddl);
         try
@@ -540,6 +543,8 @@ public sealed partial class DataSession<TProvider>
         try
         {
             using SessionBatch<TProvider> batch = CreateBatch();
+            // P1-5/T20：事务内建表同口径（内部 DDL，默认不进用户拦截器）。
+            batch.MarkInternalDdl();
             foreach (string ddl in tableDdls)
                 _ = batch.AppendRaw(ddl);
             _ = await batch.ExecuteNonQueryAsync(operation.Owner, ct).ConfigureAwait(false);
@@ -607,7 +612,10 @@ public sealed partial class DataSession<TProvider>
             indexCmd.CommandTimeout = _options.CommandTimeoutSeconds;  // ITM-769：同建表命令
             try
             {
-                await indexCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                // P1-5/T20：索引 DDL 改走统一内核（原直执行完全无事件）——CommandKind.Ddl +
+                // IsInternal 使其默认不进用户拦截器，打开 InterceptInternalCommands 时可见。
+                _ = await ExecuteRowsWithPoisonAsync(
+                    indexCmd, CommandKind.Ddl, ct, isInternal: true).ConfigureAwait(false);
                 await ExecuteIndexSavepointAsync(
                     transaction, useSavepoint, $"RELEASE SAVEPOINT {savepoint}", ct)
                     .ConfigureAwait(false);
@@ -679,7 +687,10 @@ public sealed partial class DataSession<TProvider>
             // ITM-723(r20)：CommandTimeout.Seconds==0 是 ADO.NET 的"无限等待"语义，与注释意图
             // 相反（服务端/网络挂起时探活永不返回）。Zero 配置下改用有限默认值兜底。
             cmd.CommandTimeout = ProbeCommandTimeoutSeconds;
-            await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            // P1-5/T20：健康检查走统一内核（原直执行，HealthCheck 无生产者）——内部命令默认
+            // 不进用户拦截器；失败经内核判死置位（健康检查失败 = 连接不可用，下次操作重建）。
+            _ = await ExecuteScalarWithPoisonAsync(
+                cmd, CommandKind.HealthCheck, ct, isInternal: true).ConfigureAwait(false);
             return new HealthResult(true, sw.Elapsed, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

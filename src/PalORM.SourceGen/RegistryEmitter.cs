@@ -432,6 +432,9 @@ internal static class RegistryEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        global::PalORM.PalORM_Runtime.Register(new global::PalORM.RegistryFragment");
         sb.AppendLine("        {");
+        // P1-8/D9：写入协议版本——Core 与 SourceGen 混用时 Register 给出可读异常，
+        // 而不是在 ValidateRequiredKeys 处 NRE 或模块初始化期 MissingMethodException。
+        sb.AppendLine($"            ApiVersion = {GeneratorContract.ApiVersion},");
         sb.AppendLine("            RowFactories = draft.RowFactories,");
         sb.AppendLine("            TableNames = draft.TableNames,");
         sb.AppendLine("            CommandSqlsByDialect = draft.CommandSqlsByDialect,");

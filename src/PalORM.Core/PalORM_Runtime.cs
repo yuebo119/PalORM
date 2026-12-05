@@ -10,6 +10,12 @@ namespace PalORM;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class RegistryFragment
 {
+    /// <summary>生成器与运行时的契约协议版本（P1-8/D9，2026-12-06）。0 = 旧生成器未赋值
+    /// （兼容路径，跳过校验）；非 0 且与运行时支持版本不符时 <see cref="PalORM_Runtime.Register"/>
+    /// 抛带迁移指引的异常。生成物由 <c>PalORM.SourceGen</c> 在用户程序集编译，Core 与 SourceGen
+    /// 是两个独立 NuGet 包——本字段是两者唯一的版本握手点。</summary>
+    public int ApiVersion { get; init; }
+
     /// <summary>类型 → 行读取工厂委托（装箱为 object，调用方按实体类型还原泛型）。</summary>
     public required IReadOnlyDictionary<Type, object> RowFactories { get; init; }
 
@@ -264,11 +270,30 @@ public static class PalORM_Runtime
     public static IReadOnlyList<Type>? TableMigrationOrder
         => Volatile.Read(ref _state)._tableMigrationOrder;
 
+    /// <summary>当前运行时支持的生成器契约协议版本（P1-8/D9，2026-12-06）。内部契约的破坏性
+    /// 变更（删除/改名/改类型/改构造签名/新增 required 成员）必须递增本值；生成器在
+    /// <see cref="RegistryFragment.ApiVersion"/> 写入同一值，混用版本在模块初始化期即得到
+    /// 可读异常而非 MissingMethodException / NRE。</summary>
+    public const int ContractApiVersion = 1;
+
     /// <summary>原子验证并合并一个模型程序集生成的实体元数据片段。</summary>
-    /// <exception cref="InvalidOperationException">同一实体类型已由另一个片段注册。</exception>
+    /// <exception cref="InvalidOperationException">同一实体类型已由另一个片段注册，或
+    /// <see cref="RegistryFragment.ApiVersion"/> 与运行时协议不兼容。</exception>
     public static void Register(RegistryFragment fragment)
     {
         ArgumentNullException.ThrowIfNull(fragment);
+
+        // P1-8/D9：版本握手先于一切校验——0 是旧生成器（未赋值）走兼容路径；
+        // 非 0 且不等于当前协议版本时给出可操作的迁移指引（堆栈会指向用户模块初始化，
+        // 若无本消息排查成本极高：旧生成物在新运行时上表现为 MissingMethodException/NRE）。
+        if (fragment.ApiVersion != 0 && fragment.ApiVersion != ContractApiVersion)
+        {
+            throw new InvalidOperationException(
+                $"PalORM registry contract mismatch: the generated code uses API version "
+                + $"{fragment.ApiVersion} but this PalORM.Core runtime supports {ContractApiVersion}. "
+                + "PalORM.Core and PalORM.SourceGen are separate NuGet packages — upgrade both to the "
+                + "same major version (and rebuild), then rerun. Mixed versions cannot be mixed at runtime.");
+        }
 
         lock (_registrationLock)
         {

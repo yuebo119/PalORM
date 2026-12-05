@@ -22,6 +22,9 @@ public sealed class PoolResetCompletenessTests
         "_ignoreFilters", "_tenantId", "_tenantScopeEntry", "_isolationLevel",
         "_options", "_resilience", "_commandTimeoutSeconds",
         "_lastMigrationResult", "_rentDirtyMask", "_reusableCommandPromotions",
+        // P2-8（2026-12-06）：两个 Last* 统一语义——都是「本会话最近一次迁移操作的产物」，
+        // 归还时一起复位（原实现只清 Result，跳过清单跨租期残留）。
+        "_lastMigrationSkippedIndexes",
     ];
 
     /// <summary>跨租期保留的字段（含理由）：
@@ -32,8 +35,7 @@ public sealed class PoolResetCompletenessTests
     /// _readConnection（会话级读连接，AcquireReadConnectionAsync 自带死连接重建）；
     /// _readConnProvider/_readConnReturner（W1 惰性读路由委托：绑定 this 的方法组，
     /// 幂等无状态，保留使第二租期起 From&lt;T&gt; 免重建）；
-    /// _lastMigrationSkippedIndexes（DDL 幂等跳过缓存：类型级事实，与租期无关——守卫测试
-    /// 首跑即抓到该遗漏，登记实证）；_connectionStateMayBeDirty（原生 SQL 脏标记：租期内置位，
+    /// _connectionStateMayBeDirty（原生 SQL 脏标记：租期内置位，
     /// 跨租期存活以触发下一次租出复位，PrepareForRentAsync 复位成功后清零）；
     /// _lastReturnedTimestamp（空闲探活时刻：归还时写 TickCount64，跨租期保留以判定空闲时长）；
     /// _pool/_poolBaseOptions/_poolBaseResilience（池标记与
@@ -51,7 +53,6 @@ public sealed class PoolResetCompletenessTests
         "_parallelReadConnections", "_idleParallelReadConnections",
         "_readConnection",
         "_readConnProvider", "_readConnReturner",
-        "_lastMigrationSkippedIndexes",
         "_connectionStateMayBeDirty",
         // 连接判死标记（FLT-4，2026-11-04）：命中 IsConnectionFailure 后置位，
         // 下次建命令前重建连接后清零；跨租期存活是刻意的——物理连接跨租期复用，

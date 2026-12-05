@@ -43,15 +43,27 @@ public sealed partial class DataSession<TProvider>
     private bool ShouldInterceptCommands(in CommandContext context)
         => _commandInterceptors.Count > 0 && (!context.IsInternal || _interceptInternalCommands);
 
-    private bool CommandObserved => _commandTracing || _commandMetrics;
-
-    /// <summary>构造一次命令观测（未开启观测时返回 null，零分配）。</summary>
-    private QueryObservation? BeginCommandObservation(CommandKind kind)
-        => CommandObserved
-            ? new QueryObservation(_commandTracing, _commandMetrics, CommandOperationName(kind), TProvider.Name)
+    /// <summary>构造一次命令观测（未开启观测时返回 null，零分配）。
+    /// <para>P1-6（2026-12-06）：会话开关与 builder 逐查询开关在此合并——同一命令只创建一份
+    /// 观测（此前 builder 手写 Activity/Meter 与内核各发一次，双开关同开时指标翻倍）。</para>
+    /// <para>T22：provider 名统一走 <see cref="SqlDialectExtensions.GetName"/> 小写，与 builder
+    /// 既有取值一致（内核原用 <c>TProvider.Name</c> PascalCase，按 provider 分组的看板会出现
+    /// 两条序列）。</para></summary>
+    private QueryObservation? BeginCommandObservation(in CommandContext context)
+    {
+        bool tracing = _commandTracing || context.Tracing;
+        bool metrics = _commandMetrics || context.Metrics;
+        return tracing || metrics
+            ? new QueryObservation(tracing, metrics,
+                context.Operation ?? CommandOperationName(context.Kind),
+                TProvider.Dialect.GetName(), context.MetricName)
             : null;
+    }
 
-    private static string CommandOperationName(CommandKind kind) => kind switch
+    /// <summary>命令种类 → 指标/Activity 操作名（单一映射点）。覆盖全部枚举值——
+    /// 新增枚举成员而未补映射时抛 <see cref="ArgumentOutOfRangeException"/>（不再有
+    /// <c>_ =&gt; "other"</c> 兜底把漏映射静默归入 other，P1-5/T20）。</summary>
+    internal static string CommandOperationName(CommandKind kind) => kind switch
     {
         CommandKind.Select => "select",
         CommandKind.Insert => "insert",
@@ -67,43 +79,48 @@ public sealed partial class DataSession<TProvider>
         CommandKind.Setup => "setup",
         CommandKind.StoredProcedure => "stored_procedure",
         CommandKind.HealthCheck => "health_check",
-        _ => "other",
+        CommandKind.Raw => "raw",
+        _ => throw new ArgumentOutOfRangeException(
+            nameof(kind), kind,
+            "CommandKind has no operation-name mapping; add one in DataSession.CommandOperationName."),
     };
 
     // IQuerySessionResilience 的命令级执行入口——builder 路径经此走统一内核。
     ValueTask<int> IQuerySessionResilience.ExecuteRowsCommandAsync(
-        DbCommand command, CommandKind kind, CancellationToken ct)
-        => ExecuteRowsWithPoisonAsync(command, kind, ct);
+        DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
+        => ExecuteRowsWithPoisonAsync(command, kind, ct, options);
 
     ValueTask<CommandReader> IQuerySessionResilience.ExecuteReaderCommandAsync(
-        DbCommand command, CommandKind kind, CancellationToken ct)
-        => ExecuteReaderWithPoisonAsync(command, kind, ct);
+        DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
+        => ExecuteReaderWithPoisonAsync(command, kind, ct, options);
 
     ValueTask<object?> IQuerySessionResilience.ExecuteScalarCommandAsync(
-        DbCommand command, CommandKind kind, CancellationToken ct)
-        => ExecuteScalarWithPoisonAsync(command, kind, ct);
+        DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
+        => ExecuteScalarWithPoisonAsync(command, kind, ct, options);
 
     ValueTask<int> IQuerySessionResilience.ExecuteBatchRowsCommandAsync(
-        DbBatch batch, CommandKind kind, CancellationToken ct)
-        => ExecuteBatchWithPoisonAsync(batch, kind, ct);
+        DbBatch batch, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
+        => ExecuteBatchWithPoisonAsync(batch, kind, ct, options);
 
     ValueTask<CommandReader> IQuerySessionResilience.ExecuteBatchReaderCommandAsync(
-        DbBatch batch, CommandKind kind, CancellationToken ct)
-        => ExecuteBatchReaderWithPoisonAsync(batch, kind, ct);
+        DbBatch batch, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
+        => ExecuteBatchReaderWithPoisonAsync(batch, kind, ct, options);
 
     /// <summary>探针观测点（测试用）：当前注册的命令拦截器数。</summary>
     internal int CommandInterceptorCountForTests => _commandInterceptors.Count;
 
-    /// <summary>池化归还：释放本次租期 AddCommandInterceptor 加项（池基准项由调用方持有）。</summary>
+    /// <summary>池化归还与非池化释放共用：释放本次租期 <see cref="AddCommandInterceptor"/> 加项
+    /// （<see cref="DbOptions.CommandInterceptors"/> 提供的池基准项由调用方持有，从不释放）。
+    /// <para>P1-7（2026-12-06）：原实现在 <c>_pool is null</c> 时直接返回——非池化会话的加项
+    /// 永不释放，形成泄漏；命令拦截器与查询拦截器统一为同一条所有权规则。</para></summary>
     private async ValueTask DisposeSessionAddedCommandInterceptorsAsync()
     {
-        if (_pool is null) return;
         for (int i = 0; i < _commandInterceptors.Count; i++)
         {
             ICommandInterceptor interceptor = _commandInterceptors[i];
             if (IsPoolBaseCommandInterceptor(interceptor)) continue;
             if (await DisposeCommandInterceptorCoreAsync(interceptor).ConfigureAwait(false) is { } exception)
-                _logger?.LogWarning(exception, "Command interceptor Dispose failed during pool return.");
+                _logger?.LogWarning(exception, "Command interceptor Dispose failed during session release.");
         }
     }
 
@@ -158,7 +175,7 @@ public sealed partial class DataSession<TProvider>
         TProvider.NormalizeCommandParameters(command);
         bool intercept = ShouldInterceptCommands(in context);
         List<ICommandInterceptor>? interceptors = intercept ? _commandInterceptors : null;
-        QueryObservation? observation = BeginCommandObservation(context.Kind);
+        QueryObservation? observation = BeginCommandObservation(in context);
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
@@ -189,7 +206,7 @@ public sealed partial class DataSession<TProvider>
         {
             MarkConnectionPoisoned(exception);
             FailCommand(interceptors, in context, exception);
-            observation?.Complete("error");
+            observation?.Complete(CommandOutcome(exception, ct));
             throw;
         }
     }
@@ -203,7 +220,7 @@ public sealed partial class DataSession<TProvider>
         TProvider.NormalizeCommandParameters(command);
         bool intercept = ShouldInterceptCommands(in context);
         List<ICommandInterceptor>? interceptors = intercept ? _commandInterceptors : null;
-        QueryObservation? observation = BeginCommandObservation(context.Kind);
+        QueryObservation? observation = BeginCommandObservation(in context);
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
@@ -223,7 +240,7 @@ public sealed partial class DataSession<TProvider>
         catch (Exception exception)
         {
             MarkConnectionPoisoned(exception);
-            completion.Fail(exception);
+            completion.Fail(exception, cancelled: CommandOutcome(exception, ct) == "cancelled");
             throw;
         }
     }
@@ -236,7 +253,7 @@ public sealed partial class DataSession<TProvider>
         TProvider.NormalizeCommandParameters(command);
         bool intercept = ShouldInterceptCommands(in context);
         List<ICommandInterceptor>? interceptors = intercept ? _commandInterceptors : null;
-        QueryObservation? observation = BeginCommandObservation(context.Kind);
+        QueryObservation? observation = BeginCommandObservation(in context);
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
@@ -267,7 +284,7 @@ public sealed partial class DataSession<TProvider>
         {
             MarkConnectionPoisoned(exception);
             FailCommand(interceptors, in context, exception);
-            observation?.Complete("error");
+            observation?.Complete(CommandOutcome(exception, ct));
             throw;
         }
     }
@@ -283,7 +300,7 @@ public sealed partial class DataSession<TProvider>
         NormalizeBatchCommands(batch);
         bool intercept = ShouldInterceptCommands(in context);
         List<ICommandInterceptor>? interceptors = intercept ? _commandInterceptors : null;
-        QueryObservation? observation = BeginCommandObservation(context.Kind);
+        QueryObservation? observation = BeginCommandObservation(in context);
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
@@ -330,7 +347,7 @@ public sealed partial class DataSession<TProvider>
                     FailCommand(interceptors, in itemContext, exception);
                 }
             }
-            observation?.Complete("error");
+            observation?.Complete(CommandOutcome(exception, ct));
             throw;
         }
     }
@@ -343,7 +360,7 @@ public sealed partial class DataSession<TProvider>
         NormalizeBatchCommands(batch);
         bool intercept = ShouldInterceptCommands(in context);
         List<ICommandInterceptor>? interceptors = intercept ? _commandInterceptors : null;
-        QueryObservation? observation = BeginCommandObservation(context.Kind);
+        QueryObservation? observation = BeginCommandObservation(in context);
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
@@ -368,7 +385,7 @@ public sealed partial class DataSession<TProvider>
         catch (Exception exception)
         {
             MarkConnectionPoisoned(exception);
-            completion.Fail(exception);
+            completion.Fail(exception, cancelled: CommandOutcome(exception, ct) == "cancelled");
             throw;
         }
     }
@@ -384,7 +401,17 @@ public sealed partial class DataSession<TProvider>
             InTransaction = context.InTransaction,
             IsReadRoute = context.IsReadRoute,
             IsInternal = context.IsInternal,
+            SensitiveParameterMasks = context.SensitiveParameterMasks,
+            Tracing = context.Tracing,
+            Metrics = context.Metrics,
+            MetricName = context.MetricName,
+            Operation = context.Operation,
         };
+
+    /// <summary>观测结果分类（P1-6）：用户取消（token 已置位）记 cancelled，其余失败记 error——
+    /// 与 builder 既有口径一致（WithMetrics 的取消维度在观测归内核后必须保留）。</summary>
+    private static string CommandOutcome(Exception exception, CancellationToken ct)
+        => exception is OperationCanceledException && ct.IsCancellationRequested ? "cancelled" : "error";
 
     private static void FailCommand(
         List<ICommandInterceptor>? interceptors, in CommandContext context, Exception exception)

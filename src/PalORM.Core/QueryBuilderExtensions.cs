@@ -32,6 +32,21 @@ public static class QueryBuilderExtensions
             : $"#c{builder._cacheScopeKey:x8}s{shapeHash:x8}:{builder._cacheKey}";
     }
 
+    /// <summary>builder → 内核执行选项（P1-2/P1-6）：掩码与逐查询观测开关随命令进入统一内核，
+    /// 由内核合并会话开关后一次性发射事件与指标（builder 侧不再自建 Activity/Meter）。
+    /// <paramref name="operation"/> 是观测名覆盖——聚合/分页等入口沿用既有名称（T21：PerfHub
+    /// 指标项名不变），不随 <see cref="CommandKind"/> 分类改变。</summary>
+    private static QueryExecutionOptions BuildExecutionOptions<T>(in QueryBuilder<T> builder, string? operation = null)
+        where T : class, new()
+        => new()
+        {
+            SensitiveMasks = builder._sensitiveMasks,
+            Tracing = builder._tracing,
+            Metrics = builder._metrics,
+            MetricName = builder._metricsName,
+            Operation = operation,
+        };
+
     /// <summary>S4：查询管线的显式执行状态——只携带真正需要的字段，避免整只 QueryBuilder
     /// 被本地函数闭包与异步状态机捕获。连接归还在每次尝试的 finally 内完成（重试中间连接
     /// 立即归还，不再等到操作结束）。</summary>
@@ -59,7 +74,8 @@ public static class QueryBuilderExtensions
         Func<DbConnection, bool, ValueTask>? ReadConnReturner,
         bool SyncRowRead,
         bool SyncIo,
-        IQuerySessionResilience? Session) where T : class, new();
+        IQuerySessionResilience? Session,
+        QueryExecutionOptions Options = default) where T : class, new();
 
     /// <summary>S4：弹性编排的只读上下文（从 builder 一次投影，helper 状态机不再持有 builder）。</summary>
     internal readonly record struct ResilienceContext(
@@ -205,7 +221,7 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token).ConfigureAwait(false);
+            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token, state.Options).ConfigureAwait(false);
             List<T> list;
             await using (DbDataReader reader = execution.Reader)
             {
@@ -277,7 +293,7 @@ public static class QueryBuilderExtensions
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
             long rowCount = 0;
-            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token).ConfigureAwait(false);
+            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token, state.Options).ConfigureAwait(false);
             await using DbDataReader reader = execution.Reader;
             while (await ReadRow(reader, state.SyncRowRead, token).ConfigureAwait(false))
             {
@@ -350,7 +366,7 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token).ConfigureAwait(false);
+            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token, state.Options).ConfigureAwait(false);
             T? first = null;
             int rows = 0;
             await using (DbDataReader reader = execution.Reader)
@@ -385,9 +401,10 @@ public static class QueryBuilderExtensions
     /// 免除驱动异步外壳的每查询 Task 分配（实测 SQLite 每 reader 打开省 144B/147ns）；
     /// 网络 Provider 保持真异步。</summary>
     private static ValueTask<CommandReader> OpenReaderAsync(
-        DbCommand cmd, bool syncIo, IQuerySessionResilience? session, CancellationToken token)
+        DbCommand cmd, bool syncIo, IQuerySessionResilience? session, CancellationToken token,
+        QueryExecutionOptions options = default)
         => session is not null
-            ? session.ExecuteReaderCommandAsync(cmd, CommandKind.Select, token)
+            ? session.ExecuteReaderCommandAsync(cmd, CommandKind.Select, token, options)
             : OpenReaderWithoutSessionAsync(cmd, syncIo, token);
 
     private static async ValueTask<CommandReader> OpenReaderWithoutSessionAsync(
@@ -499,15 +516,17 @@ public static class QueryBuilderExtensions
             ? new QueryContext(sql, QueryBuilderShared.Materialize(parameters, builder._paramFactory), builder._sensitiveMasks)
             : default;
         const string operation = "select";
-        string provider = builder._dialect.GetName();
         bool observed = builder._tracing || builder._metrics;
-        Activity? activity = builder._tracing ? PalORMMetrics.StartActivity(operation, provider) : null;
+        // P1-6（2026-12-06）：观测归内核单点——有会话时由内核按「会话开关 ∪ builder 开关」发射
+        // （同一命令只有一份 Activity/指标样本；builder 不再手写，双开关同开不翻倍）。
+        // 无会话（测试手工构造的 builder 直连形态）时本地发射，保持可观测。
+        QueryObservation? localObservation = builder._session is null && observed
+            ? StartObservation(builder, operation)
+            : null;
         bool needStopwatch = observed || interceptors.Count > 0;
         long? swStart = needStopwatch ? Stopwatch.GetTimestamp() : null;
         SessionOperationState operationState = builder._operationState;
         DbTransaction? boundTransaction = builder.GetActiveTransaction();
-        bool metrics = builder._metrics;
-        string? metricsName = builder._metricsName;
         Func<ValueTask>? readConnInvalidator = builder._readConnInvalidator;
         ResilienceContext resilience = builder.CreateResilienceContext();
         var state = new QueryExecutionState<T>(
@@ -516,7 +535,8 @@ public static class QueryBuilderExtensions
             builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect, builder._queryCache,
             builder._cacheKey, builder._cacheTtl,
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
-            builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session);
+            builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
+            BuildExecutionOptions(builder, operation));
         string outcome = "error";
         try
         {
@@ -566,9 +586,7 @@ public static class QueryBuilderExtensions
         }
         finally
         {
-            PalORMMetrics.CompleteActivity(activity, outcome);
-            if (metrics && swStart is { } metricStart)
-                PalORMMetrics.Record(operation, provider, outcome, Stopwatch.GetElapsedTime(metricStart), metricsName);
+            localObservation?.Complete(outcome);
         }
     }
 
@@ -592,15 +610,17 @@ public static class QueryBuilderExtensions
             ? new QueryContext(sql, QueryBuilderShared.Materialize(parameters, builder._paramFactory), builder._sensitiveMasks)
             : default;
         const string operation = "select";
-        string provider = builder._dialect.GetName();
         bool observed = builder._tracing || builder._metrics;
-        Activity? activity = builder._tracing ? PalORMMetrics.StartActivity(operation, provider) : null;
+        // P1-6（2026-12-06）：观测归内核单点——有会话时由内核按「会话开关 ∪ builder 开关」发射
+        // （同一命令只有一份 Activity/指标样本；builder 不再手写，双开关同开不翻倍）。
+        // 无会话（测试手工构造的 builder 直连形态）时本地发射，保持可观测。
+        QueryObservation? localObservation = builder._session is null && observed
+            ? StartObservation(builder, operation)
+            : null;
         bool needStopwatch = observed || interceptors.Count > 0;
         long? swStart = needStopwatch ? Stopwatch.GetTimestamp() : null;
         SessionOperationState operationState = builder._operationState;
         DbTransaction? boundTransaction = builder.GetActiveTransaction();
-        bool metrics = builder._metrics;
-        string? metricsName = builder._metricsName;
         Func<ValueTask>? readConnInvalidator = builder._readConnInvalidator;
         ResilienceContext resilience = builder.CreateResilienceContext();
         var state = new QueryExecutionState<T>(
@@ -609,7 +629,8 @@ public static class QueryBuilderExtensions
             builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect, builder._queryCache,
             builder._cacheKey, builder._cacheTtl,
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
-            builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session);
+            builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
+            BuildExecutionOptions(builder, operation));
         string outcome = "error";
         try
         {
@@ -660,9 +681,7 @@ public static class QueryBuilderExtensions
         }
         finally
         {
-            PalORMMetrics.CompleteActivity(activity, outcome);
-            if (metrics && swStart is { } metricStart)
-                PalORMMetrics.Record(operation, provider, outcome, Stopwatch.GetElapsedTime(metricStart), metricsName);
+            localObservation?.Complete(outcome);
         }
     }
 
@@ -794,15 +813,17 @@ public static class QueryBuilderExtensions
             ? new QueryContext(sql, QueryBuilderShared.Materialize(parameters, builder._paramFactory), builder._sensitiveMasks)
             : default;
         const string operation = "select";
-        string provider = builder._dialect.GetName();
         bool observed = builder._tracing || builder._metrics;
-        Activity? activity = builder._tracing ? PalORMMetrics.StartActivity(operation, provider) : null;
+        // P1-6（2026-12-06）：观测归内核单点——有会话时由内核按「会话开关 ∪ builder 开关」发射
+        // （同一命令只有一份 Activity/指标样本；builder 不再手写，双开关同开不翻倍）。
+        // 无会话（测试手工构造的 builder 直连形态）时本地发射，保持可观测。
+        QueryObservation? localObservation = builder._session is null && observed
+            ? StartObservation(builder, operation)
+            : null;
         bool needStopwatch = observed || interceptors.Count > 0;
         long? swStart = needStopwatch ? Stopwatch.GetTimestamp() : null;
         SessionOperationState operationState = builder._operationState;
         DbTransaction? boundTransaction = builder.GetActiveTransaction();
-        bool metrics = builder._metrics;
-        string? metricsName = builder._metricsName;
         Func<ValueTask>? readConnInvalidator = builder._readConnInvalidator;
         ResilienceContext resilience = builder.CreateResilienceContext();
         var state = new QueryExecutionState<T>(
@@ -811,7 +832,8 @@ public static class QueryBuilderExtensions
             builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect, builder._queryCache,
             builder._cacheKey, builder._cacheTtl,
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
-            builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session);
+            builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
+            BuildExecutionOptions(builder, operation));
         string outcome = "error";
         try
         {
@@ -851,9 +873,7 @@ public static class QueryBuilderExtensions
         }
         finally
         {
-            PalORMMetrics.CompleteActivity(activity, outcome);
-            if (metrics && swStart is { } metricStart)
-                PalORMMetrics.Record(operation, provider, outcome, Stopwatch.GetElapsedTime(metricStart), metricsName);
+            localObservation?.Complete(outcome);
         }
     }
 
@@ -1224,7 +1244,8 @@ public static class QueryBuilderExtensions
         try
         {
             CommandReader execution = paged._session is { } batchSession
-                ? await batchSession.ExecuteBatchReaderCommandAsync(batch, CommandKind.Select, ct).ConfigureAwait(false)
+                ? await batchSession.ExecuteBatchReaderCommandAsync(
+                    batch, CommandKind.Select, ct, BuildExecutionOptions(paged, "select")).ConfigureAwait(false)
                 : new CommandReader { Reader = await batch.ExecuteReaderAsync(ct).ConfigureAwait(false) };
             await using DbDataReader reader = execution.Reader;
             // 第一结果集：COUNT 标量（ITM-637 同型面：null/零行显式报错不静默 0）
@@ -1421,7 +1442,7 @@ public static class QueryBuilderExtensions
     /// <summary>构建并执行 UPDATE 语句，返回受影响行数（API-12：与 ExecuteDeleteAsync 对称的更新终结符）。
     /// <para>要求至少一个 <c>Set</c> 子句；WHERE 段含默认过滤（软删/租户）。写操作恒走主连接，不受 ForRead 影响。</para></summary>
     public static ValueTask<int> ExecuteUpdateAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
-        => ExecuteWriteCoreAsync(builder, "update", builder.BuildUpdateSql(), builder.GetUpdateParameterBindings(), ct);
+        => ExecuteWriteCoreAsync(builder, "update", CommandKind.Update, builder.BuildUpdateSql(), builder.GetUpdateParameterBindings(), ct);
 
     /// <summary>旧名（API-12，2026-12-05）：名称与 <see cref="ExecuteDeleteAsync{T}"/> 不对称，
     /// 且 ExecuteNonQuery 是 ADO.NET 命令层术语。转发到 <see cref="ExecuteUpdateAsync{T}"/>；下个 MAJOR 删除。</summary>
@@ -1434,7 +1455,7 @@ public static class QueryBuilderExtensions
     /// （守卫见 <c>QueryBuilder{T}.BuildDeleteSql</c>）。WHERE 段自动含软删与租户过滤。
     /// 写操作恒走主连接，不受 ForRead 影响。</para></summary>
     public static ValueTask<int> ExecuteDeleteAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
-        => ExecuteWriteCoreAsync(builder, "delete", builder.BuildDeleteSql(), builder.GetDeleteParameterBindings(), ct);
+        => ExecuteWriteCoreAsync(builder, "delete", CommandKind.Delete, builder.BuildDeleteSql(), builder.GetDeleteParameterBindings(), ct);
 
     // ─── API-19：builder 聚合终结符（六件）──────────────────────────────
     // 与 session 聚合（DataSession.CountAsync/SumAsync/...）语义一致：默认过滤生效、单值标量。
@@ -1561,16 +1582,18 @@ public static class QueryBuilderExtensions
         Justification = "写管线的命令复用/新建分支与拦截器/观测性三段式是必然复杂度；"
             + "拆分需跨方法传递命令所有权与参数绑定状态。UPDATE 与 DELETE 共用本内核，避免两份热路径。")]
     private static async ValueTask<int> ExecuteWriteCoreAsync<T>(
-        QueryBuilder<T> builder, string operation, string sql,
+        QueryBuilder<T> builder, string operation, CommandKind kind, string sql,
         IReadOnlyList<ParameterBinding> updateParameters, CancellationToken ct) where T : class, new()
     {
         builder.ThrowIfUninitialized();
-        string provider = builder._dialect.GetName();
         List<IQueryInterceptor> interceptors = builder._interceptors;
         bool observed = builder._tracing || builder._metrics;
-        // ITM-625：SQL 先行（同 ExecuteQueryAsync 顺序）——构建设守卫抛异常时
-        // 已创建的 Activity 无人 Dispose，污染 Activity.Current 链。调用方已保证 SQL 先于本方法求值。
-        Activity? activity = builder._tracing ? PalORMMetrics.StartActivity(operation, provider) : null;
+        // P1-6（2026-12-06）：观测归内核单点（同 select 管线）——有会话时内核按合并开关发射，
+        // 无会话时本地发射。ITM-625：SQL 先行（同 ExecuteQueryAsync 顺序）——构建设守卫抛异常时
+        // 已创建的观测无人收尾，污染 Activity.Current 链。调用方已保证 SQL 先于本方法求值。
+        QueryObservation? localObservation = builder._session is null && observed
+            ? StartObservation(builder, operation)
+            : null;
         // v3.1：Stopwatch 延迟创建——与 ExecuteQueryAsync 同构（拦截器 OnAfter 需要 Elapsed）。
         // A7（2026-10-01 全 API 逐项轮）：同改时间戳形态。
         long? swStart = observed || interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
@@ -1580,8 +1603,6 @@ public static class QueryBuilderExtensions
         QueryContext context = interceptors.Count > 0
             ? new QueryContext(sql, QueryBuilderShared.Materialize(updateParameters, builder._paramFactory), builder._sensitiveMasks)
             : default;
-        bool metrics = builder._metrics;
-        string? metricsName = builder._metricsName;
         bool prepared = builder._prepared;
         TimeSpan commandTimeout = builder._commandTimeout;
         int timeoutSeconds = DbOptions.ToCommandTimeoutSeconds(commandTimeout);
@@ -1637,7 +1658,8 @@ public static class QueryBuilderExtensions
                 NotifyInterceptorsOnBefore(interceptors, context);
                 await PrepareCommandAsync(command, prepared, ct).ConfigureAwait(false);
                 int affectedRows = builder._session is { } updateSession
-                    ? await updateSession.ExecuteRowsCommandAsync(command, CommandKind.Update, ct).ConfigureAwait(false)
+                    ? await updateSession.ExecuteRowsCommandAsync(
+                        command, kind, ct, BuildExecutionOptions(builder)).ConfigureAwait(false)
                     : await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 outcome = "success";
                 NotifyInterceptorsOnAfter(interceptors, context, swStart, affectedRows);
@@ -1663,17 +1685,16 @@ public static class QueryBuilderExtensions
         }
         finally
         {
-            PalORMMetrics.CompleteActivity(activity, outcome);
-            if (metrics && swStart is { } metricStart)
-                PalORMMetrics.Record(operation, provider, outcome, Stopwatch.GetElapsedTime(metricStart), metricsName);
+            localObservation?.Complete(outcome);
         }
     }
 
     /// <summary>标量执行：有会话走命令内核（S2b），无会话直执行（builder 直连形态）。</summary>
     private static ValueTask<object?> ExecuteScalarForBuilderAsync(
-        IQuerySessionResilience? session, DbCommand command, CancellationToken ct)
+        IQuerySessionResilience? session, DbCommand command, CancellationToken ct,
+        QueryExecutionOptions options = default)
         => session is not null
-            ? session.ExecuteScalarCommandAsync(command, CommandKind.Select, ct)
+            ? session.ExecuteScalarCommandAsync(command, CommandKind.Select, ct, options)
             : new ValueTask<object?>(command.ExecuteScalarAsync(ct));
 
     private static async ValueTask<object?> ExecuteScalarObservedAsync<T>(
@@ -1683,10 +1704,11 @@ public static class QueryBuilderExtensions
         CancellationToken cancellationToken)
         where T : class, new()
     {
-        string provider = builder._dialect.GetName();
-        QueryObservation? observation = builder._tracing || builder._metrics
-            ? new QueryObservation(builder._tracing, builder._metrics, operation, provider, builder._metricsName)
-            : null;
+        // P1-6（2026-12-06）：有会话时观测由内核发射（合并开关，一份样本）；无会话时本地发射。
+        QueryObservation? observation = builder._session is null
+            && (builder._tracing || builder._metrics)
+                ? StartObservation(builder, operation)
+                : null;
         try
         {
             builder._session?.NormalizeCommandParameters(command);
@@ -1696,7 +1718,8 @@ public static class QueryBuilderExtensions
             long startTimestamp = CommandTimeoutNormalizer.Begin(
                 CommandTimeoutNormalizer.RequiresElapsedCheck(builder._dialect, timeoutSeconds));
             object? result = await CommandTimeoutNormalizer.RunAsync(
-                ExecuteScalarForBuilderAsync(builder._session, command, cancellationToken),
+                ExecuteScalarForBuilderAsync(builder._session, command, cancellationToken,
+                    BuildExecutionOptions(builder, operation)),
                 startTimestamp, timeoutSeconds).ConfigureAwait(false);
             observation?.Complete("success");
             return result;
