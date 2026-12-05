@@ -1,5 +1,9 @@
 using PalORM.Sqlite;
 
+// PALORM059 文件级豁免：本文件验证掩码字典的写时复制——故意丢弃 Set 返回值并断言
+// root/fork 的掩码互不污染。规则命中是预期行为；豁免不扩散到其他文件。
+#pragma warning disable PALORM059
+
 namespace PalORM.Core.Tests;
 
 /// <summary>

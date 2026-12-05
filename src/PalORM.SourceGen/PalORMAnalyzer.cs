@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace PalORM.SourceGen;
 
@@ -339,6 +340,28 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         // Info 仍随编译器详细日志与 IDE 展示，不阻断。
         "PalORM", DiagnosticSeverity.Info, true);
 
+    // PALORM059（API-02，2026-12-05）：QueryBuilder<T> 链式方法返回值作为语句丢弃——
+    // builder 是写时复制的可变 struct，`builder.Where(...);` 不改变原变量，条件静默丢失；
+    // ExecuteDeleteAsync 等终结链可能退化为全表操作。合法用法必然接返回值或继续链式，
+    // 故零误报面。限定 ContainingAssembly == PalORM.Core（用户自定义扩展方法豁免）。
+    public static readonly DiagnosticDescriptor ChainedResultDiscarded = new(
+        "PALORM059", "QueryBuilder chained result is discarded",
+        "The return value of '{0}' is discarded; QueryBuilder clauses are copy-on-write, so this call has no effect. "
+        + "Assign the result or continue the chain.",
+        "PalORM", DiagnosticSeverity.Warning, true);
+
+    // PALORM060（API-02，2026-12-05）：Select 仅支持 ToSql/AsDryRun 预览，任何实体终结符
+    // （ToListAsync/FirstAsync/...）都抛 NotSupportedException。PalORM033 只在"Select 后
+    // 5 语句窗口内存在终端"时报错；本规则在 Select 调用点无条件提示能力边界，失败点前移。
+    // Info 级而非 Warning（实施修正）：Select 的合法预览用法（ToSql/AsDryRun）与负向测试
+    // 都会调用 Select，Warning 级在 TreatWarningsAsErrors 项目里升级即构建失败
+    // （PALORM058 同口径先例）。Info 仍随 IDE 与详细日志展示，不阻断构建。
+    public static readonly DiagnosticDescriptor SelectPreviewOnly = new(
+        "PALORM060", "Select is preview-only",
+        "Select only affects ToSql/AsDryRun preview; entity terminals (ToListAsync/FirstAsync/...) throw "
+        + "NotSupportedException. Use QueryStructsAsync<T> with a [Projection] struct for projections.",
+        "PalORM", DiagnosticSeverity.Info, true);
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
         [MissingPrimaryKey, ColumnNameMismatch, UnknownTable, MissingForeignKey,
          NPlusOneDetected, MissingOwnedJsonContext,
@@ -358,7 +381,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
          ProjectionTableConflict, ProjectionOwnedJsonUnsupported,
          InvalidColumnSchemaArgs,
          IndexNameTooLong, StoreAsMisuse, KeyPreventIdReuseWithoutAutoIncrement,
-         MySqlIndexColumnTooLong, ComputedAutoIncrementConflict, MySqlIndexColumnMissingLength];
+         MySqlIndexColumnTooLong, ComputedAutoIncrementConflict, MySqlIndexColumnMissingLength,
+         ChainedResultDiscarded, SelectPreviewOnly];
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -463,6 +487,44 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                     break;
             }
         }, SyntaxKind.InvocationExpression);
+
+        // PALORM059/060（API-02）：链式返回值丢弃与 Select 预览语义。走操作树：
+        // IExpressionStatementOperation 的父节点即"调用结果被丢弃"的精确判据，
+        // 链式调用（父节点是 Invocation）天然不触发。两条规则都限定
+        // ContainingAssembly == PalORM.Core——用户自定义的 QueryBuilder<T> 扩展方法
+        // 不在本程序集，天然豁免（方案 §5.2 风险条款）。
+        context.RegisterOperationAction(ctx =>
+        {
+            if (ctx.Operation is not IInvocationOperation invocation) return;
+            IMethodSymbol method = invocation.TargetMethod;
+            if (!IsCoreQueryBuilderChainMethod(method)) return;
+
+            // Select 走 PALORM060 的专用消息；不重复报 059（同一调用点只出一条诊断）。
+            if (method.Name == "Select")
+            {
+                ctx.ReportDiagnostic(Diagnostic.Create(SelectPreviewOnly, invocation.Syntax.GetLocation()));
+                return;
+            }
+
+            // 语法层判据：只有真正的语句位置（InvocationExpressionSyntax.Parent ==
+            // ExpressionStatementSyntax）才算丢弃。不用 IExpressionStatementOperation——
+            // 实测表达式 lambda（如 Throws<T>(() => builder.ForUpdate())）会在操作树里
+            // 被表示为隐式表达式语句，误报（AotTest/Program.cs 探针命中）。
+            if (invocation.Syntax.Parent is ExpressionStatementSyntax)
+            {
+                ctx.ReportDiagnostic(Diagnostic.Create(
+                    ChainedResultDiscarded, invocation.Syntax.GetLocation(), method.Name));
+            }
+        }, OperationKind.Invocation);
+    }
+
+    /// <summary>PALORM059/060 的目标判定：PalORM.Core 定义、返回 <c>PalORM.QueryBuilder&lt;T&gt;</c>
+    /// 的公开实例方法。扩展方法（如 <c>ToSql</c>/终结符）返回类型不同，不在判定面内。</summary>
+    private static bool IsCoreQueryBuilderChainMethod(IMethodSymbol method)
+    {
+        if (method.ContainingAssembly?.Name != "PalORM.Core") return false;
+        return method.ReturnType is INamedTypeSymbol { Name: "QueryBuilder", Arity: 1 } named
+            && named.ContainingNamespace?.ToDisplayString() == "PalORM";
     }
 
     /// <summary>PALORM031：BulkUpdateBatchAsync&lt;T&gt; 调用，T 含 [ConcurrencyCheck] 属性。</summary>
