@@ -1,5 +1,5 @@
 // doc-consistency-check.cs（自 .ai/scripts/doc-consistency-check.sh 迁移，脚本全面 C# 化轮）
-// PalORM 文档一致性机械校验 D4/D10-D16。所有 checks 独立运行，单一事实来源原则。
+// PalORM 文档一致性机械校验 D4/D10-D18。所有 checks 独立运行，单一事实来源原则。
 // （2026-10-18 两轮审计后的有效编号：D4 过期计数、D10 [Test] 计数、D11 版本三方、
 //  D12 文档 API 存在性、D13 G 级级别对账、D14 T 级严重度对账；D1/D2/D5/D6/D7/D9 已删除，
 //  D3/D8 字样检查随 D13 取代。2026-10-26 README 精炼轮新增 D15 站内锚点可达、D16 性能倍数对账。）
@@ -674,6 +674,30 @@ else
 {
     Fail($"D17 诊断计数漂移（{string.Join("；", d17Bad)}）——改 README 中文/英文或补源生成器描述符");
 }
+
+// ── D18: 文档无控制字符（API-34，2026-12-05）──
+// docs/API参考.md 曾含 1 个 NUL 字节（file 报 data，Read/Edit 工具无法处理整文件）。
+// 判据：docs/**/*.md 与 README*.md 不含除 \t \n \r 外的 C0 控制字符与 DEL。
+var d18Bad = new List<string>();
+IEnumerable<string> d18Files = Directory.Exists("docs")
+    ? Directory.EnumerateFiles("docs", "*.md", SearchOption.AllDirectories)
+    : [];
+d18Files = d18Files.Concat(Directory.GetFiles(".", "README*.md", SearchOption.TopDirectoryOnly));
+foreach (var file in d18Files)
+{
+    byte[] bytes = File.ReadAllBytes(file);
+    for (int i = 0; i < bytes.Length; i++)
+    {
+        byte b = bytes[i];
+        if ((b < 0x20 && b != (byte)'\t' && b != (byte)'\n' && b != (byte)'\r') || b == 0x7F)
+        {
+            d18Bad.Add($"{file}@{i}: 0x{b:X2}");
+            break;
+        }
+    }
+}
+if (d18Bad.Count == 0) Pass("D18 文档无控制字符");
+else Fail($"D18 文档含控制字符（{string.Join("；", d18Bad.Take(5))}）");
 
 Console.WriteLine();
 Console.WriteLine($"通过: {passed}  失败: {failed}  跳过: {skipped}");
