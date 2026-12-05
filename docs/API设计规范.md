@@ -14,10 +14,16 @@
 |---|---|---|---|
 | **用户 API** | 调用方可直接完成业务操作 | `DataSession<T>`、`QueryBuilder<T>`、`DbOptions`、注解 | SemVer 全量约束；XML doc 必须完整（首行说明能力边界） |
 | **Provider 扩展点** | 第三方 Provider 实现方言时需要覆写 | `IDbProvider` 及其 `static virtual` 默认 | 只增不改；默认实现必须可用（漏覆写不等于编译错） |
-| **内部契约** | 生成代码与运行时共享，用户不应调用 | `CrudMetadata`、`RegistryFragment`、`CommandSqlSet` 等 18 类型（名单 `bench/baselines/public-api/internal-contract-types.txt`） | `[EditorBrowsable(Never)]` + doc 首行 `Internal contract: ...`；变更只进 internal 分片、不触发 MINOR 判定 |
+| **内部契约** | 生成代码与运行时共享，用户不应调用 | `CrudMetadata`、`RegistryFragment`、`CommandSqlSet` 等 20 类型（名单 `bench/baselines/public-api/internal-contract-types.txt`） | `[EditorBrowsable(Never)]` + doc 首行 `Internal contract: ...`；**加法**（新增可选成员）进 internal 分片、不触发 MINOR；**减法/改形**（删除/改名/改类型/改构造签名/新增 `required`）按 MAJOR 判定，且必须递增 `PalORM_Runtime.ContractApiVersion`（ADR-Y / 不变量 I8） |
 | **非发布 API** | 不随包发布 | `PalORM.Testing`（`IsPackable=false`） | 不纳入快照与 SemVer；变更不通知 |
 
 为什么内部契约不迁 `internal`：SourceGen 生成的注册代码在**用户程序集**编译，必须引用这些类型；`InternalsVisibleTo` 无法对"所有用户程序集"开口子。分层靠标注与快照分片，不靠可见性。
+
+内部契约的三种审查面（缺一即漏判）：
+
+1. **快照分片**：`public-api-snapshot --split` 按名单分流；`semver-bump-check` 读 internal 分片，删除/改形判 MAJOR。
+2. **发射面扫描**：`scripts/internal-contract-scan.cs` 校验生成器发射的类型 ⊆ 名单 ∪ 用户 API 白名单（pre-commit 契约段）。
+3. **版本握手**：`RegistryFragment.ApiVersion` 由生成器写入、`Register` 校验，`ContractApiVersionTests` 锁定两处常量一致。
 
 ## 2. 命名
 
@@ -65,12 +71,13 @@
 
 ## 5. 准入流程
 
-新增 public 成员前依次过四问：
+新增 public 成员前依次过五问：
 
-1. **分层**：属于哪一层？内部契约必须标注 `[EditorBrowsable(Never)]` 且 doc 首行写 `Internal contract: not a public API.`。
-2. **已有入口**：能否用既有 API 组合完成？同一语义的入口数超过 3 个时，新入口必须给出"为什么既有入口不可替代"。
+1. **分层**：属于哪一层？内部契约必须标注 `[EditorBrowsable(Never)]` 且 doc 首行写 `Internal contract: not a public API.`；同时把类型加入 `internal-contract-types.txt` 并重录分片（`--split`）。
+2. **已有入口**：能否用既有 API 组合完成？同一语义的入口数超过 3 个时，新入口必须给出"为什么既有入口不可替代"。收敛原则：同一能力的有效入口不超过 2（全局默认 + 单次覆盖），超过的并入或进 ADR-M 删除清单。
 3. **方言能力**：全方言支持 / 部分支持（列出拒绝方言与入口守卫）/ 单方言独有（名字或 doc 必须体现）。
 4. **文档三件**：XML doc 首行声明能力与过滤语义；`docs/API参考.md` 对应表格条目；`CHANGELOG.md` 变更要点（新增 API 一行）。三方不一致由 `doc-consistency-check`（D12）与快照门禁拦截。
+5. **快照重录**：新增或修改任何 public 成员，**同提交**运行 `public-api-snapshot -- --update --split` 并提交基线变更。pre-commit 第十二段在暂存含 `src/` 变更时自动跑 `--check`（本地不重录即被拦），解决"推送才红"的滞后（不变量 I7）。
 
 ### XML doc 三种标准模板
 

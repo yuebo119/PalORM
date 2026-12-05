@@ -47,6 +47,16 @@ public static class QueryBuilderExtensions
             Operation = operation,
         };
 
+    /// <summary>T30（2026-12-06）：<see cref="CommandContext.IsReadRoute"/> 的真实来源——
+    /// 执行内核拿到的连接不是主连接即走了读路由（<c>ForRead</c> 且配置了副本连接串）。
+    /// 原实现恒 false（无生产者），审计按该字段判断读/写连接会全部落空。</summary>
+    private static QueryExecutionOptions BuildReadRouteOptions<T>(
+        in QueryExecutionState<T> state, DbConnection connection)
+        where T : class, new()
+        => ReferenceEquals(connection, state.PrimaryConnection)
+            ? state.Options
+            : state.Options with { IsReadRoute = true };
+
     /// <summary>S4：查询管线的显式执行状态——只携带真正需要的字段，避免整只 QueryBuilder
     /// 被本地函数闭包与异步状态机捕获。连接归还在每次尝试的 finally 内完成（重试中间连接
     /// 立即归还，不再等到操作结束）。</summary>
@@ -221,7 +231,8 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token, state.Options).ConfigureAwait(false);
+            CommandReader execution = await OpenReaderAsync(
+                cmd, state.SyncIo, state.Session, token, BuildReadRouteOptions(state, connection)).ConfigureAwait(false);
             List<T> list;
             await using (DbDataReader reader = execution.Reader)
             {
@@ -293,7 +304,8 @@ public static class QueryBuilderExtensions
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
             long rowCount = 0;
-            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token, state.Options).ConfigureAwait(false);
+            CommandReader execution = await OpenReaderAsync(
+                cmd, state.SyncIo, state.Session, token, BuildReadRouteOptions(state, connection)).ConfigureAwait(false);
             await using DbDataReader reader = execution.Reader;
             while (await ReadRow(reader, state.SyncRowRead, token).ConfigureAwait(false))
             {
@@ -366,7 +378,8 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            CommandReader execution = await OpenReaderAsync(cmd, state.SyncIo, state.Session, token, state.Options).ConfigureAwait(false);
+            CommandReader execution = await OpenReaderAsync(
+                cmd, state.SyncIo, state.Session, token, BuildReadRouteOptions(state, connection)).ConfigureAwait(false);
             T? first = null;
             int rows = 0;
             await using (DbDataReader reader = execution.Reader)
@@ -1039,7 +1052,7 @@ public static class QueryBuilderExtensions
                 countCommand.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(paged._commandTimeout);
                 AddParameters(countCommand, paged.GetCountParameterBindings(), paged._paramFactory, paged._copyParameter);
                 object? countResult = await ExecuteScalarObservedAsync(
-                    countCommand, paged, "count", ct).ConfigureAwait(false);
+                    countCommand, paged, "count", BuildExecutionOptions(paged, "count"), ct).ConfigureAwait(false);
                 // ITM-637：COUNT 结果理论恒非 null——驱动异常形态下显式报错比 NRE 近根因
                 if (countResult is null)
                     throw new InvalidOperationException(
@@ -1563,7 +1576,10 @@ public static class QueryBuilderExtensions
         AddParameters(command, builder.GetAggregateParameterBindings(), builder._paramFactory, builder._copyParameter);
         builder._session?.NormalizeCommandParameters(command);
         await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
-        return await ExecuteScalarObservedAsync(command, builder, operation, ct).ConfigureAwait(false);
+        QueryExecutionOptions options = ReferenceEquals(connection, builder._conn)
+            ? BuildExecutionOptions(builder, operation)
+            : BuildExecutionOptions(builder, operation) with { IsReadRoute = true };
+        return await ExecuteScalarObservedAsync(command, builder, operation, options, ct).ConfigureAwait(false);
     }
 
     /// <summary>与 DataSession.ConvertScalar 同语义（ITM-711 可空解包 + InvariantCulture）。
@@ -1701,6 +1717,7 @@ public static class QueryBuilderExtensions
         DbCommand command,
         QueryBuilder<T> builder,
         string operation,
+        QueryExecutionOptions executionOptions,
         CancellationToken cancellationToken)
         where T : class, new()
     {
@@ -1718,8 +1735,7 @@ public static class QueryBuilderExtensions
             long startTimestamp = CommandTimeoutNormalizer.Begin(
                 CommandTimeoutNormalizer.RequiresElapsedCheck(builder._dialect, timeoutSeconds));
             object? result = await CommandTimeoutNormalizer.RunAsync(
-                ExecuteScalarForBuilderAsync(builder._session, command, cancellationToken,
-                    BuildExecutionOptions(builder, operation)),
+                ExecuteScalarForBuilderAsync(builder._session, command, cancellationToken, executionOptions),
                 startTimestamp, timeoutSeconds).ConfigureAwait(false);
             observation?.Complete("success");
             return result;

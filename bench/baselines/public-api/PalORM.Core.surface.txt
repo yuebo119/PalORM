@@ -50,6 +50,7 @@ I:PalORM.CompiledQuery`2|System.IDisposable
 I:PalORM.ConcurrencyConflictException|System.Runtime.Serialization.ISerializable
 I:PalORM.DataSessionFactory`1|
 I:PalORM.DataSessionFactory`1|System.IAsyncDisposable
+I:PalORM.DataSessionPool`1|
 I:PalORM.DataSessionPool`1|System.IAsyncDisposable
 I:PalORM.DataSession`1+ParallelReadScope|System.IAsyncDisposable
 I:PalORM.DataSession`1|System.IAsyncDisposable

@@ -4,13 +4,18 @@
 
 ## [Unreleased]
 
-API 表面设计审计（2026-12-05）落地：新增防误用门禁与分层治理，命名收敛以 Obsolete 过渡，旧名保留一个 MINOR 周期（**删除版本：v8.0**，清单见 docs/API参考.md「v8 删除清单」）。
+API 表面设计审计（2026-12-05）与第三轮长期稳定性审计（2026-12-06）落地：新增防误用门禁与分层治理，命名收敛以 Obsolete 过渡，旧名保留一个 MINOR 周期（**删除版本：v8.0**，清单见 docs/API参考.md「v8 删除清单」）；机制闭环（门禁前移、契约对称、遗留面收口）与八条长期不变量成文。
 
 ### 💔 破坏性/行为变更
 
 - **四个旧名进入 Obsolete 过渡期（下个 MAJOR 删除）**：`Include`/`ThenInclude`/`AsSplitQuery` → `JoinRelated`/`ThenJoinRelated`/`SplitJoinQuery`（旧名消息明确"不装配导航"）；`BulkUpdateBatchAsync` → `BulkUpdateSetBasedAsync`；`ExecuteNonQueryAsync` → `ExecuteUpdateAsync`；builder 版 `QueryMultipleAsync` → 会话级 `DataSession.QueryMultipleAsync<T>`（旧 builder 版保留子句守卫）。**升级动作**：按编译警告替换名称，行为不变。
 - **`[Schema]`/`[Database]` 与 `Table.Schema`/`Table.Database` 使用即编译错误**（`Obsolete(error: true)`，下个 MAJOR 删除属性与 PALORM011）。**升级动作**：移除限定名配置，改用默认 schema/库。
 - **`Select` 调用点提示能力边界（PALORM060，Info 级）**：仅 `ToSql`/`AsDryRun` 可用，实体终结符抛 `NotSupportedException`；投影查询用 `QueryStructsAsync<T>` + `[Projection] struct`。
+- **`CacheStore`/`DataSessionFactory<T>`/`ScopedQueryCache` 标 `[Obsolete]`（v8 删除或改 internal）**：`CacheStore` 静态入口与 `WithCache` 不共享存储（前者读共享单桶、后者按连接分桶）；`DataSessionPool<T>` 自本版实现 `IDataSessionFactory<T>`。**升级动作**：注入 `DbOptions.QueryCache`、直接用池；行为不变。
+- **命令观测改为单点发射**：`DbOptions.EnableCommandMetrics/Tracing` 与 builder 的 `WithMetrics/WithTracing` 由加法改为合并——同一命令只产生一份样本（原双开关同开翻倍）；provider 标签统一小写方言名；`QueryPipeline` 接受 builder 开关（合并为批级观测）。按 provider/operation 聚合的看板需核对序列名。
+- **`CommandKind` 分类修正**：builder `ExecuteDeleteAsync` 报 `Delete`（原 `Update`）、聚合报 `Aggregate`（原 `Select`）、`ExecuteAsync`/`SessionBatch` 的观测操作名为 `raw`（原 `other`）；迁移 DDL 标内部命令（默认不进用户拦截器），索引 DDL 与健康检查改走内核。
+- **拦截器所有权统一**：`DbOptions.*Interceptors` 归调用方（会话从不 Dispose）；`Add*Interceptor` 加项由会话释放（非池化命令拦截器此前永不释放、非池化查询路径此前误释放调用方实例）。`LastMigrationSkippedIndexes` 与 `LastMigrationResult` 统一在归还时清空（原跳过清单跨租期保留）。
+- **`WithCache` 契约收紧**：空 key 抛 `ArgumentException`；doc 首句写明 key 必须唯一标识全部参数值（键不含参数值，复用同 key 于不同参数值会 false hit 返回旧结果）。
 
 ### 变更要点
 
@@ -19,6 +24,10 @@ API 表面设计审计（2026-12-05）落地：新增防误用门禁与分层治
 - **防误用**：44 个 `QueryBuilder<T>` 链式方法加 `[MustUseReturnValue]`（Core 内 internal polyfill，net11.0 BCL 无该类型），反射测试锁 44/44 覆盖。
 - **治理**：`public-api-snapshot --split` 把 5 个程序集快照分为 surface/internal 两分片（`semver-bump-check` 只读 surface 判定 MINOR）；18 个内部契约类型补 `[EditorBrowsable(Never)]` 与统一 doc 标记；`doc-consistency-check` 新增 D18 文档控制字符检查（`docs/API参考.md` 的 NUL 已清除）。
 - **新增 API：命令级拦截与观测（S2，2026-12-05）**：`ICommandInterceptor`（`OnExecuting`/`OnExecuted`/`OnFailed`，`CommandContext`/`CommandResult`/`CommandKind`）+ `AuditCommandInterceptor`；注册面 `DbOptions.CommandInterceptors` / `DataSession.AddCommandInterceptor`；覆盖读、写、批量、存储过程、原始 SQL、聚合（Provider 内部 COPY 骨架与 GridReader 流式集除外，见 API 参考覆盖矩阵）。`DbOptions` 新增 `InterceptInternalCommands` / `EnableCommandTracing` / `EnableCommandMetrics`。`IQueryInterceptor` 定位改为查询语义钩子，行为不变。
+- **命令级脱敏（2026-12-06）**：`CommandContext` 新增 `SensitiveParameterMasks`；`AuditCommandInterceptor(logParameters: true)` 命中 `[SensitiveData]` 掩码的参数以掩码输出（原会写明文）；builder 五条执行管线把构建期掩码带入内核。
+- **门禁前移**：`public-api-snapshot --check` 进 pre-commit 第十二段（暂存含 `src/` 变更即比对 Debug 产物）；测试地板滞后改为提交时告警、CI 精确比对。
+- **内部契约治理（ADR-Y）**：`RegistryFragment.ApiVersion` 与 `PalORM_Runtime.ContractApiVersion` 版本握手（混用版本抛可读异常）；`scripts/internal-contract-scan.cs` 校验生成器发射面 ⊆ 名单 ∪ 用户 API 白名单；`semver-bump-check` 读 internal 分片，删除/改形判 MAJOR；名单扩至 20 类型（`ParameterNameCache`/`EntityFeatures` 归位）。
+- **长期不变量成文**：新增 `docs/架构不变量.md`（I1-I8 与可执行载体索引、`As*`/`For*` 前缀语义表）。
 - **行为修正**：QueryBuilder 值语义定案为「明确可变」并写入文档与测试（不可变副本方案构建路径实测回退 22.5% 被否）；PALORM059 判据收窄为只拦临时接收者（变量/字段/this 上的单独调用实际生效，不再误报）。缓存租户键加入类型名（`int 1` 与 `string "1"` 不再共享命名空间）；`CompiledQuery` 与 `QueryPipeline.QueryStructs` 执行原始 SQL 前标脏连接态；`QueryPipeline` 启动失败不再消耗一次性语义。
 
 ## [7.2.0] - 2026-12-04

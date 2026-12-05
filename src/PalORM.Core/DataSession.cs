@@ -283,8 +283,13 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         throw new InvalidOperationException("Unreachable");
     }
 
-    /// <summary>预热连接池（C4，v5.6.0）：逐条打开 <paramref name="count"/> 条连接随即归还池，
-    /// 使首批查询命中暖连接而非新建物理连接（远程建连实测 ~8.5 ms/条）。
+    /// <summary>预热 ADO.NET 物理连接池（C4，v5.6.0）——逐条打开 <paramref name="count"/> 条
+    /// 物理连接随即归还驱动池，使首批查询命中暖连接而非新建物理连接（远程建连实测 ~8.5 ms/条）。
+    /// <para><b>不创建会话、不填充会话池</b>（P2-7/T29 订正）：本方法直接建连后 Dispose，
+    /// 不经 <c>CreateAsync</c> 的重试管线，也不执行 <see cref="DbOptions.SessionSetupSql"/>；
+    /// <see cref="DataSessionPool{TProvider}.IdleCount"/> 仍为 0。需要预热<b>会话池</b>时用
+    /// <c>DataSessionPool.Create(...)</c> 后按需 <c>RentAsync</c>（归还即驻留，第二租期起零建连）。
+    /// </para>
     /// <para><b>与 <see cref="DbOptions.MinPoolSize"/> 的关系</b>：本方法是启动期一次性灌暖；
     /// MinPoolSize 是空闲修剪保留下限（稀疏流量下池不被清空）。两者配合才保持暖态——
     /// 只预热不设下限，空闲超时到期后预热成果仍会被修剪清空。</para>
@@ -1888,7 +1893,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         => ExecuteBatchReaderCoreAsync(batch, CreateBatchCommandContext(batch, kind, options, isInternal), ct);
 
     /// <summary>命令 → 上下文映射（Sql/参数取命令现值；事务与方言取会话现值）。
-    /// <paramref name="isReadRoute"/> 由读路由调用点显式传入，其余路径为 false。</summary>
+    /// <paramref name="isReadRoute"/> 由读路由调用点显式传入；builder 路径经
+    /// <see cref="QueryExecutionOptions.IsReadRoute"/>（T30：按「实际连接不是主连接」判定）。</summary>
     private CommandContext CreateCommandContext(
         DbCommand command, CommandKind kind, QueryExecutionOptions options = default,
         bool isReadRoute = false, bool isInternal = false)
@@ -1899,7 +1905,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             Kind = kind,
             Dialect = TProvider.Dialect,
             InTransaction = IsInTransaction,
-            IsReadRoute = isReadRoute,
+            IsReadRoute = isReadRoute || options.IsReadRoute,
             IsInternal = isInternal,
             SensitiveParameterMasks = options.SensitiveMasks,
             Tracing = options.Tracing,

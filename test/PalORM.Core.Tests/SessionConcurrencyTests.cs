@@ -523,12 +523,16 @@ public sealed class SessionConcurrencyTests
     [NotInParallel("CacheStore")]
     public async Task CachedQuery_AfterSessionDispose_IsRejected()
     {
+#pragma warning disable CS0618 // 兼容壳过渡期测试：验证静态入口清缓存后行为不回归（v8 随类型删除）。
         CacheStore.Clear();
+#pragma warning restore CS0618
         await using var resources = new ConcurrencyResources();
         QueryBuilder<SessionConcurrencyEntity> query = resources.Session
             .From<SessionConcurrencyEntity>()
             .WithCache("disposed-session");
+#pragma warning disable CS0618
         CacheStore.Set("disposed-session", new List<SessionConcurrencyEntity>());
+#pragma warning restore CS0618
         await resources.Session.DisposeAsync();
 
         try
@@ -538,7 +542,9 @@ public sealed class SessionConcurrencyTests
         }
         finally
         {
+#pragma warning disable CS0618
             CacheStore.Clear();
+#pragma warning restore CS0618
         }
     }
 

@@ -203,7 +203,7 @@
 | `DataSessionPool<TProvider>.Create(options, maxIdleSize = 16)` | 创建会话池。`options` 为池基准配置（租期内的 With* 覆写在归还时复位回此形态；拦截器清单为池级共享且由调用方持有，会话归还释放租期加项） |
 | `RentAsync()` | 租出会话——空闲复用（连接不健康的闲置项丢弃重建），无空闲新建。`await using` 消费，`DisposeAsync` 即归还 |
 | `IdleCount` | 空闲会话数（诊断观测） |
-| `DataSessionFactory<TProvider>(options, maxIdleSize = 16)` / `IDataSessionFactory<TProvider>` | 池的 DI 友好封装：注册为单例，请求作用域内 `RentAsync` 租出、`DisposeAsync` 归还；不需要额外 DI 包依赖 |
+| `IDataSessionFactory<TProvider>` | 池的 DI 友好抽象（`IdleCount` + `RentAsync`）；`DataSessionPool<TProvider>` 自身实现本接口（v7.3），直接注册单例即可。`DataSessionFactory<TProvider>` 是纯转发壳，已 `[Obsolete]`，v8 删除 |
 
 归还语义：瞬态状态（`WithTenant`/`IgnoreFilters`/`WithIsolationLevel`/`WithTimeout`/`WithRetry`/`WithCircuitBreaker` 覆写、`AddInterceptor` 加项）全部复位（租期加项释放）；**复用槽（命令/参数池）、读连接、物化容量启发保留**——跨租期存活是池化的核心收益（单行 CRUD/查询命令复用槽在"一请求一会话"形态下不经池化永不激活）。归还门禁：活动事务、未消费的流式枚举器、并行读作用域未收口时 `DisposeAsync` 抛出。空闲上限：满员归还的会话真实释放（不放大物理连接占用）。SQLite 本地实测（探针）：GetByKey per-op 会话 45.5µs → 池化 3.3µs（13.8×），与长会话（2.5µs）只差约 1µs 租还成本。租出时对脏会话执行连接态复位：SQLite 脏句柄只重设 `foreign_keys`；PostgreSQL 执行 `RESET ALL; RESET ROLE`、MySQL 执行 `COM_RESET_CONNECTION`（不清 prepared statements），随后重放池基准 `SessionSetupSql`——修复上一租期原生 SQL 改写的 GUC/角色/会话变量带入下一租期。空闲超过 `PoolConnectionValidationInterval`（默认 30s，0=关闭）的会话租出时先执行 `SELECT 1` 探活（PG/MySQL），失败由池丢弃并换新。
 
@@ -240,7 +240,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 
 事务双入口：`session.UseTransaction(tran)` 是会话级绑定（后续所有操作复用，`null` 清除）；`builder.WithTransaction(tran)` 是单查询级绑定（事务须属于 builder 主连接）。EF Core 用户可对照其 `UseTransaction` 与查询级 `Transaction` 参数。
 
-会话创建三形态：per-op `DataSession.CreateAsync`、per-request `DataSessionPool.Create`、DI 抽象 `DataSessionFactory`。选择判据见上一节。
+会话创建三形态：per-op `DataSession.CreateAsync`、per-request `DataSessionPool.Create`、DI 抽象 `IDataSessionFactory<TProvider>`（由池直接实现）。选择判据见上一节。
 
 #### 部分列更新：UpdateColumnsAsync 与 Set + ExecuteUpdateAsync
 
@@ -269,7 +269,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `pipeline.ExecuteAsync(ct)` | 执行整批。活动事务自动绑定；各结果按入队顺序存放 |
 | `pipeline.Dispose()` | 释放句柄（结果随之失效） |
 
-契约：builder 入队即视为被消费（参数对象挂到批命令上，不得再次执行）；`WithCache`/`AsPrepared`/`WithTracing`/`WithMetrics`/`ForRead`/builder 级 `WithTransaction` 入队时明确拒绝；与并行读作用域互斥；拦截器按逻辑查询逐个 OnBefore/OnAfter，整批失败时 OnError 覆盖全部逻辑查询。
+契约：builder 入队即视为被消费（参数对象挂到批命令上，不得再次执行）；`WithCache`/`AsPrepared`/`ForRead`/builder 级 `WithTransaction` 入队时明确拒绝；`WithTracing`/`WithMetrics` 受支持——各入队 builder 的开关合并为批级开关，由执行内核发射一份批级观测（v7.3）；与并行读作用域互斥；拦截器按逻辑查询逐个 OnBefore/OnAfter，整批失败时 OnError 覆盖全部逻辑查询。
 
 ### 弹性配置
 
@@ -297,28 +297,29 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `GetRawConnection()` → `DbConnection` | 逃生舱 |
 | `EvictQueryCache()` | 清空本会话使用的缓存实例（未注入 `QueryCache` 时为进程级默认实例；ADR-O C3：写后显式失效，口径同查询路径） |
 
-#### 拦截器与观测覆盖矩阵（2026-12-05）
+#### 拦截器与观测覆盖矩阵（2026-12-06）
 
-两套拦截器分工：`IQueryInterceptor` 是查询语义钩子（既有覆盖面），`ICommandInterceptor` 是命令审计入口（全路径）。同时注册会产生两份事件，不要叠加。命令观测由 `DbOptions.EnableCommandTracing` / `EnableCommandMetrics` 开启（会话级默认）；builder 的 `WithTracing()` / `WithMetrics()` 是逐查询开关。
+两套拦截器分工：`IQueryInterceptor` 是查询语义钩子（既有覆盖面，v8 标 `[Obsolete]`、v9 删除），`ICommandInterceptor` 是命令审计入口（全路径，唯一推荐入口）。同时注册会产生两份事件，且 `Priority` 不跨接口比较、重试语义相反（查询拦截器在重试核之外，命令拦截器按每次尝试触发），不要叠加。命令观测由 `DbOptions.EnableCommandTracing` / `EnableCommandMetrics` 开启（会话级默认）；builder 的 `WithTracing()` / `WithMetrics()` 是逐查询开关，两者是**合并**关系（任一开启即观测，同一命令只发一份样本）。
 
-| 入口 | `IQueryInterceptor` | `ICommandInterceptor` | 命令级 Activity/Meter |
-|---|:--:|:--:|:--:|
-| builder 读终结符（ToList/First/Single/ForEach/ToPage） | 是 | 是 | 开关开启时 |
-| builder 写终结符（ExecuteUpdate/ExecuteDelete） | 是 | 是 | 开关开启时 |
-| builder 聚合（Count/Any/Sum/Max/Min/Avg） | 否 | 是 | 开关开启时 |
-| `GetAsync` / `GetAllAsync` / `GetByKeyManyAsync` | 否 | 是 | 开关开启时 |
-| 会话原始 SQL 读（Query/First/Single/Scalar/Structs/Enumerable） | 否 | 是 | 开关开启时 |
-| 会话聚合（Count/Any/Sum/Max/Min/Avg） | 否 | 是 | 开关开启时 |
-| 单行写（Insert/Update/UpdateColumns/Delete/HardDelete/Restore/Save） | 否 | 是 | 开关开启时 |
-| 批量族（BulkInsert/BulkUpdate/BulkDelete/BulkMerge/Seed） | 否 | 是（按批命令计数；Provider 内部 COPY 骨架除外） | 开关开启时 |
-| `StoredProc` | 否 | 是 | 开关开启时 |
-| `SessionBatch` | 否 | 是（`CommandKind.Raw`） | 开关开启时 |
-| `QueryPipeline` | 是（读项） | 是 | builder 开关 |
-| `CompiledQuery` | 否 | 是 | 开关开启时 |
-| `GridReader` 流式多结果集 | 否 | 否（无单一物化行数，登记缺口） | 否 |
-| 迁移 DDL / 会话 setup / 健康检查 | 否 | 仅 `InterceptInternalCommands=true` | 否 |
+| 入口 | `IQueryInterceptor` | `ICommandInterceptor` | 命令级 Activity/Meter | 敏感参数掩码 |
+|---|:--:|:--:|:--:|:--:|
+| builder 读终结符（ToList/First/Single/ForEach/ToPage） | 是 | 是 | 开关开启时 | 无（读路径无 SET 掩码） |
+| builder 写终结符（ExecuteUpdate/ExecuteDelete） | 是 | 是 | 开关开启时 | **有**（`Set` 写 `[SensitiveData]` 列时登记） |
+| builder 聚合（Count/Any/Sum/Max/Min/Avg） | 否 | 是 | 开关开启时 | 无 |
+| `GetAsync` / `GetAllAsync` / `GetByKeyManyAsync` | 否 | 是 | 开关开启时 | 无（实体属性路径无列掩码映射） |
+| 会话原始 SQL 读（Query/First/Single/Scalar/Structs/Enumerable） | 否 | 是 | 开关开启时 | 无 |
+| 会话聚合（Count/Any/Sum/Max/Min/Avg） | 否 | 是 | 开关开启时 | 无 |
+| 单行写（Insert/Update/UpdateColumns/Delete/HardDelete/Restore/Save） | 否 | 是 | 开关开启时 | 无（同上，掩码表只随 `Set` 产生） |
+| 批量族（BulkInsert/BulkUpdate/BulkDelete/BulkMerge/Seed） | 否 | 是（按批命令计数；Provider 内部 COPY 骨架除外） | 开关开启时 | 无（同上） |
+| `StoredProc` | 否 | 是 | 开关开启时 | 无 |
+| `SessionBatch`（用户语句） | 否 | 是（`CommandKind.Raw`） | 开关开启时 | 无 |
+| `QueryPipeline` | 是（读项） | 是 | builder 或会话开关（合并） | 各入队 builder 掩码取并集 |
+| `CompiledQuery` | 否 | 是 | 开关开启时 | 无 |
+| `GridReader` 流式多结果集 | 否 | 否（无单一物化行数，登记缺口） | 否 | 无 |
+| 迁移 DDL（建表/索引） | 否 | 仅 `InterceptInternalCommands=true`（`CommandKind.Ddl`） | 仅开关开启时 | 无 |
+| 会话 setup / 健康检查 | 否 | 仅 `InterceptInternalCommands=true`（`Setup`/`HealthCheck`） | 仅开关开启时 | 无 |
 
-数据由 `CommandInterceptorCoverageTests`（8 组入口族）与 `CommandInterceptorCoreTests`（内核语义 6 条）机械锁定；矩阵变更须同步测试。
+数据由 `CommandInterceptorCoverageTests`（8 组入口族）与 `CommandInterceptorCoreTests`（内核语义 6 条）机械锁定；矩阵变更须同步测试。`CommandKind` 分类规则：builder 的 `ExecuteDeleteAsync` 报 `Delete`、聚合报 `Aggregate`、`SessionBatch`/`ExecuteAsync` 报 `Raw`（映射到 `raw` 操作名）——新增枚举值缺映射会抛异常（`CommandKindSingleSourceTests`）。
 
 ### 横切注解
 
@@ -348,7 +349,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `InterceptInternalCommands` | 内部命令（Ddl/Setup/HealthCheck）是否也触发命令拦截器（默认 false） |
 | `EnableCommandTracing` / `EnableCommandMetrics` | 命令级 Activity / Meter 观测（默认 false；builder 的 WithTracing/WithMetrics 是逐查询开关） |
 | `LoggerFactory` | `ILoggerFactory?` |
-| `QueryCache` | `IQueryCache?`——未注入时各会话共享进程级 `BoundedQueryCache` 默认实例（容量 1024）。`BoundedQueryCache` 自 .NET 11 起暴露 OTel 指标（对齐 MemoryCache 标准口径）：`palorm.cache.requests{outcome=hit\|miss}`、`palorm.cache.evictions`、`palorm.cache.entries`、`palorm.cache.estimated_size`，经 `PalORM` Meter 上游 OTLP 导出。 |
+| `QueryCache` | `IQueryCache?`——未注入时的默认实例由 `CacheStore.Default` 内部持有（`ScopedQueryCache`，按连接串指纹 + 方言分桶，每桶容量 1024，桶上限 32）。`BoundedQueryCache` 自 .NET 11 起暴露 OTel 指标（对齐 MemoryCache 标准口径）：`palorm.cache.requests{outcome=hit\|miss}`、`palorm.cache.evictions`、`palorm.cache.entries`、`palorm.cache.estimated_size`，经 `PalORM` Meter 上游 OTLP 导出。需要跨请求共享/按租户隔离时注入自己的实例（ADR-C / ADR-L）。 |
 | `ValidateQueryColumnOrder` | ADR-A 列序契约 |
 | `ValidateMigrationDrift` | 迁移后 schema 漂移检测（默认 **true**，ADR-W）。`MigrateWithResultAsync` 比对实体声明列与库内实际列，结果写入 `MigrationResult.SchemaDrift` 并记 Warning。PostgreSQL/MySQL 一次 `information_schema` 查询，SQLite 逐表 `PRAGMA table_xinfo`；不需要的部署可显式关闭 |
 | `UseSynchronousRowRead` | 全量物化逐行读走同步 `Read()`（MySQL 需开启；SQLite 恒同步；默认 false）。MySQL 实测约 998 vs 1846~2043 ns/行；流式 API 始终异步 |
@@ -514,5 +515,25 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | `BulkUpdateBatchAsync<T>` | `BulkUpdateSetBasedAsync<T>` | Batch 指 SQL 形态而非批宽，按名选错入口 |
 | `ExecuteNonQueryAsync`（builder 条件终结符） | `ExecuteUpdateAsync` | 与 ADO.NET 同名异义 |
 | builder 版 `QueryMultipleAsync` | `DataSession.QueryMultipleAsync<T>` | builder 版本拒收任何子句，宿主语义错位 |
+| `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 注入 `DbOptions.QueryCache` | 全局可变状态（ADR-C）；且静态入口读共享单桶，与 `WithCache` 的连接分桶**不共享存储** |
+| `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
+| `ScopedQueryCache`（public 形态，v8 改 internal） | 默认实例由 `CacheStore.Default` 内部持有；外部注入用 `QueryCache` | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
+
+## v8 废弃 → v9 删除（ADR-M）
+
+| 成员 | v8 处置 | v9 处置 | 替代入口 |
+|---|---|---|---|
+| `IQueryInterceptor` | 标 `[Obsolete]`（消息写明"只覆盖 builder 路径；改用 `ICommandInterceptor`"） | 删除 | `ICommandInterceptor`（全路径） |
+| `AuditInterceptor` | 同步标注 | 删除 | `AuditCommandInterceptor`（唯一审计实现，含敏感列掩码脱敏） |
+
+窗口依据见 ADR-M 与方案 §5.6：替代接口 7.3 才引入，v8 已承载六项删除，不再叠加接口退役。
+
+## 前缀语义（P3-1/P3-2）
+
+`As*`/`For*`/`With*` 各自承担多类语义，完整表见 [架构不变量](架构不变量.md)「前缀语义表」。要点：`AsDryRun` 是唯一返回非 builder 的 `As*`（终结符，返回 `DryRunResult`）；`ForRead`/`ForWrite` 是连接路由，`ForUpdate`/`ForShare` 是行锁。本轮不改名——误用会在编译期暴露（`DryRunResult` 没有链式方法）。
+
+## 缓存键构成（P1-4）
+
+`WithCache(key)` 的实际键 = `#c{连接指纹:x8}s{形状哈希:x8}:{租户作用域}:{userKey}`。形状哈希覆盖子句 SQL 文本、表名、实体类型、方言、Take/Skip 形态与参数个数，**不含参数值**——`key` 必须唯一标识本次查询的全部参数值，否则不同参数值会 false hit 返回旧结果。`WithCache(null/空白)` 抛 `ArgumentException`。
 
 legacy 载荷 `RegistryFragment.CommandSqls` / `CreateTableSql` 按 ADR-I/ADR-J 同窗口删除（非公共 API，不列上表）。

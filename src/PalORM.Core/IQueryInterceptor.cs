@@ -40,9 +40,12 @@ public interface IQueryInterceptor
 
 /// <summary>查询上下文——传递给拦截器的只读信息。</summary>
 /// <param name="Sql">完整 SQL 文本。</param>
-/// <param name="Parameters">执行参数列表。
-/// <para><b>ITM-535 警告</b>: 这是即将执行的实际参数的引用，非防御性副本。拦截器<b>不得</b>修改任何
-/// <see cref="DbParameter.Value"/>——修改会直接改变随后执行的 SQL 语义。仅可读取用于日志/审计。</para></param>
+/// <param name="Parameters">参数快照（副本，P2-9/T30 订正）。
+/// <para><b>与实际执行集合的区别</b>：builder 路径在校验/物化完成后按当前绑定物化一份
+/// <see cref="DbParameter"/> 副本传入（<c>QueryBuilderShared.Materialize</c>）——修改副本
+/// <b>不会</b>改变随后执行的 SQL 语义（原文档称"即将执行的实际参数的引用"与实现不符）。
+/// 需要读取真实执行集合（零复制引用）请用命令级 <see cref="CommandContext.Parameters"/>。
+/// <b>ITM-535 历史约束</b>：无论副本还是引用，拦截器都不应因写入而改变执行语义。</para></param>
 /// <param name="SensitiveParameterMasks">ITM-763(r21)：参数名 → 脱敏掩码。[SensitiveData] 列经
 /// <c>Set(member, value)</c> 写入的参数在此登记——记录参数值时以掩码替代真实值（可经
 /// <see cref="AuditInterceptor.GetLoggableValue"/> 统一处理）。<b>边界</b>：<c>Where(FormattableString)</c>

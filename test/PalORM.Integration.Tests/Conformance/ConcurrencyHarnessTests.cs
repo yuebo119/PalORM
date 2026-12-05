@@ -83,9 +83,11 @@ public sealed class ConcurrencyHarnessTests
     [Test]
     public async Task Harness_ResetProcessState_ClearsDefaultQueryCache()
     {
+#pragma warning disable CS0618 // 兼容壳过渡期测试：验证夹具清默认缓存的效果（v8 随类型删除，改注入实例）
         CacheStore.Set("cs-harness-probe", "value");
         ConcurrencyHarness.ResetProcessState();
         bool found = CacheStore.TryGet<string>("cs-harness-probe", out _);
+#pragma warning restore CS0618
         await Assert.That(found).IsFalse();
     }
 }

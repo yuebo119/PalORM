@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 
 namespace PalORM;
 
@@ -98,6 +99,7 @@ public sealed class StoredProcBuilder
     }
 
     /// <summary>绑定输入参数。</summary>
+    [MustUseReturnValue]
     public StoredProcBuilder WithParam(string name, object? value)
     {
         _parameters.Add(_paramFactory(name, value ?? DBNull.Value));
@@ -105,6 +107,7 @@ public sealed class StoredProcBuilder
     }
 
     /// <summary>声明输出参数。执行后通过 GetOutputValue&lt;T&gt;(name) 读取。</summary>
+    [MustUseReturnValue]
     public StoredProcBuilder WithOutputParam<T>(string name)
     {
         DbParameter p = _paramFactory(name, DBNull.Value);

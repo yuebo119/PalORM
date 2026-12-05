@@ -1,5 +1,9 @@
 namespace PalORM.Core.Tests;
 
+// CacheStore 已于 v7.x 标 Obsolete（v8 删除，P2-2/D8）——本文件专测兼容壳的既有行为，
+// 是唯一应当继续调用它的地方（证明过渡期不回归）。
+#pragma warning disable CS0618
+
 [NotInParallel("CacheStore")]
 public sealed class CacheStoreTests
 {

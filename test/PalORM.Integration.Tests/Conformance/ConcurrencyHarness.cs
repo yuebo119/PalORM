@@ -77,8 +77,15 @@ internal sealed class ConcurrencyHarness : IAsyncDisposable
     internal void Record(int worker, int round, string expected, string actual)
         => _violations.Add(new Violation(worker, round, expected, actual));
 
-    /// <summary>进程级状态复位。调用方在用例起止各调一次，保证默认查询缓存无共享残留（T5/T22）。</summary>
-    internal static void ResetProcessState() => CacheStore.Clear();
+    /// <summary>进程级状态复位。调用方在用例起止各调一次，保证默认查询缓存无共享残留（T5/T22）。
+    /// <para>CacheStore 在 v7.x 已标 Obsolete（v8 删除，P2-2/D8）；测试夹具仍需清进程级默认缓存，
+    /// 公开替代是按实例注入 QueryCache——夹具无法触达未注入时的全局实例，故此处显式使用兼容壳。</para></summary>
+    internal static void ResetProcessState()
+    {
+#pragma warning disable CS0618 // 兼容壳：清进程级默认缓存（测试夹具专用，v8 随类型删除改由注入实例管理）
+        CacheStore.Clear();
+#pragma warning restore CS0618
+    }
 
     public ValueTask DisposeAsync()
     {

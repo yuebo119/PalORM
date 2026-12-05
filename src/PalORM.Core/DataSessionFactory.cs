@@ -16,7 +16,11 @@ public interface IDataSessionFactory<TProvider> where TProvider : IDbProvider
     ValueTask<DataSession<TProvider>> RentAsync(CancellationToken ct = default);
 }
 
-/// <summary>基于 <see cref="DataSessionPool{TProvider}"/> 的默认工厂实现。</summary>
+/// <summary>基于 <see cref="DataSessionPool{TProvider}"/> 的默认工厂实现。
+/// <para><b>v8 删除</b>（P2-1/D3）：四个成员全是转发，<see cref="DataSessionPool{TProvider}"/>
+/// 自身已实现 <see cref="IDataSessionFactory{TProvider}"/>——直接用池即可，无需本包装。</para></summary>
+[Obsolete("DataSessionFactory is a pure forwarder; use DataSessionPool<TProvider> directly "
+    + "(it implements IDataSessionFactory<TProvider>). Removed in the next major version.")]
 public sealed class DataSessionFactory<TProvider> : IDataSessionFactory<TProvider>, IAsyncDisposable
     where TProvider : IDbProvider
 {

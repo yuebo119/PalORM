@@ -715,13 +715,13 @@ public sealed partial class DataSession<TProvider>
     }
 }
 
-/// <summary>迁移结果（2026-10-31）——成功与失败共用的结构化报告。
-/// <para><see cref="Tables"/> 是本次迁移涉及的实体表名（DDL 已提交执行；MySQL 上可能部分已提交）。
-/// <see cref="CreatedIndexes"/> 是执行成功且未被幂等跳过的索引 DDL。
-/// <see cref="SkippedIndexes"/> 是重名对象幂等跳过的索引 DDL。
-/// <see cref="FailedIndexes"/> 是失败的索引 DDL 与异常类型名。
-/// <see cref="Transactional"/> 为 true 表示该方言走事务 DDL（PG/SQLite）；
-/// <see cref="RolledBack"/> 为 true 表示失败路径已回滚（MySQL 恒 false）。</para></summary>
+/// <summary>迁移结果（2026-10-31）——成功与失败共用的结构化报告。</summary>
+/// <param name="Tables">本次迁移涉及的实体表名（DDL 已提交执行；MySQL 上可能部分已提交）。</param>
+/// <param name="CreatedIndexes">执行成功且未被幂等跳过的索引 DDL。</param>
+/// <param name="SkippedIndexes">重名对象幂等跳过的索引 DDL。</param>
+/// <param name="FailedIndexes">失败的索引 DDL 与异常类型名。</param>
+/// <param name="Transactional">true 表示该方言走事务 DDL（PG/SQLite）。</param>
+/// <param name="RolledBack">true 表示失败路径已回滚（MySQL 恒 false）。</param>
 public sealed record MigrationResult(
     IReadOnlyList<string> Tables,
     IReadOnlyList<string> CreatedIndexes,
@@ -739,4 +739,6 @@ public sealed record MigrationResult(
 }
 
 /// <summary>迁移失败项——索引 DDL 原文与异常类型名（不含异常消息，避免拓扑信息泄露）。</summary>
+/// <param name="Statement">失败的索引 DDL 原文。</param>
+/// <param name="ErrorType">异常类型名（不透传 Message，避免泄露主机/端口/库名等拓扑信息）。</param>
 public sealed record MigrationFailure(string Statement, string ErrorType);

@@ -8,7 +8,7 @@ namespace PalORM;
 /// <summary>builder → 内核的执行选项（P1-2/P1-6，2026-12-06）：查询构建期已知、
 /// 执行期内核需要的横切信息——敏感列掩码与逐查询观测开关。全部可选（default = 无掩码、
 /// 不额外开观测），非 builder 入口保持原行为。</summary>
-internal readonly struct QueryExecutionOptions
+internal readonly record struct QueryExecutionOptions
 {
     /// <summary><c>[SensitiveData]</c> 列掩码（见 <see cref="CommandContext.SensitiveParameterMasks"/>）。</summary>
     internal IReadOnlyDictionary<string, string>? SensitiveMasks { get; init; }
@@ -26,6 +26,10 @@ internal readonly struct QueryExecutionOptions
     /// <see cref="CommandKind"/> 分类是两个轴——Kind 报入口语义，观测名保持既有取值不变
     /// （T21 要求 PerfHub 指标项名不变）。null = 用内核按 Kind 推导的名字。</summary>
     internal string? Operation { get; init; }
+
+    /// <summary>本次执行实际走了读路由连接（T30，2026-12-06）：由执行内核在拿到连接后按
+    /// 「连接不是主连接」判定并回填——<see cref="CommandContext.IsReadRoute"/> 的真实生产者。</summary>
+    internal bool IsReadRoute { get; init; }
 }
 
 /// <summary>S3b：QueryBuilder 与具体会话之间的最小弹性契约（QueryBuilder 是顶层泛型类型，

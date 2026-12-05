@@ -125,6 +125,7 @@ I:PalORM.CreateIndexSqlSet|System.IEquatable`1[[PalORM.CreateIndexSqlSet, PalORM
 I:PalORM.CreateTableSqlSet|System.IEquatable`1[[PalORM.CreateTableSqlSet, PalORM.Core]]
 I:PalORM.DataSessionFactory`1|
 I:PalORM.DataSessionFactory`1|System.IAsyncDisposable
+I:PalORM.DataSessionPool`1|
 I:PalORM.DataSessionPool`1|System.IAsyncDisposable
 I:PalORM.DataSession`1+ParallelReadScope|System.IAsyncDisposable
 I:PalORM.DataSession`1|PalORM.IQuerySessionResilience

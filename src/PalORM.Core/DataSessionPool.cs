@@ -15,7 +15,7 @@ namespace PalORM;
 /// （MaxPoolSize 等）照常工作——池满（<c>maxIdleSize</c>）时多归还的会话真实释放（物理连接
 /// 归还驱动池），不放大连接占用。</para>
 /// <para><b>线程安全</b>：租/还/释放全程锁内快照，锁外执行 IO（建连/释放）。</para></summary>
-public sealed class DataSessionPool<TProvider> : IAsyncDisposable
+public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>, IAsyncDisposable
     where TProvider : IDbProvider
 {
     private readonly DbOptions _options;

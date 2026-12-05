@@ -343,6 +343,13 @@ public static class MultiValueBulkInsert
 /// （v4.6 参数复用路径改用 batchCmd.CreateParameter）——保留是公共契约（第三方
 /// Provider 传递参数工厂的既有形态），构造点仍要求非 null。</para>
 /// <para><b>可见性</b>：Provider 内部 API；7.0 改 internal，消费方不要依赖。</para></summary>
+/// <param name="BatchSize">每批行数（调用方按 Provider 上限钳制后的值）。</param>
+/// <param name="MaxParametersPerStatement">单条语句参数上限（每行参数数 × 行数不得超过）。</param>
+/// <param name="QuoteIdentifier">标识符引用函数（方言相关）。</param>
+/// <param name="CreateParameter">参数工厂（历史契约；执行内核当前不消费，构造点仍要求非 null）。</param>
+/// <param name="CommandTimeoutSeconds">批量命令超时（秒，0 = 无限等待）。</param>
+/// <param name="IsolationLevel">自开事务的隔离级别（SQLite 单一隔离模型传默认无语义差异）。</param>
+/// <param name="NormalizeParameters">批量命令执行前的方言参数归一回调（null = 无需归一）。</param>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public readonly record struct BulkContext(
     int BatchSize,
