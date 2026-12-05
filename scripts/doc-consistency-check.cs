@@ -191,8 +191,23 @@ if (!File.Exists(coreDll))
 else
 {
     var asm = System.Reflection.Assembly.LoadFrom(coreDll);
+    // API-36（2026-12-05）：分层豁免——内部契约类型的方法不进用户 API 参考表格，
+    // 名单与 public-api-snapshot --split 同源（internal-contract-types.txt）。
+    var internalContractTypes = File.Exists("bench/baselines/public-api/internal-contract-types.txt")
+        ? File.ReadAllLines("bench/baselines/public-api/internal-contract-types.txt")
+            .Select(static line => line.Trim())
+            .Where(static line => line.Length > 0 && !line.StartsWith('#'))
+            .ToHashSet(StringComparer.Ordinal)
+        : [];
+    // API-36：D12b 的显式豁免名单（object 重写/Provider 扩展点/框架回调/Obsolete 旧名）。
+    var apiDocExemptions = File.Exists("bench/baselines/api-doc-exemptions.txt")
+        ? File.ReadAllLines("bench/baselines/api-doc-exemptions.txt")
+            .Select(static line => line.Trim())
+            .Where(static line => line.Length > 0 && !line.StartsWith('#'))
+            .ToHashSet(StringComparer.Ordinal)
+        : [];
     var publicMethods = asm.GetTypes()
-        .Where(t => t.IsPublic)
+        .Where(t => t.IsPublic && !internalContractTypes.Contains(t.FullName ?? ""))
         .SelectMany(t => t.GetMethods(
             System.Reflection.BindingFlags.Public
             | System.Reflection.BindingFlags.Instance
@@ -215,12 +230,13 @@ else
             StringComparer.Ordinal);
 
     var undocumented = publicMethods.Keys
-        .Where(n => !declaredApis.Contains(n))
+        .Where(n => !declaredApis.Contains(n) && !apiDocExemptions.Contains(n))
         .OrderBy(n => n, StringComparer.Ordinal)
         .ToList();
     var sample = string.Join(' ', undocumented.Take(12));
     Console.WriteLine(
-        $"{GREEN}WARN D12b 源码公开方法未进文档表格 {undocumented.Count} 个（不阻断，登记待补）：{sample}"
+        $"{GREEN}WARN D12b 源码公开方法未进文档表格 {undocumented.Count} 个（不阻断，登记待补；"
+        + $"已豁免内部契约类型 {internalContractTypes.Count} 个、显式豁免 {apiDocExemptions.Count} 个）：{sample}"
         + $"{(undocumented.Count > 12 ? " ..." : "")}{NC}");
 
     var signatureBad = new List<string>();

@@ -423,6 +423,39 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 
 ---
 
+## 完整方法索引（API-36，2026-12-05）
+
+按域列出用户 API 的完整方法面；参数细节见各节表格与 XML doc。Provider 扩展面（`WithParam`/`WithOutputParam`/`SetParameterValue` 等）与内部辅助不进本索引（分层规则见 `docs/API设计规范.md`）。
+
+### 会话与生命周期
+
+| 类别 | 方法 |
+|------|------|
+| 会话创建 | `.CreateAsync(` `.RentAsync(` |
+| 配置 | `.WithTenant(` `.WithIsolationLevel(` `.WithTimeout(` `.WithRetry(` `.WithCircuitBreaker(` `.IgnoreFilters(` `.AddInterceptor(` `.WithPool(` |
+| 事务 | `.BeginTransactionAsync(` `.WithTransaction(` `.WithTransactionRetry(` `.UseTransaction(` `.SavepointAsync(` `.RollbackToAsync(` |
+| 流式/管道/计划 | `.CreateBatch(` `.CreatePipeline(` `.ForParallelReads(` `.Compile(` |
+| Schema/诊断 | `.MigrateAsync(` `.MigrateWithResultAsync(` `.ValidateSchemaAsync(` `.HealthCheckAsync(` `.EvictQueryCache(` `.GetRawConnection(` `.PreWarmAsync(` `.StoredProc(` |
+
+### 查询与聚合
+
+| 类别 | 方法 |
+|------|------|
+| 读入口 | `.From(` `.GetAsync(` `.GetAllAsync(` `.GetByKeyManyAsync(` `.QueryAsync(` `.QueryFirstAsync(` `.QuerySingleAsync(` `.ScalarAsync(` `.QueryStructsAsync(` `.QueryAsyncEnumerable(` `.QueryMultipleAsync(` `.ExecuteAsync(` |
+| 聚合 | `.CountAsync(` `.AnyAsync(` `.SumAsync(` `.MaxAsync(` `.MinAsync(` `.AvgAsync(` |
+| 链式子句 | `.Where(` `.OrWhere(` `.OrderBy(` `.OrderByDescending(` `.ThenBy(` `.ThenByDescending(` `.Take(` `.Skip(` `.Select(` `.WhereIn(` `.WhereNotIn(` `.GroupBy(` `.Having(` `.Set(` `.InnerJoin(` `.LeftJoin(` `.RightJoin(` `.JoinRelated(` `.ThenJoinRelated(` `.SplitJoinQuery(` `.With(` `.Raw(` `.Tag(` `.WithCache(` `.AsPrepared(` `.ForUpdate(` `.ForShare(` `.WithTracing(` `.WithMetrics(` `.WithCommandTimeout(` `.UnsafeWindowOver(` `.ForRead(` `.ForWrite(` `.ToSql(` `.AsDryRun(` |
+| 结果读取 | `.ToListAsync(` `.FirstAsync(` `.FirstOrDefaultAsync(` `.SingleAsync(` `.SingleOrDefaultAsync(` `.ToPageAsync(` `.ForEachAsync(` `.ReadAsync(` `.ReadFirstAsync(` |
+
+### 写入、批量与执行
+
+| 类别 | 方法 |
+|------|------|
+| 单行写 | `.InsertAsync(` `.UpdateAsync(` `.DeleteAsync(` `.HardDeleteAsync(` `.RestoreAsync(` `.SaveAsync(` `.UpdateColumnsAsync(` |
+| 批量 | `.BulkInsertAsync(` `.BulkInsertReturningAsync(` `.BulkUpdateAsync(` `.BulkUpdateSetBasedAsync(` `.BulkMergeAsync(` `.BulkDeleteAsync(` `.SeedAsync(` |
+| 条件终结符 | `.ExecuteUpdateAsync(` `.ExecuteDeleteAsync(` |
+
+---
+
 ## 设计决策记录
 
 | 决策 | 理由 |

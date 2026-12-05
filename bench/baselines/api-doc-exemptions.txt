@@ -1,0 +1,79 @@
+# API 文档豁免清单（API-36，2026-12-05）
+# doc-consistency-check D12b 的扣除名单：这些公开方法不进 docs/API参考.md 的调用式表格。
+# 只列"不属于用户 API 表面"的成员；用户 API 必须进文档（分层规则见 docs/API设计规范.md）。
+# 新增条目须注明类别，季度审计复核。
+
+# ── object / 枚举继承重写（框架生成，无文档价值）──
+Equals
+GetHashCode
+GetType
+ToString
+Deconstruct
+GetObjectData
+GetBaseException
+GetTypeCode
+CompareTo
+HasFlag
+IsDefaultAttribute
+
+# ── Provider 扩展点（第三方 Provider 实现面，文档在 IDbProvider 一节）──
+CreateConnection
+CreateParameter
+CreateArrayParameter
+CreateTypedParameter
+CreateTypedArrayParameter
+ConfigureSchemaCommand
+InitializeConnection
+InitializeConnectionAsync
+InvalidateConnectionInitialization
+IsConnectionFailure
+IsDuplicateSchemaObject
+IsTransient
+IsUniqueViolation
+MarkConnectionStateUnknown
+CopyParameterValue
+NormalizeCommandParameters
+NormalizeBatchCommandParameters
+QuoteIdentifier
+QuoteQualifiedIdentifier
+ResolveConnectionString
+ResolveReadConnectionString
+ValidateConnectionAsync
+ResetConnectionStateAsync
+GetLoggableValue
+GetName
+ToCommandTimeoutSeconds
+ToProvider
+GetParameterPlaceholder
+FromProvider
+FromEnvironment
+
+# ── 框架回调与内部辅助（生成物/管线内部消费）──
+Append
+Clear
+Count
+Create
+Dispose
+DisposeAsync
+ExecuteWithResilience
+Match
+Query
+QueryFirst
+QueryStructs
+OnBefore
+OnAfter
+OnError
+TryGet
+Validate
+Testing
+Production
+Development
+GetOutputValue
+WithParam
+WithOutputParam
+SetParameterValue
+
+# ── Obsolete 旧名（过渡期只推荐新名，旧名不另列文档）──
+BulkUpdateBatchAsync
+Include
+ThenInclude
