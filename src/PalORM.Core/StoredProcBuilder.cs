@@ -69,7 +69,7 @@ public sealed class StoredProcBuilder
     /// 原实现每次 <c>StoredProc()</c> 构造 1 个分段数组 + 每段一个 LINQ 委托/迭代器。
     /// 分段与首字符/余下字符判定语义与原实现逐位一致（首字符已由前判定保证合法，
     /// 全段 Any 等价于索引 1 起扫描）。</para></summary>
-    private static string ValidateProcedureName(string name)
+    internal static string ValidateProcedureName(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ReadOnlySpan<char> span = name.AsSpan();

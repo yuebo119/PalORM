@@ -427,9 +427,12 @@ public sealed partial class DataSession<TProvider>
 
     // ─── 存储过程 ──────────────────────────────────────
 
-    /// <summary>存储过程入口。SQLite 无存储过程——该方言调用即抛 <see cref="NotSupportedException"/>（API-24）。</summary>
+    /// <summary>存储过程入口。SQLite 无存储过程——该方言调用即抛 <see cref="NotSupportedException"/>（API-24）。
+    /// 名称校验先于方言检查：输入非法（ArgumentException）优先于能力不支持。</summary>
     public StoredProcBuilder StoredProc(string name)
     {
+        // 单一真源：名称白名单与 builder ctor 共用 ValidateProcedureName。
+        _ = StoredProcBuilder.ValidateProcedureName(name);
         // API-24（2026-12-05）：SQLite 没有存储过程/可执行过程对象，入口即拒绝——原形态让
         // 调用方在构建 CALL 语句并由驱动报语法错时才发现，错误定位远离调用点。
         if (TProvider.Dialect == SqlDialect.Sqlite)
