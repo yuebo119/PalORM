@@ -171,7 +171,7 @@ public sealed class BoundaryContractTests
                 ]);
 
                 List<CfBulkPlainEntity> rows = await session.From<CfBulkPlainEntity>()
-                    .Include<CfCompositeIndexEntity>(b => b.Id, c => c.Id)
+                    .JoinRelated<CfCompositeIndexEntity>(b => b.Id, c => c.Id)
                     .ToListAsync();
 
                 await Assert.That(rows.Count).IsEqualTo(1);

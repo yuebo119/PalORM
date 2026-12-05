@@ -241,7 +241,7 @@ public sealed class QueryTests
         await db.MigrateAsync();
         await db.InsertAsync(new Order { Status = "S1", Total = 1m, CreatedAt = 0 });
         await db.InsertAsync(new Order { Status = "S2", Total = 2m, CreatedAt = 0 });
-        var r = await db.From<Order>().AsSplitQuery().ToListAsync();
+        var r = await db.From<Order>().SplitJoinQuery().ToListAsync();
         await Assert.That(r.Count).IsEqualTo(2);
     }
 

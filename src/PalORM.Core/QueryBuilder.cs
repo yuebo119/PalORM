@@ -691,9 +691,12 @@ public struct QueryBuilder<T> where T : class, new()
         return this;
     }
 
-    /// <summary>按外键/主键 INNER JOIN 已注册子实体 TChild 的表。仅生成 JOIN 子句，不装配导航对象。</summary>
+    /// <summary>仅生成 JOIN，不装配导航：按外键/主键 INNER JOIN 已注册子实体 TChild 的表。
+    /// <para><b>与 EF Core 的 Include 不同</b>：结果实体只有根表列，子实体对象不会被填充
+    ///（导航装配不在微 ORM 的物化契约内）。一对多关系下 JOIN 还会使根实体行重复——
+    /// 需要去重时配合 <c>Select</c> 预览或改写为两次查询。</para></summary>
     [MustUseReturnValue]
-    public QueryBuilder<T> Include<TChild>(Expression<Func<T, object?>> fk,
+    public QueryBuilder<T> JoinRelated<TChild>(Expression<Func<T, object?>> fk,
         Expression<Func<TChild, object?>> pk) where TChild : class, new()
     {
         string childTable = GetRegisteredTableName(typeof(TChild));
@@ -707,10 +710,17 @@ public struct QueryBuilder<T> where T : class, new()
         return this;
     }
 
-    /// <summary>在 <see cref="Include{TChild}"/> 基础上按两端键继续 INNER JOIN 孙实体 TGrandChild 的表。
+    /// <summary>旧名（API-09）：仅生成 JOIN，不装配导航对象。转发到 <see cref="JoinRelated{TChild}"/>。</summary>
+    [Obsolete("Include does not materialize navigation properties; it only generates a JOIN clause. Use JoinRelated instead.")]
+    [MustUseReturnValue]
+    public QueryBuilder<T> Include<TChild>(Expression<Func<T, object?>> fk,
+        Expression<Func<TChild, object?>> pk) where TChild : class, new()
+        => JoinRelated<TChild>(fk, pk);
+
+    /// <summary>在 <see cref="JoinRelated{TChild}"/> 基础上按两端键继续 INNER JOIN 孙实体 TGrandChild 的表。
     /// 两实体均需已注册；仅生成 JOIN 子句，不装配导航对象。</summary>
     [MustUseReturnValue]
-    public QueryBuilder<T> ThenInclude<TGrandChild, TParent>(
+    public QueryBuilder<T> ThenJoinRelated<TGrandChild, TParent>(
         Expression<Func<TGrandChild, object?>> grandChildKey,
         Expression<Func<TParent, object?>> parentKey)
         where TGrandChild : class, new()
@@ -728,6 +738,16 @@ public struct QueryBuilder<T> where T : class, new()
             $"{_quoteIdentifier(parentSource)}.{_quoteIdentifier(GetColumnName(parentKey))})", qualifyColumn: true);
         return this;
     }
+
+    /// <summary>旧名（API-09）：仅生成 JOIN，不装配导航对象。转发到 <see cref="ThenJoinRelated{TGrandChild, TParent}"/>。</summary>
+    [Obsolete("ThenInclude does not materialize navigation properties; it only generates a JOIN clause. Use ThenJoinRelated instead.")]
+    [MustUseReturnValue]
+    public QueryBuilder<T> ThenInclude<TGrandChild, TParent>(
+        Expression<Func<TGrandChild, object?>> grandChildKey,
+        Expression<Func<TParent, object?>> parentKey)
+        where TGrandChild : class, new()
+        where TParent : class, new()
+        => ThenJoinRelated<TGrandChild, TParent>(grandChildKey, parentKey);
 
     /// <summary>追加调用方负责安全性的窗口 SQL 片段。不得传入不可信内容。
     /// <para><b>ITM-886</b>：与 <see cref="Raw(string)"/> 同款控制字符防线（ITM-584 NUL 截断
@@ -784,11 +804,16 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>标记为拆分查询：构建 SQL 时移除 JOIN 只查根实体，JOIN 参数同步排除。
     /// <para>当前不执行导航对象装配，仅影响根查询构建。</para></summary>
     [MustUseReturnValue]
-    public QueryBuilder<T> AsSplitQuery()
+    public QueryBuilder<T> SplitJoinQuery()
     {
         _splitQuery = true;
         return this;
     }
+
+    /// <summary>旧名（API-09）：标记为拆分查询。转发到 <see cref="SplitJoinQuery"/>。</summary>
+    [Obsolete("AsSplitQuery implies navigation loading that PalORM does not perform; use SplitJoinQuery instead.")]
+    [MustUseReturnValue]
+    public QueryBuilder<T> AsSplitQuery() => SplitJoinQuery();
 
     /// <summary>追加 FOR UPDATE 行锁；skipLocked 为 true 时附加 SKIP LOCKED 跳过已锁行。需在事务内使用才有意义。
     /// <para><b>SQLite 上构建期拒绝</b>（ITM-639 终态）：SQLite 没有行级锁，'FOR UPDATE'/'FOR SHARE'

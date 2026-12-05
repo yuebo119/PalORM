@@ -69,13 +69,13 @@ internal sealed class ExpressionBuilderSmokeTests
 
         // ── Include / ThenInclude（只发 JOIN，不装配导航对象）──
         var withInclude = db.From<SmokeChild>()
-            .Include<SmokeParent>(c => c.ParentId, p => p.Id)
+            .JoinRelated<SmokeParent>(c => c.ParentId, p => p.Id)
             .Where($"label = {"c0"}");
         await Assert.That(withInclude.AsDryRun().Sql).Contains("smoke_parent");
         await Assert.That((await withInclude.ToListAsync()).Count).IsEqualTo(1);
 
         var withThenInclude = db.From<SmokeChild>()
-            .ThenInclude<SmokeParent, SmokeChild>(p => p.Id, c => c.ParentId);
+            .ThenJoinRelated<SmokeParent, SmokeChild>(p => p.Id, c => c.ParentId);
         await Assert.That(withThenInclude.AsDryRun().Sql).Contains("INNER JOIN");
         await Assert.That((await withThenInclude.ToListAsync()).Count).IsGreaterThan(0);
 
@@ -114,9 +114,9 @@ internal sealed class ExpressionBuilderSmokeTests
 
         // ── AsSplitQuery 去掉 JOIN 但保留 WHERE ──
         var split = db.From<SmokeChild>()
-            .Include<SmokeParent>(c => c.ParentId, p => p.Id)
+            .JoinRelated<SmokeParent>(c => c.ParentId, p => p.Id)
             .Where($"label = {"c0"}")
-            .AsSplitQuery();
+            .SplitJoinQuery();
         await Assert.That(split.AsDryRun().Sql).DoesNotContain("JOIN");
         await Assert.That((await split.ToListAsync()).Count).IsEqualTo(1);
 

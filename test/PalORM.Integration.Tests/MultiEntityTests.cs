@@ -215,7 +215,7 @@ public sealed class MultiEntityTests
         await db.MigrateAsync();
         var p = await db.InsertAsync(new Product { Name = "Inc", Price = 1m, Stock = 0 });
         var oi = await db.InsertAsync(new OrderItem { OrderId = 1, ProductId = p.Id, Quantity = 1 });
-        var dry = db.From<OrderItem>().Include<Product>(oi => oi.ProductId, p => p.Id).AsDryRun();
+        var dry = db.From<OrderItem>().JoinRelated<Product>(oi => oi.ProductId, p => p.Id).AsDryRun();
         await Assert.That(dry.Sql).Contains("JOIN");
     }
 
@@ -403,9 +403,9 @@ public sealed class MultiEntityTests
         await db.InsertAsync(new OrderItem { OrderId = 1, ProductId = product.Id, Quantity = 2 });
 
         var query = db.From<OrderItem>()
-            .Include<Product>(item => item.ProductId, product => product.Id)
+            .JoinRelated<Product>(item => item.ProductId, product => product.Id)
             .Where($"quantity = {2}")
-            .AsSplitQuery();
+            .SplitJoinQuery();
         var dryRun = query.AsDryRun();
         var rows = await query.ToListAsync();
 
@@ -422,7 +422,7 @@ public sealed class MultiEntityTests
         var dryRun = db.From<OrderItem>()
             .InnerJoin<Product>($"order_items.product_id = products.id AND products.name = {"unused"}")
             .Where($"quantity = {2}")
-            .AsSplitQuery()
+            .SplitJoinQuery()
             .AsDryRun();
 
         await Assert.That(dryRun.Sql).DoesNotContain("JOIN");
@@ -453,7 +453,7 @@ public sealed class MultiEntityTests
         await db.InsertAsync(new OrderItem { OrderId = 1, ProductId = product.Id, Quantity = 1 });
 
         var query = db.From<OrderItem>()
-            .ThenInclude<Product, OrderItem>(item => item.Id, parent => parent.ProductId);
+            .ThenJoinRelated<Product, OrderItem>(item => item.Id, parent => parent.ProductId);
         var dryRun = query.AsDryRun();
         var rows = await query.ToListAsync();
 

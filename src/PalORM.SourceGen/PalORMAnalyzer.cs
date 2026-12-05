@@ -480,7 +480,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 case "BulkUpdateBatchAsync":
                     CheckBulkUpdateBatchConcurrency(ctx, ma, invocation);
                     break;
-                case "Include" or "InnerJoin" or "LeftJoin" or "RightJoin" or "ThenInclude":
+                case "Include" or "InnerJoin" or "LeftJoin" or "RightJoin" or "ThenInclude"
+                    or "JoinRelated" or "ThenJoinRelated":
                     CheckJoinUnregisteredEntity(ctx, ma, invocation, methodName);
                     break;
                 case "Select":

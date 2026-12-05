@@ -278,6 +278,7 @@ M:PalORM.QueryBuilder`1|GroupBy(System.String)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|Having(System.FormattableString)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|Include<1>(Expression`1, Expression`1)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|InnerJoin<1>(System.FormattableString)|PalORM.QueryBuilder`1|instance
+M:PalORM.QueryBuilder`1|JoinRelated<1>(Expression`1, Expression`1)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|LeftJoin<1>(System.FormattableString)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|OrWhere(System.FormattableString)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|OrderBy(System.String, System.Boolean)|PalORM.QueryBuilder`1|instance
@@ -291,6 +292,7 @@ M:PalORM.QueryBuilder`1|Select(System.String[])|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|Set<1>(Expression`1, TValue)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|Set<1>(System.String, TValue)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|Skip(System.Int32)|PalORM.QueryBuilder`1|instance
+M:PalORM.QueryBuilder`1|SplitJoinQuery()|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|Tag(System.String)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|TagWithCaller(System.String, System.String, System.Int32)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|Take(System.Int32)|PalORM.QueryBuilder`1|instance
@@ -299,6 +301,7 @@ M:PalORM.QueryBuilder`1|ThenBy<1>(Expression`1, System.Boolean)|PalORM.QueryBuil
 M:PalORM.QueryBuilder`1|ThenByDescending(System.String)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ThenByDescending<1>(Expression`1)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ThenInclude<2>(Expression`1, Expression`1)|PalORM.QueryBuilder`1|instance
+M:PalORM.QueryBuilder`1|ThenJoinRelated<2>(Expression`1, Expression`1)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ToSql()|System.String|instance
 M:PalORM.QueryBuilder`1|UnsafeWindowOver(System.String, System.String)|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|Where(System.FormattableString)|PalORM.QueryBuilder`1|instance

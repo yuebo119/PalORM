@@ -270,14 +270,14 @@ internal static class Program
     private static async Task VerifyJoinsAndCteAsync(DataSession<SqliteProvider> db)
     {
         var withInclude = db.From<AotChildEntity>()
-            .Include<AotParentEntity>(c => c.ParentId, p => p.Id)
+            .JoinRelated<AotParentEntity>(c => c.ParentId, p => p.Id)
             .Where($"label = {"c0"}");
         if (!withInclude.AsDryRun().Sql.Contains("aot_parent", StringComparison.Ordinal)
             || (await withInclude.ToListAsync().ConfigureAwait(false)).Count != 1)
             throw new InvalidOperationException("Include failed");
 
         var withThenInclude = db.From<AotChildEntity>()
-            .ThenInclude<AotParentEntity, AotChildEntity>(p => p.Id, c => c.ParentId);
+            .ThenJoinRelated<AotParentEntity, AotChildEntity>(p => p.Id, c => c.ParentId);
         if ((await withThenInclude.ToListAsync().ConfigureAwait(false)).Count == 0)
             throw new InvalidOperationException("ThenInclude failed");
 
@@ -331,9 +331,9 @@ internal static class Program
             throw new InvalidOperationException("Tag failed");
 
         var split = db.From<AotChildEntity>()
-            .Include<AotParentEntity>(c => c.ParentId, p => p.Id)
+            .JoinRelated<AotParentEntity>(c => c.ParentId, p => p.Id)
             .Where($"label = {"c0"}")
-            .AsSplitQuery();
+            .SplitJoinQuery();
         if (split.AsDryRun().Sql.Contains("JOIN", StringComparison.Ordinal)
             || (await split.ToListAsync().ConfigureAwait(false)).Count != 1)
             throw new InvalidOperationException("AsSplitQuery failed");
