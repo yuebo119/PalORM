@@ -93,17 +93,17 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 | Group | Wins /87 | Median latency ratio | Median memory ratio |
 |---|---:|---:|---:|
 | ADO | — | 1.00 | 1.00 |
-| PalORM | 32 | 1.00 | 1.00 |
-| Dapper.AOT | 8 | 1.06 | 1.15 |
-| RepoDb | 1 | 1.16 | 1.52 |
-| EF Core | 8 | 3.14 | 8.77 |
-| Dapper | 1 | 1.10 | 1.69 |
-| FreeSql | 1 | 1.44 | 1.99 |
-| linq2db | 1 | 1.41 | 2.89 |
-| SqlSugar | 1 | 2.06 | 3.52 |
+| PalORM | 30 | 1.00 | 1.00 |
+| Dapper.AOT | 6 | 1.08 | 1.15 |
+| RepoDb | 5 | 1.16 | 1.52 |
+| EF Core | 8 | 3.30 | 8.78 |
+| Dapper | 5 | 1.10 | 1.69 |
+| FreeSql | 0 | 1.43 | 1.98 |
+| linq2db | 0 | 1.41 | 3.02 |
+| SqlSugar | 1 | 2.16 | 3.52 |
 
-- **PalORM**: wins 32/87 (37%), median latency ratio **1.00** (full range 0.48 ~ 1.14), median memory ratio **1.00**, no cell at 1.5x or worse.
-- **Largest outliers**: SqlSugar UpsertBatch (SQLite 110.4x, 101.3x) and EF Core single-row Insert (62.5 ~ 63.3x, the per-operation DbContext shape).
+- **PalORM**: wins 30/87 (34%), median latency ratio **1.00** (full range 0.45 ~ 1.16), median memory ratio **1.00**, no cell at 1.5x or worse.
+- **Largest outliers**: SqlSugar UpsertBatch (SQLite 112.1x, 107.4x) and EF Core single-row Insert (SQLite 66.5x, 64.1x, the per-operation DbContext shape).
 
 ### Operation comparison (latency [ratio] and memory [relative to baseline]; colors follow the six percentage bands via MathJax)
 
