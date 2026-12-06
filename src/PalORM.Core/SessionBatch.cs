@@ -37,7 +37,10 @@ public sealed class SessionBatch<TProvider> : IDisposable
     /// <summary>Append 与执行期快照的互斥门（OPS-002，2026-09-22）——门内只做 List 增删与拷贝，
     /// 不做 await（本仓库"lock 内无 await"纪律）。</summary>
     private readonly Lock _gate = new();
-    private bool _disposed;
+    /// <summary>M7③（2026-12-06）：释放标记改为 volatile——Dispose 与 Append/Execute 可在不同线程
+    /// 并发（批量构建在后台线程、释放在前台）；普通 bool 的读写无跨线程可见性保证，可能让
+    /// Dispose 后的 Append 静默成功，或让已释放检查读到陈旧 false。重复置位幂等，无需 Interlocked。</summary>
+    private volatile bool _disposed;
     /// <summary>框架内部批（迁移 DDL 等）——以 <see cref="CommandKind.Ddl"/> 走内核并标
     /// <see cref="CommandContext.IsInternal"/>，默认不触发用户命令拦截器（P1-5/T20，2026-12-06）。
     /// 公开 <see cref="SessionBatch{TProvider}"/> 的用户语句保持 Raw + 非内部。</summary>

@@ -21,8 +21,12 @@ public static class BulkOperationFramework
     public static (CrudMetadata Metadata, string TableName) EnsureInsertMetadata(Type entityType)
     {
         ArgumentNullException.ThrowIfNull(entityType);
-        if (!PalORM_Runtime.CrudMetadatas.TryGetValue(entityType, out CrudMetadata metadata)
-            || !PalORM_Runtime.TableNames.TryGetValue(entityType, out string? tableName)
+        // L1（2026-12-06）：一次取注册表快照，替代 CrudMetadatas/TableNames 两次独立
+        // Volatile.Read + 属性判空——两次读之间若发生 Register/热重载，可能取到跨版本
+        // 混用的元数据与表名（与 Insert/Update 的 r19/ITM-703 单快照纪律对齐）。
+        PalORM_Runtime.RuntimeRegistryState state = PalORM_Runtime.CurrentState;
+        if (!state._crudMetadatas.TryGetValue(entityType, out CrudMetadata metadata)
+            || !state._tableNames.TryGetValue(entityType, out string? tableName)
             || metadata.InsertColumns.Count == 0)
             throw new InvalidOperationException(
                 $"Type '{entityType.Name}' has no generated insert metadata.");

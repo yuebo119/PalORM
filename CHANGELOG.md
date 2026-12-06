@@ -39,6 +39,7 @@
 - **契约治理**：`RegistryFragment.ApiVersion` 与 `PalORM_Runtime.ContractApiVersion` 版本握手（混用版本抛可读异常）；`scripts/internal-contract-scan.cs` 校验生成器发射面 ⊆ 名单 ∪ 用户 API 白名单；`semver-bump-check` 读 internal 分片，删除/改形判 MAJOR；名单扩至 20 类型（`ParameterNameCache`/`EntityFeatures` 归位）。〔内部〕
 - **批量更新行级诊断**：新增 `DiagnoseBulkUpdateConflictsAsync<T, TKey>`，冲突后返回 `Missing` / `VersionMismatch` 与库内版本；与更新同视角（软删 + 租户过滤）、只读、不改变 `BulkUpdateAsync` 的计数级契约，也不在更新热路径产生成本。
 - **长期不变量成文**：新增 `docs/架构不变量.md`（I1-I8 与可执行载体索引、`As*`/`For*` 前缀语义表）。
+- **审查遗留收口**：`SessionBatch` 释放标记改 `volatile`（跨线程可见性）；`EntityDataReader` 的 `IsClosed` 反映关闭态、`GetOrdinal` 精确命中后按忽略大小写回退（+2 锁定用例）；`BulkOperationFramework` 元数据与表名改单次注册表快照；`GridReader` 两处与 `StoredProcBuilder` 复用 `EntityInfoCache` 强类型行工厂槽；AutoTagging 关闭态的语法遍历登记为 Roslyn 增量管道下限（语义成本已归零）。〔内部〕
 - **行为修正**：QueryBuilder 值语义定案为「明确可变」并写入文档与测试（不可变副本方案构建路径实测回退 22.5% 被否）；PALORM059 判据收窄为只拦临时接收者（变量/字段/this 上的单独调用实际生效，不再误报）。缓存租户键加入类型名（`int 1` 与 `string "1"` 不再共享命名空间）；`CompiledQuery` 与 `QueryPipeline.QueryStructs` 执行原始 SQL 前标脏连接态；`QueryPipeline` 启动失败不再消耗一次性语义。
 
 ## [7.1.0] - 2026-11-26

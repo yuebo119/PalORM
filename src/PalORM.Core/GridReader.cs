@@ -77,8 +77,12 @@ public sealed class GridReader : IAsyncDisposable
         {
             EnterRead();
             entered = true;
-            if (!PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? factory))
-                throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered.");
+            // L2（2026-12-06）：优先复用 EntityInfoCache 统一强类型槽（命中零字典查找、零
+            // castclass）；无会话预热路径（直接构造的 GridReader）回退注册表字典，行为不变。
+            Func<DbDataReader, T> factory = EntityInfoCache.GetTyped<T>()?.RowFactory
+                ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
+                    ? (Func<DbDataReader, T>)rawFactory
+                    : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
             // ITM-748：越界读取明确失败，避免调用方把"无更多结果集"当成"该集合为空"
             if (!_hasResultSet)
                 throw new InvalidOperationException(
@@ -87,7 +91,7 @@ public sealed class GridReader : IAsyncDisposable
 
             ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder);
             List<T> list = await ResultListReader.ReadAllAsync(
-                _reader, (Func<DbDataReader, T>)factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+                _reader, factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
 
             _hasResultSet = await _reader.NextResultAsync(ct).ConfigureAwait(false);
             return list;
@@ -117,8 +121,12 @@ public sealed class GridReader : IAsyncDisposable
         {
             EnterRead();
             entered = true;
-            if (!PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? factory))
-                throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered.");
+            // L2（2026-12-06）：优先复用 EntityInfoCache 统一强类型槽（命中零字典查找、零
+            // castclass）；无会话预热路径（直接构造的 GridReader）回退注册表字典，行为不变。
+            Func<DbDataReader, T> factory = EntityInfoCache.GetTyped<T>()?.RowFactory
+                ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
+                    ? (Func<DbDataReader, T>)rawFactory
+                    : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
             // ITM-748：越界读取明确失败（同 ReadAsync）
             if (!_hasResultSet)
                 throw new InvalidOperationException(
@@ -126,7 +134,7 @@ public sealed class GridReader : IAsyncDisposable
                     "sets than read. Check the number and order of ReadFirstAsync calls against the SQL.");
 
             ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder);
-            var typedFactory = (Func<DbDataReader, T>)factory;
+            Func<DbDataReader, T> typedFactory = factory;
             // DIG-E6（2026-11-24）：与 ReadAsync 的 syncRead 分流对齐——进程内引擎首行读
             // 同样免除驱动异步外壳开销。
             bool hasRow;

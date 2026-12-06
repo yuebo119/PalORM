@@ -231,6 +231,35 @@ public sealed class EntityDataReaderTests
     }
 
     [Test]
+    public async Task Dispose_MarksReaderClosed()
+    {
+        // M13（2026-12-06）：原实现 IsClosed 恒 false，Dispose 后仍报"打开"。
+        using var owner = new MySqlCommand();
+        DbParameter[] pool = NewPool(owner, "a");
+        var reader = new EntityDataReader(0, 1, pool, _ => { }, ["id", "code"], 1);
+
+        await Assert.That(reader.IsClosed).IsFalse();
+        reader.Dispose();
+        await Assert.That(reader.IsClosed).IsTrue();
+        reader.Dispose(); // 幂等
+        await Assert.That(reader.IsClosed).IsTrue();
+    }
+
+    [Test]
+    public async Task GetOrdinal_FallsBackToCaseInsensitive_AfterExactMatch()
+    {
+        // M13（2026-12-06）：精确匹配优先；未命中按 OrdinalIgnoreCase 回退（常见 ADO.NET 驱动语义）。
+        using var owner = new MySqlCommand();
+        DbParameter[] pool = NewPool(owner, "a", "b", "c");
+        using var reader = new EntityDataReader(
+            0, 1, pool, _ => { }, ["id", "code", "CODE"], 1);
+
+        await Assert.That(reader.GetOrdinal("code")).IsEqualTo(1);   // 精确命中第一个
+        await Assert.That(reader.GetOrdinal("CODE")).IsEqualTo(2);   // 精确命中第二个
+        await Assert.That(reader.GetOrdinal("Code")).IsEqualTo(1);   // 忽略大小写回退到首个匹配
+    }
+
+    [Test]
     public async Task BulkChunkedReads_AreNotSilentlySupported()
     {
         using var owner = new MySqlCommand();

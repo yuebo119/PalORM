@@ -224,8 +224,12 @@ public sealed class StoredProcBuilder
         // 未注册类型失败都不得永久消耗 single-use builder。
         using SessionOperationState.SessionOperationLease operation =
             _operationState.Enter();
-        if (!PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? factory))
-            throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered.");
+        // L2（2026-12-06）：优先复用 EntityInfoCache 统一强类型槽（命中零字典查找、零 castclass）；
+        // 无会话入口首次调用（缓存未预热）回退注册表字典，行为不变。
+        Func<DbDataReader, T> factory = EntityInfoCache.GetTyped<T>()?.RowFactory
+            ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
+                ? (Func<DbDataReader, T>)rawFactory
+                : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
         MarkExecuted();
 
         await using DbCommand cmd = CurrentConnection.CreateCommand();
@@ -256,7 +260,7 @@ public sealed class StoredProcBuilder
             {
                 ColumnOrderValidator.Validate<T>(execution.Reader, _validateColumnOrder);
                 List<T> list = await ResultListReader.ReadAllAsync(
-                    execution.Reader, (Func<DbDataReader, T>)factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+                    execution.Reader, factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
                 execution.Completion.Complete(list.Count);
                 return list;
             }
