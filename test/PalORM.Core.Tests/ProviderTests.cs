@@ -358,7 +358,7 @@ public sealed class ProviderTests
             await Assert.That(await session.ScalarAsync<long>($"PRAGMA foreign_keys")).IsEqualTo(1);
             await Assert.That(await session.ScalarAsync<string>($"PRAGMA journal_mode")).IsEqualTo("wal");
             await Assert.That(await session.ScalarAsync<long>($"PRAGMA synchronous")).IsEqualTo(1);        // NORMAL
-            await Assert.That(await session.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-65536);   // 64MB
+            await Assert.That(await session.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-2000);    // 2MB（C4 实测下调）
             await Assert.That(await session.ScalarAsync<long>($"PRAGMA temp_store")).IsEqualTo(2);        // MEMORY
             await Assert.That(await session.ScalarAsync<long>($"PRAGMA wal_autocheckpoint")).IsEqualTo(1000);
             // 2026-09-25 极致优化批次新增：busy_timeout（并发 BUSY 引擎内等待）、
@@ -392,7 +392,7 @@ public sealed class ProviderTests
         await using var session = await PalORM.DataSession<PalORM.Sqlite.SqliteProvider>.CreateAsync(
             new DbOptions { ConnectionString = "Data Source=:memory:" });
         await Assert.That(await session.ScalarAsync<long>($"PRAGMA foreign_keys")).IsEqualTo(1);
-        await Assert.That(await session.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-65536);
+        await Assert.That(await session.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-2000);
         await Assert.That(await session.ScalarAsync<string>($"PRAGMA journal_mode")).IsEqualTo("memory");
         await Assert.That(await session.ScalarAsync<long>($"PRAGMA busy_timeout")).IsEqualTo(5000);
         await Assert.That(await session.ScalarAsync<long>($"PRAGMA analysis_limit")).IsEqualTo(400);

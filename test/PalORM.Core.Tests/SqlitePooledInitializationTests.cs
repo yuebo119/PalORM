@@ -41,7 +41,7 @@ public sealed class SqlitePooledInitializationTests
 
             await using var plain = await DataSession<SqliteProvider>.CreateAsync(
                 new DbOptions { ConnectionString = cs });
-            await Assert.That(await plain.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-65536);
+            await Assert.That(await plain.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-2000);
         });
     }
 
@@ -57,7 +57,7 @@ public sealed class SqlitePooledInitializationTests
             }
 
             await using var second = await DataSession<SqliteProvider>.CreateAsync(options);
-            await Assert.That(await second.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-65536);
+            await Assert.That(await second.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-2000);
         });
     }
 

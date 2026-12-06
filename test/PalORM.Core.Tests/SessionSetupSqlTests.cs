@@ -16,10 +16,10 @@ public sealed class SessionSetupSqlTests
     [Test]
     public async Task SessionSetupSql_Null_Default_DoesNotExecute()
     {
-        // 默认 null 不应抛异常（向后兼容），且不得改写任何会话状态（cache_size 保持默认 -65536）
+        // 默认 null 不应抛异常（向后兼容），且不得改写任何会话状态（cache_size 保持默认 -2000）
         await using var session = await DataSession<SqliteProvider>.CreateAsync(Opts(null));
         long cacheSize = await session.ScalarAsync<long>($"PRAGMA cache_size");
-        await Assert.That(cacheSize).IsEqualTo(-65536);
+        await Assert.That(cacheSize).IsEqualTo(-2000);
     }
 
     [Test]
@@ -28,7 +28,7 @@ public sealed class SessionSetupSqlTests
         // 空白字符串等价于 null（IsNullOrWhitespace 判断）——同上以默认状态未变锁定
         await using var session = await DataSession<SqliteProvider>.CreateAsync(Opts("   "));
         long cacheSize = await session.ScalarAsync<long>($"PRAGMA cache_size");
-        await Assert.That(cacheSize).IsEqualTo(-65536);
+        await Assert.That(cacheSize).IsEqualTo(-2000);
     }
 
     [Test]
@@ -37,7 +37,7 @@ public sealed class SessionSetupSqlTests
         // 用 SQLite PRAGMA 验证：cache_size 改变后 PRAGMA cache_size 返回新值
         // 主连接初始化顺序：Provider InitializeConnectionAsync (foreign_keys/WAL) → SessionSetupSql
         await using var session = await DataSession<SqliteProvider>.CreateAsync(
-            Opts("PRAGMA cache_size = -5000"));  // 自定义 cache_size（区别于阶段 3.3 的默认 -65536）
+            Opts("PRAGMA cache_size = -5000"));  // 自定义 cache_size（区别于 Provider 默认 -2000）
 
         long cacheSize = await session.ScalarAsync<long>($"PRAGMA cache_size");
         await Assert.That(cacheSize).IsEqualTo(-5000);

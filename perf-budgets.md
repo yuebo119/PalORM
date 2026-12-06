@@ -46,7 +46,7 @@ PalORM 的"热路径" = 物化器（QueryAll/StreamAll 按序号取列）与 SQL
 | N6 以下量级逐项立项 | step23 收敛结论（低于批间摆动带，机制可证 + 行为测试锁定即可） |
 | MySQL BulkCopy 值载体 object[] 化（弃参数池中转） | EPSL 2026-10-11 审计 B 批 #4 否决：库内 PG-4 探针实测未定类型参数 Value setter 13ns/格（DbType+Value 31ns 对照），20K 行 × 5 列 ≈ 1.5ms ≈ 操作的 1.7%——低于 5% 不做线与 ±8pp 批间摆动带，基准不可见；而改动面 = SourceGen 新 binder + 注册链 + 快照重录 + 旧模型回退（7caa357 同形否决过的成本面） |
 | 护栏 SQL 上移生成器（F23/A06 本版不做） | 2026-12-04 全量重读审计 F23 的运行时文本手术已具备 4 槽静态缓存（UpsertGuarded/UpdateWithFilters）与锁定测试；生成器化需为 4 种守卫组合×3 语句族发射变体（生成物体积 ×4）并重录全部快照。收益（生成器改格式不静默失效）可由现有测试与槽位缓存覆盖，暂缓到下一 MAJOR 与回退开关一并评估 |
-| SQLite 每连接 cache_size/mmap_size 默认值下调（F17 本版不做） | 64MB cache 与 256MB mmap 是 PerfHub 基线的组成部分，下调等于在无实测数据前改变基准；需同时实测多连接内存占用与读写吞吐两轴。当前口径：文档标注每连接成本，用户经 SessionSetupSql 显式覆盖 |
+| SQLite 每连接 cache_size/mmap_size 默认值（F17） | **已实测并定案（2026-12-06，tmp/probe-sqlite-cache，97MB 库 / 50 万行 / 四组交替 3 轮 + 32 连接内存轴）**：cache 保持引擎默认 2MB，mmap 保留 256MB。依据——①单连接吞吐：2MB+mmap 组点查 5.7µs、扫描 9.8ms，与 64MB+mmap 组（5.6µs / 10.1ms）无显著差；无 mmap 两组退到 7.8~9.0µs / 11.1~13.5ms。②多连接内存：32 连接扫 2 万行，64MB cache 组 WorkingSet 增量 ~103MB（策略 C 111.8MB），2MB+mmap 组 ~14MB、2MB 无 mmap 组 -52.5MB（噪声地板级）。结论=mmap 承担文件页缓存后 pager cache 再加 64MB 是重复缓存，且多连接按需填满形成放大 |
 | `QueryBuilder<T>` 49 字段栈拷贝改 `in` 参数 | 方案 §4.5 未纳入项：无基线约束、结果未知，需先 A/B |
 | MySQL `JSON_TABLE` 键集合形态（C01） | **已实现（2026-12-06）**：探针（tmp/probe-json-table）MySQL 8.4 真库、20K 键、5 轮交替（验证 20000/20000 行数一致）——JSON_TABLE 单条 23.34 ms vs IN 分批 1000 键 48.90 ms，**0.48×（快 2.1 倍）**，分配 0.8 KB → 0。实现覆盖多键读、批量删除/软删、类型化重载（单参数键集构造单一真源）；MySQL < 8.0.4 与非白名单键形态回退 IN。锁定测试 `test/PalORM.Integration.Tests/MySqlJsonTableKeySetTests.cs`（8 用例，含强制回退等价与 SQL 形态断言） |
 | 单批批量操作免事务（C04） | 依赖 C01/A01 结论（C01 探针已支持）；语义（失败不留部分行）需单独裁决，未裁决前不实施 |

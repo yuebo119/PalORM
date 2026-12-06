@@ -148,12 +148,12 @@ public sealed class SqliteProvider : IDbProvider
     /// 不含 optimize：内存库无持久统计面；只读连接上 ANALYZE 写 sqlite_stat1 会抛
     /// SQLITE_READONLY（引擎语义），故只落在 <see cref="PragmaFileDb"/>。</summary>
     private const string PragmaNarrow =
-        "PRAGMA foreign_keys = ON; PRAGMA busy_timeout=5000; PRAGMA cache_size=-65536; PRAGMA analysis_limit=400";
+        "PRAGMA foreign_keys = ON; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2000; PRAGMA analysis_limit=400";
 
     /// <summary>PRAGMA 初始化文本（宽分支：文件读写库）。H23：optimize 拆出独立尽力执行。</summary>
     private const string PragmaFileDb =
         "PRAGMA foreign_keys = ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; "
-        + "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; "
+        + "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-2000; "
         + "PRAGMA temp_store=MEMORY; PRAGMA wal_autocheckpoint=1000; "
         + "PRAGMA journal_size_limit=67108864; "
         + "PRAGMA mmap_size=268435456; PRAGMA analysis_limit=400";
@@ -225,7 +225,11 @@ public sealed class SqliteProvider : IDbProvider
     /// busy_timeout=5000（并发写下 BUSY 在引擎内等待至多 5s，替代上层重试的 CTS+退避循环；
     /// 2026-09-25 引入）；
     /// synchronous=NORMAL（WAL 下安全，减少 fsync，写性能提升）；
-    /// cache_size=-65536（64MB 页缓存，默认 2MB，读密集型提升）；
+    /// cache_size=-2000（2MB 页缓存 = 引擎默认；C4 双轴实测 2026-12-06：
+    /// 97MB 库 + mmap 256MB 下，64MB 与 2MB 的点查/扫描吞吐无显著差（2MB+mmap 组
+    /// 点查 5.7µs / 扫描 9.8ms 反而略优），而 32 连接扫描时 64MB 组进程 WorkingSet
+    /// 增量约 +103MB、2MB 组约 +14MB——mmap 已承担文件页缓存，pager cache 再加 64MB
+    /// 是重复缓存。原 64MB 是「每连接上限」而非预分配，多连接下按需求填满后形成放大）；
     /// temp_store=MEMORY（临时表/索引走内存；引擎编译选项 TEMP_STORE=2 已内置，此处显式
     /// 固定防第三方引擎漂移）；
     /// journal_size_limit=67108864（64MB 上限防 WAL 无界膨胀拖慢检查点；2026-09-25 引入）；
@@ -238,7 +242,10 @@ public sealed class SqliteProvider : IDbProvider
     /// （默认掩码只看近期用过的表）；0x10 位默认开启（ANALYZE 期间施加临时 analysis_limit），
     /// 加上前置的 analysis_limit=400，成本有界。收益：查询计划统计（sqlite_stat1）随首开建立，
     /// 数据演化的长跑应用不再依赖应用侧手动 ANALYZE。</para>
-    /// <para><b>mmap_size=268435456</b>（256MB mmap I/O）仅文件数据库追加。</para>
+    /// <para><b>mmap_size=268435456</b>（256MB mmap I/O）仅文件数据库追加。C4 实测（2026-12-06）：
+    /// mmap 是单连接读吞吐的实际贡献项——有 mmap 组点查 5.6~5.7µs、扫描 9.8~10.1ms，
+    /// 无 mmap 组 7.8~9.0µs、11.1~13.5ms；内存增量由 pager cache 贡献较小（2MB cache + mmap
+    /// 组的 32 连接增量约 14MB）。</para>
     /// <para><b>内存库分支收窄</b>：<c>:memory:</c> 库仅执行 foreign_keys / busy_timeout /
     /// cache_size / analysis_limit——journal_mode=WAL / synchronous(fsync) / wal_autocheckpoint
     /// (检查点) / journal_size_limit / mmap_size 对无文件 I/O 的内存库均无语义（SQLite 静默
