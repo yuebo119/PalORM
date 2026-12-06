@@ -1766,7 +1766,8 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
     public async Task<long> StreamAllAsync(DbConnection conn, Func<S1Row, ValueTask> onRow, CancellationToken ct)
     {
         long n = 0;
-        await foreach (S1Row? row in conn.QueryUnbufferedAsync<S1Row>($"SELECT {Cols} FROM {T}").ConfigureAwait(false))
+        await foreach (S1Row? row in conn.QueryUnbufferedAsync<S1Row>($"SELECT {Cols} FROM {T}")
+            .WithCancellation(ct).ConfigureAwait(false))
         {
             await onRow(row).ConfigureAwait(false);
             n++;

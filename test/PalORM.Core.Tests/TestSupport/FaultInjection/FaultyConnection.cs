@@ -85,8 +85,9 @@ internal sealed class FaultyConnection : DbConnection
         return this;
     }
 
-    // 既有 FLT 用例只读 Count，返回快照即可；命令侧走 TryGetValue 按序号查，不再线性扫描。
-    internal IReadOnlyList<FaultPlan> Plans => [.. _plans.Values];
+    // ConcurrentDictionary.Values 是并发安全的实时视图（枚举为弱一致快照），无需复制（S2365）；
+    // 既有 FLT 用例只读 Count 与 Select，命令侧走 TryGetValue 按序号查，不再线性扫描。
+    internal ICollection<FaultPlan> Plans => _plans.Values;
 
     /// <summary>底层真实连接。命令包装把 <see cref="DbConnection"/> 属性回设时必须换成它——
     /// 驱动只认自己的连接实例，把包装层交给底层命令会让 Open/事务状态判定全部错位。</summary>

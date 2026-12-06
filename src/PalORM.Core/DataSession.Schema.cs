@@ -20,6 +20,9 @@ public sealed partial class DataSession<TProvider>
     /// 同名异构冲突，参见 MySqlProvider.IsDuplicateSchemaObject 文档）。每次 MigrateAsync 开头清空。</summary>
     /// <summary>ITM-824（r23）：返回快照——直接暴露内部 List 可被强转改写，且迁移进行中
     /// 并发枚举会撕裂（"集合已修改"）；快照化后调用方安全枚举，写侧单线契约不变。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "S2365:Properties should not copy collections",
+        Justification = "公开 API 形态已发布（7.x），改方法属破坏性变更；快照语义是 ITM-765/ITM-824 定案"
+        + "（直接暴露内部 List 会被强转改写、迁移中枚举会撕裂）。迁移后检查属低频路径，每次访问的复制成本可接受。")]
     public IReadOnlyList<string> LastMigrationSkippedIndexes => [.. _lastMigrationSkippedIndexes];
 
     private List<string> _lastMigrationSkippedIndexes = [];

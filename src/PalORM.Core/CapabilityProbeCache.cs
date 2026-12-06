@@ -43,8 +43,9 @@ internal static class CapabilityProbeCache<T>
     internal static int CountForTests => Cache.Count;
 
     /// <summary>正结果缓存键快照（S-08 测试观测点）——键是 64 位指纹，类型本身即证明
-    /// 连接串原文不驻留在字典中；测试据此断言"仅密码不同 → 两个键"。</summary>
-    internal static ulong[] CacheFingerprintKeysForTests => [.. Cache.Keys];
+    /// 连接串原文不驻留在字典中；测试据此断言"仅密码不同 → 两个键"。
+    /// 方法形态而非属性（S2365）：每次访问都复制集合，属性会暗示零成本访问。</summary>
+    internal static ulong[] CacheFingerprintKeysForTests() => [.. Cache.Keys];
 
     /// <summary>命中未过期条目直接返回；否则执行 <paramref name="probe"/> 并写入缓存后返回。
     /// 并发同键未命中时可能各探一次（幂等探测，与原 ConditionalWeakTable.AddOrUpdate 同
