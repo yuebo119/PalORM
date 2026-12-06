@@ -99,7 +99,7 @@
 | API | 说明 |
 |------|------|
 | `From<T>()` | 返回 struct（值类型，copy-on-write） |
-| `.Where(FormattableString)` / `.OrWhere(...)` | 编译时参数化 |
+| `.Where(FormattableString)` / `.OrWhere(...)` | 编译时参数化；混合链按调用顺序左结合（`Where(A).Where(B).OrWhere(C)` = `(A AND B) OR C`） |
 | `.WhereIn(expr, values)` / `.WhereNotIn(...)` | 自动分批（参数上限钳制） |
 | `.OrderBy(expr)` / `.OrderByDescending` / `.ThenBy` / `.ThenByDescending` | 表达式排序 |
 | `.Select(expr[])` | 源生成列映射投影（仅 DryRun/ToSql） |
