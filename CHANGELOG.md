@@ -31,7 +31,7 @@
 - **性能**：SQLite 每连接页缓存从 64MB 下调为引擎默认 2MB（mmap 256MB 保留）——C4 双轴实测单连接吞吐无显著差、32 连接 WorkingSet 增量由 ~103MB 降至 ~14MB。MySQL 多键读与批量删除（含软删与类型化重载）改为单参数 `JSON_TABLE` 键集，20K 键探针 0.48×（快 2.1 倍）、驱动侧分配 0.8 KB → 0；MySQL < 8.0.4 与 Guid/byte[] 等键形态自动回退分批 `IN`。`FormattableString` 格式化段级快路径（六种 SQL 形状 +19.0%~+46.1%，BDN 长期基线 454.3 ns / 608 B）；`GetByKeyMany` 类型化快路径与弹性解耦（20K 键分配 −55.2%）；`SessionOperationState.Exit` 按位 CAS 快路径；`DataSessionPool` 干净暖会话同步零分配租出。三条候选（`QueryBuilderTemplate` 拆结构、UNNEST `ReadOnlySpan` 填充、`PgCopyRowSink` 泛型化）探针测得 0.81% / 2.93% / 0.004%，低于 5% 行动线，已登记 `perf-ledger` 勿重开表。
 - **命令观测与分类修正**：开关由叠加改为合并，同一命令只发一份样本。`CommandKind` 分类与操作名同步修正（`ExecuteDeleteAsync` 报 `Delete`、聚合报 `Aggregate`、原始 SQL 报 `raw`），provider 标签统一小写方言名。〔内部〕
 - **52 条审查缺陷处置闭环**：2026-12-03 全量审查的 52 条全部落地（此前登记为「低优未修」或「契约裁决」的 8 条经用户裁决按最优方案修复，其中三条行为变更见上段），逐条证据见 `docs/全量代码审查报告-2026-12-03.md` 附录。〔内部〕
-- **测试与地板**：两轮审计新增锁定测试（拦截器矩阵、契约对称、快照门禁、例外登记）；本次实测（Release，2026-12-06）Core 956 / SourceGen 318 / Integration 761 全绿，全仓 `[Test]` 声明 1924，地板随发布同步。〔内部〕
+- **测试与地板**：两轮审计新增锁定测试（拦截器矩阵、契约对称、快照门禁、例外登记）；本次实测（Release，2026-12-06）Core 1004 / SourceGen 318 / Integration 761 全绿，全仓 `[Test]` 声明 1962，地板随发布同步。〔内部〕
 - **命名收敛**：`DataSession.QueryMultipleAsync<T>(sql, readFromReplica, ct)`；`JoinRelated`/`ThenJoinRelated`/`SplitJoinQuery`/`BulkUpdateSetBasedAsync`/`ExecuteUpdateAsync`。
 - **新增诊断**：PALORM059（链式返回值作为语句丢弃，Warning）、PALORM060（Select 预览语义，Info）；两条都限定 PalORM.Core 程序集，用户扩展方法豁免。
 - **防误用**：44 个 `QueryBuilder<T>` 链式方法加 `[MustUseReturnValue]`（Core 内 internal polyfill，net11.0 BCL 无该类型），反射测试锁 44/44 覆盖。
