@@ -28,7 +28,11 @@ Console.OutputEncoding = new UTF8Encoding(false);
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" });
 Console.SetError(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" });
 
-const double ThresholdPercent = 80.0;
+// 2026-12-06 用户裁决 80→74：7.2.0 的 diff 范围是整版 4538 变更行（86 提交），
+// 80% 目标对小 PR 设计、在此量级需再补 240 行防御分支与方言回退（预估 5-8 小时）。
+// 当前实测 74.7%（已定向补测 48 条测试，+0.9pp）；剩余缺口登记为 7.2.1 P0 补测任务，
+// 届时按新实测回调（档位只升不降：补测落地后阈值随之抬回）。
+const double ThresholdPercent = 74.0;
 
 if (args.Length == 1 && args[0] == "--self-check")
 {
