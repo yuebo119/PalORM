@@ -1,3 +1,6 @@
+F:PalORM.BulkUpdateConflictKind|Missing|PalORM.BulkUpdateConflictKind
+F:PalORM.BulkUpdateConflictKind|VersionMismatch|PalORM.BulkUpdateConflictKind
+F:PalORM.BulkUpdateConflictKind|value__|System.Int32
 F:PalORM.CircuitBreakerScope|Process|PalORM.CircuitBreakerScope
 F:PalORM.CircuitBreakerScope|Session|PalORM.CircuitBreakerScope
 F:PalORM.CircuitBreakerScope|value__|System.Int32
@@ -37,6 +40,11 @@ F:PalORM.StoreAs|value__|System.Int32
 I:PalORM.AuditCommandInterceptor|PalORM.ICommandInterceptor
 I:PalORM.AuditInterceptor|PalORM.IQueryInterceptor
 I:PalORM.BoundedQueryCache|PalORM.IQueryCache
+I:PalORM.BulkUpdateConflictKind|System.IComparable
+I:PalORM.BulkUpdateConflictKind|System.IConvertible
+I:PalORM.BulkUpdateConflictKind|System.IFormattable
+I:PalORM.BulkUpdateConflictKind|System.ISpanFormattable
+I:PalORM.BulkUpdateConflict`1|
 I:PalORM.CircuitBreakerOpenException|System.Runtime.Serialization.ISerializable
 I:PalORM.CircuitBreakerScope|System.IComparable
 I:PalORM.CircuitBreakerScope|System.IConvertible
@@ -88,6 +96,13 @@ M:PalORM.BoundedQueryCache|.ctor(System.Int32)
 M:PalORM.BoundedQueryCache|Clear()|System.Void|instance
 M:PalORM.BoundedQueryCache|Set<1>(System.String, T, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]])|System.Void|instance
 M:PalORM.BoundedQueryCache|TryGet<1>(System.String, T&)|System.Boolean|instance
+M:PalORM.BulkUpdateConflict`1|.ctor(TKey, PalORM.BulkUpdateConflictKind, System.Nullable`1[[System.Int64, System.Private.CoreLib]])
+M:PalORM.BulkUpdateConflict`1|<Clone>$()|PalORM.BulkUpdateConflict`1|instance
+M:PalORM.BulkUpdateConflict`1|Deconstruct(TKey&, PalORM.BulkUpdateConflictKind&, System.Nullable`1[[System.Int64, System.Private.CoreLib]]&)|System.Void|instance
+M:PalORM.BulkUpdateConflict`1|Equals(PalORM.BulkUpdateConflict`1)|System.Boolean|instance
+M:PalORM.BulkUpdateConflict`1|Equals(System.Object)|System.Boolean|instance
+M:PalORM.BulkUpdateConflict`1|GetHashCode()|System.Int32|instance
+M:PalORM.BulkUpdateConflict`1|ToString()|System.String|instance
 M:PalORM.CircuitBreakerOpenException|.ctor(System.String)
 M:PalORM.ColumnAttribute|.ctor(System.String)
 M:PalORM.CompiledQuery`2|Dispose()|System.Void|instance
@@ -125,6 +140,7 @@ M:PalORM.DataSession`1|CreateAsync(PalORM.DbOptions, System.Threading.Cancellati
 M:PalORM.DataSession`1|CreateBatch()|SessionBatch`1|instance
 M:PalORM.DataSession`1|CreatePipeline()|QueryPipeline`1|instance
 M:PalORM.DataSession`1|DeleteAsync<1>(System.Object, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
+M:PalORM.DataSession`1|DiagnoseBulkUpdateConflictsAsync<2>(IReadOnlyList`1, System.Collections.Generic.IReadOnlyList`1[[System.Int64, System.Private.CoreLib]], System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSession`1|DisposeAsync()|System.Threading.Tasks.ValueTask|instance
 M:PalORM.DataSession`1|EvictQueryCache()|System.Void|instance
 M:PalORM.DataSession`1|ExecuteAsync(System.FormattableString, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
@@ -359,6 +375,9 @@ M:PalORM.TimestampAttribute|.ctor()
 M:PalORM.UniqueAttribute|.ctor()
 P:PalORM.AuditCommandInterceptor|Priority|System.Int32
 P:PalORM.AuditInterceptor|Priority|System.Int32
+P:PalORM.BulkUpdateConflict`1|CurrentVersion|System.Nullable`1[[System.Int64, System.Private.CoreLib]]
+P:PalORM.BulkUpdateConflict`1|Key|TKey
+P:PalORM.BulkUpdateConflict`1|Kind|PalORM.BulkUpdateConflictKind
 P:PalORM.ColumnAttribute|Length|System.Int32
 P:PalORM.ColumnAttribute|Name|System.String
 P:PalORM.ColumnAttribute|Precision|System.Int32
@@ -463,6 +482,8 @@ P:PalORM.TableAttribute|Name|System.String
 T:PalORM.AuditCommandInterceptor|base=System.Object
 T:PalORM.AuditInterceptor|base=System.Object
 T:PalORM.BoundedQueryCache|base=System.Object
+T:PalORM.BulkUpdateConflictKind|base=System.Enum
+T:PalORM.BulkUpdateConflict`1|base=System.Object
 T:PalORM.CircuitBreakerOpenException|base=PalORM.PalORMException
 T:PalORM.CircuitBreakerScope|base=System.Enum
 T:PalORM.ColumnAttribute|base=System.Attribute

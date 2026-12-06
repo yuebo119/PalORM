@@ -12,10 +12,10 @@
 - **软删更新护栏默认开启**：单行、批量与 UPSERT 更新一律排除已软删行。带并发令牌时抛 `ConcurrencyConflictException`；需要更新或复活软删行改用 `RestoreAsync`，或对单次操作开 `IgnoreFilters()` / 全局开 `DbOptions.IgnoreSoftDeleteOnUpdate = true`。UPSERT 的 MySQL 形态用逐赋值项 `IF(...)` 包装（ODKU 无 WHERE，与既有租户守卫同机制）。
 - **批量 UPSERT 返回驱动受影响行数**：原返回输入实体数。MySQL 对更新行计 2、租户守卫未命中计 0；对账与进度改用 `entities.Count` 自行记账。
 - **`SaveAsync` 哨兵键改走 INSERT**：`int.MinValue` / `long.MinValue` / `""` 不再视为有键。以哨兵值表示未赋键的代码改用 `0` / `null`，或改用 `InsertAsync` / `UpdateAsync` 显式表达意图。
-- **校验收紧**：分页前 `OrderBy()`、`maxRetries > 10`、非法整数环境变量、复合主键空集合、MySQL 索引超限与计算列自增主键，全部改为编译期或启动期显式失败。逐项迁移动作见[升级指南](docs/升级指南.md)。
+- **校验收紧**：分页前 `OrderBy()`、`maxRetries > 10`、非法整数环境变量、复合主键空集合、MySQL 索引超限与计算列自增主键，均改为编译期或启动期失败。逐项迁移动作见[升级指南](docs/升级指南.md)。
 - **租户与软删特性沿基类链继承**：标在基类上的特性现在作用于派生实体。派生实体若缺 `deleted_at` / `tenant_id` 列，补列或改标到具体实体。
 - **拦截器触发与所有权统一**：`OnBefore` 改为每次调用触发一次，`DbOptions.*Interceptors` 归调用方。`Add*Interceptor` 加项由会话释放（修非池化路径的漏释放与误释放）；按尝试计数的埋点改为按调用计数。
-- **API 表面收敛（v8 清单与后备项全部执行）**：六个旧名、`CacheStore`、`DataSessionFactory<T>` 与 `[Schema]`/`[Database]` 等遗留类型删除，`ScopedQueryCache` 改 internal，`IQueryInterceptor` 标 Obsolete。同版删除 `PalORM_Runtime.CommandSqls`/`CreateTableSql` 公共视图与 `CrudMetadata.Sqls`、契约版本升至 2；按 `docs/API参考.md` 替换表迁移。版本号经用户裁决保持 7.2.0（例外登记见 `bench/baselines/semver-exceptions.json`）。
+- **API 表面收敛（v8 清单全部执行）**：六个旧名、`CacheStore`、`DataSessionFactory<T>` 与 `[Schema]`/`[Database]` 等遗留类型删除，`ScopedQueryCache` 改 internal，`IQueryInterceptor` 标 Obsolete。同版删除 `PalORM_Runtime.CommandSqls`/`CreateTableSql` 公共视图与 `CrudMetadata.Sqls`、契约版本升至 2；按 `docs/API参考.md` 替换表迁移。版本号经用户裁决保持 7.2.0（例外登记见 `bench/baselines/semver-exceptions.json`）。
 - **批量方法与 `BulkContext` 签名变化**：两个批量方法第二参数新增 `batchSize`，`BulkContext` 构造与解构新增归一回调。位置调用 `(entities, ct)` 改 `(entities, 0, ct)`，解构补末位变量。
 - **多结果集观测入口随 builder 旧宿主移除**：GridReader 不再有 `WithMetrics` / `WithTracing`。需要观测的调用方改在会话或连接外层埋点（命令拦截器按 ITM-548 不覆盖流式集）。
 - **`Select` 调用点提示能力边界**：仅 `ToSql` / `AsDryRun` 可用，实体终结符抛 `NotSupportedException`。投影查询改用 `QueryStructsAsync<T>` + `[Projection] struct`；调用点出现 PALORM060（Info 级）。
@@ -27,16 +27,16 @@
 - **零装箱 API**：`CompiledQuery.ExecuteAsync` 0 至 4 参强类型重载（零 `object?[]` 分配）；`GetByKeyManyAsync<T,TKey>` 泛型重载（SQLite `json_each` / PG `= ANY` 零装箱）；`UpdateColumnsAsync(T, ReadOnlySpan<string>)` 列名重载；`ToPageAsync` 可空游标重载（修复 `lastValue = 0` 被判空游标导致的翻页死循环）；`IDbProvider` 三个 `static virtual` 成员（第三方 Provider 可选覆写零装箱参数创建）；`DbOptions.IgnoreSoftDeleteOnUpdate` 逃生口。
 - **Critical 修复**：多行批量参数池按行初始化 `DbType`；UNNEST 跨批复用数组补 null 覆盖；`BulkDeleteAsync` 拦截 null 键（SQLite `json_each` 此前会误删 `id = 0`）；复用槽首发类型快照封堵 `string → null → int` 穿透；`SessionOperationState` 单字原子化；外部共享连接不自建重建；PG LISTEN 改用原生 `WaitAsync` 保活；`GridReader` 补齐连接归还与读阶段判死。
 - **性能**：SQLite 每连接页缓存从 64MB 下调为引擎默认 2MB（mmap 256MB 保留）——C4 双轴实测单连接吞吐无显著差、32 连接 WorkingSet 增量由 ~103MB 降至 ~14MB。MySQL 多键读与批量删除（含软删与类型化重载）改为单参数 `JSON_TABLE` 键集，20K 键探针 0.48×（快 2.1 倍）、驱动侧分配 0.8 KB → 0；MySQL < 8.0.4 与 Guid/byte[] 等键形态自动回退分批 `IN`。`FormattableString` 格式化段级快路径（六种 SQL 形状 +19.0%~+46.1%，BDN 长期基线 454.3 ns / 608 B）；`GetByKeyMany` 类型化快路径与弹性解耦（20K 键分配 −55.2%）；`SessionOperationState.Exit` 按位 CAS 快路径；`DataSessionPool` 干净暖会话同步零分配租出。三条候选（`QueryBuilderTemplate` 拆结构、UNNEST `ReadOnlySpan` 填充、`PgCopyRowSink` 泛型化）探针测得 0.81% / 2.93% / 0.004%，低于 5% 行动线，已登记 `perf-ledger` 勿重开表。
-- **测试与地板**：两轮审计新增锁定测试（拦截器矩阵、契约对称、快照门禁、例外登记）；实测 Core 955 / SourceGen 319 / Integration 741，全仓 `[Test]` 声明 1904，地板随发布同步。
+- **测试与地板**：两轮审计新增锁定测试（拦截器矩阵、契约对称、快照门禁、例外登记）；本次实测（Release，2026-12-06）Core 955 / SourceGen 318 / Integration 759 全绿，全仓 `[Test]` 声明 1921，地板随发布同步。〔内部〕
 - **命名收敛**：`DataSession.QueryMultipleAsync<T>(sql, readFromReplica, ct)`；`JoinRelated`/`ThenJoinRelated`/`SplitJoinQuery`/`BulkUpdateSetBasedAsync`/`ExecuteUpdateAsync`。
 - **新增诊断**：PALORM059（链式返回值作为语句丢弃，Warning）、PALORM060（Select 预览语义，Info）；两条都限定 PalORM.Core 程序集，用户扩展方法豁免。
 - **防误用**：44 个 `QueryBuilder<T>` 链式方法加 `[MustUseReturnValue]`（Core 内 internal polyfill，net11.0 BCL 无该类型），反射测试锁 44/44 覆盖。
-- **治理**：`public-api-snapshot --split` 把 5 个程序集快照分为 surface/internal 两分片（`semver-bump-check` 只读 surface 判定 MINOR）；18 个内部契约类型补 `[EditorBrowsable(Never)]` 与统一 doc 标记；`doc-consistency-check` 新增 D18 文档控制字符检查（`docs/API参考.md` 的 NUL 已清除）。
+- **治理**：`public-api-snapshot --split` 把 5 个程序集快照分为 surface/internal 两分片（`semver-bump-check` 只读 surface 判定 MINOR）；18 个内部契约类型补 `[EditorBrowsable(Never)]` 与统一 doc 标记；`doc-consistency-check` 新增 D18 文档控制字符检查（`docs/API参考.md` 的 NUL 已清除）。〔内部〕
 - **命令拦截器**：`ICommandInterceptor`（`OnExecuting`/`OnExecuted`/`OnFailed`，`CommandContext`/`CommandResult`/`CommandKind`）+ `AuditCommandInterceptor`；注册面 `DbOptions.CommandInterceptors` / `DataSession.AddCommandInterceptor`；覆盖读、写、批量、存储过程、原始 SQL、聚合（Provider 内部 COPY 骨架与 GridReader 流式集除外，见 API 参考覆盖矩阵）。`DbOptions` 新增 `InterceptInternalCommands` / `EnableCommandTracing` / `EnableCommandMetrics`。`IQueryInterceptor` 定位改为查询语义钩子，行为不变。
 - **命令级脱敏**：`CommandContext` 新增 `SensitiveParameterMasks`；`AuditCommandInterceptor(logParameters: true)` 命中 `[SensitiveData]` 掩码的参数以掩码输出（原会写明文）；builder 五条执行管线把构建期掩码带入内核。
-- **门禁前移**：`public-api-snapshot --check` 进 pre-commit 第十二段（暂存含 `src/` 变更即比对 Debug 产物）；测试地板滞后改为提交时告警、CI 精确比对。
-- **契约治理**：`RegistryFragment.ApiVersion` 与 `PalORM_Runtime.ContractApiVersion` 版本握手（混用版本抛可读异常）；`scripts/internal-contract-scan.cs` 校验生成器发射面 ⊆ 名单 ∪ 用户 API 白名单；`semver-bump-check` 读 internal 分片，删除/改形判 MAJOR；名单扩至 20 类型（`ParameterNameCache`/`EntityFeatures` 归位）。
-- **批量更新行级诊断（ADR-P v2）**：新增 `DiagnoseBulkUpdateConflictsAsync<T, TKey>`，冲突后返回 `Missing` / `VersionMismatch` 与库内版本；与更新同视角（软删 + 租户过滤）、只读、不改变 `BulkUpdateAsync` 的计数级契约，也不在更新热路径产生成本。
+- **门禁前移**：`public-api-snapshot --check` 进 pre-commit 第十二段（暂存含 `src/` 变更即比对 Debug 产物）；测试地板滞后改为提交时告警、CI 精确比对。〔内部〕
+- **契约治理**：`RegistryFragment.ApiVersion` 与 `PalORM_Runtime.ContractApiVersion` 版本握手（混用版本抛可读异常）；`scripts/internal-contract-scan.cs` 校验生成器发射面 ⊆ 名单 ∪ 用户 API 白名单；`semver-bump-check` 读 internal 分片，删除/改形判 MAJOR；名单扩至 20 类型（`ParameterNameCache`/`EntityFeatures` 归位）。〔内部〕
+- **批量更新行级诊断**：新增 `DiagnoseBulkUpdateConflictsAsync<T, TKey>`，冲突后返回 `Missing` / `VersionMismatch` 与库内版本；与更新同视角（软删 + 租户过滤）、只读、不改变 `BulkUpdateAsync` 的计数级契约，也不在更新热路径产生成本。
 - **长期不变量成文**：新增 `docs/架构不变量.md`（I1-I8 与可执行载体索引、`As*`/`For*` 前缀语义表）。
 - **行为修正**：QueryBuilder 值语义定案为「明确可变」并写入文档与测试（不可变副本方案构建路径实测回退 22.5% 被否）；PALORM059 判据收窄为只拦临时接收者（变量/字段/this 上的单独调用实际生效，不再误报）。缓存租户键加入类型名（`int 1` 与 `string "1"` 不再共享命名空间）；`CompiledQuery` 与 `QueryPipeline.QueryStructs` 执行原始 SQL 前标脏连接态；`QueryPipeline` 启动失败不再消耗一次性语义。
 

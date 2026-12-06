@@ -105,7 +105,7 @@ if (newMatch.Groups["pre"].Success)
 var suppressions = FindSuppressions();
 if (suppressions.Count > 0)
 {
-    Console.WriteLine($"  破坏性证据: {suppressions.Count} 条 CompatibilitySuppressions 条目");
+    Console.WriteLine($"  破坏性证据: {suppressions.Count} 个文件含 CompatibilitySuppressions 条目");
     foreach (var hit in suppressions.Take(10))
     {
         Console.WriteLine($"    {hit}");

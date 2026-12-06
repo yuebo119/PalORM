@@ -7,7 +7,7 @@
       "required": "MAJOR",
       "approvedBy": "用户（项目所有者）",
       "approvedAt": "2026-12-06",
-      "reason": "用户裁决：ADR-M 的 v8 删除清单（9 项旧名与遗留类型）提前到 7.2.0 执行；版本号按用户要求保持 7.2.0 不升 MAJOR。破坏清单见 src/PalORM.Core/CompatibilitySuppressions.xml（12 条抑制）与 CHANGELOG 7.2.0 段 💔 条目。",
+      "reason": "用户裁决：ADR-M 的 v8 删除清单（9 项旧名与遗留类型）提前到 7.2.0 执行；版本号按用户要求保持 7.2.0 不升 MAJOR。破坏清单见 src/PalORM.Core/CompatibilitySuppressions.xml（22 条抑制：4 个类型删除 CP0001 + 18 个成员删除或改签名 CP0002）与 CHANGELOG 7.2.0 段 💔 条目。",
       "evidence": [
         "src/PalORM.Core/CompatibilitySuppressions.xml",
         "CHANGELOG.md",
