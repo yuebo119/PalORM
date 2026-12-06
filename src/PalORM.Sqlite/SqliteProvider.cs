@@ -79,10 +79,6 @@ public sealed class SqliteProvider : IDbProvider
         internal volatile bool Dirty;
     }
 
-    /// <summary>复用已初始化句柄时仍须每会话执行的 PRAGMA——外键约束是完整性约束而非调优项
-    /// （STD-CONC-008：每次连接开启），会话内被关掉也不得经池化句柄带入下一个会话。</summary>
-    private const string PragmaPerSession = "PRAGMA foreign_keys = ON";
-
     /// <summary>SQL 方言标识:<see cref="SqlDialect.Sqlite"/>。</summary>
     public static SqlDialect Dialect => SqlDialect.Sqlite;
 
@@ -166,17 +162,12 @@ public sealed class SqliteProvider : IDbProvider
         ArgumentNullException.ThrowIfNull(connection);
         (bool isInMemory, bool isReadOnly, bool isPooled) = ResolveConnectionMode(connection.ConnectionString);
         object? handle = isPooled ? (connection as SqliteConnection)?.Handle : null;
-        if (handle is not null && InitializedHandles!.TryGetValue(handle, out HandleState? state))
-        {
-            if (!state.Dirty) return;
-            using (DbCommand perSession = connection.CreateCommand())
-            {
-                perSession.CommandText = PragmaPerSession;
-                perSession.ExecuteNonQuery();
-            }
-            state.Dirty = false;
+        // H23②（2026-12-06）：干净句柄零往返；新句柄与**脏句柄**都走完整初始化。
+        // 脏句柄原实现只重设 foreign_keys，用户经原始 SQL 改过的其它 PRAGMA（journal_mode/
+        // synchronous/cache_size/mmap_size/secure_delete 等）会跨租期泄漏；完整重跑整组
+        // 成本 8.6µs，只在执行过原始 SQL 的句柄上发生一次（MarkConnectionStateUnknown 之后）。
+        if (handle is not null && InitializedHandles!.TryGetValue(handle, out HandleState? state) && !state.Dirty)
             return;
-        }
 
         using (DbCommand command = connection.CreateCommand())
         {
@@ -261,11 +252,13 @@ public sealed class SqliteProvider : IDbProvider
     /// Provider 的 0x10002 形态覆盖，数据快速演化的应用可经应用侧定时器补跑；<c>Pooling=False</c>
     /// 的短生命周期真实关闭形态，官方建议在关闭前执行一次 <c>PRAGMA optimize</c>，可放入
     /// 会话末尾的 SessionSetupSql 或应用侧关闭序列）。</para>
-    /// <para><b>池化复用（2026-10-02）</b>：整组 PRAGMA 每个物理连接（池化原生句柄）只执行一次，
-    /// 复用已初始化句柄时只重设 <c>foreign_keys = ON</c>（文件库实测整组 8.6µs / 3KB，单条 1.0µs /
-    /// 520B）。会话内用原始 SQL 改过的调优 PRAGMA 会随句柄带入后续会话——需要每会话复位的设置请放进
+    /// <para><b>池化复用（2026-10-02，H23② 2026-12-06 修订）</b>：整组 PRAGMA 每个物理连接
+    ///（池化原生句柄）只执行一次；未标脏的复用零往返。会话执行过原始 SQL/存储过程等可能改写
+    /// 连接态的操作后句柄被标脏（<see cref="MarkConnectionStateUnknown"/>），下次取用**完整重跑
+    /// 整组 PRAGMA**（实测整组 8.6µs / 3KB）——原实现只重设 foreign_keys，用户改过的其它
+    /// PRAGMA 会跨租期泄漏。需要每会话复位的设置请放进
     /// <see cref="DbOptions.SessionSetupSql"/>：执行会话 SQL 前会话层先调用
-    /// <see cref="InvalidateConnectionInitialization"/>，该句柄下次被取用时重新完整初始化。</para></summary>
+    /// <see cref="InvalidateConnectionInitialization"/>，该句柄下次被取用时同样完整初始化。</para></summary>
     public static async Task InitializeConnectionAsync(DbConnection connection, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -273,18 +266,9 @@ public sealed class SqliteProvider : IDbProvider
         // 只有池化文件库会复用原生句柄（探针实测：共享内存库与 Pooling=False 每次 Open 都是新句柄）——
         // 其余形态不登记，免去每会话一次弱表写入（BDN 共享内存库形态实测 +25~33B/会话）
         object? handle = isPooled ? (connection as SqliteConnection)?.Handle : null;
-        if (handle is not null && InitializedHandles!.TryGetValue(handle, out HandleState? state))
-        {
-            // 干净句柄：调优 PRAGMA 与 foreign_keys 都仍是上次初始化后的形态，零往返直接返回。
-            if (!state.Dirty)
-                return;
-            // 脏句柄：重设会话级关键项（保留 SqlitePooledInitializationTests 锁定的既有契约）
-            await using DbCommand perSession = connection.CreateCommand();
-            perSession.CommandText = PragmaPerSession;
-            await perSession.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            state.Dirty = false;
+        // H23②（2026-12-06）：干净句柄零往返；新句柄与脏句柄都走完整初始化（理由见同步版）。
+        if (handle is not null && InitializedHandles!.TryGetValue(handle, out HandleState? state) && !state.Dirty)
             return;
-        }
 
         await using DbCommand command = connection.CreateCommand();
         command.CommandText = isInMemory || isReadOnly ? PragmaNarrow : PragmaFileDb;
@@ -297,8 +281,8 @@ public sealed class SqliteProvider : IDbProvider
     }
 
     /// <summary>会话执行过可能改写连接态的原生 SQL（含存储过程/批量脚本/DDL/裸连接）——
-    /// 把已初始化句柄标脏：下一次初始化将重设会话级关键项（<c>PRAGMA foreign_keys = ON</c>），
-    /// 保留池化调优 PRAGMA（由 <c>SqlitePooledInitializationTests</c> 锁定）。</summary>
+    /// 把已初始化句柄标脏：下一次初始化**完整重跑整组 PRAGMA**（H23②，2026-12-06；原实现只
+    /// 重设 <c>foreign_keys</c>，用户经原始 SQL 改过的其它调优/安全项会跨租期泄漏）。</summary>
     public static void MarkConnectionStateUnknown(DbConnection connection)
     {
         if ((connection as SqliteConnection)?.Handle is { } handle

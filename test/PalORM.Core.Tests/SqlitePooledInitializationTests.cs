@@ -9,8 +9,11 @@ namespace PalORM.Core.Tests;
 public sealed class SqlitePooledInitializationTests
 {
     [Test]
-    public async Task ReusedPooledHandle_KeepsTuningPragmas_ButReappliesForeignKeys()
+    public async Task DirtyHandle_IsFullyReinitialized_TuningResetAndForeignKeysOn()
     {
+        // H23②（2026-12-06）：执行过原始 SQL 的句柄被标脏后，下次取用完整重跑整组 PRAGMA——
+        // 调优项回到 Provider 默认、foreign_keys 重新开启。原实现只重设 foreign_keys，
+        // 用户改过的 cache_size/journal_mode/synchronous 等会跨租期泄漏。
         await WithTempDatabaseAsync(async cs =>
         {
             var options = new DbOptions { ConnectionString = cs };
@@ -21,9 +24,7 @@ public sealed class SqlitePooledInitializationTests
             }
 
             await using var second = await DataSession<SqliteProvider>.CreateAsync(options);
-            // 调优项保持上一会话的值：复用的是已初始化句柄，整组 PRAGMA 没有重跑
-            await Assert.That(await second.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-1234);
-            // 外键是完整性约束，每会话重设（STD-CONC-008），不随句柄带入
+            await Assert.That(await second.ScalarAsync<long>($"PRAGMA cache_size")).IsEqualTo(-2000);
             await Assert.That(await second.ScalarAsync<long>($"PRAGMA foreign_keys")).IsEqualTo(1);
         });
     }

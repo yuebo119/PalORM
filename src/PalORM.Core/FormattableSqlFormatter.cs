@@ -142,8 +142,9 @@ internal static class FormattableSqlFormatter
         // 同一时刻至多一种引号活跃（'…' 字面量 / "…" 引用标识符），活跃引号内的另一种
         // 引号是普通数据。原双布尔独立跟踪：'{"a":1}' 里的 " 会打开标识符态且永不关闭，
         // 扫描状态卡死——其后裸 @pN 拦截与占位符替换对剩余文本全部失真。
-        // 引号内：''/"" 成对续写，其余字符（含 {N}/}/@pN）一律原样透传——引号内的花括号
-        // 是字面量数据（'{0}'、JSON 文本），此前被替换为 '@p0' 文本或误抛 FormatException。
+        // 引号内：''/"" 成对续写，其余字符（含 @pN、非数字花括号与 JSON 文本）一律原样透传；
+        // 数字花括号（{0}/{0,5}/{0:X}）是未转义的插值洞，H14（2026-12-06）起抛 FormatException
+        //（旧行为透传为字面量 + 参数仍绑定 = 值静默丢失，无任何信号）。
         // 引号外：{N}→@pN 替换、裸 @pN 拦截、孤立 } 拒绝。{{ }} 转义全局生效
         //（与旧实现一致——引号内需要单个花括号仍用 '{{'/'}}' 转义）。
         char activeQuote = '\0';
@@ -264,6 +265,20 @@ internal static class FormattableSqlFormatter
                 // 引号内其余字符原样透传（含 @pN 与花括号——T9 拦截与占位符替换都不适用）
                 if (activeQuote != '\0')
                 {
+                    // H14（2026-12-06）：引号内的数字花括号是未转义的插值洞——显式失败。
+                    // 旧行为把它透传为字面量 {N}，但 FormattableString 的参数仍被绑定，
+                    // 洞的值静默丢失（查询按字面量执行，结果与调用方意图不符且无信号）。
+                    // 判定只认「数字开头」：JSON 字面量的 {'"' 与非数字花括号继续透传（C17
+                    // 核心场景）；字面 {0} 用 {{0}} 转义（转义折叠在 229 行先于本判定）。
+                    if (current == '{' && index + 1 < format.Length && char.IsAsciiDigit(format[index + 1]))
+                    {
+                        throw new FormatException(
+                            $"Formattable SQL has an unescaped interpolation hole at position {index} " +
+                            "inside a string literal or quoted identifier; its argument value would be " +
+                            "silently discarded because placeholders inside quotes are not parameterized. " +
+                            "Move the hole outside the quotes, or write literal braces with doubled " +
+                            "braces ({{{{ and }}}}).");
+                    }
                     // P2-11：MySQL 默认 sql_mode 下反斜杠转义下一字符（\' 不闭合字符串）。
                     // PG/SQLite 走标准引号语义，反斜杠不是转义，保持旧行为。
                     if (dialect == SqlDialect.MySql && current == '\\' && index + 1 < format.Length)

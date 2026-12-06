@@ -2037,31 +2037,52 @@ public struct QueryBuilder<T> where T : class, new()
         }
     }
 
-    /// <summary>组装用户 WHERE 子句组（C16 优先级修复，2026-10-12 全量审读）。
-    /// 子句逐个带 "AND "/"OR " 前缀直接拼接时，<c>Where(A).OrWhere(B).Where(C)</c> 产出
-    /// <c>(A) OR (B) AND (C)</c>——SQL 求值为 <c>A OR (B AND C)</c>，与链式调用直觉
-    /// <c>((A) OR (B)) AND (C)</c> 不符（本方法文档承诺的用户组形态同样未实现）。
-    /// 修复：AND 前缀子句出现在顶屋 OR 之后时，为已累积组补开括号、在该 AND 前补闭括号；
-    /// 纯 AND 链、纯 OR 链与 OR 收尾链的 SQL 文本逐字不变（既有基线零扰动）。
-    /// 本方法只在形状缓存未命中的组装路径执行，两遍扫描与中间集合不进命中热路径。</summary>
+    /// <summary>组装用户 WHERE 子句组——H18③（2026-12-06）改为**标准左结合**序列化。
+    /// <para>旧行为按「AND 分段、段内 OR」：<c>Where(A).Where(B).OrWhere(C)</c> 产出
+    /// <c>(A) AND ((B) OR (C))</c>（= <c>A AND (B OR C)</c>），与链式调用直觉
+    /// <c>((A) AND (B)) OR (C)</c> 不同。C16（2026-10-12）只修了
+    /// <c>Where(A).OrWhere(B).Where(C)</c> 一侧，另一侧仍是分段语义。</para>
+    /// <para>新行为：从左到右折叠；AND 追加到含顶层 OR 的累积串时给累积串加括号，
+    /// OR 追加到含顶层 AND 的累积串时同样加括号——标准 SQL 左结合，括号最少且与既有文本
+    /// 兼容：纯 AND 链与 <c>Where(A).OrWhere(B).Where(C)</c> 逐字不变。本方法只在形状缓存
+    /// 未命中的组装路径执行，中间 StringBuilder 不进命中热路径。</para></summary>
     private void AppendUserWhereClauses(ref ValueStringBuilder builder)
     {
         List<QueryClause> userClauses = CollectUserWhereClauses();
         if (userClauses.Count == 0) return;
 
-        // 2026-10-22 终审 P1-2：按 AND 分段、段内 OR 组合。每段是一个合取项；段内含 OR 且
-        // 存在其他段时整段加括号，避免 OR 与 AND 的 SQL 优先级把后续 AND 吞进最后一个 OR。
-        // 纯 AND/OR 链保持原文（段数 1 或段内无 OR 时不加外层括号）。
-        int groupStart = 0;
-        for (int i = 1; i <= userClauses.Count; i++)
+        var combined = new System.Text.StringBuilder(QualifyClauseSql(userClauses[0]));
+        bool hasTopLevelOr = false;
+        bool hasTopLevelAnd = false;
+        for (int i = 1; i < userClauses.Count; i++)
         {
-            if (!StartsNewWhereGroup(userClauses, i))
-                continue;
-
-            bool wrap = ShouldWrapWhereGroup(userClauses, groupStart, i);
-            AppendWhereGroup(ref builder, userClauses, groupStart, i, wrap);
-            groupStart = i;
+            string clauseText = QualifyClauseSql(userClauses[i]);
+            bool isOr = clauseText.StartsWith("OR ", StringComparison.Ordinal);
+            if (isOr)
+            {
+                if (hasTopLevelAnd)
+                {
+                    combined.Insert(0, '(').Append(')');
+                    hasTopLevelAnd = false;
+                }
+                combined.Append(' ').Append(clauseText);
+                hasTopLevelOr = true;
+            }
+            else
+            {
+                if (hasTopLevelOr)
+                {
+                    combined.Insert(0, '(').Append(')');
+                    hasTopLevelOr = false;
+                }
+                combined.Append(' ').Append(clauseText);
+                hasTopLevelAnd = true;
+            }
         }
+        builder.Append(combined.ToString());
+        // 尾空格与旧 AppendWhereGroup 逐项追加的分隔一致：无默认过滤时外层不 TrimEnd，
+        // 后续 ORDER BY/LIMIT 拼接依赖此处留白（否则产出 `IN (@p0)ORDER BY` 粘连 SQL）。
+        builder.Append(' ');
     }
 
     private List<QueryClause> CollectUserWhereClauses()
@@ -2073,57 +2094,6 @@ public struct QueryBuilder<T> where T : class, new()
                 userClauses.Add(clause);
         }
         return userClauses;
-    }
-
-    private static bool StartsNewWhereGroup(List<QueryClause> clauses, int index)
-        => index == clauses.Count
-            || clauses[index].Sql.StartsWith("AND ", StringComparison.Ordinal);
-
-    private static bool ShouldWrapWhereGroup(List<QueryClause> clauses, int start, int end)
-    {
-        bool hasOr = false;
-        for (int i = start + 1; i < end; i++)
-        {
-            if (clauses[i].Sql.StartsWith("OR ", StringComparison.Ordinal))
-            {
-                hasOr = true;
-                break;
-            }
-        }
-        return hasOr && (start > 0 || end < clauses.Count);
-    }
-
-    private void AppendWhereGroup(
-        ref ValueStringBuilder builder, List<QueryClause> clauses, int start, int end, bool wrap)
-    {
-        if (!wrap)
-        {
-            for (int i = start; i < end; i++)
-            {
-                builder.Append(QualifyClauseSql(clauses[i]));
-                builder.Append(' ');
-            }
-            return;
-        }
-
-        bool firstHasAnd = clauses[start].Sql.StartsWith("AND ", StringComparison.Ordinal);
-        if (firstHasAnd) builder.Append("AND ");
-        builder.Append('(');
-        for (int i = start; i < end; i++)
-        {
-            if (i > start) builder.Append(" OR ");
-            builder.Append(GetWhereGroupBody(QualifyClauseSql(clauses[i]), i == start, firstHasAnd));
-        }
-        builder.Append(") ");
-    }
-
-    private static string GetWhereGroupBody(string sql, bool first, bool firstHasAnd)
-    {
-        if (first)
-            return firstHasAnd ? sql[4..] : sql;
-        if (sql.StartsWith("OR ", StringComparison.Ordinal))
-            return sql[3..];
-        return sql;
     }
 
     /// <summary>追加指定类别的全部子句。separator 用于条目间分隔（如 "AND "）。

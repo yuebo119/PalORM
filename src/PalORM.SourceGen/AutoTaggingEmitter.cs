@@ -73,18 +73,24 @@ internal static class AutoTaggingEmitter
             ForwardTemplate: "session.{name}<T>({args})"),
     }.ToImmutableArray();
 
-    /// <summary>谓词：节点是 10 个终态方法之一的 InvocationExpression。</summary>
+    /// <summary>终态方法名集合（L3，2026-12-06）：从 <see cref="s_terminals"/> 派生，避免硬编码
+    /// 第二份名单漂移；谓词从 9 次线性字符串比较降为一次哈希查找。</summary>
+    private static readonly System.Collections.Generic.HashSet<string> s_terminalNames =
+        new(s_terminals.Select(static terminal => terminal.Name), System.StringComparer.Ordinal);
+
+    /// <summary>谓词：节点是终态方法之一的 InvocationExpression。
+    /// <para><b>L3 平台约束（2026-12-06 登记）</b>：关闭态（默认）下本谓词仍会被 Roslyn 对每个
+    /// 语法节点调用——增量管道的 <c>CreateSyntaxProvider</c> predicate/transform 拿不到
+    /// <c>AnalyzerConfigOptionsProvider</c>（options 是 <c>IncrementalValueProvider</c>，只能与
+    /// 管道 Combine，此时 <c>Collect()</c> 已发生），故「关闭态零语法遍历」在管道模型下不可达。
+    /// 已达成的是：零语义成本（<c>GetOperation</c>/拦截点提取只在开关开启时执行）+ 谓词为一次
+    /// 哈希查找。语法节点引用收集是增量管道的固有开销。</para></summary>
     public static bool IsTerminalCall(SyntaxNode node)
     {
         if (node is not InvocationExpressionSyntax invocation
             || invocation.Expression is not MemberAccessExpressionSyntax member)
             return false;
-        string name = member.Name.Identifier.Text;
-        foreach (var terminal in s_terminals)
-        {
-            if (name == terminal.Name) return true;
-        }
-        return false;
+        return s_terminalNames.Contains(member.Name.Identifier.Text);
     }
 
     /// <summary>输出段批量提取（EPSL 2026-10-11 审计 B 批 #3）：语义工作（GetOperation /

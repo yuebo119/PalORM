@@ -21,6 +21,9 @@
 - **`Select` 调用点提示能力边界**：仅 `ToSql` / `AsDryRun` 可用，实体终结符抛 `NotSupportedException`。投影查询改用 `QueryStructsAsync<T>` + `[Projection] struct`；调用点出现 PALORM060（Info 级）。
 - **命令观测与分类修正**：开关由叠加改为合并，同一命令只发一份样本。`CommandKind` 分类与操作名同步修正（`ExecuteDeleteAsync` 报 `Delete`、聚合报 `Aggregate`、原始 SQL 报 `raw`），provider 标签统一小写方言名。
 - **`WithCache` 契约收紧**：空 key 抛 `ArgumentException`。key 必须唯一标识全部参数值；复用同 key 于不同参数值会 false hit 返回旧结果。
+- **混合 Where/OrWhere 链改为标准左结合**：`Where(A).Where(B).OrWhere(C)` 原生成 `A AND (B OR C)`，现为 `(A AND B) OR C`；多段链按调用顺序左结合。纯 AND/OR 链与 `Where(A).OrWhere(B).Where(C)` 文本不变。**混合链查询结果可能变化**，迁移见升级指南。
+- **引号内数字花括号显式失败**：SQL 字符串字面量/引用标识符内的 `{0}` 抛 `FormatException`（原透传为字面量但插值参数仍被绑定，洞值静默丢失）；JSON 文本与非数字花括号继续透传，字面 `{0}` 用 `{{0}}` 转义。
+- **SQLite 脏句柄完整重初始化**：会话执行过原始 SQL/存储过程后，句柄下次取用完整重跑整组 PRAGMA（原只重设 `foreign_keys`，其余被改写的调优项跨租期泄漏）。
 
 ### 变更要点
 
