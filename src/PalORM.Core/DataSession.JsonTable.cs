@@ -337,16 +337,24 @@ public partial class DataSession<TProvider>
                 throw new InvalidOperationException(
                     $"Type '{typeof(T).Name}' has no single primary key for GetByKeyManyAsync; "
                     + "use GetAsync per key for composite primary keys.");
+            DbTransaction? activeTransaction = GetActiveTransaction();
             if (!TryResolveTypedJsonTableColumnType(info.Crud, keys[0], out string? columnType)
                 || !await EnsureJsonTableEngineSupportedAsync<T>(ct).ConfigureAwait(false))
             {
-                // 键形态或引擎能力不满足：装箱回退对象路径（能力位已缓存 false，对象路径走 IN）
+                // 键形态或引擎能力不满足：装箱回退对象路径（能力位已缓存 false，对象路径走 IN）。
+                // 回退必须走不持租约的执行内核——此处已持 EnterReadOnly 租约，再调
+                // GetByKeyManyEntryAsync 会二次 EnterReadOnly 并抛
+                // "DataSession already has an active database operation"（2026-12-06 CrossBench
+                // MySQL 档实测：会话由外部连接构造、连接串被驱动脱敏致引擎探测失败，回退路径必现）。
                 object[] boxed = new object[keys.Count];
                 for (int i = 0; i < boxed.Length; i++) boxed[i] = keys[i];
-                return await GetByKeyManyEntryAsync<T>(boxed, ct).ConfigureAwait(false);
+                return await ExecuteReadWithResilienceAsync(
+                    static (state, token) => state.Session.GetByKeyManyCoreAsync<T>(
+                        state.Info, state.Tx, state.Keys, token).AsTask(),
+                    (Session: this, Info: info, Tx: activeTransaction, Keys: (IReadOnlyList<object>)boxed),
+                    activeTransaction, ct).ConfigureAwait(false);
             }
 
-            DbTransaction? activeTransaction = GetActiveTransaction();
             string jsonTableSql = GetGetByKeyManyJsonTableSql<T>(info, columnType);
             long startTimestamp = CommandTimeoutNormalizer.Begin(
                 CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
