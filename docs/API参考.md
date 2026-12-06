@@ -125,7 +125,7 @@
 | `.WithTracing()` / `.WithMetrics(name)` | ActivitySource + Meter（P3-22：仅按查询开启；全局开启用拦截器 AddInterceptor 统一埋点，或经 OTel 订阅 `PalORM` ActivitySource/Meter） |
 | `.AsDryRun()` → `DryRunResult` | SQL + 参数预览 |
 | `.ForEachAsync(action, ct?)` | 流式消费——逐行回调不物化列表（大结果集省整表 List 分配；不写 WithCache；语义契约见 XML doc） |
-| `CreateBatch().Append(...).ExecuteNonQueryAsync()` | 显式批量——N 条非查询语句一次往返（PG 实测 3.4×/10 语句；MySQL 驱动批；SQLite 回退顺序执行）；自动绑定活跃事务 |
+| `CreateBatch().Append(...)` 后 `.ExecuteNonQueryAsync()` | 显式批量——N 条非查询语句一次往返（PG 实测 3.4×/10 语句；MySQL 驱动批；SQLite 回退顺序执行）；自动绑定活跃事务 |
 
 > **性能提示（表达式类构建器）**：上表中标注 `expr` 的方法接收 `Expression<Func<T, ...>>`。
 > C# 在调用点构造表达式树，库无法缓存，每次调用都重建，实测每棵树 512 字节加 0.5~1.6 µs。
@@ -172,6 +172,8 @@
 |------|------|
 | `BulkInsertAsync<T>(items, batchSize)` | PG Binary COPY / SQLite+MySQL 多值 INSERT |
 | `BulkUpdateAsync<T>(items)` | 单事务 + 乐观锁；PG/MySQL 版本化实体走单语句（能力不全回退 DbBatch 逐条）；租户列不在 SET 内 |
+| `BulkUpdateSetBasedAsync<T>(items, ct)` | 强制单语句多行 SET（PG `FROM VALUES`/UNNEST、MySQL `JOIN VALUES ROW`、SQLite 回退逐条）；结果计数为驱动受影响行数 |
+| `DiagnoseBulkUpdateConflictsAsync<T, TKey>(keys, expectedVersions, ct)` | 批量更新冲突后的行级诊断（ADR-P v2）：只读、固定读主连接、与更新同视角（软删 + 租户过滤）；返回 `BulkUpdateConflict<TKey>` 序列（`Key`/`Kind`=`Missing`\|`VersionMismatch`/`CurrentVersion`）；调用形状 `.DiagnoseBulkUpdateConflictsAsync(keys, expectedVersions)` |
 | `BulkMergeAsync<T>(items)` | 逐项 UPSERT |
 | `BulkDeleteAsync<T>(keys)` | 500/批 IN 子句 |
 
