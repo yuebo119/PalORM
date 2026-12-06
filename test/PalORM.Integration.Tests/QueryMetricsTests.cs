@@ -89,6 +89,70 @@ public sealed class QueryMetricsTests
     }
 
     [Test]
+    public async Task QueryMultipleMetrics_SessionEntry_CompletesWhenGridReaderIsDisposed()
+    {
+        // B3（7.2.0）：builder 旧宿主删除后，多结果集观测收归会话参数（metricsName/enableTracing）。
+        long successCount = 0;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter.Name == PalORMMetrics.MeterName)
+                meterListener.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, measurement, measurementTags, _) =>
+        {
+            if (instrument.Name != "palorm.query.executions") return;
+            bool isSuccess = false;
+            foreach (KeyValuePair<string, object?> tag in measurementTags)
+                isSuccess |= tag.Key == "palorm.outcome" && Equals(tag.Value, "success");
+            if (isSuccess && HasQueryName(measurementTags, "multiple")) successCount += measurement;
+        });
+        listener.Start();
+        await using var db = await TestDb.SqliteAsync();
+        await db.MigrateAsync();
+
+        GridReader reader = await db.QueryMultipleAsync<Product>(
+            $"SELECT * FROM products", metricsName: "multiple");
+        await Assert.That(successCount).IsEqualTo(0);
+        await reader.DisposeAsync();
+
+        await Assert.That(successCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task QueryMultiple_UnregisteredType_RecordsErrorWithoutSuccess()
+    {
+        var outcomes = new List<string>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter.Name == PalORMMetrics.MeterName)
+                meterListener.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, _, measurementTags, _) =>
+        {
+            if (instrument.Name != "palorm.query.executions") return;
+            string? outcome = null;
+            foreach (KeyValuePair<string, object?> tag in measurementTags)
+            {
+                if (tag.Key == "palorm.outcome") outcome = tag.Value as string;
+            }
+            if (outcome is not null && HasQueryName(measurementTags, "multiple-error")) outcomes.Add(outcome);
+        });
+        listener.Start();
+        await using var db = await TestDb.SqliteAsync();
+        await db.MigrateAsync();
+
+        GridReader reader = await db.QueryMultipleAsync<Product>(
+            $"SELECT 1", metricsName: "multiple-error");
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await reader.ReadAsync<UnregisteredResult>());
+        await reader.DisposeAsync();
+
+        await Assert.That(outcomes).IsEquivalentTo(["error"]);
+    }
+
+    [Test]
     public async Task WithMetrics_RecordsErrorAndCancellationOutcomes()
     {
         var outcomes = new List<string>();
@@ -134,4 +198,7 @@ public sealed class QueryMetricsTests
         await Assert.That(outcomes).Contains("error");
         await Assert.That(outcomes).Contains("cancelled");
     }
+
+    // 无 RowFactory 的读取目标：触发 ReadAsync 的"未注册类型"错误路径（观测应记 error）
+    private sealed class UnregisteredResult;
 }

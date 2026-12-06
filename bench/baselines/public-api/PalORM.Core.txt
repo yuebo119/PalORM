@@ -273,7 +273,7 @@ M:PalORM.DataSession`1|PreWarmAsync(PalORM.DbOptions, System.Int32, System.Threa
 M:PalORM.DataSession`1|QueryAsync<1>(System.FormattableString, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSession`1|QueryAsyncEnumerable<1>(System.FormattableString, System.Boolean, System.Threading.CancellationToken)|IAsyncEnumerable`1|instance
 M:PalORM.DataSession`1|QueryFirstAsync<1>(System.FormattableString, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|instance
-M:PalORM.DataSession`1|QueryMultipleAsync<1>(System.FormattableString, System.Boolean, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[PalORM.GridReader, PalORM.Core]]|instance
+M:PalORM.DataSession`1|QueryMultipleAsync<1>(System.FormattableString, System.Boolean, System.Boolean, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[PalORM.GridReader, PalORM.Core]]|instance
 M:PalORM.DataSession`1|QuerySingleAsync<1>(System.FormattableString, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSession`1|QueryStructsAsync<1>(System.FormattableString, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSession`1|RestoreAsync<1>(System.Object, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance

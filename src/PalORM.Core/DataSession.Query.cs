@@ -586,16 +586,26 @@ public sealed partial class DataSession<TProvider>
     /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：
     /// 多结果集查询，SQL 逐字执行，租户会话可读到全部租户与已软删数据。
     /// <para><b>宿主是会话</b>（API-10，2026-12-05）：多结果集不使用任何 builder 子句，
-    /// 因此入口从 <c>QueryBuilder&lt;T&gt;</c> 扩展方法迁到会话；旧 builder 版已 Obsolete。
+    /// 因此入口从 <c>QueryBuilder&lt;T&gt;</c> 扩展方法迁到会话；旧 builder 版已于 7.2.0 删除。
     /// <c>readFromReplica</c> 与原 builder 的 <c>ForRead()</c> 同义（读路由）。
-    /// 列映射与流式读取语义见 <see cref="GridReader"/>；流式结果集不经 IQueryInterceptor
-    ///（GridReader 无单一 rowCount，单端 OnBefore 会让 begin/end 配对型拦截器泄漏，ITM-548）。</para></summary>
+    /// 列映射与流式读取语义见 <see cref="GridReader"/>；流式结果集不经 ICommandInterceptor
+    ///（GridReader 无单一 rowCount，单端 OnBefore 会让 begin/end 配对型拦截器泄漏，ITM-548）。</para>
+    /// <para><b>观测开关（B3，7.2.0）</b>：builder 旧宿主删除后，多结果集的自定义观测入口随之
+    /// 收归会话——<paramref name="enableTracing"/> 与 <paramref name="metricsName"/> 与 builder 的
+    /// <c>WithTracing()</c>/<c>WithMetrics(name)</c> 同义（观测随 <see cref="GridReader"/> 的
+    /// <c>DisposeAsync</c> 收尾）。<paramref name="metricsName"/> 需为静态业务名（低基数契约）。</para></summary>
     public ValueTask<GridReader> QueryMultipleAsync<T>(
-        FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
+        FormattableString sql,
+        bool readFromReplica = false,
+        bool enableTracing = false,
+        string? metricsName = null,
+        CancellationToken ct = default)
         where T : class, new()
     {
         QueryBuilder<T> builder = From<T>();
         if (readFromReplica) builder = builder.ForRead();
+        if (enableTracing) builder = builder.WithTracing();
+        if (metricsName is not null) builder = builder.WithMetrics(metricsName);
         return builder.QueryMultipleCoreAsync(sql, ct);
     }
 
