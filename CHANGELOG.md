@@ -2,6 +2,49 @@
 
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/) 规范。
 
+
+## [7.2.0] - 2026-12-06
+
+处置 52 条审查缺陷并完成两轮 API 审计：删除九项旧名与遗留类型，新增命令拦截器与三条编译期诊断。
+
+### 💔 破坏性/行为变更
+
+- **软删更新护栏默认开启**：单行、批量与 UPSERT 排除已软删行。带并发令牌时抛 `ConcurrencyConflictException`；需要更新或复活软删行改用 `RestoreAsync`，或对单次操作开 `IgnoreFilters()` / 全局开 `DbOptions.IgnoreSoftDeleteOnUpdate = true`。UPSERT 的 MySQL 形态用逐赋值项 `IF(...)` 包装（ODKU 无 WHERE，与既有租户守卫同机制）。
+- **批量 UPSERT 返回驱动受影响行数**：原返回输入实体数。MySQL 对更新行计 2、租户守卫未命中计 0；对账与进度改用 `entities.Count` 自行记账。
+- **`SaveAsync` 哨兵键改走 INSERT**：`int`/`long.MinValue` 与 `""` 不再视为有键。以哨兵值表示未赋键的代码改用 `0` / `null`，或改用 `InsertAsync` / `UpdateAsync` 显式表达意图。
+- **校验收紧**：分页前 `OrderBy()`、`maxRetries > 10`、主键空集与索引超限等改为编译期或启动期失败。逐项迁移动作见[升级指南](docs/升级指南.md)。
+- **特性沿基类链继承**：基类特性作用于派生实体。派生实体若缺 `deleted_at` / `tenant_id` 列，补列或改标到具体实体。
+- **拦截器所有权统一**：`OnBefore` 每调用触发一次，`DbOptions.*Interceptors` 归调用方。`Add*Interceptor` 加项由会话释放（修非池化路径的漏释放与误释放）；按尝试计数的埋点改为按调用计数。
+- **API 表面收敛**：六个旧名与 `CacheStore`/`DataSessionFactory<T>`/`[Schema]`/`[Database]` 删除，`IQueryInterceptor` 标 Obsolete。同版删除 `PalORM_Runtime.CommandSqls`/`CreateTableSql` 公共视图与 `CrudMetadata.Sqls`、契约版本升至 2；按 `docs/API参考.md` 替换表迁移。版本号经用户裁决保持 7.2.0（例外登记见 `bench/baselines/semver-exceptions.json`）。
+- **批量与 `BulkContext` 签名变化**：新增 `batchSize` 与归一回调。位置调用 `(entities, ct)` 改 `(entities, 0, ct)`，解构补末位变量。
+- **多结果集观测入口移除**：GridReader 无 `WithMetrics`/`WithTracing`。需要观测的调用方改在会话或连接外层埋点（命令拦截器按 ITM-548 不覆盖流式集）。
+- **`Select` 能力边界**：仅 `ToSql`/`AsDryRun` 可用，实体终结符抛 `NotSupportedException`。投影查询改用 `QueryStructsAsync<T>` + `[Projection] struct`；调用点出现 PALORM060（Info 级）。
+- **`WithCache` 契约收紧**：空 key 抛 `ArgumentException`。key 必须唯一标识全部参数值；复用同 key 于不同参数值会 false hit 返回旧结果。
+- **混合 Where/OrWhere 链改为标准左结合**：`Where(A).Where(B).OrWhere(C)` 由 `A AND (B OR C)` 改为 `(A AND B) OR C`。**混合链查询结果可能变化**，迁移见升级指南。
+- **引号内数字花括号显式失败**：引号内 `{0}` 抛 `FormatException`（原透传但插值参数仍被绑定，洞值静默丢失）。JSON 文本与非数字花括号继续透传，字面 `{0}` 用 `{{0}}` 转义。
+- **SQLite 脏句柄完整重初始化**：执行过原始 SQL 的句柄下次取用重跑整组 PRAGMA（原只重设 `foreign_keys`，其余调优项跨租期泄漏）。
+
+### 变更要点
+
+- **零装箱 API**：`CompiledQuery.ExecuteAsync` 0 至 4 参强类型重载（零 `object?[]` 分配）；`GetByKeyManyAsync<T,TKey>` 泛型重载（SQLite `json_each` / PG `= ANY` 零装箱）；`UpdateColumnsAsync(T, ReadOnlySpan<string>)` 列名重载；`ToPageAsync` 可空游标重载（修复 `lastValue = 0` 被判空游标导致的翻页死循环）；`IDbProvider` 三个 `static virtual` 成员（第三方 Provider 可选覆写零装箱参数创建）；`DbOptions.IgnoreSoftDeleteOnUpdate` 逃生口。
+- **Critical 修复**：多行批量参数池按行初始化 `DbType`；UNNEST 跨批复用数组补 null 覆盖；`BulkDeleteAsync` 拦截 null 键（SQLite `json_each` 此前会误删 `id = 0`）；复用槽首发类型快照封堵 `string → null → int` 穿透；`SessionOperationState` 单字原子化；外部共享连接不自建重建；PG LISTEN 改用原生 `WaitAsync` 保活；`GridReader` 补齐连接归还与读阶段判死。
+- **性能**：SQLite 每连接页缓存从 64MB 下调为引擎默认 2MB（mmap 256MB 保留）——C4 双轴实测单连接吞吐无显著差、32 连接 WorkingSet 增量由 ~103MB 降至 ~14MB。MySQL 多键读与批量删除（含软删与类型化重载）改为单参数 `JSON_TABLE` 键集，20K 键探针 0.48×（快 2.1 倍）、驱动侧分配 0.8 KB → 0；MySQL < 8.0.4 与 Guid/byte[] 等键形态自动回退分批 `IN`。`FormattableString` 格式化段级快路径（六种 SQL 形状 +19.0%~+46.1%，BDN 长期基线 454.3 ns / 608 B）；`GetByKeyMany` 类型化快路径与弹性解耦（20K 键分配 −55.2%）；`SessionOperationState.Exit` 按位 CAS 快路径；`DataSessionPool` 干净暖会话同步零分配租出。三条候选（`QueryBuilderTemplate` 拆结构、UNNEST `ReadOnlySpan` 填充、`PgCopyRowSink` 泛型化）探针测得 0.81% / 2.93% / 0.004%，低于 5% 行动线，已登记 `perf-ledger` 勿重开表。
+- **命令观测与分类修正**：开关由叠加改为合并，同一命令只发一份样本。`CommandKind` 分类与操作名同步修正（`ExecuteDeleteAsync` 报 `Delete`、聚合报 `Aggregate`、原始 SQL 报 `raw`），provider 标签统一小写方言名。〔内部〕
+- **52 条审查缺陷处置闭环**：2026-12-03 全量审查的 52 条全部落地（此前登记为「低优未修」或「契约裁决」的 8 条经用户裁决按最优方案修复，其中三条行为变更见上段），逐条证据见 `docs/全量代码审查报告-2026-12-03.md` 附录。〔内部〕
+- **测试与地板**：两轮审计新增锁定测试（拦截器矩阵、契约对称、快照门禁、例外登记）；本次实测（Release，2026-12-06）Core 1004 / SourceGen 318 / Integration 761 全绿，全仓 `[Test]` 声明 1962，地板随发布同步。〔内部〕
+- **命名收敛**：`DataSession.QueryMultipleAsync<T>(sql, readFromReplica, ct)`；`JoinRelated`/`ThenJoinRelated`/`SplitJoinQuery`/`BulkUpdateSetBasedAsync`/`ExecuteUpdateAsync`。
+- **新增诊断**：PALORM059（链式返回值作为语句丢弃，Warning）、PALORM060（Select 预览语义，Info）；两条都限定 PalORM.Core 程序集，用户扩展方法豁免。
+- **防误用**：44 个 `QueryBuilder<T>` 链式方法加 `[MustUseReturnValue]`（Core 内 internal polyfill，net11.0 BCL 无该类型），反射测试锁 44/44 覆盖。
+- **治理**：`public-api-snapshot --split` 把 5 个程序集快照分为 surface/internal 两分片（`semver-bump-check` 只读 surface 判定 MINOR）；18 个内部契约类型补 `[EditorBrowsable(Never)]` 与统一 doc 标记；`doc-consistency-check` 新增 D18 文档控制字符检查（`docs/API参考.md` 的 NUL 已清除）。〔内部〕
+- **命令拦截器**：`ICommandInterceptor`（`OnExecuting`/`OnExecuted`/`OnFailed`，`CommandContext`/`CommandResult`/`CommandKind`）+ `AuditCommandInterceptor`；注册面 `DbOptions.CommandInterceptors` / `DataSession.AddCommandInterceptor`；覆盖读、写、批量、存储过程、原始 SQL、聚合（Provider 内部 COPY 骨架与 GridReader 流式集除外，见 API 参考覆盖矩阵）。`DbOptions` 新增 `InterceptInternalCommands` / `EnableCommandTracing` / `EnableCommandMetrics`。`IQueryInterceptor` 定位改为查询语义钩子，行为不变。
+- **命令级脱敏**：`CommandContext` 新增 `SensitiveParameterMasks`；`AuditCommandInterceptor(logParameters: true)` 命中 `[SensitiveData]` 掩码的参数以掩码输出（原会写明文）；builder 五条执行管线把构建期掩码带入内核。
+- **门禁前移**：`public-api-snapshot --check` 进 pre-commit 第十二段（暂存含 `src/` 变更即比对 Debug 产物）；测试地板滞后改为提交时告警、CI 精确比对。〔内部〕
+- **契约治理**：`RegistryFragment.ApiVersion` 与 `PalORM_Runtime.ContractApiVersion` 版本握手（混用版本抛可读异常）；`scripts/internal-contract-scan.cs` 校验生成器发射面 ⊆ 名单 ∪ 用户 API 白名单；`semver-bump-check` 读 internal 分片，删除/改形判 MAJOR；名单扩至 20 类型（`ParameterNameCache`/`EntityFeatures` 归位）。〔内部〕
+- **批量更新行级诊断**：新增 `DiagnoseBulkUpdateConflictsAsync<T, TKey>`，冲突后返回 `Missing` / `VersionMismatch` 与库内版本；与更新同视角（软删 + 租户过滤）、只读、不改变 `BulkUpdateAsync` 的计数级契约，也不在更新热路径产生成本。
+- **长期不变量成文**：新增 `docs/架构不变量.md`（I1-I8 与可执行载体索引、`As*`/`For*` 前缀语义表）。
+- **审查遗留收口**：`SessionBatch` 释放标记改 `volatile`（跨线程可见性）；`EntityDataReader` 的 `IsClosed` 反映关闭态、`GetOrdinal` 精确命中后按忽略大小写回退（+2 锁定用例）；`BulkOperationFramework` 元数据与表名改单次注册表快照；`GridReader` 两处与 `StoredProcBuilder` 复用 `EntityInfoCache` 强类型行工厂槽；AutoTagging 关闭态的语法遍历登记为 Roslyn 增量管道下限（语义成本已归零）。〔内部〕
+- **行为修正**：QueryBuilder 值语义定案为「明确可变」并写入文档与测试（不可变副本方案构建路径实测回退 22.5% 被否）；PALORM059 判据收窄为只拦临时接收者（变量/字段/this 上的单独调用实际生效，不再误报）。缓存租户键加入类型名（`int 1` 与 `string "1"` 不再共享命名空间）；`CompiledQuery` 与 `QueryPipeline.QueryStructs` 执行原始 SQL 前标脏连接态；`QueryPipeline` 启动失败不再消耗一次性语义。
+
 ## [7.1.0] - 2026-11-26
 
 修复 MySQL 预编译与批处理的相互抵消，收紧物化容量启发，SQLite 自增主键去掉 `AUTOINCREMENT` 改为显式 opt-in。

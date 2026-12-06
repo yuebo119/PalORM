@@ -112,6 +112,40 @@ internal sealed class ParallelReadLeaseTests
     }
 
     [Test]
+    public async Task ParallelReadScope_RejectedWhileTransactionActive()
+    {
+        // F05 锁定（2026-12-04，P1-01）：并行读作用域与活动事务互斥——先开始事务流再
+        // EnterParallelReadScope 必须在入口立即失败（原实现静默建作用域，首个读操作才发现
+        // 冲突，且错误信息是泛化的"已有活动操作"）。
+        var state = new SessionOperationState();
+        _ = state.EnterTransactionFlow();
+
+        Exception? thrown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        {
+            state.EnterParallelReadScope();
+            return Task.CompletedTask;
+        });
+        await Assert.That(thrown!.Message).Contains("parallel read scope while a transaction is active");
+    }
+
+    [Test]
+    public async Task ReadLease_CountsAsCurrentOperationScope()
+    {
+        // F06 锁定（2026-12-04，P2-17）：读租约不写 owner——原 IsCurrentOperationScope 只看
+        // 单活动操作位，读租约内 DisposeAsync 不走"作用域内释放"拒绝分支，转而进入 slow
+        // dispose 等待自己持有的租约排空（必然超时）。纳入读租约后判定为真，Dispose 立即抛。
+        var state = new SessionOperationState();
+        state.EnterParallelReadScope();
+
+        using SessionOperationState.SessionOperationLease lease = state.EnterReadOnly();
+        await Assert.That(state.IsCurrentOperationScope).IsTrue();
+
+        await lease.DisposeAsync();
+        await Assert.That(state.IsCurrentOperationScope).IsFalse();
+        state.ExitParallelReadScope();
+    }
+
+    [Test]
     public async Task ForParallelReads_ConcurrentQueriesOnOneSession_Succeed()
     {
         // 端到端烟测：作用域内并发只读查询各自取得独立连接（未配置读路由时回落主连接串）

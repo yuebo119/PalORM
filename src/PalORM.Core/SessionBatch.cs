@@ -2,7 +2,8 @@ using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>事务/多语句场景的显式批量执行器——把 N 条语句的往返压成一次（方言支持时）。
+/// <summary><b>写批</b>执行器（SessionBatch = 写批；读批见 <see cref="QueryPipeline{TProvider}"/>）——
+/// 事务/多语句场景把 N 条语句的往返压成一次（方言支持时）。
 /// <para><b>收益实测（PG 远程，事务内 10 条 INSERT，60 轮中位）</b>：逐条 4.56 ms →
 /// 批量 1.33 ms（**3.4×**，每语句消除 ~324µs RTT）。语句数越多、RTT 越大，收益越大。</para>
 /// <para><b>方言行为</b>：PostgreSQL 走 <c>DbBatch</c> 真单往返；MySQL 走 <c>DbBatch</c>
@@ -36,11 +37,28 @@ public sealed class SessionBatch<TProvider> : IDisposable
     /// <summary>Append 与执行期快照的互斥门（OPS-002，2026-09-22）——门内只做 List 增删与拷贝，
     /// 不做 await（本仓库"lock 内无 await"纪律）。</summary>
     private readonly Lock _gate = new();
-    private bool _disposed;
+    /// <summary>M7③（2026-12-06）：释放标记改为 volatile——Dispose 与 Append/Execute 可在不同线程
+    /// 并发（批量构建在后台线程、释放在前台）；普通 bool 的读写无跨线程可见性保证，可能让
+    /// Dispose 后的 Append 静默成功，或让已释放检查读到陈旧 false。重复置位幂等，无需 Interlocked。</summary>
+    private volatile bool _disposed;
+    /// <summary>框架内部批（迁移 DDL 等）——以 <see cref="CommandKind.Ddl"/> 走内核并标
+    /// <see cref="CommandContext.IsInternal"/>，默认不触发用户命令拦截器（P1-5/T20，2026-12-06）。
+    /// 公开 <see cref="SessionBatch{TProvider}"/> 的用户语句保持 Raw + 非内部。</summary>
+    private bool _isInternal;
+    private CommandKind _kind = CommandKind.Raw;
 
     internal SessionBatch(DataSession<TProvider> session)
     {
         _session = session;
+    }
+
+    /// <summary>把本批标记为框架内部 DDL 批（迁移建表）：内核按 <see cref="CommandKind.Ddl"/> +
+    /// 内部命令处理（默认不进用户拦截器，打开 <see cref="DbOptions.InterceptInternalCommands"/>
+    /// 时可见）。internal——只有迁移路径调用。</summary>
+    internal void MarkInternalDdl()
+    {
+        _isInternal = true;
+        _kind = CommandKind.Ddl;
     }
 
     /// <summary>追加一条非查询语句（编译期参数化）。可链式。</summary>
@@ -124,7 +142,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
                     AddParameters(command.Parameters, values);
                     batch.BatchCommands.Add(command);
                 }
-                return await _session.ExecuteBatchWithPoisonAsync(batch, ct).ConfigureAwait(false);
+                return await _session.ExecuteBatchWithPoisonAsync(batch, _kind, ct, isInternal: _isInternal).ConfigureAwait(false);
             }
             finally
             {
@@ -153,14 +171,16 @@ public sealed class SessionBatch<TProvider> : IDisposable
         if (TProvider.Dialect != SqlDialect.Sqlite || statements.Count <= 1)
             return null;
 
+        // M7（2026-12-03）：无参 FormattableString（ArgumentCount == 0）也允许合并；
+        // 且语句末尾可能含 -- 行注释，先补 \n 再加 ; 防止分号被注释吞掉。
         foreach ((string _, FormattableString? values) in statements)
-            if (values is not null)
+            if (values is not null && values.ArgumentCount > 0)
                 return null;
 
         var mergedSql = new System.Text.StringBuilder();
         for (int i = 0; i < statements.Count; i++)
         {
-            if (i > 0) mergedSql.Append(";\n");
+            if (i > 0) mergedSql.Append("\n;\n");
             mergedSql.Append(statements[i].Sql);
         }
 
@@ -168,7 +188,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
         mergedCmd.Transaction = transaction;
         mergedCmd.CommandTimeout = _session.BatchCommandTimeoutSeconds;
         mergedCmd.CommandText = mergedSql.ToString();
-        return await _session.ExecuteRowsWithPoisonAsync(mergedCmd, ct).ConfigureAwait(false);
+        return await _session.ExecuteRowsWithPoisonAsync(mergedCmd, _kind, ct, isInternal: _isInternal).ConfigureAwait(false);
     }
 
     /// <summary>回退：顺序执行（语句顺序 = 追加顺序，行为与分别 ExecuteAsync 等价）。
@@ -205,7 +225,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
                     // 非 SQLite 走逐条新建命令（cmd 每条新实例，无复用面）
                     cmd.Parameters.Clear();
                     AddParameters(cmd.Parameters, values);
-                    total += await _session.ExecuteRowsWithPoisonAsync(cmd, ct).ConfigureAwait(false);
+                    total += await _session.ExecuteRowsWithPoisonAsync(cmd, _kind, ct, isInternal: _isInternal).ConfigureAwait(false);
                 }
                 finally
                 {

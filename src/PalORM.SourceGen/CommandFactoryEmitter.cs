@@ -394,12 +394,16 @@ internal static class CommandFactoryEmitter
             string property = $"entity.{col.EscapedPropertyName}";
             if (NeedsNullGuard(col))
             {
-                // 可空**值类型**（含可空枚举）：模式匹配让编译器知道 v 非 null。可空枚举的
-                // `(E)x` 转换在 x 为 null 时抛，且裸 `.Value` 访问触发 CS8629；null 走数组默认值
-                //（= SQL NULL）。
+                // 可空值类型（含可空枚举）、可空对象型 OwnedJson 或可空转换器列：模式匹配让编译器
+                // 知道 v 非 null。C2（2026-12-03）：数组跨批复用，null 必须显式写回 default 覆写上一批残留值。
+                string defaultExpr = IsReferenceElementType(ArrayElementProviderTypeName(col)) ? "default!" : "default";
                 sb.AppendLine($"                if ({property} is {{ }} v{index})");
                 sb.AppendLine($"                {{");
                 sb.AppendLine($"                    column{index}[i] = {ArrayElementValueExpression(col, $"v{index}")};");
+                sb.AppendLine($"                }}");
+                sb.AppendLine($"                else");
+                sb.AppendLine($"                {{");
+                sb.AppendLine($"                    column{index}[i] = {defaultExpr};");
                 sb.AppendLine($"                }}");
             }
             else
@@ -606,8 +610,10 @@ internal static class CommandFactoryEmitter
         // 赋值 `values[i] = <object>` 对 decimal/DateTime/enum 等主键是 CS0266（构建中断，
         // 单值 binder 因包了 (object) 不受影响）。故数组路径显式要求目标类型定型。
         string castExpr = BuildKeyCastExpression(col, "keys[start + i]", requireElementType: true);
-        string elementType = NormalizeClrType(
-            col.ConverterTypeName is null ? col.ClrTypeName : col.ProviderClrTypeName);
+        // P0-04（2026-12-04）：元素类型与元素值同源——枚举主键按 [StoreAs] 存储形态取
+        // provider 类型（AsString→string / AsInt32→int / AsInt64→long），与
+        // BuildKeyCastExpression 的枚举分支产出逐位一致；其余列沿用原表达式。
+        string elementType = ArrayElementProviderTypeName(col);
         string elementValue = col.ConverterTypeName is null
             ? castExpr
             : $"_conv_{col.PropertyName}.ToProvider({castExpr})";
@@ -643,6 +649,17 @@ internal static class CommandFactoryEmitter
             // 此前原样装箱（(object)key）与 int/long 的归一处理不对称，异型 key 靠驱动隐式转换。
             // 同型装箱值 ChangeType 直返，行为不变。Converter 列保持原类型化 cast（先归一到 CLR 侧）。
             _ when col.ConverterTypeName is not null => $"(({col.ClrTypeName}){keyExpr})",
+            // P0-04（2026-12-04）：枚举与 byte[] 主键不得走 ChangeType（对两者必抛
+            // InvalidCastException，使 Delete/GetByKey/BulkDelete 三路径对这类主键全部运行时
+            // 失败）。枚举按 [StoreAs] 存储策略产出 provider 值（与 GetParameterValueExpressionCore
+            // 的写路径同形）；byte[] 直接类型化 cast（键由调用方以声明类型传入，cast 即解箱）。
+            _ when col.EnumStorage == EnumStorageKind.AsString
+                => $"EnumStr_{col.PropertyName}(({col.EnumClrTypeName}){keyExpr})",
+            _ when col.EnumStorage == EnumStorageKind.AsInt32
+                => $"(int)({col.EnumClrTypeName}){keyExpr}",
+            _ when col.EnumStorage == EnumStorageKind.AsInt64
+                => $"(long)({col.EnumClrTypeName}){keyExpr}",
+            _ when IsByteArrayClrType(col.ClrTypeName) => $"((byte[]){keyExpr})",
             // requireElementType：数组路径（元素赋值给 T[]）必须定型——ChangeType 静态返回 object，
             // 不加转换就是 CS0266（decimal/DateTime/enum 等主键整实体构建中断，2026-10-05 审计复现）。
             // 单值路径（写入参数 Value）由调用方包 (object)，故默认 false 保持原形态。
@@ -650,6 +667,13 @@ internal static class CommandFactoryEmitter
                 ? $"(({NormalizeClrType(col.ClrTypeName)})global::System.Convert.ChangeType({keyExpr}, typeof({col.ClrTypeName}), global::System.Globalization.CultureInfo.InvariantCulture))"
                 : $"global::System.Convert.ChangeType({keyExpr}, typeof({col.ClrTypeName}), global::System.Globalization.CultureInfo.InvariantCulture)"
         };
+
+    /// <summary>P0-04：<c>byte[]</c> 主键判定——Roslyn 的 <c>ToDisplayString</c> 形态在别名限定
+    /// 上下文下可能是 <c>byte[]</c> / <c>System.Byte[]</c> / <c>global::System.Byte[]</c>，
+    /// 三种都按字节数组处理（其余数组类型不受影响）。</summary>
+    private static bool IsByteArrayClrType(string clrTypeName)
+        => NormalizeClrType(clrTypeName) is "byte[]" or "global::System.Byte[]"
+            or "System.Byte[]" or "Byte[]";
 
     private static void GenerateHasDefaultKeyBody(TableModel model, StringBuilder sb)
     {
@@ -659,7 +683,20 @@ internal static class CommandFactoryEmitter
             sb.AppendLine("        return true;");
             return;
         }
-        sb.AppendLine($"        return global::System.Collections.Generic.EqualityComparer<{pkColumn.ClrTypeName}>.Default.Equals(entity.{pkColumn.EscapedPropertyName}, default);");
+        string pkExpression = $"entity.{pkColumn.EscapedPropertyName}";
+        bool isStringKey = pkColumn.ClrTypeName.Contains("String", StringComparison.OrdinalIgnoreCase);
+        bool isIntKey = pkColumn.ClrTypeName == "int"
+            || pkColumn.ClrTypeName.Contains("Int32", StringComparison.OrdinalIgnoreCase);
+        bool isLongKey = pkColumn.ClrTypeName == "long"
+            || pkColumn.ClrTypeName.Contains("Int64", StringComparison.OrdinalIgnoreCase);
+        if (isStringKey)
+            sb.AppendLine($"        return string.IsNullOrEmpty({pkExpression});");
+        else if (isIntKey)
+            sb.AppendLine($"        return {pkExpression} == 0 || {pkExpression} == int.MinValue;");
+        else if (isLongKey)
+            sb.AppendLine($"        return {pkExpression} == 0 || {pkExpression} == long.MinValue;");
+        else
+            sb.AppendLine($"        return global::System.Collections.Generic.EqualityComparer<{pkColumn.ClrTypeName}>.Default.Equals({pkExpression}, default);");
     }
 
     private static void GenerateIncrementVersionBody(TableModel model, StringBuilder sb)
@@ -991,7 +1028,7 @@ internal static class CommandFactoryEmitter
     /// 或 byte[] 列（Binary 确定性契约，S3）。调用方已保证 DbTypeFor 非空（string/int/long/
     /// byte[] 等映射内类型）。</summary>
     private static bool NeedsPoolDbTypeHint(ColumnModel col)
-        => col.IsNullable || IsBinaryColumn(col);
+        => col.IsNullable || col.IsNullabilityUnknown || IsBinaryColumn(col);
 
     // v4.1：MySQL INSERT + SELECT LAST_INSERT_ID() 预构建，消除运行时 string 拼接
     internal static string BuildInsertWithLastInsertIdSql(
@@ -1026,7 +1063,7 @@ internal static class CommandFactoryEmitter
         }
         if (cc is not null)
         {
-            sb.AppendLine($"        {{ var p = cmd.CreateParameter(); p.ParameterName = \"@p{pi}\"; p.Value = entity.{cc.EscapedPropertyName}; cmd.Parameters.Add(p); }}");
+            sb.AppendLine($"        {{ var p = cmd.CreateParameter(); p.ParameterName = \"@p{pi}\"; {DbTypeHint(cc)}p.Value = entity.{cc.EscapedPropertyName}; cmd.Parameters.Add(p); }}");
         }
     }
 
@@ -1063,7 +1100,7 @@ internal static class CommandFactoryEmitter
         }
         if (cc is not null)
         {
-            sb.AppendLine($"        {{ var p = cmd.CreateParameter(); p.ParameterName = global::PalORM.ParameterNameCache.GetName(parameterOffset + {pi}); p.Value = entity.{cc.EscapedPropertyName}; cmd.Parameters.Add(p); }}");
+            sb.AppendLine($"        {{ var p = cmd.CreateParameter(); p.ParameterName = global::PalORM.ParameterNameCache.GetName(parameterOffset + {pi}); {DbTypeHint(cc)}p.Value = entity.{cc.EscapedPropertyName}; cmd.Parameters.Add(p); }}");
         }
     }
 
@@ -1194,7 +1231,7 @@ internal static class CommandFactoryEmitter
     private static string WrapAsParameterValue(ColumnModel col, string coreExpression)
     {
         string property = $"entity.{col.EscapedPropertyName}";
-        return col.IsNullable
+        return col.IsNullable || col.IsNullabilityUnknown
             ? $"{property} is null ? global::System.DBNull.Value : (object){coreExpression}"
             : $"(object){coreExpression}";
     }
@@ -1293,7 +1330,7 @@ internal static class CommandFactoryEmitter
             if (rawType.EndsWith("?", StringComparison.Ordinal)) rawType = rawType.Substring(0, rawType.Length - 1);
             bool isCharColumn = rawType is "char" or "global::System.Char";
             if (isCharColumn) expr = $"{expr}.ToString()";
-            if (col.IsNullable)
+            if (col.IsNullable || col.IsNullabilityUnknown)
             {
                 string valueArg = NeedsValueUnwrap(col) ? $"{expr}.Value" : expr;
                 sb.AppendLine($"        if (entity.{col.EscapedPropertyName} is null) {{ sink.WriteNull({ordinal}); }} else {{ sink.{method}({ordinal}, {valueArg}); }}");

@@ -52,7 +52,7 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandTimeout = ProbeCommandTimeoutSeconds;
             int columnNameOrdinal = TProvider.ConfigureSchemaCommand(cmd, tableName);
             await using DbDataReader reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            var dbColumns = new HashSet<string>();
+            var dbColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 dbColumns.Add(reader.GetString(columnNameOrdinal));
 
@@ -162,6 +162,8 @@ public sealed partial class DataSession<TProvider>
             tableNames.Add(PalORM_Runtime.TableNames[type]);
         }
 
+        ThrowIfMigrationBlockedByTransaction();
+
         var accumulator = new MigrationAccumulator();
         bool transactional = TProvider.Dialect is SqlDialect.Sqlite or SqlDialect.PostgreSql;
 
@@ -206,11 +208,7 @@ public sealed partial class DataSession<TProvider>
             _ => null,
         };
         if (analyzeSql is not null)
-        {
-            await using DbCommand analyzeCmd = CreateCommand();
-            analyzeCmd.CommandText = analyzeSql;
-            await analyzeCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
+            await AnalyzeAfterMigrationAsync(analyzeSql, ct).ConfigureAwait(false);
         // 漂移检测（默认关闭）：只建不改的迁移成功返回不等于 schema 已跟上实体声明。
         // 放在 ANALYZE 之后：列查询要读到最新 schema，且 ANALYZE 不改变列集合。
         MigrationResult drifted = await ApplySchemaDriftAsync(result, ct).ConfigureAwait(false);
@@ -220,6 +218,41 @@ public sealed partial class DataSession<TProvider>
             _lastMigrationResult = result;
         }
         return result;
+    }
+
+    /// <summary>F12（2026-12-04，P1-08）：MySQL 事务内迁移明确拒绝——MySQL DDL 隐式提交，
+    /// 在调用方事务内执行迁移会静默提交该事务（后续 Rollback 无效、前置写入"消失"）。
+    /// 本会话自身的迁移 DDL 本就放在事务外逐条执行（见 ExecuteMigrationDdlAsync），但外部
+    /// 事务仍会被第一条 DDL 隐式提交；入口拒绝给出可定位的错误。</summary>
+    private void ThrowIfMigrationBlockedByTransaction()
+    {
+        if (TProvider.Dialect == SqlDialect.MySql && _operationState.HasUsableTransaction)
+        {
+            throw new NotSupportedException(
+                "MigrateAsync cannot run inside an active transaction on MySQL: MySQL DDL statements "
+                + "cause implicit commits and would silently commit the caller's transaction. "
+                + "Run the migration outside the transaction.");
+        }
+    }
+
+    /// <summary>F12（2026-12-04，P2-19）：后置统计刷新失败不得改写迁移结果——DDL 已提交，
+    /// 让 ANALYZE/optimize 的失败把 MigrateAsync 变成异常会让调用方以为迁移失败。
+    /// 降级为警告（有 logger 才发声，与漂移检测同口径）。</summary>
+    private async ValueTask AnalyzeAfterMigrationAsync(string analyzeSql, CancellationToken ct)
+    {
+        try
+        {
+            await using DbCommand analyzeCmd = CreateCommand();
+            analyzeCmd.CommandTimeout = ProbeCommandTimeoutSeconds;
+            analyzeCmd.CommandText = analyzeSql;
+            await analyzeCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+            and not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                exception, "Post-migration statistics refresh failed; the migration result is unaffected.");
+        }
     }
 
     /// <summary>漂移检测的开关与结果合并（从 MigrateWithResultAsync 抽出，降 S3776）：
@@ -335,9 +368,13 @@ public sealed partial class DataSession<TProvider>
     /// 常量 SQL、零参数，表名在内存里与注册表比对，不拼接任何外部输入。</summary>
     private async ValueTask<Dictionary<string, HashSet<string>>> ReadInformationSchemaColumnsAsync(CancellationToken ct)
     {
+        // B11（2026-12-04，P2-24）：PG 用 current_schemas(false) 覆盖 search_path 的**全部**
+        // schema——原 current_schema() 只取首个，多 schema 搜索路径下其它 schema 的表被误报
+        // "not found in database"。MySQL 侧 DATABASE() 是当前库（单库语义正确，保持）。
         string sql = TProvider.Dialect == SqlDialect.MySql
             ? "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
-            : "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()";
+            : "SELECT table_name, column_name FROM information_schema.columns "
+                + "WHERE table_schema = ANY(current_schemas(false))";
         await using DbCommand cmd = CreateCommand();
         cmd.CommandText = sql;
         cmd.CommandTimeout = ProbeCommandTimeoutSeconds;
@@ -365,15 +402,15 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>清空本会话生效的查询缓存（ADR-O C3：写后显式失效 API）。
     /// <para>解析口径与查询路径同源（<see cref="DbOptions.QueryCache"/> 注入优先，未注入时为
-    /// 进程级默认实例 <see cref="CacheStore.Default"/>，对照 QueryBuilder 构造的
-    /// <c>ctx.QueryCache ?? CacheStore.Default</c>）。注意清的是"缓存实例"而非"本会话创建的
+    /// 进程级默认实例 <see cref="ScopedQueryCache.Default"/>，对照 QueryBuilder 构造的
+    /// <c>ctx.QueryCache ?? ScopedQueryCache.ResolveDefaultBucket</c>）。注意清的是"缓存实例"而非"本会话创建的
     /// 条目"：注入实例被多会话共享时全部失效（语义即"该缓存整体已过期"）；默认实例影响全部
-    /// 未注入会话（与 <see cref="CacheStore.Clear"/> 同语义）。</para>
+    /// 未注入会话（与 <see cref="ScopedQueryCache.Clear"/> 同语义）。</para>
     /// <para><b>ADR-O 定位</b>：TTL 最终一致（C1）语义不变，本方法是显式收窄失效窗口的
     ///  opt-in——写后调用即写后读一致，忘调 = 等价旧行为，无更差。典型 recipe：
     /// <c>await db.InsertAsync(e); db.EvictQueryCache();</c></para></summary>
     public void EvictQueryCache()
-        => (_options.QueryCache ?? CacheStore.Default).Clear();
+        => (_options.QueryCache ?? ScopedQueryCache.Default).Clear();
 
     /// <summary>迁移 DDL 执行编排（2026-10-31）：PG/SQLite 走单事务，MySQL 走逐条执行。
     /// 事务路径由 <see cref="RunInTransactionScopeAsync"/> 负责提交/回滚与登记还原。</summary>
@@ -465,6 +502,9 @@ public sealed partial class DataSession<TProvider>
         }
 
         using SessionBatch<TProvider> batch = CreateBatch();
+        // P1-5/T20：迁移建表 DDL 是框架内部命令——标 IsInternal 后默认不触发用户命令拦截器
+        // （打开 InterceptInternalCommands 时以 CommandKind.Ddl 可见）。原实现按 Raw 非内部执行。
+        batch.MarkInternalDdl();
         foreach (string ddl in tableDdls)
             _ = batch.AppendRaw(ddl);
         try
@@ -503,6 +543,8 @@ public sealed partial class DataSession<TProvider>
         try
         {
             using SessionBatch<TProvider> batch = CreateBatch();
+            // P1-5/T20：事务内建表同口径（内部 DDL，默认不进用户拦截器）。
+            batch.MarkInternalDdl();
             foreach (string ddl in tableDdls)
                 _ = batch.AppendRaw(ddl);
             _ = await batch.ExecuteNonQueryAsync(operation.Owner, ct).ConfigureAwait(false);
@@ -570,7 +612,10 @@ public sealed partial class DataSession<TProvider>
             indexCmd.CommandTimeout = _options.CommandTimeoutSeconds;  // ITM-769：同建表命令
             try
             {
-                await indexCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                // P1-5/T20：索引 DDL 改走统一内核（原直执行完全无事件）——CommandKind.Ddl +
+                // IsInternal 使其默认不进用户拦截器，打开 InterceptInternalCommands 时可见。
+                _ = await ExecuteRowsWithPoisonAsync(
+                    indexCmd, CommandKind.Ddl, ct, isInternal: true).ConfigureAwait(false);
                 await ExecuteIndexSavepointAsync(
                     transaction, useSavepoint, $"RELEASE SAVEPOINT {savepoint}", ct)
                     .ConfigureAwait(false);
@@ -592,8 +637,16 @@ public sealed partial class DataSession<TProvider>
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                await RollbackIndexSavepointAsync(transaction, useSavepoint, savepoint, ct)
-                    .ConfigureAwait(false);
+                MarkConnectionPoisoned(exception);
+                try
+                {
+                    await RollbackIndexSavepointAsync(transaction, useSavepoint, savepoint, ct)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception rollbackEx)
+                {
+                    exception.Data["PalORM.SavepointRollbackException"] = rollbackEx;
+                }
                 // 失败项进入结构化结果；异常照常抛出，事务路径由上层回滚。
                 accumulator.FailedIndexes.Add(new MigrationFailure(indexDdl, exception.GetType().Name));
                 throw;
@@ -634,7 +687,10 @@ public sealed partial class DataSession<TProvider>
             // ITM-723(r20)：CommandTimeout.Seconds==0 是 ADO.NET 的"无限等待"语义，与注释意图
             // 相反（服务端/网络挂起时探活永不返回）。Zero 配置下改用有限默认值兜底。
             cmd.CommandTimeout = ProbeCommandTimeoutSeconds;
-            await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            // P1-5/T20：健康检查走统一内核（原直执行，HealthCheck 无生产者）——内部命令默认
+            // 不进用户拦截器；失败经内核判死置位（健康检查失败 = 连接不可用，下次操作重建）。
+            _ = await ExecuteScalarWithPoisonAsync(
+                cmd, CommandKind.HealthCheck, ct, isInternal: true).ConfigureAwait(false);
             return new HealthResult(true, sw.Elapsed, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -659,13 +715,13 @@ public sealed partial class DataSession<TProvider>
     }
 }
 
-/// <summary>迁移结果（2026-10-31）——成功与失败共用的结构化报告。
-/// <para><see cref="Tables"/> 是本次迁移涉及的实体表名（DDL 已提交执行；MySQL 上可能部分已提交）。
-/// <see cref="CreatedIndexes"/> 是执行成功且未被幂等跳过的索引 DDL。
-/// <see cref="SkippedIndexes"/> 是重名对象幂等跳过的索引 DDL。
-/// <see cref="FailedIndexes"/> 是失败的索引 DDL 与异常类型名。
-/// <see cref="Transactional"/> 为 true 表示该方言走事务 DDL（PG/SQLite）；
-/// <see cref="RolledBack"/> 为 true 表示失败路径已回滚（MySQL 恒 false）。</para></summary>
+/// <summary>迁移结果（2026-10-31）——成功与失败共用的结构化报告。</summary>
+/// <param name="Tables">本次迁移涉及的实体表名（DDL 已提交执行；MySQL 上可能部分已提交）。</param>
+/// <param name="CreatedIndexes">执行成功且未被幂等跳过的索引 DDL。</param>
+/// <param name="SkippedIndexes">重名对象幂等跳过的索引 DDL。</param>
+/// <param name="FailedIndexes">失败的索引 DDL 与异常类型名。</param>
+/// <param name="Transactional">true 表示该方言走事务 DDL（PG/SQLite）。</param>
+/// <param name="RolledBack">true 表示失败路径已回滚（MySQL 恒 false）。</param>
 public sealed record MigrationResult(
     IReadOnlyList<string> Tables,
     IReadOnlyList<string> CreatedIndexes,
@@ -683,4 +739,6 @@ public sealed record MigrationResult(
 }
 
 /// <summary>迁移失败项——索引 DDL 原文与异常类型名（不含异常消息，避免拓扑信息泄露）。</summary>
+/// <param name="Statement">失败的索引 DDL 原文。</param>
+/// <param name="ErrorType">异常类型名（不透传 Message，避免泄露主机/端口/库名等拓扑信息）。</param>
 public sealed record MigrationFailure(string Statement, string ErrorType);

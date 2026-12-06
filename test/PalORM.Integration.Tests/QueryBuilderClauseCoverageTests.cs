@@ -88,7 +88,7 @@ public sealed class QueryBuilderClauseCoverageTests
         await Assert.That(byName).Contains("UPDATE");
 
         // 真实执行一次，确认 SET 子句可用而非仅文本正确
-        int affected = await db.From<Order>().Where($"Id = {1L}").Set("Status", "Z").ExecuteNonQueryAsync();
+        int affected = await db.From<Order>().Where($"Id = {1L}").Set("Status", "Z").ExecuteUpdateAsync();
         await Assert.That(affected).IsEqualTo(1);
         Order? updated = await db.From<Order>().Where($"Id = {1L}").FirstOrDefaultAsync();
         await Assert.That(updated).IsNotNull();

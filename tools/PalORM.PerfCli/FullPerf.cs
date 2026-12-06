@@ -84,9 +84,12 @@ internal static class FullPerf
         // 否则 BDN 失败被吞、推迟到门禁 FATAL"结果目录不存在"才暴露（B104 家族）。
         // 2026-11-02 降参 3/5 → 2/3：门禁三条阈值里，分配（+20%）与分配比（+10%）都是确定性量，
         // 与迭代次数无关；耗时比（+30%）是同轮比值且容差宽。省约 40~60 秒。
+        // 2026-12-06 修：757f509（P-04 长期回归）把 PalORM_Format_LongColumns 登记进基线，
+        // 但 filter 未同步，导致每轮门禁必报「结果缺失」。按方法名精确补跑，不展开整个
+        // SqlBuildBenchmarks（其余 3 个方法无基线条目，跑也不参与判定）。
         int bdnExit = Perf.RunFiltered("dotnet",
             $"run --project \"{benchDir}\" -c Release --no-build -- " +
-            "--filter *CrudBenchmarks* *OrmComparisonBenchmarks* " +
+            "--filter *CrudBenchmarks* *OrmComparisonBenchmarks* *PalORM_Format_LongColumns* " +
             "--launchCount 1 --warmupCount 2 --iterationCount 3 --exporters json",
             Path.Combine(logDir, "bdn.log"), "Global total");
         // B131（2026-10-04 实测）：BDN filter 失配（含 glob 展开形态）时进交互/打印清单后仍退 0——

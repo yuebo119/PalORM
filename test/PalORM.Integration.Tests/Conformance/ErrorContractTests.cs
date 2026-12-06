@@ -231,7 +231,7 @@ public sealed class ErrorContractTests
             await Assert.That(async () => await db.From<CfTimeoutProbeEntity>()
                     .Where($"SLEEP(5) = 0")
                     .Set(x => x.Name, "x")
-                    .ExecuteNonQueryAsync())
+                    .ExecuteUpdateAsync())
                 .Throws<TimeoutException>();
         }
         finally

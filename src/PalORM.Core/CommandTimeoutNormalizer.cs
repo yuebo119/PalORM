@@ -83,7 +83,11 @@ internal static class CommandTimeoutNormalizer
         if (ex is TimeoutException)
             return null;
         if (ex.InnerException is TimeoutException timeout)
-            return new TimeoutException(timeout.Message, ex);
+        {
+            var unwrapped = new TimeoutException(timeout.Message, ex);
+            unwrapped.Data["PalORM.InfrastructureTimeout"] = true;
+            return unwrapped;
+        }
         if (IsPastDeadline(startTimestamp, timeoutSeconds))
         {
             // 越过截止线后驱动抛出任何类型都视为超时的表现：截止线已过，命令不可能正常完成。
@@ -107,12 +111,13 @@ internal static class CommandTimeoutNormalizer
 
     private static void ThrowIfElapsed(long startTimestamp, int timeoutSeconds)
     {
-        // M2：成功路径用严格截止线判定，不用容差——容差只用于异常路径（驱动可能提前中断）。
-        // 用容差会把 [timeout-50ms, timeout) 区间的成功结果误判为超时。
+        // F15（2026-12-04，P1-11）：成功路径与异常路径共用含容差的截止线判定。
+        // 原 M2 用严格 >= 的理由（"容差会把 [timeout-50ms, timeout) 的成功结果误判为超时"）
+        // 权衡反了：MySQL 驱动中断查询后<b>不抛异常、返回部分结果</b>（D7 语义），中断发生在
+        // 0.988~0.993s 时严格判定判为未越线——部分结果被当作成功返回（静默数据错误）。
+        // 50ms 窗口内的正常完成被误判为超时是可见错误，两害相权取可见。
         if (startTimestamp == 0L || timeoutSeconds <= 0) return;
-        double elapsedSeconds =
-            (Stopwatch.GetTimestamp() - startTimestamp) / (double)Stopwatch.Frequency;
-        if (elapsedSeconds >= timeoutSeconds)
+        if (IsPastDeadline(startTimestamp, timeoutSeconds))
         {
             // L1：打基础设施超时标记，让调用方按 PalORM.InfrastructureTimeout 归入熔断
             var timeout = new TimeoutException(

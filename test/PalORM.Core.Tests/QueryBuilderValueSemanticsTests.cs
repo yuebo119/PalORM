@@ -1,6 +1,10 @@
 using System.Data.Common;
 using PalORM.Sqlite;
 
+// PALORM059 文件级豁免：本文件验证写时复制语义——故意丢弃链式返回值并断言原变量
+// 不生效。规则命中是预期行为（测试对象就是该误用形态）；豁免不扩散到其他文件。
+#pragma warning disable PALORM059
+
 namespace PalORM.Core.Tests;
 
 public sealed class QueryBuilderValueSemanticsTests

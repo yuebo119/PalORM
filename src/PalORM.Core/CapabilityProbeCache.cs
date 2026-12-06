@@ -9,6 +9,12 @@ namespace PalORM;
 /// SHOW VARIABLES 跨网段 0.3~2ms，短事务场景可占总延迟三成，量测见 MySqlProvider L1）。
 /// 键取改写后连接串（<c>CreateConnection</c> 的完整输出，与
 /// RewrittenConnectionStringCache 的键控先例同族语义）。</para>
+/// <para><b>键存 64 位指纹而非连接串原文（S-08，2026-12-04）</b>：连接串可含明文密码，
+/// 以原文作静态字典键会让凭据常驻进程堆并可被 dump 读出。入口处即经
+/// <see cref="ConnectionStringFingerprint"/>（与 <see cref="CircuitBreakerRegistry"/> 同一算法）
+/// 收敛为 ulong 键；<see cref="Invalidate"/>、<see cref="MarkNegative"/>、
+/// <see cref="IsNegativeFresh"/> 的 string 参数同样立即转指纹，字典与条目不再持有明文。
+/// 相等语义与原文键等价到 2^-64 碰撞概率（碰撞仅表现为两条连接串共享探测结论）。</para>
 /// <para><b>TTL 与失效</b>：TTL 由调用方传入（既有两处均 60s——服务端变量可运行时变更，
 /// 短 TTL 让配置刷新在一分钟内生效）；<see cref="Invalidate"/> 供失败后强制重探测路径
 /// （ITM-892 族）。探测委托抛异常 = 本次不写缓存、异常原样上抛（探测故障不固化为能力
@@ -31,10 +37,14 @@ internal static class CapabilityProbeCache<T>
         Justification = "按 T 分字典正是本底座的设计语义（local_infile 与版本形态两类探测互不共享、"
         + "互不互撞，类文档第三段）；消费面封闭于本程序集与 Provider 程序集的两处探测点，"
         + "不存在需要跨闭合类型共享字典的场景。")]
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ProbeEntry> Cache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, ProbeEntry> Cache = new();
 
     /// <summary>当前条目数（测试观测点，2026-10-31）。</summary>
     internal static int CountForTests => Cache.Count;
+
+    /// <summary>正结果缓存键快照（S-08 测试观测点）——键是 64 位指纹，类型本身即证明
+    /// 连接串原文不驻留在字典中；测试据此断言"仅密码不同 → 两个键"。</summary>
+    internal static ulong[] CacheFingerprintKeysForTests => [.. Cache.Keys];
 
     /// <summary>命中未过期条目直接返回；否则执行 <paramref name="probe"/> 并写入缓存后返回。
     /// 并发同键未命中时可能各探一次（幂等探测，与原 ConditionalWeakTable.AddOrUpdate 同
@@ -45,7 +55,8 @@ internal static class CapabilityProbeCache<T>
         Func<CancellationToken, ValueTask<T>> probe,
         CancellationToken ct)
     {
-        if (Cache.TryGetValue(key, out ProbeEntry? cached)
+        ulong fingerprint = ConnectionStringFingerprint.Compute(key);
+        if (Cache.TryGetValue(fingerprint, out ProbeEntry? cached)
             && PalORMClock.Now < cached.ExpiresAtTicks)
         {
             return cached.Value;
@@ -54,8 +65,8 @@ internal static class CapabilityProbeCache<T>
         T value = await probe(ct).ConfigureAwait(false);
         if (Cache.Count >= MaxEntries)
             Cache.Clear();
-        Cache[key] = new ProbeEntry(value, PalORMClock.Now + ttlMilliseconds);
-        NegativeUntil.TryRemove(key, out _);   // R3：探测成功清除负结果标记
+        Cache[fingerprint] = new ProbeEntry(value, PalORMClock.Now + ttlMilliseconds);
+        NegativeUntil.TryRemove(fingerprint, out _);   // R3：探测成功清除负结果标记
         return value;
     }
 
@@ -65,8 +76,9 @@ internal static class CapabilityProbeCache<T>
     /// 直接短路为 ProbeFailed，强制失效静默失效。这里同步清负标记，与 Clear 语义对齐。</summary>
     public static void Invalidate(string key)
     {
-        Cache.TryRemove(key, out _);
-        NegativeUntil.TryRemove(key, out _);
+        ulong fingerprint = ConnectionStringFingerprint.Compute(key);
+        Cache.TryRemove(fingerprint, out _);
+        NegativeUntil.TryRemove(fingerprint, out _);
     }
 
     /// <summary>清空全部缓存（测试基础设施用：真库用例会在运行中修改服务端全局变量，改回原值后
@@ -84,13 +96,22 @@ internal static class CapabilityProbeCache<T>
     /// <see cref="GetOrProbeAsync"/> 自动清除标记。</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "S2743:StaticFieldInGenericType",
         Justification = "与 Cache 字段同因：按 T 分表是设计语义（类文档第三段）。")]
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> NegativeUntil = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, long> NegativeUntil = new();
 
-    /// <summary>标记探测失败（负结果窗口开始）。</summary>
+    /// <summary>标记探测失败（负结果窗口开始；H6：与正缓存同口径施加 MaxEntries=256 上限防泄漏）。</summary>
     public static void MarkNegative(string key, int negativeTtlMilliseconds)
-        => NegativeUntil[key] = PalORMClock.Now + negativeTtlMilliseconds;
+    {
+        ulong fingerprint = ConnectionStringFingerprint.Compute(key);
+        if (!NegativeUntil.ContainsKey(fingerprint) && NegativeUntil.Count >= MaxEntries)
+            NegativeUntil.Clear();
+        NegativeUntil[fingerprint] = PalORMClock.Now + negativeTtlMilliseconds;
+    }
+
+    /// <summary>负缓存当前条目数（测试观测点）。</summary>
+    internal static int NegativeCountForTests => NegativeUntil.Count;
 
     /// <summary>负结果窗口是否仍在生效（窗口内调用方应跳过探测直接降级）。</summary>
     public static bool IsNegativeFresh(string key)
-        => NegativeUntil.TryGetValue(key, out long until) && PalORMClock.Now < until;
+        => NegativeUntil.TryGetValue(ConnectionStringFingerprint.Compute(key), out long until)
+            && PalORMClock.Now < until;
 }

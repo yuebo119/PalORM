@@ -12,7 +12,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 [![Native AOT](https://img.shields.io/badge/Native_AOT-3_dialects_verified-512BD4)](docs/AOT部署指南.md)
-[![Diagnostics](https://img.shields.io/badge/Compile--time_diagnostics-46_rules-512BD4)](docs/API参考.md)
+[![Diagnostics](https://img.shields.io/badge/Compile--time_diagnostics-49_rules-512BD4)](docs/API参考.md)
 [![Dialects](https://img.shields.io/badge/Dialects-PostgreSQL_·_MySQL_·_SQLite-512BD4)](#database-compatibility)
 
 [简体中文](README.md) | English
@@ -32,7 +32,7 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 ## ✨ Features
 
 - **Compile-time generation**: A Roslyn source generator emits RowFactory, CommandFactory, and three-dialect Migration DDL for every `[Table]` entity, plus materializers for `[Projection]` DTOs, with zero runtime reflection and zero IL Emit.
-- **Compile-time safety net**: 47 Roslyn diagnostics cover missing keys, nullable tenant columns bypassing isolation, zero-value optimistic-lock baselines, and loop N+1 queries. Missing keys and nullable tenant columns are `Error` and block by default; N+1 and the optimistic-lock baseline are `Warning` (this project turns on `TreatWarningsAsErrors`, so they block here too). All but one (the generator-skip case) jump to the declaration site.
+- **Compile-time safety net**: 51 Roslyn diagnostics cover missing keys, nullable tenant columns bypassing isolation, zero-value optimistic-lock baselines, and loop N+1 queries. Missing keys and nullable tenant columns are `Error` and block by default; N+1 and the optimistic-lock baseline are `Warning` (this project turns on `TreatWarningsAsErrors`, so they block here too). All but one (the generator-skip case) jump to the declaration site.
 - **Full-pipeline Native AOT**: Publish verification and native execution pass on SQLite, PostgreSQL, and MySQL, and consumers need no TrimmerRootAssembly.
 - **Floor-level performance**: Single-row CRUD matches hand-written ADO.NET, bulk writes automatically take the fastest per-dialect path (PG Binary COPY, MySQL LOAD DATA, SQLite row-prepared batches and json_each bulk delete), and a session pool is built in for request-per-session web services.
 - **Enterprise cross-cutting**: Multi-tenant column isolation, optimistic locking, soft delete, audit interception, read/write splitting, advisory locks, resilient retry, and circuit breaking work out of the box.
@@ -44,12 +44,12 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 
 ## 🆚 Comparison with mainstream ORMs
 
-> Versions (verified 2026-11-26): PalORM 7.1.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.14 · RepoDb 1.17.0.
+> Versions (verified 2026-12-06): PalORM 7.2.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.14 · RepoDb 1.17.0.
 
 | Feature | **PalORM** | Dapper | EF Core | RepoDb |
 |------|:---:|:---:|:---:|:---:|
 | **AOT & generation timing** | ✓ entity CRUD SQL / binding / mapping / DDL fully source-generated at compile time; chainable queries build SQL at runtime; zero reflection at runtime | △ hand-written SQL; optional Dapper.AOT (interceptor-based generation) | △ runtime expression trees + model building; AOT needs Compiled Model + precompiled queries | △ runtime reflection + compiled expressions, AOT relies on trimming annotations |
-| **Compile-time diagnostics** | ✓ 45 rules (42 analyzers + 3 generators), jumps to declarations | ❌ fails at runtime | △ migration checks (design time) | ❌ fails at runtime |
+| **Compile-time diagnostics** | ✓ 52 rules (49 analyzers + 3 generators), jumps to declarations | ❌ fails at runtime | △ migration checks (design time) | ❌ fails at runtime |
 | **SQL injection surface** | △ query family uses `FormattableString`; `Compile<T>(string sql)`, `Raw(string)`, and `UnsafeWindowOver` are explicit bare-string entry points | △ `string` + anonymous-object params (reflection-bound) | △ LINQ parameterized, `FromSqlRaw` keeps a bare-string shape | △ values flow into runtime expression trees |
 | **Query authoring model** | ✓ chained builder (SQL visible) + `FormattableString` | △ hand-written SQL | ✓ strongly-typed LINQ translation | △ QueryBuilder |
 | **Per-dialect bulk strategies** | ✓ COPY / BulkCopy / row-prepared / `= ANY`; IN sets batch in 500s | ❌ hand-written multi-value SQL and IN strings | △ varies by provider | △ bulk extension packages cover 17 providers, no auto-batching |
@@ -69,11 +69,11 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 
 What matters for AOT is how each library replaces runtime reflection: **compile-time source generation** (PalORM, Dapper.AOT), **expression interpretation + trimming annotations** (RepoDb), **runtime building with optional pre-generation** (EF Core), **runtime reflection with no adaptation** (FreeSql).
 
-| Dimension&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | PalORM 7.1.0                                                                                                                                           | Dapper.AOT 1.1.0                                                                                                                                                                                                                                                             | RepoDb 1.17.0&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                         | EF Core 10.0.14&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                                                       | FreeSql 3.5.311                                                                                                                                                                              |
+| Dimension&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | PalORM 7.2.0                                                                                                                                           | Dapper.AOT 1.1.0                                                                                                                                                                                                                                                             | RepoDb 1.17.0&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                         | EF Core 10.0.14&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                                                       | FreeSql 3.5.311                                                                                                                                                                              |
 |-----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Implementation approach** | Entity CRUD generated at compile time, chainable queries built at runtime; zero runtime reflection | Source generation + interceptors replacing call sites | Runtime expression trees, interpreted under AOT | Runtime expression-tree compilation + model building | Runtime reflection, no AOT adaptation |
 | **AOT support level** | ✅ **Full**: three-dialect publish passes, zero IL warnings, 4 CI gates | 🟦 **High**: core APIs generated, explicit opt-in | 🟨 **Medium**: regular entities and LINQ work | 🟧 **Low**: Compiled Model + precompiled queries, experimental | 🟥 **None**: zero annotations, no AOT CI, 7 of 9 default-publish projects fail |
-| **Defects & failure modes** | Most unsupported shapes are diagnosed at compile time; `BulkUpdateBatchAsync` + `[ConcurrencyCheck]` is only a warning, and `WhereJson` off PostgreSQL or `ForUpdate`/`ForShare` on SQLite throw `NotSupportedException` at runtime | Uncovered APIs fall back to reflection (unsafe); Contrib and non-generic `typeof` unsupported; misconfigured interceptors silently skip | dynamic / Expando annotated unsafe; SQLite smoke only; interpreted execution slower | Precompiled queries and model must be hand-written and maintained; capability is a JIT subset | Needs TrimmerRootAssembly roots; 212 IL warnings with analyzers on; crashes at runtime (trimmed constructors) |
+| **Defects & failure modes** | Most unsupported shapes are diagnosed at compile time; `BulkUpdateSetBasedAsync` + `[ConcurrencyCheck]` is only a warning, and `WhereJson` off PostgreSQL or `ForUpdate`/`ForShare` on SQLite throw `NotSupportedException` at runtime | Uncovered APIs fall back to reflection (unsafe); Contrib and non-generic `typeof` unsupported; misconfigured interceptors silently skip | dynamic / Expando annotated unsafe; SQLite smoke only; interpreted execution slower | Precompiled queries and model must be hand-written and maintained; capability is a JIT subset | Needs TrimmerRootAssembly roots; 212 IL warnings with analyzers on; crashes at runtime (trimmed constructors) |
 | **Performance under AOT** | AOT has no tiered compilation or dynamic PGO, so steady-state throughput differs from JIT by deployment form; compare only same-form ratios | Bypasses reflection; officially AOT-safe | Per-query overhead above JIT | Depends on precompilation, no commitment | Interpreted degradation + one-time metadata build |
 | **Integration constraints** | `[Table]` / `[Projection]` annotations + public parameterless ctor; generator ships with the package | Zero rewrite; explicit opt-in; declarative type handlers | Works out of the box; avoid dynamic APIs under AOT | Precompiled queries + Compiled Model required | TrimmerRootAssembly + per-feature native smoke tests |
 | **Escape hatch & boundaries** | `FormattableString` / `[SqlFile]` are the AOT-safe outlets; no dynamic entities, no full LINQ translation | Uncovered calls must be rewritten; minor behavioral differences allowed | No safe outlet; wide API surface under JIT, 22 providers | No escape-hatch promise; most complete JIT feature set | No escape hatch; broadest surface, AOT is the user's responsibility |
@@ -93,17 +93,17 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 | Group | Wins /87 | Median latency ratio | Median memory ratio |
 |---|---:|---:|---:|
 | ADO | — | 1.00 | 1.00 |
-| PalORM | 32 | 1.00 | 1.00 |
-| Dapper.AOT | 8 | 1.06 | 1.15 |
-| RepoDb | 1 | 1.16 | 1.52 |
-| EF Core | 8 | 3.14 | 8.77 |
-| Dapper | 1 | 1.10 | 1.69 |
-| FreeSql | 1 | 1.44 | 1.99 |
-| linq2db | 1 | 1.41 | 2.89 |
-| SqlSugar | 1 | 2.06 | 3.52 |
+| PalORM | 30 | 1.00 | 1.00 |
+| Dapper.AOT | 6 | 1.08 | 1.15 |
+| RepoDb | 5 | 1.16 | 1.52 |
+| EF Core | 8 | 3.30 | 8.78 |
+| Dapper | 5 | 1.10 | 1.69 |
+| FreeSql | 0 | 1.43 | 1.98 |
+| linq2db | 0 | 1.41 | 3.02 |
+| SqlSugar | 1 | 2.16 | 3.52 |
 
-- **PalORM**: wins 32/87 (37%), median latency ratio **1.00** (full range 0.48 ~ 1.14), median memory ratio **1.00**, no cell at 1.5x or worse.
-- **Largest outliers**: SqlSugar UpsertBatch (SQLite 110.4x, 101.3x) and EF Core single-row Insert (62.5 ~ 63.3x, the per-operation DbContext shape).
+- **PalORM**: wins 30/87 (34%), median latency ratio **1.00** (full range 0.45 ~ 1.16), median memory ratio **1.00**, no cell at 1.5x or worse.
+- **Largest outliers**: SqlSugar UpsertBatch (SQLite 112.1x, 107.4x) and EF Core single-row Insert (SQLite 66.5x, 64.1x, the per-operation DbContext shape).
 
 ### Operation comparison (latency [ratio] and memory [relative to baseline]; colors follow the six percentage bands via MathJax)
 
@@ -241,8 +241,8 @@ Notes: all 9 groups come from a single batch, so ratios are only comparable with
 > `.NET 11` (every package targets `net11.0` only) + SDK version pinned by `global.json` (currently `11.0.100`); the IDE must support Roslyn source generators. Native AOT publish additionally needs about 4 GB of memory (ILC compile time, not runtime).
 
 ```xml
-<PackageReference Include="PalORM.PostgreSql" Version="7.1.0" />   <!-- or PalORM.MySql / PalORM.Sqlite -->
-<PackageReference Include="PalORM.SourceGen" Version="7.1.0" PrivateAssets="all" />
+<PackageReference Include="PalORM.PostgreSql" Version="7.2.0" />   <!-- or PalORM.MySql / PalORM.Sqlite -->
+<PackageReference Include="PalORM.SourceGen" Version="7.2.0" PrivateAssets="all" />
 ```
 
 The provider package brings `PalORM.Core` and the driver; the source generator must be referenced separately (`PalORM.SourceGen` with `PrivateAssets="all"` so it does not flow downstream). Six steps below, full patterns and decision tables in [Best practices](docs/最佳实践.md).
@@ -322,7 +322,7 @@ A plan fixes the SQL text and parameter template to a session-scoped object; rep
 ```csharp
 await db.BulkInsertAsync(users);                 // PG Binary COPY / MySQL BulkCopy or multi-value INSERT / SQLite row-prepared (no key backfill)
 await db.BulkUpdateAsync(users);                 // optimistic-lock entities: versioned single statement (PG UNNEST / MySQL JOIN VALUES ROW; the fallback uses DbBatch on PG/MySQL, row-by-row on SQLite)
-await db.BulkUpdateBatchAsync(users);            // single multi-row SET (PG prefers UNNEST arrays, FROM VALUES is the fallback; MySQL 8.0.19+ JOIN VALUES ROW, older CASE WHEN)
+await db.BulkUpdateSetBasedAsync(users);         // single multi-row SET (PG prefers UNNEST arrays, FROM VALUES is the fallback; MySQL 8.0.19+ JOIN VALUES ROW, older CASE WHEN)
 await db.BulkDeleteAsync<User, long>(keyList);   // PG = ANY / SQLite json_each / MySQL batched IN
 await db.BulkMergeAsync(users);                  // multi-row UPSERT
 ```

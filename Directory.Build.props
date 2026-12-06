@@ -41,7 +41,7 @@
 
     <!-- NuGet 包版本（中央管理，避免 6 个 src csproj 各自硬编码漂移）。
          只设 Version；FileVersion/AssemblyVersion 让 MSBuild 默认派生（避免补丁版强名称漂移）。 -->
-    <Version>7.1.0</Version>
+    <Version>7.2.0</Version>
 
     <!-- NuGet.org 展示元数据（指向仓库与变更日志，包页可点击） -->
     <PackageProjectUrl>https://github.com/yuebo119/PalORM</PackageProjectUrl>
@@ -59,7 +59,7 @@
          基线包而 pack 失败（PalORM.Testing 虽在 src/ 但 IsPackable=false，pack 被跳过）。
          离线逃生口：-p:EnablePackageValidation=false（仅本地排查，CI 不放行）。 -->
     <EnablePackageValidation Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">true</EnablePackageValidation>
-    <PackageValidationBaselineVersion Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">6.8.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">7.1.0</PackageValidationBaselineVersion>
 
     <!-- SourceLink：NuGet.org 包页显示源码链接，F12 可步入源码（现代实践标准）。
          EmbedUntrackedSources 把未跟踪源文件嵌入 PDB；PublishRepositoryUrl 把仓库 URL 写入 PDB。
@@ -93,8 +93,11 @@
          归一化为 /_/ 虚拟路径，破坏 ArchitectureInvariantTests 的 src 目录定位
          （dotnet/roslyn#55860）。测试项目强制 false，src/ 发布包仍享受 SourceLink 确定性构建。 -->
     <ContinuousIntegrationBuild>false</ContinuousIntegrationBuild>
-    <!-- CS1591: 测试代码非公共 API 面，不强制 XML 文档（src/ 全域强制） -->
-    <NoWarn>$(NoWarn);CA2007;CA1062;CA1031;CS1591;S8969</NoWarn>
+    <!-- CS1591: 测试代码非公共 API 面，不强制 XML 文档（src/ 全域强制）。
+         CS0618: A1 退役接口（IQueryInterceptor/AuditInterceptor/DbOptions.Interceptors）自 7.2.0
+         标 Obsolete、v9 删除；约 20 个测试文件仍在验证其既有行为，逐文件 pragma 噪声大于收益。
+         继承义务：v9 删除接口时移除本项与对应测试。发布包（src/）不豁免，包内警告仍阻断。 -->
+    <NoWarn>$(NoWarn);CA2007;CA1062;CA1031;CS1591;S8969;CS0618</NoWarn>
   </PropertyGroup>
 
   <!-- 测试支撑模型程序集（AotModels.*）：同测试项目，不强制 XML 文档 -->

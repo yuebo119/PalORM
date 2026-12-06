@@ -41,6 +41,20 @@ internal sealed class CompiledQueryTests
     }
 
     [Test]
+    public async Task Execute_ObjectParameter_WithDifferentRuntimeTypes_Throws()
+    {
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedAsync(session);
+        using CompiledQuery<CompiledRow, SqliteProvider> plan = session.Compile<CompiledRow>(
+            "SELECT id, name FROM compiled_rows WHERE id = @p0", "@p0");
+
+        await plan.ExecuteAsync([1L]);
+        // 泛型实参同为 object，修复前不会识别 Int64 到 String 的运行时类型变化
+        await Assert.That(async () => await plan.ExecuteAsync(["not-a-long"]))
+            .Throws<InvalidOperationException>();
+    }
+
+    [Test]
     public async Task Compile_RejectsInvalidParameterNames()
     {
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
@@ -63,6 +77,21 @@ internal sealed class CompiledQueryTests
 
         _ = await plan.ExecuteAsync([1L]);
         await Assert.That(async () => await plan.ExecuteAsync(["1"]))
+            .Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task Execute_TypeChangeViaNull_StillThrows()
+    {
+        // C4（2026-12-03）：string -> null -> int 不能穿透类型守卫
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedAsync(session);
+        using CompiledQuery<CompiledRow, SqliteProvider> plan = session.Compile<CompiledRow>(
+            "SELECT id, name FROM compiled_rows WHERE name = @p0", "@p0");
+
+        _ = await plan.ExecuteAsync(["n1"]);
+        _ = await plan.ExecuteAsync([null]);
+        await Assert.That(async () => await plan.ExecuteAsync([123]))
             .Throws<InvalidOperationException>();
     }
 
@@ -107,6 +136,51 @@ internal sealed class CompiledQueryTests
             await Assert.That(async () => await plan.ExecuteAsync([1L]))
                 .Throws<InvalidOperationException>();
         }
+    }
+
+    [Test]
+    public async Task Execute_AfterDispose_ThrowsObjectDisposedException()
+    {
+        // H13（2026-12-03）：Dispose 后再调用 ExecuteAsync 必须抛 ObjectDisposedException，不静默重建命令
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedAsync(session);
+        CompiledQuery<CompiledRow, SqliteProvider> plan = session.Compile<CompiledRow>(
+            "SELECT id, name FROM compiled_rows WHERE id = @p0", "@p0");
+        plan.Dispose();
+
+        await Assert.That(async () => await plan.ExecuteAsync([1L]))
+            .Throws<ObjectDisposedException>();
+    }
+
+    [Test]
+    public async Task ExecuteTypedOverloads_ZeroToFourParams_WorkAndEnforceTypeGuard()
+    {
+        // OPT-9（2026-12-03）：0/1/2 参强类型泛型重载零 object?[] 分配且保持类型锁
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await SeedAsync(session);
+
+        using CompiledQuery<CompiledRow, SqliteProvider> zeroParam = session.Compile<CompiledRow>(
+            "SELECT id, name FROM compiled_rows ORDER BY id");
+        List<CompiledRow> all = await zeroParam.ExecuteAsync();
+        await Assert.That(all.Count).IsEqualTo(2);
+
+        using CompiledQuery<CompiledRow, SqliteProvider> oneParam = session.Compile<CompiledRow>(
+            "SELECT id, name FROM compiled_rows WHERE id = @p0", "@p0");
+        List<CompiledRow> first = await oneParam.ExecuteAsync(1L);
+        List<CompiledRow> second = await oneParam.ExecuteAsync(2L);
+        await Assert.That(first.Count).IsEqualTo(1);
+        await Assert.That(first[0].Name).IsEqualTo("n1");
+        await Assert.That(second.Count).IsEqualTo(1);
+        await Assert.That(second[0].Name).IsEqualTo("n2");
+
+        await Assert.That(async () => await oneParam.ExecuteAsync("1"))
+            .Throws<InvalidOperationException>();
+
+        using CompiledQuery<CompiledRow, SqliteProvider> twoParam = session.Compile<CompiledRow>(
+            "SELECT id, name FROM compiled_rows WHERE id = @p0 AND name = @p1", "@p0", "@p1");
+        List<CompiledRow> matched = await twoParam.ExecuteAsync(2L, "n2");
+        await Assert.That(matched.Count).IsEqualTo(1);
+        await Assert.That(matched[0].Id).IsEqualTo(2L);
     }
 
     private static async Task<DataSession<SqliteProvider>> CreateSessionAsync()

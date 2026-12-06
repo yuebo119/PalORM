@@ -60,6 +60,20 @@ public sealed class QueryExecutionTests
             .IsEqualTo("{json} {@p3} = @p3 AND value = @p13");
     }
 
+    [Test]
+    public async Task CloseParenthesisSuffix_TrailingLineComment_InsertsNewlineBeforeClosingParen()
+    {
+        // H18①（2026-12-03）：尾随行注释无换行时必须补 \n)，防止闭括号被注释吞掉
+        await Assert.That(QueryBuilder<object>.CloseParenthesisSuffix("a = 1 -- note", SqlDialect.Sqlite))
+            .IsEqualTo("\n)");
+        await Assert.That(QueryBuilder<object>.CloseParenthesisSuffix("a = 1 # note", SqlDialect.MySql))
+            .IsEqualTo("\n)");
+        await Assert.That(QueryBuilder<object>.CloseParenthesisSuffix("a = 1 -- note\n", SqlDialect.PostgreSql))
+            .IsEqualTo(")");
+        await Assert.That(QueryBuilder<object>.CloseParenthesisSuffix("a = 1", SqlDialect.Sqlite))
+            .IsEqualTo(")");
+    }
+
     // ITM-546：SQL 文本中的字面 @p<n>（邮箱/LIKE 模式等）不得被误拒——原样透传。
     [Test]
     [Arguments("SELECT * FROM t WHERE email = 'a@p1.com'")]

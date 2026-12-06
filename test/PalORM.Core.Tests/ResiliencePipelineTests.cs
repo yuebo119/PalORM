@@ -95,7 +95,7 @@ public sealed class ResiliencePipelineTests
 
         await Assert.That(async () => await session.From<FlakyEntity>()
                 .Set(entity => entity.Name, "updated")
-                .ExecuteNonQueryAsync())
+                .ExecuteUpdateAsync())
             .Throws<FlakyTransientException>();
         await Assert.That(connection.NonQueryAttempts).IsEqualTo(1);
     }

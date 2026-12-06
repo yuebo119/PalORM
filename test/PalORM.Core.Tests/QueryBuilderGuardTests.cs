@@ -70,7 +70,7 @@ internal sealed class QueryBuilderGuardTests
         await Assert.That(() => withCache.BuildUpdateSql()).Throws<NotSupportedException>();
 
         QueryBuilder<GuardProbeEntity> withSplit = session.From<GuardProbeEntity>().Set(static e => e.Value, 1L);
-        _ = withSplit.AsSplitQuery();
+        _ = withSplit.SplitJoinQuery();
         await Assert.That(() => withSplit.BuildUpdateSql()).Throws<NotSupportedException>();
     }
 

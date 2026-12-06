@@ -7,15 +7,16 @@ namespace PalORM;
 /// <para><b>测试并发</b>：覆盖是进程级静态状态，使用它的测试须标 <c>[NotInParallel]</c>。</para></summary>
 internal static class PalORMClock
 {
-    private static Func<long> _now = static () => Environment.TickCount64;
+    // OPT-13（2026-12-03）：无测试覆盖时为 null，热路径直调 Environment.TickCount64 免委托间接调用
+    private static Func<long>? _now;
 
     /// <summary>当前单调毫秒。</summary>
     internal static long Now
     {
         get
         {
-            Func<long> now = Volatile.Read(ref _now);
-            return now();
+            Func<long>? overrideClock = Volatile.Read(ref _now);
+            return overrideClock is null ? Environment.TickCount64 : overrideClock();
         }
     }
 
@@ -23,11 +24,11 @@ internal static class PalORMClock
     internal static IDisposable OverrideForTests(Func<long> now)
     {
         ArgumentNullException.ThrowIfNull(now);
-        Func<long> previous = Interlocked.Exchange(ref _now, now);
+        Func<long>? previous = Interlocked.Exchange(ref _now, now);
         return new Restore(previous);
     }
 
-    private sealed class Restore(Func<long> previous) : IDisposable
+    private sealed class Restore(Func<long>? previous) : IDisposable
     {
         private int _disposed;
 

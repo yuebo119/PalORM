@@ -3,7 +3,7 @@ using System.Globalization;
 
 namespace PalORM;
 
-/// <summary>标识符安全校验——三方言共享的拒绝规则（ITM-593）。
+/// <summary>Internal contract: not a public API. 标识符安全校验——三方言共享的拒绝规则（ITM-593）。
 /// 当前调用点表名/列名均为源生成器编译期常量，威胁面小；本守卫防御未来动态标识符
 /// （如运行时拼接表名）误用，避免控制字符进入 SQL 引起解析异常或注入向量。
 /// 跨程序集（Provider）共享，故 public；本类不属于稳定公共 API 表面，3.0 随内部演进调整。

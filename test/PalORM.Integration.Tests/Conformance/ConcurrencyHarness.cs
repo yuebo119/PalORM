@@ -77,8 +77,13 @@ internal sealed class ConcurrencyHarness : IAsyncDisposable
     internal void Record(int worker, int round, string expected, string actual)
         => _violations.Add(new Violation(worker, round, expected, actual));
 
-    /// <summary>进程级状态复位。调用方在用例起止各调一次，保证默认查询缓存无共享残留（T5/T22）。</summary>
-    internal static void ResetProcessState() => CacheStore.Clear();
+    /// <summary>进程级状态复位。调用方在用例起止各调一次，保证默认查询缓存无共享残留（T5/T22）。
+    /// <para>7.2.0 删除 CacheStore 后，默认实例的唯一清理入口是 internal <c>ScopedQueryCache.Default</c>
+    /// （测试程序集经 InternalsVisibleTo 访问）；用户侧按实例注入 QueryCache。</para></summary>
+    internal static void ResetProcessState()
+    {
+        ScopedQueryCache.Default.Clear();
+    }
 
     public ValueTask DisposeAsync()
     {

@@ -123,4 +123,40 @@ public sealed class DriverBehaviorProbeTests
             await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_int_pk_probe");
         }
     }
+
+    /// <summary>F-01（2026-12-04）：PG 宽 RETURNING 全链路——int 自增主键 + [Computed] 列会关闭
+    /// KeyOnlyReturning，INSERT … RETURNING 全部列后按 reader 物化。验证两点：int 主键按
+    /// int4 读取并回填（GetInt64 会抛），DB 计算列值随返回行回填（仅 RETURNING 可得）。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PG_IntPrimaryKey_ComputedColumn_InsertReturnsFullRow()
+    {
+        await using DataSession<PostgreSqlProvider> db = await TestDb.PostgreSqlAsync();
+        try
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_int_pk_computed");
+            await db.MigrateAsync();
+
+            var entity = new PgIntPkComputedProbe { Name = "abc" };
+            PgIntPkComputedProbe inserted = await db.InsertAsync(entity);
+
+            await Assert.That(inserted.Id).IsGreaterThan(0);
+            await Assert.That(inserted.Name).IsEqualTo("abc");
+            // upper(name) 由 DB 计算：传入实体该属性为空，只有整行 RETURNING 才能带回
+            await Assert.That(inserted.NameUpper).IsEqualTo("ABC");
+            await Assert.That(entity.Id).IsEqualTo(inserted.Id);   // 调用方引用同步回填
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_int_pk_computed");
+        }
+    }
+}
+
+[Table("palorm_int_pk_computed")]
+public partial class PgIntPkComputedProbe
+{
+    [Key] public int Id { get; set; }
+    [Column("name")] public string Name { get; set; } = "";
+    [Column("name_upper")] [Computed("upper(name)")] public string NameUpper { get; set; } = "";
 }

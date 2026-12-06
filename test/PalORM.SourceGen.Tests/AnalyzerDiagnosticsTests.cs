@@ -1346,7 +1346,7 @@ public sealed class AnalyzerDiagnosticsTests
                 static void M<TProvider>(DataSession<TProvider> s, List<E> list)
                     where TProvider : IDbProvider
                 {
-                    _ = s.BulkUpdateBatchAsync(list);
+                    _ = s.BulkUpdateSetBasedAsync(list);
                 }
             }
             """;
@@ -1377,7 +1377,7 @@ public sealed class AnalyzerDiagnosticsTests
                 static void M<TProvider>(DataSession<TProvider> s, List<E> list)
                     where TProvider : IDbProvider
                 {
-                    _ = s.BulkUpdateBatchAsync<E>(list);
+                    _ = s.BulkUpdateSetBasedAsync<E>(list);
                 }
             }
             """;
@@ -1403,7 +1403,7 @@ public sealed class AnalyzerDiagnosticsTests
                 static void M<TProvider>(DataSession<TProvider> s)
                     where TProvider : IDbProvider
                 {
-                    _ = s.From<E>().Include((E e) => e.AuthorId, (Author a) => a.Id);
+                    _ = s.From<E>().JoinRelated((E e) => e.AuthorId, (Author a) => a.Id);
                 }
             }
             """;
@@ -1463,7 +1463,7 @@ public sealed class AnalyzerDiagnosticsTests
             {
                 static void M(FakeOrm.Repo r, System.Collections.Generic.List<E> list)
                 {
-                    r.BulkUpdateBatchAsync(list);
+                    r.BulkUpdateSetBasedAsync(list);
                 }
             }
             """;
@@ -1865,5 +1865,305 @@ public sealed class AnalyzerDiagnosticsTests
         (ImmutableArray<Diagnostic> mySqlDiagnostics, _) = await AnalyzeAsync(
             source, analyzerConfigOptions: MySqlDialects);
         await Assert.That(mySqlDiagnostics.Any(d => d.Id == "PALORM003")).IsFalse();
+    }
+
+    // === G-02：IsPalORMAttribute 符号级命名空间快判的等价性 ===
+
+    [Test]
+    public async Task ForeignTableAttribute_IsNotTreatedAsPalormEntity()
+    {
+        // 同名 [Table] 在非 PalORM 命名空间——旧实现按 ToDisplayString 比对、新实现按
+        // ContainingNamespace.Name + 父级全局判定，两者都必须拒绝。
+        const string source = """
+            namespace Other
+            {
+                [System.AttributeUsage(System.AttributeTargets.Class)]
+                public sealed class TableAttribute : System.Attribute
+                {
+                    public TableAttribute(string name) { }
+                }
+            }
+            namespace Models
+            {
+                [Other.Table("t")]
+                public sealed class NotAnEntity { public long Id { get; set; } }
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d =>
+            d.Id is "PALORM001" or "PALORM002" or "PALORM015")).IsFalse();
+    }
+
+    [Test]
+    public async Task NestedPalormNamespaceAttribute_IsNotTreatedAsPalormEntity()
+    {
+        // namespace Fake.PalORM 的末段名也是 "PalORM"，但父级不是全局命名空间——
+        // 只有全局下的一级 PalORM 命名空间才算 PalORM 契约。
+        const string source = """
+            namespace Fake.PalORM
+            {
+                [System.AttributeUsage(System.AttributeTargets.Class)]
+                public sealed class TableAttribute : System.Attribute
+                {
+                    public TableAttribute(string name) { }
+                }
+            }
+            namespace Models
+            {
+                [Fake.PalORM.Table("t")]
+                public sealed class NotAnEntity { public long Id { get; set; } }
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d =>
+            d.Id is "PALORM001" or "PALORM002" or "PALORM015")).IsFalse();
+    }
+
+    // === G-03：实体诊断两个 NamedType 回调合并为单次遍历 ===
+
+    [Test]
+    public async Task EntityDiagnostics_AreReportedOncePerEntity()
+    {
+        // 合并后同一实体仍只走一遍：缺 [Key] 报一次 PALORM001，属性级 PALORM002 也只报一次。
+        const string source = """
+            using PalORM;
+            [Table("no_key")]
+            public sealed class NoKey
+            {
+                public string Name { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Count(d => d.Id == "PALORM001")).IsEqualTo(1);
+        await Assert.That(diagnostics.Count(d => d.Id == "PALORM002")).IsEqualTo(1);
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM015")).IsFalse();
+    }
+
+    // === G-06：[Column(TypeName)] 控制字符 + MySQL 索引键长度 ===
+
+    [Test]
+    public async Task PALORM051_TypeNameWithControlCharacter_Reports()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", TypeName = "VARCHAR(10)\u0001")]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM051")).IsTrue();
+        await Assert.That(diagnostics.Single(d => d.Id == "PALORM051").Severity)
+            .IsEqualTo(DiagnosticSeverity.Error);
+    }
+
+    [Test]
+    public async Task PALORM051_TypeNameWithoutControlCharacters_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", TypeName = "DOUBLE PRECISION")]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM051")).IsFalse();
+    }
+
+    [Test]
+    public async Task PALORM056_MySqlTarget_IndexedStringLengthOverLimit_Reports()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            [Index("ix_payload", "payload")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", Length = 769)]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM056")).IsTrue();
+        await Assert.That(diagnostics.Single(d => d.Id == "PALORM056").Severity)
+            .IsEqualTo(DiagnosticSeverity.Error);
+    }
+
+    [Test]
+    public async Task PALORM058_MySqlTarget_IndexedStringWithoutLength_Reports()
+    {
+        // F13（2026-12-04）：MySQL 上字符串主键/索引列无 [Column(Length)]——隐式 VARCHAR(255)
+        // 会让超长值被拒/截断。Info 级（既有实体大量命中，Warning 会断 TreatWarningsAsErrors 项目）。
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key(AutoIncrement = false)] public string Id { get; set; } = "";
+                [Column("name")] public string Name { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM058")).IsTrue();
+        await Assert.That(diagnostics.Single(d => d.Id == "PALORM058").Severity)
+            .IsEqualTo(DiagnosticSeverity.Info);
+    }
+
+    [Test]
+    public async Task PALORM058_WithExplicitLength_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key(AutoIncrement = false)] [Column("id", Length = 64)] public string Id { get; set; } = "";
+                [Column("name")] public string Name { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(string.Join("|",
+                diagnostics.Where(d => d.Id == "PALORM058").Select(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture))))
+            .IsEmpty();
+    }
+
+    [Test]
+    public async Task PALORM058_NonIndexedStringWithoutLength_DoesNotReport()
+    {
+        // 非主键、未被索引引用的字符串列落 TEXT，不受 InnoDB 索引键约束——不报。
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("note")] public string Note { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM058")).IsFalse();
+    }
+
+    [Test]
+    public async Task PALORM056_AtOrBelowLimit_DoesNotReport()
+    {
+        // 768 × 4 = 3072 恰好不超上限；只有严格超过才报。
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            [Index("ix_payload", "payload")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", Length = 768)]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM056")).IsFalse();
+    }
+
+    [Test]
+    public async Task PALORM056_NonMySqlTarget_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            [Index("ix_payload", "payload")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", Length = 769)]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: PgDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM056")).IsFalse();
+    }
+
+    [Test]
+    public async Task PALORM056_MySqlTarget_UniqueDerivedIndexOverLimit_Reports()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", Length = 769)]
+                [Unique]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM056")).IsTrue();
+    }
+
+    // === G-07：[Computed] × 自增 [Key] 互斥 ===
+
+    [Test]
+    public async Task PALORM057_ComputedWithAutoIncrementKey_Reports()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key]
+                [Computed("Id + 1")]
+                public long Id { get; set; }
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM057")).IsTrue();
+        await Assert.That(diagnostics.Single(d => d.Id == "PALORM057").Severity)
+            .IsEqualTo(DiagnosticSeverity.Error);
+    }
+
+    [Test]
+    public async Task PALORM057_ComputedWithApplicationAssignedKey_DoesNotReport()
+    {
+        // [Key(AutoIncrement = false)] 不是自增列，[Computed] 可与之共存（应用侧赋值主键）。
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key(AutoIncrement = false)]
+                [Computed("Id + 1")]
+                public long Id { get; set; }
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM057")).IsFalse();
     }
 }

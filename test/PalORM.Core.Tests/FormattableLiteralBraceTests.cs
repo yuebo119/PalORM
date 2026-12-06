@@ -7,10 +7,14 @@ namespace PalORM.Core.Tests;
 public sealed class FormattableLiteralBraceTests
 {
     [Test]
-    public async Task PlaceholderInsideStringLiteral_PassesThroughVerbatim()
+    public async Task PlaceholderInsideStringLiteral_ThrowsInsteadOfSilentlyDroppingValue()
     {
-        string formatted = FormattableSqlFormatter.Format("name = '{0}' AND id = {1}", 0, 2);
-        await Assert.That(formatted).IsEqualTo("name = '{0}' AND id = @p1");
+        // H14（2026-12-06）：原行为把 '{0}' 透传为字面量，但 FormattableString 的参数仍被
+        // 绑定——洞的值静默丢失（SQL 按字面量执行，调用方拿不到任何信号）。改为显式失败：
+        // 字面花括号用 {{0}}，要参数化请把洞移到引号外。
+        var ex = Assert.Throws<FormatException>(() =>
+            FormattableSqlFormatter.Format("name = '{0}' AND id = {1}", 0, 2));
+        await Assert.That(ex.Message).Contains("inside a string literal");
     }
 
     [Test]
@@ -72,10 +76,12 @@ public sealed class FormattableLiteralBraceTests
     [Test]
     public async Task Backslash_NonMySqlDialect_IsNotAnEscape()
     {
-        // PG/SQLite 标准引号语义：\' 关闭字符串，Brien' 开启新串，{0} 在引号内透传
-        string formatted = FormattableSqlFormatter.Format(
-            "name = 'O\\'Brien' AND id = {0}", 0, 1, SqlDialect.Sqlite);
-        await Assert.That(formatted).IsEqualTo("name = 'O\\'Brien' AND id = {0}");
+        // PG/SQLite 标准引号语义：\' 关闭字符串，Brien' 开启新串——{0} 因此处于引号内，
+        // H14（2026-12-06）起抛 FormatException（未转义插值洞在字面量内）。
+        // 若反斜杠被错误当作转义（MySQL 语义），{0} 会在引号外并正常参数化为 @p0，不抛错。
+        var ex = Assert.Throws<FormatException>(() =>
+            FormattableSqlFormatter.Format("name = 'O\\'Brien' AND id = {0}", 0, 1, SqlDialect.Sqlite));
+        await Assert.That(ex.Message).Contains("inside a string literal");
     }
 
     [Test]

@@ -80,16 +80,16 @@ internal sealed class CacheCapacityTests
         try
         {
             DataSessionCache.PartialUpdateSqlCache.Clear();
-            var key = (typeof(CacheProbeEntity), SqlDialect.Sqlite, "0", false);
+            var key = (typeof(CacheProbeEntity), SqlDialect.Sqlite, "0", false, false);
             DataSessionCache.TryAddPartialUpdateSql(key, "UPDATE first");
 
             for (int i = 0; i < DataSessionCache.PartialUpdateSqlCacheMaxEntries; i++)
             {
-                var fill = (typeof(CacheProbeEntity), SqlDialect.Sqlite, "cols" + i, false);
+                var fill = (typeof(CacheProbeEntity), SqlDialect.Sqlite, "cols" + i, false, false);
                 DataSessionCache.TryAddPartialUpdateSql(fill, "UPDATE fill-" + i);
             }
 
-            var rejected = (typeof(CacheProbeEntity), SqlDialect.Sqlite, "cols_rejected", false);
+            var rejected = (typeof(CacheProbeEntity), SqlDialect.Sqlite, "cols_rejected", false, false);
             DataSessionCache.TryAddPartialUpdateSql(rejected, "UPDATE rejected");
 
             await Assert.That(DataSessionCache.PartialUpdateSqlCache.TryGetValue(rejected, out _)).IsFalse();
@@ -111,9 +111,9 @@ internal sealed class CacheCapacityTests
             for (int i = 0; i < DataSessionCache.PartialUpdateSqlCacheMaxEntries; i++)
             {
                 DataSessionCache.TryAddPartialUpdateSql(
-                    (typeof(CacheProbeEntity), SqlDialect.Sqlite, "c" + i, false), "UPDATE " + i);
+                    (typeof(CacheProbeEntity), SqlDialect.Sqlite, "c" + i, false, false), "UPDATE " + i);
             }
-            var full = (typeof(CacheProbeEntity), SqlDialect.Sqlite, "full", false);
+            var full = (typeof(CacheProbeEntity), SqlDialect.Sqlite, "full", false, false);
             DataSessionCache.TryAddPartialUpdateSql(full, "UPDATE full");
             await Assert.That(DataSessionCache.PartialUpdateSqlCache.ContainsKey(full)).IsFalse();
 

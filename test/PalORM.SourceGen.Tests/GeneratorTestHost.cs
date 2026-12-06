@@ -104,7 +104,12 @@ internal static class GeneratorTestHost
         IEnumerable<MetadataReference> references = trustedAssemblies
             .Select(static path => MetadataReference.CreateFromFile(path))
             .Append(MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location));
-        var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
+        // API-10 缺口收口（2026-12-05）：启用 C# interceptors 实验特性——生成物
+        // （PalORM_AutoTagging.g.cs）定义在 PalORM.Generated 命名空间，不开 feature 时
+        // OutputCompilation 恒报 CS9137，拦截器可编译性无法断言。feature 走 ParseOptions
+        // （CSharpParseOptions.WithFeatures 是 Roslyn 公开面；CompilationOptions 无对应公开 setter）。
+        var parseOptions = new CSharpParseOptions(LanguageVersion.Preview)
+            .WithFeatures([new KeyValuePair<string, string>("InterceptorsNamespaces", "PalORM.Generated")]);
 
         return CSharpCompilation.Create(
             assemblyName,

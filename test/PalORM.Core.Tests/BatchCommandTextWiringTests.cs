@@ -76,10 +76,29 @@ internal sealed class BatchCommandTextWiringTests
                 if (!code.Contains(".CommandText =", StringComparison.Ordinal))
                     continue;
                 assignments++;
-                if (!code.Contains("BatchCommandText.For(", StringComparison.Ordinal))
+                if (!code.Contains("BatchCommandText.For(", StringComparison.Ordinal)
+                    && !IsHoistedBatchCommandText(lines, i, code))
                     violations.Add($"{Path.GetFileName(file)}:{j + 1}: {code.Trim()}");
             }
         }
+    }
+
+    /// <summary>OPT-10（2026-12-03）：允许在同方法内将 <c>BatchCommandText.For(...)</c> 提升到循环外局部变量复用，
+    /// 避免每千行循环重复计算字符串。</summary>
+    private static bool IsHoistedBatchCommandText(string[] lines, int createIndex, string assignmentCode)
+    {
+        int eq = assignmentCode.IndexOf(".CommandText =", StringComparison.Ordinal);
+        if (eq < 0) return false;
+        string rhs = assignmentCode[(eq + ".CommandText =".Length)..].Trim().TrimEnd(';').Trim();
+        if (rhs.Length == 0) return false;
+        int lookbackStart = Math.Max(0, createIndex - 30);
+        for (int k = createIndex - 1; k >= lookbackStart; k--)
+        {
+            string prev = StripLineComment(lines[k]);
+            if (prev.Contains($"{rhs} = BatchCommandText.For(", StringComparison.Ordinal))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>剥行注释后再参与匹配（B13）：整行注释与代码行内 <c>//</c> 之后都不算代码。

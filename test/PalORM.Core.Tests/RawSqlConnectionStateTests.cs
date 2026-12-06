@@ -25,8 +25,8 @@ public sealed class RawSqlConnectionStateTests
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
 
         await using GridReader grid = await session
-            .From<RawStateProbe>()
-            .QueryMultipleAsync($"SELECT 1");
+            
+            .QueryMultipleAsync<RawStateProbe>($"SELECT 1");
 
         await Assert.That(session.ConnectionStateMayBeDirtyForTests).IsTrue();
     }

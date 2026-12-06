@@ -28,6 +28,15 @@
 - [ ] 计数/规则数变更已同步文档
 - [ ] 命名/路径变更已 grep 全仓库零残留
 
+## API 准入（`docs/API设计规范.md`）
+- [ ] 新增 public 成员已声明分层（用户 API / Provider 扩展点 / 内部契约 / 非发布 API）
+- [ ] 内部契约类型带 `[EditorBrowsable(Never)]`，doc 首行写 `Internal contract: not a public API.`
+- [ ] XML doc 首行声明能力边界与过滤语义（原始 SQL 入口用标准模板：不应用默认过滤）
+- [ ] 部分方言支持的能力在**入口**抛 `NotSupportedException`，消息含方言名与替代入口
+- [ ] 名称未借用他库语义（EF 的 Include/SplitQuery 族已改名为 JoinRelated/SplitJoinQuery）
+- [ ] `public-api-snapshot --update` 重录全量基线（新增/签名变更时），分片随 `--split` 同步
+- [ ] `[Obsolete]` 标注附移除版本计划，并登记 `docs/升级指南.md` 的 Obsolete 全表
+
 ## 反模式预防
 - [ ] 未引入巨型 Lambda（lambda 体 <= 10 行）
 - [ ] 未引入参数 > 7（除非有 Obsolete 兼容包袱）

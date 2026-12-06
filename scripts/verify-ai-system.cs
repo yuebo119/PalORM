@@ -12,6 +12,27 @@ using System.Text.RegularExpressions;
 Console.OutputEncoding = new UTF8Encoding(false);
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" });
 
+// B190②（2026-12-06）：变异电池的内容快照。变异前把目标文件读入内存，还原时写回
+// **电池前状态**而不是 git checkout 回 HEAD——带着未提交改动跑全量 verify 不再丢失工作树
+// （原 B190：checkout 还原把未提交改动打回 HEAD，且 git status 与 HEAD 一致使损害对 git 隐身）。
+// MutateFile 自动登记；Git/GitInAi 的 `checkout -- <path>` 在电池期间拦截为快照还原，
+// 调用点无需改动。未跟踪文件（??）从不参与，语义不变。
+var batterySnapshots = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+
+void SnapshotBeforeBattery(string path)
+{
+    if (!batterySnapshots.ContainsKey(path))
+        batterySnapshots[path] = File.ReadAllBytes(path);
+}
+
+bool TryRestoreSnapshot(string path)
+{
+    if (!batterySnapshots.TryGetValue(path, out byte[]? bytes))
+        return false;
+    File.WriteAllBytes(path, bytes);
+    return true;
+}
+
 Environment.CurrentDirectory = FindRepoRoot();
 var FAST = args.Length > 0 && args[0] == "--fast";
 var passed = 0; var failed = 0;
@@ -443,7 +464,8 @@ var v26Actual = Regex.Matches(v26Hook, @"echo ""── pre-commit:(?![^\n]*跳�
 var v26Cn = new Dictionary<string, int>(StringComparer.Ordinal)
 {
     ["一"] = 1, ["二"] = 2, ["三"] = 3, ["四"] = 4, ["五"] = 5,
-    ["六"] = 6, ["七"] = 7, ["八"] = 8, ["九"] = 9, ["十"] = 10
+    ["六"] = 6, ["七"] = 7, ["八"] = 8, ["九"] = 9, ["十"] = 10,
+    ["十一"] = 11, ["十二"] = 12
 };
 int CnNum(string s) => v26Cn.TryGetValue(s, out var n) ? n : -1;
 var v26Agents = Regex.Match(File.ReadAllText("AGENTS.md"), @"提交前([一二三四五六七八九十]+)段");
@@ -526,29 +548,13 @@ Console.WriteLine("（注：V17 分段记录——gate 探针组 / V/D 面 / pub
 Console.WriteLine("═══════ 校验完成 ═══════");
 return failed > 0 ? 1 : 0;
 
-// ═══ V17 变异探针电池（三段式：注入/文件变异/脏树 + V17c V/D 面）═══
+// ═══ V17 变异探针电池（三段式：注入/文件变异/快照还原 + V17c V/D 面）═══
 
 void V17Batteries()
 {
-    // 脏树守卫（2026-10-16，lessons B190）：探针还原全部走 git checkout（"回到 HEAD"而非
-    // "回到电池前状态"）——带着目标文件未提交改动跑全量 verify 会被静默打回 HEAD，且 git status
-    // 显示干净（与 HEAD 一致）使损害对 git 隐身（实测：一轮全量把未提交的 lessons/README/
-    // AGENTS 三文件改动打没，主流程 V16 在电池前已跑过还显示 PASS）。full verify 前双仓
-    // tracked 改动必须为零；未跟踪文件（?? 行）不被 checkout 还原，放行。
-    var v17Dirty = new List<string>();
-    foreach (var line in RunCapture("git", "status --porcelain").Split('\n'))
-        if (line.Trim().Length > 0 && !line.TrimStart().StartsWith("??")) v17Dirty.Add(line.Trim());
-    // --public（CI）场景没有 .ai 仓，跳过其脏树检查（V17c 同时被跳过）
-    if (Directory.Exists(".ai"))
-    {
-        foreach (var line in RunCapture("git", "-C .ai status --porcelain").Split('\n'))
-            if (line.Trim().Length > 0 && !line.TrimStart().StartsWith("??")) v17Dirty.Add(".ai: " + line.Trim());
-    }
-    if (v17Dirty.Count > 0)
-    {
-        Fail(17, "全量 verify 前双仓存在未提交改动——变异探针将以 git checkout 还原目标文件，先提交或 stash 再跑（B190）", string.Join(' ', v17Dirty));
-        return;
-    }
+    // B190②（2026-12-06）：电池快照化后与工作树状态解耦——原「脏树守卫」（B190，2026-10-16）
+    // 仅是全量 verify 前要求双仓 tracked 改动为零的缓解措施，现移除。变异仍走 MutateFile
+    // （自动快照），还原由 Git/GitInAi 的 checkout 拦截为快照写回。
 
     var probes = new List<string>();
     var mutFiles = new List<string>();
@@ -619,6 +625,7 @@ void V17Batteries()
         Git("checkout -- Directory.Build.props");
 
         mutFiles.Add("src/PalORM.SourceGen/PalORMAnalyzer.cs");
+        SnapshotBeforeBattery("src/PalORM.SourceGen/PalORMAnalyzer.cs");
         File.AppendAllText("src/PalORM.SourceGen/PalORMAnalyzer.cs", "            var zs = type.GetMembers().OfType<IPropertySymbol>();\n", new UTF8Encoding(false));
         if (!Regex.IsMatch(RunGate(), @"FAIL G30[^0-9]")) missing.Add("G30");
         Git("checkout -- src/PalORM.SourceGen/PalORMAnalyzer.cs");
@@ -1074,8 +1081,9 @@ void CheckV20()
     else Pass(20, "PerfHub 源/基线缺一，跳过（非本仓形态）");
 }
 
-static void MutateFile(string path, Func<string, string> mutate, List<string>? touch = null)
+void MutateFile(string path, Func<string, string> mutate, List<string>? touch = null)
 {
+    SnapshotBeforeBattery(path);
     var content = File.ReadAllText(path);
     File.WriteAllText(path, mutate(content), new UTF8Encoding(false));
     touch?.Add(path);
@@ -1104,8 +1112,40 @@ static IEnumerable<string> EnumerateAiTexts()
     foreach (var f in Directory.EnumerateFiles(".ai", "*.sh", SearchOption.AllDirectories)) yield return f;
 }
 
-static void Git(string arguments) { RunCapture("git", arguments); }
-static void GitInAi(string arguments) { RunCapture("git", $"-C .ai {arguments}"); }
+// B190②：电池期间的 `checkout -- <path>` 拦截为快照还原（电池前状态），其余 git 命令原样执行。
+void Git(string arguments)
+{
+    const string checkoutPrefix = "checkout -- ";
+    if (arguments.StartsWith(checkoutPrefix, StringComparison.Ordinal))
+    {
+        string path = arguments[checkoutPrefix.Length..].Trim();
+        if (!path.Contains(' ') && TryRestoreSnapshot(path))
+            return;
+    }
+    RunCapture("git", arguments);
+}
+
+// B190②：.ai 仓的还原——`checkout -- a.md b.md` 多路径拆开逐项快照还原（相对路径补 .ai/ 前缀）。
+void GitInAi(string arguments)
+{
+    const string checkoutPrefix = "checkout -- ";
+    if (arguments.StartsWith(checkoutPrefix, StringComparison.Ordinal))
+    {
+        bool restoredAny = false;
+        bool restoredAll = true;
+        foreach (string relative in arguments[checkoutPrefix.Length..]
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (TryRestoreSnapshot(".ai/" + relative))
+                restoredAny = true;
+            else
+                restoredAll = false;
+        }
+        if (restoredAny && restoredAll)
+            return;
+    }
+    RunCapture("git", $"-C .ai {arguments}");
+}
 
 static string RunCapture(string fileName, string arguments)
 {

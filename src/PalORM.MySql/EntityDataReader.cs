@@ -26,12 +26,15 @@ internal sealed class EntityDataReader(
     int missingPrimaryKeyCount) : DbDataReader
 {
     private int _index = start - 1;
+    /// <summary>M13（2026-12-06）：关闭状态。原实现 IsClosed 恒 false——Dispose 后驱动或调用方
+    /// 按 ADO.NET 契约查询会得到"仍打开"，与 DbDataReader 语义不符。</summary>
+    private bool _closed;
 
     public override int FieldCount => columnNames.Length;
 
     public override bool HasRows => end > start;
 
-    public override bool IsClosed => false;
+    public override bool IsClosed => _closed;
 
     public override int Depth => 0;
 
@@ -80,7 +83,15 @@ internal sealed class EntityDataReader(
 
     public override int GetOrdinal(string name)
     {
+        // M13（2026-12-06）：精确匹配优先，未命中再按 OrdinalIgnoreCase 回退——与常见 ADO.NET
+        // 驱动（SqlClient/MySqlConnector）的列名查找语义一致；原实现只做区分大小写的
+        // Array.IndexOf，调用方按不同大小写传列名时抛 ArgumentException。
         int ordinal = Array.IndexOf(columnNames, name);
+        if (ordinal < 0)
+        {
+            ordinal = Array.FindIndex(
+                columnNames, n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+        }
         // 契约上 GetOrdinal 应抛 IndexOutOfRangeException，但那是运行时保留异常类型
         // （CA2201/S112 阻断用户代码抛出）。本路径的驱动只按序号取值（实测），
         // 故按仓库惯例改用 ArgumentException——调用方仍能明确知道列名不存在。
@@ -138,4 +149,12 @@ internal sealed class EntityDataReader(
     public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length)
         => throw new NotSupportedException(
             "EntityDataReader does not support GetChars; MySqlBulkCopy reads values via GetValue.");
+
+    /// <summary>M13（2026-12-06）：关闭时置位——<see cref="IsClosed"/> 由关闭状态承载，
+    /// 与 DbDataReader 契约一致（原实现 Dispose 后仍报 false）。</summary>
+    protected override void Dispose(bool disposing)
+    {
+        _closed = true;
+        base.Dispose(disposing);
+    }
 }

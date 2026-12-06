@@ -7,15 +7,16 @@ public sealed class CacheStoreTests
     public async Task TryGet_ExpiredEntry_IsRemovedFromStore()
     {
         const string key = "cache-store-expired";
-        CacheStore.Set(key, new List<string> { "a" }, TimeSpan.FromMilliseconds(1));
+        var store = new BoundedQueryCache();
+        store.Set(key, new List<string> { "a" }, TimeSpan.FromMilliseconds(1));
         await Task.Delay(30);
 
-        bool hit = CacheStore.TryGet(key, out List<string>? value);
+        bool hit = store.TryGet(key, out List<string>? value);
 
         await Assert.That(hit).IsFalse();
         await Assert.That(value).IsNull();
         // 二次读取仍未命中且不抛（条目已被移除，非仅判定过期）
-        await Assert.That(CacheStore.TryGet(key, out List<string>? _)).IsFalse();
+        await Assert.That(store.TryGet(key, out List<string>? _)).IsFalse();
     }
 
     [Test]
@@ -23,13 +24,14 @@ public sealed class CacheStoreTests
     {
         const string key = "cache-store-live";
         var stored = new List<string> { "a", "b" };
-        CacheStore.Set(key, stored, TimeSpan.FromMinutes(5));
+        var store = new BoundedQueryCache();
+        store.Set(key, stored, TimeSpan.FromMinutes(5));
 
-        bool hit = CacheStore.TryGet(key, out List<string>? value);
+        bool hit = store.TryGet(key, out List<string>? value);
 
         await Assert.That(hit).IsTrue();
         await Assert.That(value!.Count).IsEqualTo(2);
-        CacheStore.Clear();
+        store.Clear();
     }
 
     [Test]
@@ -93,4 +95,32 @@ public sealed class CacheStoreTests
         await Assert.That(originalHit).IsFalse();
         await Assert.That(original).IsNull();
     }
+
+    [Test]
+    public async Task Set_MaxValueTtl_DoesNotOverflowAndImmediatelyExpire()
+    {
+        // H5（2026-12-03）：TimeSpan.MaxValue 毫秒相加不得溢出回绕为负立即过期
+        var cache = new BoundedQueryCache(maxEntries: 8);
+        cache.Set("max-ttl", new List<string> { "ok" }, TimeSpan.MaxValue);
+
+        bool hit = cache.TryGet("max-ttl", out List<string>? value);
+        await Assert.That(hit).IsTrue();
+        await Assert.That(value![0]).IsEqualTo("ok");
+    }
+
+    [Test]
+    public async Task NegativeCapabilityCache_IsBoundedAt256()
+    {
+        // H6（2026-12-03）：NegativeUntil 超过 256 上限时必须清空，不得无界增长
+        CapabilityProbeCache<BoundedNegativeMarker>.Clear();
+        for (int i = 0; i < 300; i++)
+            CapabilityProbeCache<BoundedNegativeMarker>.MarkNegative($"neg-key-{i}", 60_000);
+
+        await Assert.That(CapabilityProbeCache<BoundedNegativeMarker>.NegativeCountForTests)
+            .IsLessThanOrEqualTo(256);
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812",
+        Justification = "Generic type marker for CapabilityProbeCache<T>.")]
+    private sealed record BoundedNegativeMarker;
 }

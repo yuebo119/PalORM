@@ -70,20 +70,21 @@ public sealed class BulkCleanupTests
     }
 
     [Test]
-    public async Task DisposeTransactionPreserving_SuccessPathCleanupFailure_Propagates()
+    public async Task DisposeTransactionPreserving_SuccessPathCleanupFailure_IsRecordedNotThrown()
     {
-        // ITM-660：成功路径（primaryException=null）下 DisposeAsync 异常**传播**
-        // （when-filter false 不捕获）——释放失败必须可见，注释与行为对齐后的锁定。
+        // F22（2026-12-04，P1-18）收窄 ITM-660 裁决：提交成功后的释放失败**不外抛**——
+        // 调用方看到异常会判定事务失败并重试（事务已提交，重试即重复写入）。降级为结构化
+        // 标记：最近一次失败可从 TransactionCleanup.LastSuccessfulPathCleanupFailure 读到。
         var failures = new BulkFailureSet();
         await using var connection = new BulkFailureConnection(
             BulkFailureScenario.TransactionCleanupOnSuccess, failures);
         await using var transaction = new BulkFailureTransaction(
             connection, BulkFailureScenario.TransactionCleanupOnSuccess, failures);
 
-        Exception? actual = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await TransactionCleanup.DisposeTransactionPreservingAsync(transaction, null));
+        await TransactionCleanup.DisposeTransactionPreservingAsync(transaction, null);
 
-        await Assert.That(actual).IsSameReferenceAs(failures.TransactionCleanup);
+        await Assert.That(TransactionCleanup.LastSuccessfulPathCleanupFailure)
+            .IsSameReferenceAs(failures.TransactionCleanup);
     }
 
     [Test]

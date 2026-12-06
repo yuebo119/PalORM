@@ -45,7 +45,6 @@ public sealed class MetadataCacheGenerationTests
             CrudMetadatas = new Dictionary<Type, CrudMetadata>
             {
                 [typeof(GenCacheEntity)] = new(
-                    new("I", "U", "D", "IR", "UR", "UM", "IL"),
                     new CrudBindings(static (_, _, _) => { }, null, static (_, _) => { }, static (_, _) => { }, new object()),
                     new CrudColumns([columnName], [columnName], [columnName]),
                     null, static _ => false)

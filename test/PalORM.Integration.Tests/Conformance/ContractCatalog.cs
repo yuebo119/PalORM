@@ -202,7 +202,7 @@ internal static class ContractCatalog
                 await session.BulkInsertAsync(rows);
                 rows[0].Amount = 11;
                 rows[1].Amount = 12;
-                long affected = await session.BulkUpdateBatchAsync(rows);
+                long affected = await session.BulkUpdateSetBasedAsync(rows);
                 await Assert.That(affected).IsEqualTo(2L);
                 await Assert.That((await session.GetAsync<CfBulkPlainEntity>(2L))!.Amount).IsEqualTo(12L);
             }),
@@ -236,8 +236,8 @@ internal static class ContractCatalog
                 await using SharedSqliteDb scope = shared;
                 await using DataSession<SqliteProvider> session = db;
                 await session.BulkInsertAsync([Plain(1, "a", 10), Plain(2, "b", 20)]);
-                await using GridReader reader = await session.From<CfBulkPlainEntity>()
-                    .QueryMultipleAsync(
+                await using GridReader reader = await session
+                    .QueryMultipleAsync<CfBulkPlainEntity>(
                         $"SELECT \"Id\", \"name\", \"amount\" FROM cf_bulk_plain WHERE \"amount\" > 0; SELECT \"Id\", \"name\", \"amount\" FROM cf_bulk_plain");
                 List<CfBulkPlainEntity> first = await reader.ReadAsync<CfBulkPlainEntity>();
                 List<CfBulkPlainEntity> second = await reader.ReadAsync<CfBulkPlainEntity>();

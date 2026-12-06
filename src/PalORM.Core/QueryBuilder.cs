@@ -1,8 +1,37 @@
+#pragma warning disable CS0618 // IQueryInterceptor/DbOptions.Interceptors 自 7.2.0 标 Obsolete（v9 删除）；框架内部保留既有覆盖面
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 
 namespace PalORM;
+
+/// <summary>builder → 内核的执行选项（P1-2/P1-6，2026-12-06）：查询构建期已知、
+/// 执行期内核需要的横切信息——敏感列掩码与逐查询观测开关。全部可选（default = 无掩码、
+/// 不额外开观测），非 builder 入口保持原行为。</summary>
+internal readonly record struct QueryExecutionOptions
+{
+    /// <summary><c>[SensitiveData]</c> 列掩码（见 <see cref="CommandContext.SensitiveParameterMasks"/>）。</summary>
+    internal IReadOnlyDictionary<string, string>? SensitiveMasks { get; init; }
+
+    /// <summary>builder 的 <c>WithTracing</c>。</summary>
+    internal bool Tracing { get; init; }
+
+    /// <summary>builder 的 <c>WithMetrics</c>。</summary>
+    internal bool Metrics { get; init; }
+
+    /// <summary>builder 的业务名（<c>palorm.query.name</c>）。</summary>
+    internal string? MetricName { get; init; }
+
+    /// <summary>观测操作名覆盖（P1-6）：聚合/分页等入口的 operation 名（count/avg/sum…）与
+    /// <see cref="CommandKind"/> 分类是两个轴——Kind 报入口语义，观测名保持既有取值不变
+    /// （T21 要求 PerfHub 指标项名不变）。null = 用内核按 Kind 推导的名字。</summary>
+    internal string? Operation { get; init; }
+
+    /// <summary>本次执行实际走了读路由连接（T30，2026-12-06）：由执行内核在拿到连接后按
+    /// 「连接不是主连接」判定并回填——<see cref="CommandContext.IsReadRoute"/> 的真实生产者。</summary>
+    internal bool IsReadRoute { get; init; }
+}
 
 /// <summary>S3b：QueryBuilder 与具体会话之间的最小弹性契约（QueryBuilder 是顶层泛型类型，
 /// 不能直接命名 DataSession&lt;TProvider&gt;；会话实现此接口后 builder 只持一个引用）。</summary>
@@ -25,18 +54,51 @@ internal interface IQuerySessionResilience
     /// 与直查栈/批量/裸连接族的既有实现同一入口。</para></summary>
     void MarkConnectionPoisoned(Exception exception);
 
+    /// <summary>执行前按方言归一已绑定参数（C4，2026-12-03：封堵复用命令绕过 CreateParameter 归一）。</summary>
+    void NormalizeCommandParameters(DbCommand command);
+
     /// <summary>取执行用主连接：已判死则<b>先重建再返回会话当前的连接</b>。
     /// <para><b>为什么不能直接用 builder 快照</b>：<see cref="QueryBuilder{T}"/> 在
     /// <c>From&lt;T&gt;()</c> 时缓存连接快照，判死重建会整体替换会话的 <c>_conn</c>——
     /// 快照因此指向已释放连接。本成员返回会话现值，是「单条命令失败一次、下一次操作自愈」
     /// 语义在 LINQ 栈的落点，与直查栈经 <c>CreateCommand</c> 重建同口径。</para></summary>
     DbConnection GetPrimaryConnectionForExecution();
+    /// <summary>C7（2026-12-03）：异步带超时判死重建并取会话当前主连接。</summary>
+    ValueTask<DbConnection> GetPrimaryConnectionForExecutionAsync(CancellationToken ct);
+
+    /// <summary>命令级拦截（S2b，2026-12-05）：builder 路径把命令交给会话内核——参数归一、
+    /// 命令拦截、判死、观测在核心里一次性完成（不再于 builder 侧各自补）。
+    /// <para>P1-2/P1-6（2026-12-06）：<paramref name="options"/> 携带构建期掩码与逐查询观测开关，
+    /// 由内核合并后统一交给拦截器与观测（同一命令只产生一份样本）。</para></summary>
+    ValueTask<int> ExecuteRowsCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
+
+    /// <summary>命令级拦截（读路径）：返回 reader 与物化完成回填句柄。</summary>
+    ValueTask<CommandReader> ExecuteReaderCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
+
+    /// <summary>命令级拦截（标量路径）。</summary>
+    ValueTask<object?> ExecuteScalarCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
+
+    /// <summary>命令级拦截（批写路径）。</summary>
+    ValueTask<int> ExecuteBatchRowsCommandAsync(DbBatch batch, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
+
+    /// <summary>命令级拦截（批读路径）。</summary>
+    ValueTask<CommandReader> ExecuteBatchReaderCommandAsync(DbBatch batch, CommandKind kind, CancellationToken ct,
+        QueryExecutionOptions options = default);
 }
 
 /// <summary>类型安全链式查询构建器——struct（值类型）。
 /// <para><b>为什么是 struct</b>: class 方案每次 From&lt;T&gt;() 都会分配堆内存，高 QPS 下增加 GC 压力。</para>
 /// <para><b>为什么执行方法在扩展类</b>: struct 的 async 实例方法会装箱，静态扩展方法可避免该分配。</para>
-/// <para><b>写时复制</b>: struct 复制后共享子句/参数列表；每次追加子句都创建独立副本，任意时点复制的分支互不污染。</para></summary>
+/// <para><b>可变 struct 语义（P1-4，2026-12-05 A/B 实测后定案）</b>: 链式方法修改接收者自身并返回
+/// <c>this</c>——<c>var b2 = b1.Where(x)</c> 后 <c>b1</c> 与 <c>b2</c> 都含该条件（值类型方法在变量上
+/// 调用按引用传接收者）。需要互不污染的分支时从源头重建（各自 <c>session.From&lt;T&gt;()</c> 再链式），
+/// 不要把已变异的实例复制出来再期待隔离。单独成句的调用（<c>From&lt;T&gt;().Where(x);</c>）无效果，
+/// 由 PALORM059 拦截。不可变副本方案因构建路径实测回退 22.5%（门槛 10%）被否，数据见
+/// <c>docs/架构与API终态方案-2026-12-05.md</c> §4.5。</para></summary>
 public struct QueryBuilder<T> where T : class, new()
 {
     // v4.1 极致降内存：引用 ParameterNameCache 消除每次 $"@p{N}" 插值分配
@@ -71,6 +133,11 @@ public struct QueryBuilder<T> where T : class, new()
     internal readonly Func<DbDataReader, T> _factory;
     internal readonly List<IQueryInterceptor> _interceptors;
     internal readonly Func<string, object?, DbParameter> _paramFactory;
+    /// <summary>D1（2026-12-03）：Provider 的参数拷贝委托（保留 <c>NpgsqlDbType</c> 等扩展类型）——
+    /// 批分页 COUNT 命令的参数拷贝经此进行，替代手写 Name/DbType/Value 三件套（后者会把
+    /// PG 数组参数的 <c>NpgsqlDbType.Array|X</c> 退化为 <c>Unknown</c>，COUNT 与页查询过滤不一致）。
+    /// null 时回退三件套（第三方 Provider 未覆写 <see cref="IDbProvider.CopyParameterValue"/> 的默认实现）。</summary>
+    internal readonly Action<DbParameter, DbParameter>? _copyParameter;
     internal readonly string _tableName;
     internal readonly IReadOnlyList<string> _columnNames;
     internal readonly SessionOperationState _operationState;
@@ -89,7 +156,8 @@ public struct QueryBuilder<T> where T : class, new()
     internal readonly Type? _providerType;
     internal TimeSpan _commandTimeout;
     // T5b：持久化链表（cons list）替代 List——AddClause 每次只分配一个节点、零复制。
-    // struct 副本共享链引用且链不可变，副本隔离天然成立（List 版必须 COW 整表复制）。
+    // 链节点不可变，显式复制出的 struct 副本（var fork = root;）各自换头互不影响；
+    // 注意 var fork = root.Where(x) 的调用发生在 root 上（可变 struct 语义），root 同样被改。
     // 只读遍历经 MaterializeClauses() 取倒排数组（惰性物化、按 builder 缓存，
     // 子句数作有效期哨兵：链增长后缓存必然长度不符而重建）。
     internal ClauseNode? _clauseChain;
@@ -116,6 +184,8 @@ public struct QueryBuilder<T> where T : class, new()
     /// 子句同时点冻结保证 key 作用域与查询过滤永不漂移。</summary>
     internal string? _cacheTenantScope;
     internal string? _cteName;
+    /// <summary>M11（2026-12-03）：多 CTE 链式调用时记录全部曾定义的 CTE 名称，使中间 CTE 别名也能被重限定。</summary>
+    internal List<string>? _previousCteNames;
     internal bool _prepared;
     internal bool _tracing;
     internal bool _metrics;
@@ -128,9 +198,14 @@ public struct QueryBuilder<T> where T : class, new()
     internal DbTransaction? _transaction;
     /// <summary>ITM-763(r21)：参数名 → [SensitiveData] 掩码。Set() 写入敏感列时登记，
     /// 执行管线经 QueryContext.SensitiveParameterMasks 交给拦截器脱敏。null = 无敏感参数
-    /// （零分配；绝大多数实体无敏感列）。CloneForExecution 深拷贝（与子句参数同纪律）。</summary>
+    /// （零分配；绝大多数实体无敏感列）。<b>S-09</b>：Set 登记走写时复制（每次替换为新字典），
+    /// struct 分叉（值拷贝）后两实例的后续登记互不污染；CloneForExecution 另按执行快照深拷贝。</summary>
     internal Dictionary<string, string>? _sensitiveMasks;
     internal readonly IQueryCache _queryCache;
+    /// <summary>F02（2026-12-04，P0-02）：结果缓存的作用域键 = 连接串指纹异或方言。
+    /// 未注入 QueryCache 时用于解析进程级默认缓存的分桶；默认单实例缓存多库部署下
+    /// 会让不同库的同名表 + 同 key 查询互相命中（串库数据）。</summary>
+    internal readonly ulong _cacheScopeKey;
     /// <summary>A9（2026-10-01）：读查询命令复用槽（会话所有，builder 仅持引用）——
     /// 惰性晋升复用同 SQL 文本的命令，见 TryAcquireReusableCommand。</summary>
     internal readonly ReusableQuerySlot? _querySlot;
@@ -154,13 +229,16 @@ public struct QueryBuilder<T> where T : class, new()
         _readConnProvider = ctx.ReadConnProvider;
         _readConnInvalidator = ctx.ReadConnInvalidator;
         _readConnReturner = ctx.ReadConnReturner;
-        _queryCache = ctx.QueryCache ?? CacheStore.Default;
+        ulong cacheScopeKey = ComputeCacheScopeKey(ctx.Connection, ctx.Services.Dialect);
+        _cacheScopeKey = cacheScopeKey;
+        _queryCache = ctx.QueryCache ?? ScopedQueryCache.ResolveDefaultBucket(cacheScopeKey);
         _dialect = ctx.Services.Dialect;
         _isolationLevel = ctx.Services.IsolationLevel;
         _quoteIdentifier = ctx.Services.QuoteIdentifier;
         _factory = ctx.Services.Factory;
         _interceptors = ctx.Services.Interceptors;
         _paramFactory = ctx.Services.ParamFactory;
+        _copyParameter = ctx.Services.CopyParameter;
         _tableName = ctx.TableName;
         _columnNames = ctx.ColumnNames;
         _operationState = ctx.Services.OperationState;
@@ -183,6 +261,7 @@ public struct QueryBuilder<T> where T : class, new()
         _cacheKey = null;
         _cacheTtl = null;
         _cteName = null;
+        _previousCteNames = null;
         _prepared = false;
         _tracing = false;
         _metrics = false;
@@ -242,51 +321,45 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>链式追加 WHERE/AND 条件。用户条件整体括号包裹并与默认过滤（软删/租户）
     /// 分组组合：WHERE defaults AND ((A) OR (B))——用户 OR 无法绕过默认过滤（ITM-401 根治）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Where(FormattableString clause)
     {
         ArgumentNullException.ThrowIfNull(clause);  // ITM-664：null 在 BindFormattableString 处 NRE，入口显式拒绝
         AddParenthesizedClause(
-            HasClause(QueryClauseKind.Where) ? "AND " : "", clause);
+            HasClause(QueryClauseKind.Where)
+                ? FormattableSqlFormatter.ClauseModeAndParen
+                : FormattableSqlFormatter.ClauseModeParen,
+            clause);
         return this;
     }
 
     /// <summary>链式追加 OR 条件——仅与既有用户条件 OR 组合；默认过滤（软删/租户）恒以 AND 前置，不受影响。
     /// <para>首个用户子句使用 OrWhere 时无既有条件可 OR，语义等价 <see cref="Where"/>。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrWhere(FormattableString clause)
     {
         ArgumentNullException.ThrowIfNull(clause);  // ITM-664
         // 用户子句在独立分组内组合，默认过滤恒以 AND 前置（AppendWhereSection）——
         // 首个用户子句用 OrWhere 时无既有条件可 OR，语义等价 Where。
         AddParenthesizedClause(
-            HasClause(QueryClauseKind.Where) ? "OR " : "", clause);
+            HasClause(QueryClauseKind.Where)
+                ? FormattableSqlFormatter.ClauseModeOrParen
+                : FormattableSqlFormatter.ClauseModeParen,
+            clause);
         return this;
     }
 
-    private void AddParenthesizedClause(string prefix, FormattableString clause)
-    {
-        var (sql, parameters) = BindFormattableString(clause);
-        // ITM-745(r20)：空/空白子句生成 "()" / "AND ()" 非法 SQL，晚失败在 DB 侧——
-        // 入口显式拒绝（Raw 已有同类守卫，此处统一 Where/OrWhere/Having/With 一族）。
-        if (string.IsNullOrWhiteSpace(sql))
-            throw new ArgumentException(
-                "Query clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(clause));
-        AddClause(QueryClauseKind.Where, GetClauseText(QueryClauseKind.Where, prefix, sql, parenthesized: true), parameters);
-    }
+    /// <summary>按调用方显式选择的组合模式追加括号子句（P3 修订，2026-12-04：原实现以
+    /// <c>prefix[0] == 'O'</c> 嗅探字符串首字符判 OR，新增前缀（如 "ORDER"）会静默归类错误；
+    /// 改为直接传模式常量）。</summary>
+    private void AddParenthesizedClause(byte mode, FormattableString clause)
+        => AddFormattableClauseWithMode(QueryClauseKind.Where, clause, mode);
 
-    /// <summary>子句最终文本的进程级记忆化（M2.3，2026-10-31）：前缀 + 内层 SQL 都是
-    /// 缓存化的稳定串（FormatCached 返回同一实例），同输入恒同输出；命中路径省一次
-    /// 插值分配（Where 约 60~80B/子句）。键含方言与 Kind，避免跨方言/跨子句类别串用。</summary>
-    private string GetClauseText(QueryClauseKind kind, string prefix, string sql, bool parenthesized)
-    {
-        var key = new QueryBuilderShared.ClauseTextKey(_dialect, kind, prefix, sql, parenthesized);
-        if (QueryBuilderShared.ClauseText.TryGetValue(key, out string? text))
-            return text;
-        text = parenthesized ? $"{prefix}({sql})" : prefix + sql;
-        QueryBuilderShared.ClauseText.TryAdd(key, text);
-        return text;
-    }
+    internal static string CloseParenthesisSuffix(string sql, SqlDialect dialect)
+        => FormattableSqlFormatter.CloseParenthesisSuffix(sql, dialect);
 
     /// <summary>排序。重复调用退化为多键续排（等价 ThenBy）——避免生成双 ORDER BY 非法 SQL（ITM-306）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrderBy<TKey>(Expression<Func<T, TKey>> member, bool descending = false)
     {
         AddOrderBy(member, descending);
@@ -299,6 +372,7 @@ public struct QueryBuilder<T> where T : class, new()
     // 属性名不在映射内时在构建期抛 InvalidOperationException（与表达式重载同一错误消息）。
 
     /// <summary>按属性名排序（字符串重载）——省略调用点表达式树，列名仍走 [Column] 映射校验。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrderBy(string propertyName, bool descending = false)
     {
         MemberResolver.GetColumnName<T>(propertyName);   // 未映射属性构建期失败（与表达式重载同口径）
@@ -311,14 +385,17 @@ public struct QueryBuilder<T> where T : class, new()
     /// 列为可用 API，而源码里从未存在：调用方写出 <c>.OrderByDescending(x =&gt; x.Id)</c> 时，
     /// 编译器会去匹配 LINQ 的 <c>OrderByDescending</c> 扩展并抛出难以归因的
     /// CS0411「无法推断类型参数」，而不是"方法不存在"。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrderByDescending<TKey>(Expression<Func<T, TKey>> member)
         => OrderBy(member, descending: true);
 
     /// <summary>按属性名降序排序（字符串重载）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> OrderByDescending(string propertyName)
         => OrderBy(propertyName, descending: true);
 
     /// <summary>在既有排序上追加次级排序键。无前置 <see cref="OrderBy{TKey}"/> 时抛 <see cref="InvalidOperationException"/>。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ThenBy<TKey>(Expression<Func<T, TKey>> member, bool descending = false)
     {
         ArgumentNullException.ThrowIfNull(member);
@@ -329,6 +406,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>按属性名追加次级排序键（字符串重载）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ThenBy(string propertyName, bool descending = false)
     {
         if (!HasClause(QueryClauseKind.OrderBy))
@@ -339,14 +417,20 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>降序次级排序键——<see cref="ThenBy{TKey}"/> 的 <c>descending: true</c> 便捷形态。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ThenByDescending<TKey>(Expression<Func<T, TKey>> member)
         => ThenBy(member, descending: true);
 
     /// <summary>按属性名降序追加次级排序键（字符串重载）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ThenByDescending(string propertyName)
         => ThenBy(propertyName, descending: true);
 
-    /// <summary>配置 SQL 投影。当前仅支持 DryRun/ToSql；实体执行需完整 RowFactory，部分投影会明确失败。</summary>
+    /// <summary>仅用于 ToSql/AsDryRun 预览；实体执行入口（ToListAsync/FirstAsync/...）会抛 NotSupportedException。
+    /// <para><b>投影查询请用 <c>QueryStructsAsync&lt;T&gt;</c> 配合 <c>[Projection]</c> struct</b>——AOT 下
+    /// 任意列子集的实体物化需要编译期预生成全部形态，与来源生成器定位冲突，故实体路径不提供部分投影。
+    /// 本方法只影响生成的 SELECT 列清单（预览/自定义 SQL 拼接），运行期守卫见各终结符。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Select(params Expression<Func<T, object?>>[] members)
     {
         ArgumentNullException.ThrowIfNull(members);
@@ -363,6 +447,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>按属性名配置 SQL 投影（字符串重载）——省略调用点表达式树，列名仍走 [Column] 映射校验。
     /// 与表达式重载同一存储形态（裸列名），限定名在构建时按当前 FROM 源求值。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Select(params string[] propertyNames)
     {
         ArgumentNullException.ThrowIfNull(propertyNames);
@@ -376,6 +461,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>限制返回行数（LIMIT）。n 必须为正数。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Take(int n)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(n);
@@ -384,6 +470,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>跳过前 n 行（OFFSET）。n 不能为负；裸 OFFSET 的方言差异（SQLite/MySQL）由构建器自动处理。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Skip(int n)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(n);
@@ -395,21 +482,25 @@ public struct QueryBuilder<T> where T : class, new()
     /// <para>列名经表名/CTE 名限定（ITM-641——JOIN 下与关联表同名列不再产生 ambiguous column，
     /// 与 OrderBy/GroupBy/AddWhereComparison 的 GetQualifiedColumnName 口径对齐）。</para>
     /// <para>空集合生成恒假条件 1=0（IN () 是非法 SQL）；超过 500 个值按批次切分为多个 IN 片段 OR 组合，规避各数据库参数上限。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WhereIn<TValue>(Expression<Func<T, TValue>> member, IEnumerable<TValue> values)
         => AddInClause(member, values, negated: false, nameof(WhereIn));
 
     /// <summary>按属性名追加参数化 IN 条件（字符串重载）——列名走 [Column] 映射校验，
     /// 与表达式重载同一内核与同一 SQL 文本。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WhereIn<TValue>(string propertyName, IEnumerable<TValue> values)
         => AddInClause(GetQualifiedColumnName(propertyName), values, negated: false, nameof(WhereIn));
 
     /// <summary>追加参数化 NOT IN 条件，与既有条件 AND 组合。
     /// <para>列名经表名/CTE 名限定（同 <c>WhereIn</c>，ITM-641）。</para>
     /// <para>空集合为 no-op（排除空集等于不过滤）；超过 500 个值按批次切分为多个 NOT IN 片段 AND 组合。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WhereNotIn<TValue>(Expression<Func<T, TValue>> member, IEnumerable<TValue> values)
         => AddInClause(member, values, negated: true, nameof(WhereNotIn));
 
     /// <summary>按属性名追加参数化 NOT IN 条件（字符串重载）。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WhereNotIn<TValue>(string propertyName, IEnumerable<TValue> values)
         => AddInClause(GetQualifiedColumnName(propertyName), values, negated: true, nameof(WhereNotIn));
 
@@ -557,18 +648,22 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>INNER JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> InnerJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
         => AddJoin<TJoin>("INNER", onClause);
 
     /// <summary>LEFT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> LeftJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
         => AddJoin<TJoin>("LEFT", onClause);
 
     /// <summary>RIGHT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> RightJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
         => AddJoin<TJoin>("RIGHT", onClause);
 
     /// <summary>追加 GROUP BY 分组列。重复调用追加多列；列名带表限定，JOIN 下不产生 ambiguous column。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> GroupBy(Expression<Func<T, object?>> member)
     {
         ArgumentNullException.ThrowIfNull(member);
@@ -578,6 +673,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>按属性名追加 GROUP BY 分组列（字符串重载）——列名走 [Column] 映射校验，
     /// 与表达式重载同一表限定与拼接规则。文本与 ORDER BY 同款按输入六元组记忆化。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> GroupBy(string propertyName)
     {
         MemberResolver.GetColumnName<T>(propertyName);   // 未映射属性构建期失败
@@ -605,6 +701,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>追加 HAVING 条件（作用于分组后），参数化绑定；重复调用以 AND 组合。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Having(FormattableString clause)
     {
         ArgumentNullException.ThrowIfNull(clause);  // ITM-664
@@ -614,6 +711,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>追加 UPDATE 的 SET 赋值项，值参数化绑定。至少一个 Set 才能执行 ExecuteNonQueryAsync。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Set<TValue>(Expression<Func<T, TValue>> member, TValue value)
     {
         ArgumentNullException.ThrowIfNull(member);
@@ -622,25 +720,43 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>按属性名追加 UPDATE 的 SET 赋值项（字符串重载）——列名走 [Column] 映射校验，
     /// 与表达式重载同一参数化与敏感列掩码登记。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Set<TValue>(string propertyName, TValue value)
     {
-        _markStateUnknown?.Invoke(_conn);
+        // PT-1（2026-12-03）：不再标脏连接态。UPDATE 的 SET 值全部经 @pN 参数化、列名经
+        // [Column] 映射校验，语句结构由构建器生成，无法改写连接级会话状态；原标脏让池化会话
+        // 每次 QueryBuilder 写之后的下一次租出多付一次 RESET ALL / COM_RESET_CONNECTION 往返。
+        // 真正可能改写连接态的片段入口（Raw）在各自方法内标脏。
         ParameterBinding parameter = CreateBinding(value);
         string columnName = MemberResolver.GetColumnName<T>(propertyName);
         // ITM-763(r21)：敏感列掩码登记——执行管线经 QueryContext.SensitiveParameterMasks
         // 交给拦截器（AuditInterceptor 据此以掩码替代真实值）。注册表由生成器发射
         // （SensitiveColumnMasks），仅实体有敏感列时才产生分配。
+        // S-09（2026-12-03）：写时复制——QueryBuilder<T> 是 struct，`var fork = root;` 让两个
+        // 实例共享同一字典引用；就地在共享字典上写入会让分叉 builder 的掩码互相污染
+        // （fork.Set 的列掩码泄漏进 root 的执行快照）。每次登记复制现有条目：敏感 SET 极少
+        //（每个 builder 通常 0-2 条），成本可忽略；CloneForExecution 仍按执行快照深拷贝。
         if (PalORM_Runtime.SensitiveColumnMasks.TryGetValue(typeof(T), out var columnMasks)
             && columnMasks.TryGetValue(columnName, out string? mask))
-            (_sensitiveMasks ??= new Dictionary<string, string>(4))[parameter.Name] = mask;
+        {
+            Dictionary<string, string> masks = _sensitiveMasks is null
+                ? new Dictionary<string, string>(4)
+                : new Dictionary<string, string>(_sensitiveMasks);
+            masks[parameter.Name] = mask;
+            _sensitiveMasks = masks;
+        }
         string prefix = HasClause(QueryClauseKind.Set) ? ", " : "SET ";
         AddClause(QueryClauseKind.Set,
             $"{prefix}{_quoteIdentifier(columnName)} = {parameter.Name}", [parameter]);
         return this;
     }
 
-    /// <summary>按外键/主键 INNER JOIN 已注册子实体 TChild 的表。仅生成 JOIN 子句，不装配导航对象。</summary>
-    public QueryBuilder<T> Include<TChild>(Expression<Func<T, object?>> fk,
+    /// <summary>仅生成 JOIN，不装配导航：按外键/主键 INNER JOIN 已注册子实体 TChild 的表。
+    /// <para><b>与 EF Core 的 Include 不同</b>：结果实体只有根表列，子实体对象不会被填充
+    ///（导航装配不在微 ORM 的物化契约内）。一对多关系下 JOIN 还会使根实体行重复——
+    /// 需要去重时配合 <c>Select</c> 预览或改写为两次查询。</para></summary>
+    [MustUseReturnValue]
+    public QueryBuilder<T> JoinRelated<TChild>(Expression<Func<T, object?>> fk,
         Expression<Func<TChild, object?>> pk) where TChild : class, new()
     {
         string childTable = GetRegisteredTableName(typeof(TChild));
@@ -654,9 +770,10 @@ public struct QueryBuilder<T> where T : class, new()
         return this;
     }
 
-    /// <summary>在 <see cref="Include{TChild}"/> 基础上按两端键继续 INNER JOIN 孙实体 TGrandChild 的表。
+    /// <summary>在 <see cref="JoinRelated{TChild}"/> 基础上按两端键继续 INNER JOIN 孙实体 TGrandChild 的表。
     /// 两实体均需已注册；仅生成 JOIN 子句，不装配导航对象。</summary>
-    public QueryBuilder<T> ThenInclude<TGrandChild, TParent>(
+    [MustUseReturnValue]
+    public QueryBuilder<T> ThenJoinRelated<TGrandChild, TParent>(
         Expression<Func<TGrandChild, object?>> grandChildKey,
         Expression<Func<TParent, object?>> parentKey)
         where TGrandChild : class, new()
@@ -678,6 +795,7 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>追加调用方负责安全性的窗口 SQL 片段。不得传入不可信内容。
     /// <para><b>ITM-886</b>：与 <see cref="Raw(string)"/> 同款控制字符防线（ITM-584 NUL 截断
     /// 向量）——"调用方负责"约定下仍拒绝驱动/服务端 C 层可截断/重定界的字符，三入口防线一致。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> UnsafeWindowOver(string func, string over)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(func);
@@ -706,6 +824,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>定义 CTE（WITH cteName AS (subquery)），子查询参数化绑定；后续主查询 FROM 该 CTE 而非实体表。
     /// <para>列名限定与 OrderBy/GroupBy 也切换为 CTE 名——子查询需输出实体全部列。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> With(string cteName, FormattableString subquery)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cteName);
@@ -715,15 +834,20 @@ public struct QueryBuilder<T> where T : class, new()
         if (string.IsNullOrWhiteSpace(sql))
             throw new ArgumentException(
                 "CTE subquery must not be empty or whitespace.", nameof(subquery));
+        if (_cteName is not null && !string.Equals(_cteName, cteName, StringComparison.Ordinal))
+        {
+            _previousCteNames = _previousCteNames is null ? [_cteName] : [.. _previousCteNames, _cteName];
+        }
         _cteName = cteName;
         AddClause(QueryClauseKind.CommonTableExpression,
-            $"{_quoteIdentifier(cteName)} AS ({sql})", parameters);
+            $"{_quoteIdentifier(cteName)} AS ({sql}{CloseParenthesisSuffix(sql, _dialect)}", parameters);
         return this;
     }
 
     /// <summary>标记为拆分查询：构建 SQL 时移除 JOIN 只查根实体，JOIN 参数同步排除。
     /// <para>当前不执行导航对象装配，仅影响根查询构建。</para></summary>
-    public QueryBuilder<T> AsSplitQuery()
+    [MustUseReturnValue]
+    public QueryBuilder<T> SplitJoinQuery()
     {
         _splitQuery = true;
         return this;
@@ -733,6 +857,7 @@ public struct QueryBuilder<T> where T : class, new()
     /// <para><b>SQLite 上构建期拒绝</b>（ITM-639 终态）：SQLite 没有行级锁，'FOR UPDATE'/'FOR SHARE'
     /// 是非法语法。旧形态是构建期放过、执行期由数据库报语法错；现在改为调用即抛
     /// <see cref="NotSupportedException"/>，错误定位到调用点而不是执行期。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ForUpdate(bool skipLocked = false)
     {
         ThrowIfRowLockUnsupported(nameof(ForUpdate));
@@ -742,6 +867,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>追加 FOR SHARE 共享锁——允许并发读、阻止并发写。需在事务内使用才有意义。
     /// <para><b>SQLite 上构建期拒绝</b>：同 <see cref="ForUpdate"/>（ITM-639 终态）。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ForShare()
     {
         ThrowIfRowLockUnsupported(nameof(ForShare));
@@ -770,6 +896,7 @@ public struct QueryBuilder<T> where T : class, new()
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3267:LoopsShouldBeSimplifiedWithLinq",
         Justification = "构建器热路径上的防线：LINQ Where+Any 分配委托+迭代器。手写循环零分配（同 SqlShapeCache.FindMatch 口径）。")]
+    [MustUseReturnValue]
     public QueryBuilder<T> Raw(string literal)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(literal);
@@ -790,6 +917,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>为 SQL 附加块注释标记（业务标识/排查关联）。拒绝注释定界符与 NUL 字符。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> Tag(string name)
     {
         AddClause(QueryClauseKind.Comment, $"/* {ValidateSqlComment(name)} */");
@@ -800,17 +928,21 @@ public struct QueryBuilder<T> where T : class, new()
     /// r19/ITM-705：只取文件名（[CallerFilePath] 是编译机绝对路径——完整路径随 SQL 注释
     /// 发送到数据库服务器会泄露内部目录结构）；行号+成员名保留排查价值。
     /// 生产环境仍建议使用 Tag(name) 传业务标识。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> TagWithCaller([CallerMemberName] string? member = null,
         [CallerFilePath] string? file = null, [CallerLineNumber] int line = 0)
         => Tag($"{System.IO.Path.GetFileName(file)}:{line} {member}");
 
     /// <summary>路由到只读连接（若配置了读连接工厂）。活跃事务或写操作时自动回退主连接。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ForRead() { _useReadRoute = true; return this; }
 
     /// <summary>强制路由回主（写）连接，撤销 <see cref="ForRead"/> 的读路由。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> ForWrite() { _useReadRoute = false; return this; }
 
     /// <summary>覆盖本查询的命令超时（秒）。必须为正数；仅影响当前构建器。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithCommandTimeout(int seconds)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(seconds);
@@ -818,8 +950,12 @@ public struct QueryBuilder<T> where T : class, new()
         return this;
     }
 
-    /// <summary>结果缓存。<b>浅拷贝契约</b>：命中返回新 List，但元素为共享实体实例——
-    /// 命中实体应视为只读；需要修改时先自行深拷贝，否则会污染缓存与其他调用方（ITM-308）。
+    /// <summary>结果缓存。<b>key 必须唯一标识本次查询的全部参数值</b>——框架的键包含连接指纹、
+    /// SQL 形状、租户作用域与调用方字符串，但<b>不含参数值</b>；同一 key 用于不同参数值时
+    /// 第二次调用直接返回第一次的结果（false hit，静默数据错误）。把区分参数的值编入 key
+    ///（如 <c>$"order:{orderId}"</c>），或改用不含参数的查询。
+    /// <para><b>浅拷贝契约</b>：命中返回新 List，但元素为共享实体实例——
+    /// 命中实体应视为只读；需要修改时先自行深拷贝，否则会污染缓存与其他调用方（ITM-308）。</para>
     /// <para><b>多租户结构性隔离（ADR-L）</b>：多租户会话（<see cref="DataSession{TProvider}.WithTenant"/>）
     /// 下实际缓存 key 由框架自动前缀化——租户过滤查询用 <c>__t:{tenantIdLength}:{tenantId}:</c> 前缀，
     /// <c>IgnoreFilters()</c> 的全量查询（无论会话是否有租户）用 <c>__all__:</c> 独立命名空间，
@@ -828,14 +964,20 @@ public struct QueryBuilder<T> where T : class, new()
     /// 诊断工具中可见）。单租户会话 key 原样。进程级默认实例（未注入
     /// <c>DbOptions.QueryCache</c>）仍为全局共享——需要按租户控制容量/TTL 时，为每租户注入
     /// 独立缓存实例（推荐路径，容量语义按租户独立）。</para></summary>
+    /// <exception cref="ArgumentException"><paramref name="cacheKey"/> 为 null 或空白。</exception>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithCache(string cacheKey, TimeSpan? ttl = null)
     {
+        // P1-4（2026-12-06）：空 key 会让所有未命名查询共用一个缓存桶（false hit 的极端形态），
+        // 与 WithMetrics(name) 的校验口径对齐。
+        ArgumentException.ThrowIfNullOrWhiteSpace(cacheKey);
         _cacheKey = cacheKey;
         _cacheTtl = ttl;
         return this;
     }
 
     /// <summary>在参数绑定完成后调用 Provider 的 <see cref="DbCommand.PrepareAsync(CancellationToken)"/>。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> AsPrepared()
     {
         _prepared = true;
@@ -843,6 +985,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>绑定既有事务。事务必须属于本构建器的主连接，否则抛 <see cref="ArgumentException"/>。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithTransaction(DbTransaction tran)
     {
         ArgumentNullException.ThrowIfNull(tran);
@@ -851,7 +994,7 @@ public struct QueryBuilder<T> where T : class, new()
         if (!SessionOperationState.IsTransactionAlive(tran))
             throw new ArgumentException(
                 "Cannot bind the transaction: it has been disposed (its Connection is null).", nameof(tran));
-        if (!ReferenceEquals(tran.Connection, _conn))
+        if (!ReferenceEquals(tran.Connection, _session is { } s ? s.GetPrimaryConnectionForExecution() : _conn))
             throw new ArgumentException(
                 "The transaction must belong to the QueryBuilder's primary connection.", nameof(tran));
         _transaction = tran;
@@ -859,6 +1002,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>为查询执行启用 PalORM Activity。追踪数据不包含 SQL、参数或调用方路径。</summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithTracing()
     {
         _tracing = true;
@@ -870,6 +1014,7 @@ public struct QueryBuilder<T> where T : class, new()
     /// 禁止拼接动态值（Id/时间戳等）——高基数会在指标后端（Prometheus 等）裂出海量时间序列。</para>
     /// <para>name 透传为 metrics tag <c>palorm.query.name</c>（Activity tracing 的 tag 集不变）；
     /// 指标维度原有 operation/provider/outcome 三维保持。</para></summary>
+    [MustUseReturnValue]
     public QueryBuilder<T> WithMetrics(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -884,17 +1029,29 @@ public struct QueryBuilder<T> where T : class, new()
     /// WhereJson）据此守卫——误用于其他方言的会话时明确失败而非生成静默错误的 SQL。</summary>
     public SqlDialect Dialect => _dialect;
 
-    /// <summary>不执行查询，返回构建好的 SQL 与参数快照（<see cref="DryRunResult"/>），用于预览/测试断言。
+    /// <summary>仅用于预览：不执行查询，返回构建好的 SQL 与参数快照（<see cref="DryRunResult"/>），用于预览/测试断言。
     /// 参数为防御性副本——修改快照参数不影响后续对同一 builder 的真实执行（ITM-511）。
-    /// <para>ITM-563: 含 Set 子句时返回 UPDATE 预览（与 ExecuteNonQueryAsync 实际执行一致），
+    /// <para><b>P3-11 持有警示</b>：<see cref="DryRunResult.Parameters"/> 中的 <c>DbParameter</c> 是活对象，
+    /// 只保证在本次调用返回值内有效——不要跨调用持有或放进长期缓存（会话复用槽可能覆盖其 Value）。</para>
+    /// <para>ITM-563: 含 Set 子句时返回 UPDATE 预览（与 ExecuteUpdateAsync 实际执行一致），
     /// 不再返回丢弃 Set 的 SELECT 误导预览。</para></summary>
     public DryRunResult AsDryRun()
     {
         bool isUpdate = HasClause(QueryClauseKind.Set);
         IReadOnlyList<DbParameter> live = isUpdate ? GetUpdateParameters() : GetQueryParameters();
+        // B05（2026-12-04，P2-09）：快照参数经 CopyParameterValue 复制——原仅 factory 重建
+        // （Name/Value），扩展类型（NpgsqlDbType 等）在 DryRun 产物上丢失，与真实执行参数不一致。
         var snapshot = new DbParameter[live.Count];
         for (int i = 0; i < live.Count; i++)
-            snapshot[i] = _paramFactory(live[i].ParameterName, live[i].Value);
+        {
+            DbParameter liveParameter = live[i];
+            DbParameter copy = _paramFactory(liveParameter.ParameterName, liveParameter.Value);
+            if (_copyParameter is { } copyParameter)
+                copyParameter(liveParameter, copy);
+            else
+                copy.DbType = liveParameter.DbType;
+            snapshot[i] = copy;
+        }
         return new(isUpdate ? BuildUpdateSql() : BuildSql(), Array.AsReadOnly(snapshot));
     }
 
@@ -909,10 +1066,10 @@ public struct QueryBuilder<T> where T : class, new()
         if (GetActiveTransaction() is not null || writeOperation
             || (!_useReadRoute && !_operationState.ParallelReadsEnabled))
         {
-            // FLT-5（2026-11-23）：主连接经会话取现值而非用构造期快照——判死重建会替换会话的
-            // _conn，快照随之失效。同步分支零分配语义不变（两条 ValueTask.FromResult）。
+            // FLT-5（2026-11-23）+ C7（2026-12-03）：主连接经会话取现值（若判死则异步带超时重建）。
+            // 健康路径同步返回 ValueTask.FromResult(_conn)，零分配。
             return _session is { } session
-                ? ValueTask.FromResult(session.GetPrimaryConnectionForExecution())
+                ? session.GetPrimaryConnectionForExecutionAsync(cancellationToken)
                 : ValueTask.FromResult(_conn);
         }
 
@@ -952,6 +1109,16 @@ public struct QueryBuilder<T> where T : class, new()
             : _operationState.GetActiveTransaction();
     }
 
+    /// <summary>API-25（2026-12-05）：未初始化守卫——<c>default(QueryBuilder&lt;T&gt;)</c> 没有连接、
+    /// 方言与元数据，终结符执行会在深处 NRE；读/写/聚合/多结果集内核入口统一给出明确异常。</summary>
+    internal void ThrowIfUninitialized()
+    {
+        if (_conn is null && _readConnProvider is null)
+            throw new InvalidOperationException(
+                "This QueryBuilder is uninitialized (default(QueryBuilder<T>)); it has no connection or dialect. "
+                + "Create it with session.From<T>() before executing.");
+    }
+
     /// <summary>A9（2026-10-01 全 API 逐项轮）：读查询命令的惰性晋升复用（PL-2 泛化）——
     /// 同 SQL 文本（形状缓存命中即同文本）+ 同连接 + 非并行读作用域时返回晋升命令
     ///（调用方负责逐位置就地写参数值与"不 Dispose 归还"）；未晋升返回 null（调用方走新建路径）。
@@ -989,7 +1156,7 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>S5：租户过滤直绑——条件文本与单个参数（名/值）由调用方给出，跳过
     /// FormattableString 格式化与参数对象创建（执行期才物化 DbParameter）。</summary>
     internal void AddDefaultFilter(string sql, string parameterName, object? value)
-        => AddClause(QueryClauseKind.DefaultFilter, sql, [new ParameterBinding(parameterName, value)]);
+        => AddSingleParameterClause(QueryClauseKind.DefaultFilter, sql, new ParameterBinding(parameterName, value));
 
     /// <summary>G3（2026-10-13 五轮全量重读微项包）：采用共享的无参默认过滤链头节点——
     /// From&lt;T&gt;() 对 SoftDelete 实体注入的默认过滤子句零参数、全部成分只由 TProvider 决定，
@@ -1016,7 +1183,8 @@ public struct QueryBuilder<T> where T : class, new()
                 ProviderType: _providerType,
                 MarkConnectionStateUnknown: _markStateUnknown,
                 SyncRowRead: _syncRowRead,  // S3b：克隆透传会话引用与配置快照
-                SyncIo: _syncIo),
+                SyncIo: _syncIo,
+                CopyParameter: _copyParameter),
             _tableName, _columnNames, _readConnProvider, _queryCache, _validateColumnOrder,
             _readConnInvalidator, _readConnReturner, _querySlot))
         {
@@ -1028,6 +1196,7 @@ public struct QueryBuilder<T> where T : class, new()
             _cacheTenantScope = _cacheTenantScope,  // ADR-L：克隆体执行路径消费同一作用域
             _cacheTtl = _cacheTtl,
             _cteName = _cteName,
+            _previousCteNames = _previousCteNames is null ? null : [.. _previousCteNames],
             _prepared = _prepared,
             _tracing = _tracing,
             _metrics = _metrics,
@@ -1051,7 +1220,7 @@ public struct QueryBuilder<T> where T : class, new()
             foreach (ParameterBinding parameter in clause.Parameters)
             {
                 parameters.Add(parameter.Eager is { } eager
-                    ? new ParameterBinding(clone._paramFactory(eager.ParameterName, eager.Value))
+                    ? new ParameterBinding(CloneEager(clone, eager))
                     : parameter);
             }
             clone._parameterCount += parameters.Count;
@@ -1063,6 +1232,18 @@ public struct QueryBuilder<T> where T : class, new()
         clone._clauseChain = chain;
         clone._materializedClauses = null;
         return clone;
+    }
+
+    /// <summary>F11/P2-09：克隆 Eager 参数——factory 建新实例 + Provider 拷贝器保留扩展类型
+    /// （NpgsqlDbType 等；未注入拷贝器时退回 DbType/Value 三件套语义）。</summary>
+    private static DbParameter CloneEager(QueryBuilder<T> clone, DbParameter eager)
+    {
+        DbParameter copy = clone._paramFactory(eager.ParameterName, eager.Value);
+        if (clone._copyParameter is { } copyParameter)
+            copyParameter(eager, copy);
+        else
+            copy.DbType = eager.DbType;
+        return copy;
     }
 
     internal void AddWhereComparison<TKey>(Expression<Func<T, TKey>> member,
@@ -1152,7 +1333,7 @@ public struct QueryBuilder<T> where T : class, new()
         => QueryBuilderShared.Materialize(GetQueryParameterBindings(), _paramFactory);
 
     internal IReadOnlyList<DbParameter> GetCountParameters()
-        => QueryBuilderShared.Materialize(GetCountParameterBindings(), _paramFactory);
+        => QueryBuilderShared.Materialize(GetCountParameterBindings(), _paramFactory, _copyParameter);
 
     internal IReadOnlyList<DbParameter> GetUpdateParameters()
         => QueryBuilderShared.Materialize(GetUpdateParameterBindings(), _paramFactory);
@@ -1186,6 +1367,99 @@ public struct QueryBuilder<T> where T : class, new()
         finally { sb.Dispose(); }  // 构建中途异常时归还池数组；ToString 已释放则为幂等 no-op
     }
 
+    /// <summary>API-19：builder 聚合 SQL 单一定义点（六终结符共享）。派生表外层聚合：
+    /// <c>SELECT FN(col) FROM (SELECT col FROM table [默认过滤+Where+Raw]) AS agg_source</c>。
+    /// 只支持 Where/Raw 用户子句——其余子句与执行修饰符在 <see cref="ThrowIfAggregateUnsupported"/>
+    /// 显式拒绝（会改变聚合基数或偏离 session 聚合语义）。</summary>
+    internal string BuildAggregateSql(string function, string? propertyName)
+    {
+        ThrowIfAggregateUnsupported();
+        var sb = new ValueStringBuilder(stackalloc char[384]);
+        try
+        {
+            AppendComments(ref sb);
+            sb.Append("SELECT ");
+            sb.Append(function);
+            sb.Append('(');
+            if (propertyName is null)
+            {
+                sb.Append("1");
+            }
+            else
+            {
+                // 外层引用派生表列名（裸列名），内层用限定列名（派生表列名取自 SELECT 列名）。
+                sb.Append(_quoteIdentifier(MemberResolver.GetColumnName<T>(propertyName)));
+            }
+            sb.Append(") FROM (SELECT ");
+            sb.Append(propertyName is null
+                ? "1"
+                : _quoteIdentifier(_tableName) + "." + _quoteIdentifier(MemberResolver.GetColumnName<T>(propertyName)));
+            sb.Append(" FROM ");
+            sb.Append(_quoteIdentifier(_tableName));
+            sb.Append(' ');
+            AppendWhereSection(ref sb);
+            AppendClauses(ref sb, QueryClauseKind.Raw);
+            sb.Append(") AS agg_source");
+            sb.TrimEnd(); return sb.ToString();
+        }
+        finally { sb.Dispose(); }
+    }
+
+    /// <summary>API-19：builder Any 的 EXISTS 语义（LIMIT 1，避免全表 COUNT）。</summary>
+    internal string BuildAnySql()
+    {
+        ThrowIfAggregateUnsupported();
+        var sb = new ValueStringBuilder(stackalloc char[256]);
+        try
+        {
+            AppendComments(ref sb);
+            sb.Append("SELECT 1 FROM ");
+            sb.Append(_quoteIdentifier(_tableName));
+            sb.Append(' ');
+            AppendWhereSection(ref sb);
+            AppendClauses(ref sb, QueryClauseKind.Raw);
+            sb.Append(" LIMIT 1");
+            sb.TrimEnd(); return sb.ToString();
+        }
+        finally { sb.Dispose(); }
+    }
+
+    /// <summary>API-19 聚合守卫：Set 子句与会变更聚合基数的子句/修饰符显式拒绝，
+    /// 与 session 聚合（单值标量、无分组/排序概念）的语义对齐。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3267:LoopsShouldBeSimplifiedWithLinq",
+        Justification = "构建期守卫热路径：LINQ Where+Any 分配委托+迭代器；手写循环零分配（同 ThrowIfContainsControlChar 口径）。")]
+    internal void ThrowIfAggregateUnsupported()
+    {
+        if (HasClause(QueryClauseKind.Set))
+            throw new InvalidOperationException(
+                "This builder has Set() clauses; aggregate terminals would silently discard them. "
+                + "Use ExecuteUpdateAsync for UPDATE, or remove Set() for aggregates.");
+        QueryClauseKind[] unsupported =
+        [
+            QueryClauseKind.Join, QueryClauseKind.GroupBy, QueryClauseKind.Having,
+            QueryClauseKind.OrderBy, QueryClauseKind.Lock, QueryClauseKind.Window,
+            QueryClauseKind.CommonTableExpression,
+        ];
+        foreach (QueryClauseKind kind in unsupported)
+        {
+            if (HasClause(kind))
+                throw new NotSupportedException(
+                    $"Builder aggregate terminals do not support {kind} clauses; they would change the aggregation basis. "
+                    + "Remove the clause, or run the query and aggregate the result set yourself.");
+        }
+        if (HasIgnoredExecutionModifiers)
+            throw new NotSupportedException(
+                "Builder aggregate terminals do not support Take/Skip/Select/SplitJoinQuery/WithCache modifiers; "
+                + "they would be silently ignored.");
+    }
+
+    internal IReadOnlyList<ParameterBinding> GetAggregateParameterBindings()
+        => GetParametersForKinds(QueryClauseKinds.Aggregate);
+
+    internal IReadOnlyList<DbParameter> GetAggregateParameters()
+        => QueryBuilderShared.Materialize(GetAggregateParameterBindings(), _paramFactory, _copyParameter);
+
     internal string BuildUpdateSql()
     {
         if (!HasClause(QueryClauseKind.Set))
@@ -1211,8 +1485,8 @@ public struct QueryBuilder<T> where T : class, new()
         // WithCache/AsSplitQuery 在 UPDATE 路径同样静默丢弃，此前只拒 Take/Skip。
         if (_selectColumns is not null || _cacheKey is not null || _splitQuery)
             throw new NotSupportedException(
-                "UPDATE does not support Select/WithCache/AsSplitQuery; they would be silently dropped. " +
-                "Use ExecuteNonQueryAsync with the full entity mapping, or remove the modifier.");
+                "UPDATE does not support Select/WithCache/SplitJoinQuery; they would be silently dropped. " +
+                "Use ExecuteUpdateAsync with the full entity mapping, or remove the modifier.");
         var sb = new ValueStringBuilder(stackalloc char[256]);
         try
         {
@@ -1259,7 +1533,7 @@ public struct QueryBuilder<T> where T : class, new()
                 "Remove them, or express the filter via Where.");
         if (HasIgnoredExecutionModifiers)
             throw new NotSupportedException(
-                "DELETE does not support Take/Skip/Select/WithCache/AsSplitQuery; they would be silently dropped " +
+                "DELETE does not support Take/Skip/Select/WithCache/SplitJoinQuery; they would be silently dropped " +
                 "and widen the affected rows. Use Where() to bound the deletion, or BulkDeleteAsync for key lists.");
         // [SoftDelete] 实体与 DataSession.DeleteAsync 同语义：改写成 UPDATE deleted_at。
         // 默认过滤里的 "deleted_at IS NULL" 天然构成幂等条件（重复删除返回 0 行）。
@@ -1327,6 +1601,49 @@ public struct QueryBuilder<T> where T : class, new()
     /// 或直接在测试中反射调用。</summary>
     public string ToSql() => HasClause(QueryClauseKind.Set) ? BuildUpdateSql() : BuildSql();
 
+    /// <summary>F02：连接作用域键——连接串 FNV-1a 指纹异或方言（黄金比例常量分散低位）。
+    /// 指纹不含明文（见 <see cref="ConnectionStringFingerprint"/>）；空连接串退化为
+    /// 仅方言维度（内存库/测试替身），与"同进程同方言同缓存"的既有语义一致。</summary>
+    internal static ulong ComputeCacheScopeKey(DbConnection connection, SqlDialect dialect)
+    {
+        string? connectionString = connection.ConnectionString;
+        ulong fingerprint = string.IsNullOrEmpty(connectionString)
+            ? 0UL
+            : ConnectionStringFingerprint.Compute(connectionString);
+        return fingerprint ^ ((ulong)((int)dialect + 1) * 0x9E3779B97F4A7C15UL);
+    }
+
+    /// <summary>SQL 形状哈希——<see cref="BuildSql"/> 的缓存桶选择与
+    /// <see cref="WithCache"/> 结果缓存键的唯一真源（F01，2026-12-04）。
+    /// <para><b>为什么结果缓存键必须含形状</b>：WithCache key 由调用方提供，同一 key
+    /// 用于不同查询串（不同 Where/OrderBy/投影表名）时，原实现按 key 直接命中，
+    /// 返回另一个查询的结果集（P0-01 串数据）。并入形状哈希后，同 key 不同形状结构性不命中；
+    /// 同形状同 key 仍命中（缓存语义不变）。</para>
+    /// <para>哈希只用于分桶/键前缀，碰撞表现为一次<b>误命中旧结果</b>（false hit，返回错误的
+    /// 缓存数据）——概率与 <see cref="SqlShapeCache"/> 一致（同 HashCode 机制），且形状哈希在
+    /// 缓存键中仅作命名空间，不做 SQL 复用核对。原注释把后果描述为"一次缓存 miss"，
+    /// 与实际形态相反：miss 是良性，false hit 是数据错误（P1-4/T18 订正）。真正的常态风险
+    /// 不在哈希碰撞而在调用方把不同参数值复用同一 key——见 <see cref="WithCache"/> 的契约首句。
+    /// 为进一步区分，键前缀同时携带方言与实体类型（均已含在哈希输入内）。</para></summary>
+    internal int ComputeShapeHash()
+    {
+        int literalTake = LiteralTakeValue;
+        return ComputeShapeHash(literalTake);
+    }
+
+    private int ComputeShapeHash(int literalTake)
+    {
+        int shapeHash = System.HashCode.Combine(17, _tableName, typeof(T));
+        shapeHash = System.HashCode.Combine(shapeHash, _clauseChain?.ClausesHash ?? 0);
+        if (_cteName is not null) shapeHash = System.HashCode.Combine(shapeHash, _cteName);
+        if (_splitQuery) shapeHash = System.HashCode.Combine(shapeHash, true);
+        if (_take.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
+        if (_skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
+        if (literalTake != 0) shapeHash = System.HashCode.Combine(shapeHash, literalTake);
+        if (_parameterCount != 0) shapeHash = System.HashCode.Combine(shapeHash, _parameterCount);
+        return System.HashCode.Combine(shapeHash, _dialect);
+    }
+
     /// <summary>按 QueryClauseKind 构建完整 SQL，调用顺序不再决定 SQL 语法顺序。
     /// <para>SplitQuery 当前只构建根查询并移除 JOIN，不执行导航对象装配。</para></summary>
     internal string BuildSql()
@@ -1345,33 +1662,16 @@ public struct QueryBuilder<T> where T : class, new()
         // 带显式投影（Select）的预览不走缓存（投影列集由调用方决定）。
         // 方言参与键与哈希（理由见 ShapeFields 文档）。
         int literalTake = LiteralTakeValue;
+        // H14（2026-12-03）：_parameterCount 纳入形状键与哈希，避免带 LIMIT/OFFSET 占位符编号
+        // （从 _parameterCount 起排）的查询因参数数不同而撞同一缓存 SQL。
         var shapeFields = new SqlShapeCache.ShapeFields(
             _dialect, _splitQuery, _take.HasValue, _skip.HasValue, _tableName, _cteName, literalTake,
-            typeof(T));   // ITM-807①：实体类型进键——SELECT 列清单的判别维度
-        // 哈希由形状成分现算（单一真源，规范顺序：表名→子句→CTE→Split→Take形态→Skip形态→字面量take→方言）——
-        // 克隆重建链、ToPageAsync/First 族字段直赋等任意构建路径自动一致（审计 A2 整改：
-        // 原增量维护在克隆路径丢子句成分，同表分页查询全部挤进同一桶）。
-        // 表名必须在内：零子句查询（GetAllAsync 族）不同实体否则共享条目（T5c 实测）。
-        // Take/Skip 进键的默认是<b>形态</b>（有无）而非值（SHAPE-010 参数化根解）：值经 @pN 绑定
-        // 不影响 SQL 文本，动态 OFFSET 分页的形状由此回归有限集；但 take-only/skip-only/
-        // take+skip 产出不同文本形态，形态必须进键防互相复用条目。
-        // 例外：字面量形状把值写进文本，故字面量值本身也必须进键（有界：仅 First/Single 族的 1/2）。
-        // ITM-807①：typeof(T) 进哈希——与 ShapeFields.EntityType 同源（零子句查询的
-        // SELECT 列清单判别；仅表名不够——同表名多实体是合法形态）
-        // 子句成分经 ClauseNode.ClausesHash 一次合并（2026-10-31 极致性能轮）：链不可变使
-        // 追加序哈希随节点构造算定，省去每次 BuildSql 的 O(Σ子句长度) 字符串哈希遍历；
-        // 链为 null（零子句）时并入 0，与原形态等价。
-        int shapeHash = System.HashCode.Combine(17, _tableName, typeof(T));
-        shapeHash = System.HashCode.Combine(shapeHash, _clauseChain?.ClausesHash ?? 0);
-        if (_cteName is not null) shapeHash = System.HashCode.Combine(shapeHash, _cteName);
-        if (_splitQuery) shapeHash = System.HashCode.Combine(shapeHash, true);
-        if (_take.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
-        if (_skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
-        if (literalTake != 0) shapeHash = System.HashCode.Combine(shapeHash, literalTake);
-        shapeHash = System.HashCode.Combine(shapeHash, _dialect);
+            typeof(T), _parameterCount);
+        int shapeHash = ComputeShapeHash(literalTake);
         if (_selectColumns is null)
         {
-            string? cachedSql = SqlShapeCache.FindMatch(shapeHash, MaterializeClauses(), shapeFields);
+            // OPT-4（2026-12-03）：直接沿 _clauseChain 链表查表，命中路径零 MaterializeClauses() 数组分配
+            string? cachedSql = SqlShapeCache.FindMatch(shapeHash, _clauseChain, shapeFields);
             if (cachedSql is not null)
                 return cachedSql;
         }
@@ -1392,10 +1692,8 @@ public struct QueryBuilder<T> where T : class, new()
             AppendClauses(ref sb, QueryClauseKind.Having);
             AppendClauses(ref sb, QueryClauseKind.OrderBy);
             AppendClauses(ref sb, QueryClauseKind.Raw);
-            // v4.4：直接写 VSB，消除中间 string 分配。
-            // SHAPE-010 根解：LIMIT/OFFSET 值经 @pN 占位（BuildLimitClause），不再内联——
-            // 文本进形状缓存后动态分页的 OFFSET 值回归有限形态集
-            sb.Append(BuildLimitClause());
+            // OPT-12（2026-12-03）：直接写入外层 VSB，消除 BuildLimitClause 的临时 string 分配
+            AppendLimitClause(ref sb);
             sb.Append(' ');
             AppendClauses(ref sb, QueryClauseKind.Lock);
             // v4.4：先 TrimEnd 再 ToString，省 1 次 string 分配（TrimEnd 前已用 VSB 原地裁剪）
@@ -1513,17 +1811,19 @@ public struct QueryBuilder<T> where T : class, new()
             throw new ArgumentException(
                 "JOIN ON clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(onClause));
         AddClause(QueryClauseKind.Join,
-            $"{joinType} JOIN {_quoteIdentifier(joinTable)} ON ({sql})", parameters);
+            $"{joinType} JOIN {_quoteIdentifier(joinTable)} ON ({sql}{CloseParenthesisSuffix(sql, _dialect)}", parameters);
         return this;
     }
 
     private (string Sql, IReadOnlyList<ParameterBinding> Parameters) BindFormattableString(FormattableString sql)
+        => BindFormattableStringWithMode(sql, FormattableSqlFormatter.ClauseModeNone);
+
+    private (string Sql, IReadOnlyList<ParameterBinding> Parameters) BindFormattableStringWithMode(
+        FormattableString sql, byte clauseMode)
     {
         int baseIndex = _parameterCount;
-        string formatted = FormatFormattableSql(sql, baseIndex, _dialect);
-        // S5：0 参复用共享空表；1 参用单元素数组（原 List 对象 + 背衬数组约 64B/查询）。
-        // 参数延迟物化（2026-10-22）：这里只存（名, 值）——DbParameter 由执行期按需创建，
-        // 命令复用槽命中时直接写值，不再每查询新建驱动参数对象。
+        string formatted = FormattableSqlFormatter.FormatClauseCached(
+            sql.Format, baseIndex, sql.ArgumentCount, _dialect, clauseMode);
         if (sql.ArgumentCount == 0)
             return (formatted, QueryBuilderShared.EmptyParameters);
         if (sql.ArgumentCount == 1)
@@ -1539,23 +1839,68 @@ public struct QueryBuilder<T> where T : class, new()
         return (formatted, parameters);
     }
 
+    /// <summary>OPT-4（2026-12-03）：单参数子句直接内联进 ClauseNode，彻底消除 new ParameterBinding[1] 分配。</summary>
+    private void AddFormattableClauseWithMode(QueryClauseKind kind, FormattableString clause, byte clauseMode)
+    {
+        int baseIndex = _parameterCount;
+        string clauseText = FormattableSqlFormatter.FormatClauseCached(
+            clause.Format, baseIndex, clause.ArgumentCount, _dialect, clauseMode);
+        if (clauseText.Length == 0)
+            throw new ArgumentException(
+                "Query clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(clause));
+        if (clause.ArgumentCount == 0)
+        {
+            AddClause(kind, clauseText, QueryBuilderShared.EmptyParameters);
+            return;
+        }
+        if (clause.ArgumentCount == 1)
+        {
+            AddSingleParameterClause(kind, clauseText, new ParameterBinding(GetParameterName(baseIndex), clause.GetArgument(0)));
+            return;
+        }
+        var parameters = new ParameterBinding[clause.ArgumentCount];
+        for (int i = 0; i < clause.ArgumentCount; i++)
+            parameters[i] = new ParameterBinding(GetParameterName(baseIndex + i), clause.GetArgument(i));
+        AddClause(kind, clauseText, parameters);
+    }
+
     private void AddFormattableClause(QueryClauseKind kind, string prefix, FormattableString formattable)
     {
-        var (sql, parameters) = BindFormattableString(formattable);
-        // ITM-745(r20)：同 AddParenthesizedClause——空子句生成 "HAVING " 无内容等非法 SQL
+        byte mode = prefix switch
+        {
+            "HAVING " => FormattableSqlFormatter.ClauseModeHaving,
+            "AND " => FormattableSqlFormatter.ClauseModeHavingAnd,
+            _ => FormattableSqlFormatter.ClauseModeNone,
+        };
+        if (mode != FormattableSqlFormatter.ClauseModeNone)
+        {
+            AddFormattableClauseWithMode(kind, formattable, mode);
+            return;
+        }
+        var (sql, fallbackParams) = BindFormattableString(formattable);
         if (string.IsNullOrWhiteSpace(sql))
             throw new ArgumentException(
                 "Query clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(formattable));
-        AddClause(kind, GetClauseText(kind, prefix, sql, parenthesized: false), parameters);
+        AddClause(kind, prefix + sql, fallbackParams);
     }
 
     private ParameterBinding CreateBinding(object? value, int localOffset = 0)
         => new(GetParameterName(_parameterCount + localOffset), value);
 
+    private void AddSingleParameterClause(
+        QueryClauseKind kind, string sql, in ParameterBinding parameter, bool qualifyColumn = false)
+    {
+        _clauseChain = new ClauseNode(_clauseChain, kind, sql, parameter, qualifyColumn);
+        _materializedClauses = null;
+        _clauseBitmask |= 1 << (int)kind;
+        _parameterCount += 1;
+    }
+
     private void AddClause(QueryClauseKind kind, string sql,
         IReadOnlyList<ParameterBinding>? parameters = null, bool qualifyColumn = false)
     {
-        // T5b：链节点替代 List+COW——struct 副本共享的链不可变，副本隔离天然成立
+        // T5b：链节点替代 List+COW——链节点不可变，字段换头只作用于本次调用的接收者
+        // （显式 var fork = root 后的调用互不影响；var fork = root.Where(x) 会同时改 root）。
         // （原 COW 注释：QUERY-001 副本隔离需求；v5.6 的 Count+4 预留容量优化随 COW 一并废弃）。
         IReadOnlyList<ParameterBinding> ownedParameters = parameters ?? Array.Empty<ParameterBinding>();
         _clauseChain = new ClauseNode(_clauseChain,
@@ -1584,7 +1929,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     // v4.6：位掩码 O(1) 判断，消除 List.Exists 的 O(n) 扫描 + Predicate 委托分配
-    private bool HasClause(QueryClauseKind kind)
+    internal bool HasClause(QueryClauseKind kind)
         => (_clauseBitmask & (1 << (int)kind)) != 0;
 
     /// <summary>统计"用户实质子句"数——排除 Comment（Tag/TagWithCaller）与 DefaultFilter
@@ -1692,31 +2037,52 @@ public struct QueryBuilder<T> where T : class, new()
         }
     }
 
-    /// <summary>组装用户 WHERE 子句组（C16 优先级修复，2026-10-12 全量审读）。
-    /// 子句逐个带 "AND "/"OR " 前缀直接拼接时，<c>Where(A).OrWhere(B).Where(C)</c> 产出
-    /// <c>(A) OR (B) AND (C)</c>——SQL 求值为 <c>A OR (B AND C)</c>，与链式调用直觉
-    /// <c>((A) OR (B)) AND (C)</c> 不符（本方法文档承诺的用户组形态同样未实现）。
-    /// 修复：AND 前缀子句出现在顶屋 OR 之后时，为已累积组补开括号、在该 AND 前补闭括号；
-    /// 纯 AND 链、纯 OR 链与 OR 收尾链的 SQL 文本逐字不变（既有基线零扰动）。
-    /// 本方法只在形状缓存未命中的组装路径执行，两遍扫描与中间集合不进命中热路径。</summary>
+    /// <summary>组装用户 WHERE 子句组——H18③（2026-12-06）改为**标准左结合**序列化。
+    /// <para>旧行为按「AND 分段、段内 OR」：<c>Where(A).Where(B).OrWhere(C)</c> 产出
+    /// <c>(A) AND ((B) OR (C))</c>（= <c>A AND (B OR C)</c>），与链式调用直觉
+    /// <c>((A) AND (B)) OR (C)</c> 不同。C16（2026-10-12）只修了
+    /// <c>Where(A).OrWhere(B).Where(C)</c> 一侧，另一侧仍是分段语义。</para>
+    /// <para>新行为：从左到右折叠；AND 追加到含顶层 OR 的累积串时给累积串加括号，
+    /// OR 追加到含顶层 AND 的累积串时同样加括号——标准 SQL 左结合，括号最少且与既有文本
+    /// 兼容：纯 AND 链与 <c>Where(A).OrWhere(B).Where(C)</c> 逐字不变。本方法只在形状缓存
+    /// 未命中的组装路径执行，中间 StringBuilder 不进命中热路径。</para></summary>
     private void AppendUserWhereClauses(ref ValueStringBuilder builder)
     {
         List<QueryClause> userClauses = CollectUserWhereClauses();
         if (userClauses.Count == 0) return;
 
-        // 2026-10-22 终审 P1-2：按 AND 分段、段内 OR 组合。每段是一个合取项；段内含 OR 且
-        // 存在其他段时整段加括号，避免 OR 与 AND 的 SQL 优先级把后续 AND 吞进最后一个 OR。
-        // 纯 AND/OR 链保持原文（段数 1 或段内无 OR 时不加外层括号）。
-        int groupStart = 0;
-        for (int i = 1; i <= userClauses.Count; i++)
+        var combined = new System.Text.StringBuilder(QualifyClauseSql(userClauses[0]));
+        bool hasTopLevelOr = false;
+        bool hasTopLevelAnd = false;
+        for (int i = 1; i < userClauses.Count; i++)
         {
-            if (!StartsNewWhereGroup(userClauses, i))
-                continue;
-
-            bool wrap = ShouldWrapWhereGroup(userClauses, groupStart, i);
-            AppendWhereGroup(ref builder, userClauses, groupStart, i, wrap);
-            groupStart = i;
+            string clauseText = QualifyClauseSql(userClauses[i]);
+            bool isOr = clauseText.StartsWith("OR ", StringComparison.Ordinal);
+            if (isOr)
+            {
+                if (hasTopLevelAnd)
+                {
+                    combined.Insert(0, '(').Append(')');
+                    hasTopLevelAnd = false;
+                }
+                combined.Append(' ').Append(clauseText);
+                hasTopLevelOr = true;
+            }
+            else
+            {
+                if (hasTopLevelOr)
+                {
+                    combined.Insert(0, '(').Append(')');
+                    hasTopLevelOr = false;
+                }
+                combined.Append(' ').Append(clauseText);
+                hasTopLevelAnd = true;
+            }
         }
+        builder.Append(combined.ToString());
+        // 尾空格与旧 AppendWhereGroup 逐项追加的分隔一致：无默认过滤时外层不 TrimEnd，
+        // 后续 ORDER BY/LIMIT 拼接依赖此处留白（否则产出 `IN (@p0)ORDER BY` 粘连 SQL）。
+        builder.Append(' ');
     }
 
     private List<QueryClause> CollectUserWhereClauses()
@@ -1730,57 +2096,6 @@ public struct QueryBuilder<T> where T : class, new()
         return userClauses;
     }
 
-    private static bool StartsNewWhereGroup(List<QueryClause> clauses, int index)
-        => index == clauses.Count
-            || clauses[index].Sql.StartsWith("AND ", StringComparison.Ordinal);
-
-    private static bool ShouldWrapWhereGroup(List<QueryClause> clauses, int start, int end)
-    {
-        bool hasOr = false;
-        for (int i = start + 1; i < end; i++)
-        {
-            if (clauses[i].Sql.StartsWith("OR ", StringComparison.Ordinal))
-            {
-                hasOr = true;
-                break;
-            }
-        }
-        return hasOr && (start > 0 || end < clauses.Count);
-    }
-
-    private void AppendWhereGroup(
-        ref ValueStringBuilder builder, List<QueryClause> clauses, int start, int end, bool wrap)
-    {
-        if (!wrap)
-        {
-            for (int i = start; i < end; i++)
-            {
-                builder.Append(QualifyClauseSql(clauses[i]));
-                builder.Append(' ');
-            }
-            return;
-        }
-
-        bool firstHasAnd = clauses[start].Sql.StartsWith("AND ", StringComparison.Ordinal);
-        if (firstHasAnd) builder.Append("AND ");
-        builder.Append('(');
-        for (int i = start; i < end; i++)
-        {
-            if (i > start) builder.Append(" OR ");
-            builder.Append(GetWhereGroupBody(QualifyClauseSql(clauses[i]), i == start, firstHasAnd));
-        }
-        builder.Append(") ");
-    }
-
-    private static string GetWhereGroupBody(string sql, bool first, bool firstHasAnd)
-    {
-        if (first)
-            return firstHasAnd ? sql[4..] : sql;
-        if (sql.StartsWith("OR ", StringComparison.Ordinal))
-            return sql[3..];
-        return sql;
-    }
-
     /// <summary>追加指定类别的全部子句。separator 用于条目间分隔（如 "AND "）。
     /// 同一调用负责遍历 _clauses 内的全部目标类别子句，避免重复循环。</summary>
     /// <summary>2026-10-22 终审 P1-3：生成的列引用在 With(CTE) 后按当前 FROM 源重限定。
@@ -1790,11 +2105,22 @@ public struct QueryBuilder<T> where T : class, new()
     {
         if (!clause.QualifyColumn || _cteName is not { } cteName)
             return clause.Sql;
-        string from = _quoteIdentifier(_tableName) + ".";
         string to = _quoteIdentifier(cteName) + ".";
-        return clause.Sql.Contains(from, StringComparison.Ordinal)
-            ? clause.Sql.Replace(from, to, StringComparison.Ordinal)
-            : clause.Sql;
+        string sql = clause.Sql;
+        string fromTable = _quoteIdentifier(_tableName) + ".";
+        if (sql.Contains(fromTable, StringComparison.Ordinal))
+            sql = sql.Replace(fromTable, to, StringComparison.Ordinal);
+        // M11（2026-12-03）：多 With(CTE) 链式时，中间 CTE 别名在子句内固化的前缀也需重限定为最终 CTE 名
+        if (_previousCteNames is { Count: > 0 } prevs)
+        {
+            for (int i = 0; i < prevs.Count; i++)
+            {
+                string prevFrom = _quoteIdentifier(prevs[i]) + ".";
+                if (sql.Contains(prevFrom, StringComparison.Ordinal))
+                    sql = sql.Replace(prevFrom, to, StringComparison.Ordinal);
+            }
+        }
+        return sql;
     }
 
     private void AppendClauseKind(
@@ -1843,72 +2169,60 @@ public struct QueryBuilder<T> where T : class, new()
     /// 缓存参数对象会在 Take/Skip 改值后失真）。
     /// <para><b>例外：First/Single 族的字面量形态</b>（见 <see cref="LiteralTakeValue"/>）——
     /// SQLite 上该族发 <c>LIMIT 1</c> 字面量且不带 OFFSET，理由与实测数据记在 LiteralTakeValue。</para></summary>
-    private string BuildLimitClause()
+    private void AppendLimitClause(ref ValueStringBuilder sb)
     {
-        if (!_take.HasValue && !_skip.HasValue) return "";
+        if (!_take.HasValue && !_skip.HasValue) return;
         if (LiteralTakeValue != 0)
         {
-            var literal = new ValueStringBuilder(stackalloc char[24]);
-            try
-            {
-                literal.Append("LIMIT ");
-                literal.Append(LiteralTakeValue.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                return literal.ToString();
-            }
-            finally { literal.Dispose(); }
-        }
-        var sb = new ValueStringBuilder(stackalloc char[64]);
-        try
-        {
-            // SHAPE-010：文本只消费参数名（编号从 _parameterCount 起）——参数对象由
-            // GetQueryParameters 的 CreateLimitParameters 单点创建，本路径不再"建完即弃"。
-            // 编号与 CreateLimitParameters 逐位对齐：skip-only 单参数；take 在场时
-            // MySQL 序为 [skip, take]，其余为 [take, skip]。
-            if (!_take.HasValue)
-            {
-                string skipName = GetParameterName(_parameterCount);
-                switch (_dialect)
-                {
-                    case SqlDialect.MySql:
-                        sb.Append("LIMIT ");
-                        sb.Append(skipName);
-                        sb.Append(", ");
-                        sb.Append(SqlLimits.MySqlOffsetOnlyLimit.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                        break;
-                    case SqlDialect.Sqlite:
-                        sb.Append("LIMIT -1 OFFSET ");
-                        sb.Append(skipName);
-                        break;
-                    default:
-                        sb.Append("OFFSET ");
-                        sb.Append(skipName);
-                        break;
-                }
-            }
+            sb.Append("LIMIT ");
+            Span<char> numBuf = stackalloc char[16];
+            if (LiteralTakeValue.TryFormat(numBuf, out int written, default, System.Globalization.CultureInfo.InvariantCulture))
+                sb.Append(numBuf[..written]);
             else
-            {
-                // CreateLimitParameters 的编号：MySQL 序为 [skip, take]，其余为 [take, skip]。
-                string first = GetParameterName(_parameterCount);
-                string second = GetParameterName(_parameterCount + 1);
-                switch (_dialect)
-                {
-                    case SqlDialect.MySql:
-                        sb.Append("LIMIT ");
-                        sb.Append(first);
-                        sb.Append(", ");
-                        sb.Append(second);
-                        break;
-                    default:
-                        sb.Append("LIMIT ");
-                        sb.Append(first);
-                        sb.Append(" OFFSET ");
-                        sb.Append(second);
-                        break;
-                }
-            }
-            return sb.ToString();
+                sb.Append(LiteralTakeValue.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return;
         }
-        finally { sb.Dispose(); }
+        if (!_take.HasValue)
+        {
+            string skipName = GetParameterName(_parameterCount);
+            switch (_dialect)
+            {
+                case SqlDialect.MySql:
+                    sb.Append("LIMIT ");
+                    sb.Append(skipName);
+                    sb.Append(", ");
+                    sb.Append(SqlLimits.MySqlOffsetOnlyLimit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    break;
+                case SqlDialect.Sqlite:
+                    sb.Append("LIMIT -1 OFFSET ");
+                    sb.Append(skipName);
+                    break;
+                default:
+                    sb.Append("OFFSET ");
+                    sb.Append(skipName);
+                    break;
+            }
+        }
+        else
+        {
+            string first = GetParameterName(_parameterCount);
+            string second = GetParameterName(_parameterCount + 1);
+            switch (_dialect)
+            {
+                case SqlDialect.MySql:
+                    sb.Append("LIMIT ");
+                    sb.Append(first);
+                    sb.Append(", ");
+                    sb.Append(second);
+                    break;
+                default:
+                    sb.Append("LIMIT ");
+                    sb.Append(first);
+                    sb.Append(" OFFSET ");
+                    sb.Append(second);
+                    break;
+            }
+        }
     }
 
     /// <summary>R3（2026-10-12）：LIMIT 参数的单一真源——文本侧只消费参数名，值在
@@ -2036,18 +2350,16 @@ internal static class QueryBuilderShared
     internal static void ClearQualifiedColumnSlots()
         => Interlocked.Increment(ref QualifiedColumnVersion);
 
-    /// <summary>Where/Having/With 等 FormattableString 子句的最终文本缓存（M2.3，2026-10-31）：
-    /// 键含方言、子句类别、前缀与内层 SQL（FormatCached 的稳定输出）；同输入恒同输出，
-    /// 命中路径省一次插值分配。键空间有限（内层 SQL 由 FormatCached 的有界缓存产出）。</summary>
-    internal readonly record struct ClauseTextKey(
-        SqlDialect Dialect, QueryClauseKind Kind, string Prefix, string Sql, bool Parenthesized);
-
-    internal static readonly System.Collections.Concurrent.ConcurrentDictionary<ClauseTextKey, string> ClauseText = new();
-
     /// <summary>把延迟绑定物化为驱动参数——只由非热路径（DryRun/测试/管道/ToPage）与
     /// 拦截器上下文消费；执行热路径直接使用绑定。</summary>
+    /// <summary>物化参数绑定（copyParameter 非 null 时克隆 Eager 实例）。
+    /// <para><b>F11（2026-12-04，P1-07）</b>：<c>copyParameter</c> 非 null 时 Eager 参数
+    /// <b>不复用原实例</b>，而是经 factory 新建并经它复制属性（含 Provider 扩展类型，如
+    /// NpgsqlDbType）。分页的 COUNT 与页 SELECT 是两条命令，同一 Eager 实例分属两个参数
+    /// 集合会让驱动抛"parameter already belongs to a collection"；原实现把同一实例挂两条命令。</para></summary>
     internal static IReadOnlyList<DbParameter> Materialize(
-        IReadOnlyList<ParameterBinding> bindings, Func<string, object?, DbParameter> factory)
+        IReadOnlyList<ParameterBinding> bindings, Func<string, object?, DbParameter> factory,
+        Action<DbParameter, DbParameter>? copyParameter = null)
     {
         if (bindings.Count == 0)
             return System.Array.Empty<DbParameter>();
@@ -2055,9 +2367,29 @@ internal static class QueryBuilderShared
         for (int index = 0; index < bindings.Count; index++)
         {
             ParameterBinding binding = bindings[index];
-            parameters[index] = binding.Eager ?? factory(binding.Name, binding.Value);
+            if (binding.Eager is { } eager)
+            {
+                parameters[index] = copyParameter is null
+                    ? eager
+                    : CloneEagerParameter(eager, factory, copyParameter);
+            }
+            else
+            {
+                parameters[index] = factory(binding.Name, binding.Value);
+            }
         }
         return parameters;
+    }
+
+    /// <summary>F11：Eager 参数克隆——factory 建新实例，<paramref name="copyParameter"/>
+    /// 复制名称/DbType/Value 及 Provider 扩展属性（NpgsqlDbType 等）。</summary>
+    internal static DbParameter CloneEagerParameter(
+        DbParameter eager, Func<string, object?, DbParameter> factory,
+        Action<DbParameter, DbParameter> copyParameter)
+    {
+        DbParameter clone = factory(eager.ParameterName, eager.Value);
+        copyParameter(eager, clone);
+        return clone;
     }
 }
 
@@ -2085,7 +2417,8 @@ internal readonly record struct QueryBuilderServices<T>(
     Type? ProviderType = null,
     Action<DbConnection>? MarkConnectionStateUnknown = null,
     bool SyncRowRead = false,
-    bool SyncIo = false)
+    bool SyncIo = false,
+    Action<DbParameter, DbParameter>? CopyParameter = null)
     where T : class, new();
 
 /// <summary>QueryBuilder 构造上下文——把 Services + 连接 + 表元数据 + 读路由 + 缓存全部聚合。

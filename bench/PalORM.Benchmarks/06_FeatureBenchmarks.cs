@@ -111,8 +111,8 @@ public class FeatureBenchmarks : IAsyncDisposable
     public async Task<int> PalORM_GridReader_TwoResultSets()
     {
         await using var db = await DataSession<SqliteProvider>.CreateAsync(_options);
-        // QueryMultipleAsync 是 QueryBuilder<T> 的扩展——从 From<T>() 发起
-        await using var grid = await db.From<BenchOrder>().QueryMultipleAsync(
+        // 7.2.0 起 QueryMultipleAsync 收归会话入口（builder 上的旧宿主已删，B3 同批）
+        await using var grid = await db.QueryMultipleAsync<BenchOrder>(
             $"SELECT id, status, total, created_at FROM bench_orders WHERE id <= 100 ORDER BY id; SELECT id, status, total, created_at FROM bench_orders WHERE id > 9900 ORDER BY id");
         var first = await grid.ReadAsync<BenchOrder>();
         var second = await grid.ReadAsync<BenchOrder>();

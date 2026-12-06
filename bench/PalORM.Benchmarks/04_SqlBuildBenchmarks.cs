@@ -54,4 +54,16 @@ public class SqlBuildBenchmarks
     [Benchmark]
     public string PalORM_BuildSql_Complex()
         => _complexBuilder.ToSql();
+
+    // P-04（2026-12-04）：段级快路径专项。直接调 Format 绕过 ShapeCache——ToSql 路径
+    // 在形状缓存命中后不再进 Format，测不到段级快路径本身的收益/退化。
+    private const string FormatLongColumnsSql =
+        "SELECT col_01, col_02, col_03, col_04, col_05, col_06, col_07, col_08, col_09, col_10, " +
+        "col_11, col_12, col_13, col_14, col_15, col_16, col_17, col_18, col_19, col_20, " +
+        "col_21, col_22, col_23, col_24, col_25, col_26, col_27, col_28, col_29, col_30 " +
+        "FROM big_table WHERE alpha = {0} AND beta = {1}";
+
+    [Benchmark]
+    public string PalORM_Format_LongColumns()
+        => FormattableSqlFormatter.Format(FormatLongColumnsSql, 0, 2);
 }

@@ -2,7 +2,8 @@ using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>编译查询计划（M3，2026-10-31 极致性能轮）——把 SQL 文本与参数模板固定为会话级对象，
+/// <summary>会话级预编译查询计划（API-27：名字里的 Compiled 指运行期预编译，不是编译期生成）——
+/// 把 SQL 文本与参数模板固定为会话级对象，
 /// 执行时只写参数值、复用命令、物化结果。适用于同形状、稳定参数类型的重复查询。
 /// <para><b>与 Fluent API 的分工</b>：Fluent 路径每次调用重建子句链、形状哈希与参数对象；
 /// 编译计划把这三步从每调用一次降为每计划一次。计划是<b>会话级</b>的（命令绑定连接），
@@ -22,10 +23,21 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
     private readonly DataSession<TProvider> _session;
     private readonly string _sql;
     private readonly string[] _parameterNames;
+    // OPT-9（2026-12-03）：构造期缓存行工厂，ExecuteAsync 零重复查找
+    private readonly Func<DbDataReader, T> _rowFactory;
     private DbCommand? _command;
     private DbParameter[]? _parameters;
+    private Type?[]? _parameterTypes;
     private DbTransaction? _appliedTransaction;
     private int _appliedTimeoutSeconds = int.MinValue;
+    private bool _needsPrepare;
+    // P2 修订（2026-12-04）：预编译失败后按时间窗重试，替代原永久布尔降级
+    // （一次瞬时故障即让该计划永久失去预编译，且无任何可观测信号）。
+    private long _prepareRetryAfterMilliseconds;
+    /// <summary>预编译失败后的重试间隔（毫秒，单调时钟）。30 秒覆盖典型瞬时抖动，
+    /// 又不至于让长期故障持续在每条语句上付 Prepare 往返。</summary>
+    private const long PrepareRetryDelayMilliseconds = 30_000;
+    private bool _disposed;
 
     internal CompiledQuery(DataSession<TProvider> session, string sql, string[] parameterNames)
     {
@@ -51,10 +63,51 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         _session = session;
         _sql = sql;
         _parameterNames = (string[])parameterNames.Clone();
+        _rowFactory = DataSession<TProvider>.GetRowFactory<T>();
     }
 
     /// <summary>计划执行的 SQL 文本（逐字）。</summary>
     public string Sql => _sql;
+
+    /// <summary>OPT-9：0 参强类型执行重载（零 <c>object?[]</c> 分配）。</summary>
+    public ValueTask<List<T>> ExecuteAsync(CancellationToken ct = default)
+        => ExecuteTypedCoreAsync(0, static (_, _) => { }, static (_, _) => { }, ct);
+
+    /// <summary>OPT-9：1 参强类型执行重载（零 <c>object?[]</c> 分配，PG 零值类型装箱）。</summary>
+    public ValueTask<List<T>> ExecuteAsync<T1>(T1 p1, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateParameterCount(1);
+        EnsureNotParallelReads();
+        return ExecuteTyped1Async(p1, ct);
+    }
+
+    /// <summary>OPT-9：2 参强类型执行重载（零 <c>object?[]</c> 分配，PG 零值类型装箱）。</summary>
+    public ValueTask<List<T>> ExecuteAsync<T1, T2>(T1 p1, T2 p2, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateParameterCount(2);
+        EnsureNotParallelReads();
+        return ExecuteTyped2Async(p1, p2, ct);
+    }
+
+    /// <summary>OPT-9：3 参强类型执行重载（零 <c>object?[]</c> 分配，PG 零值类型装箱）。</summary>
+    public ValueTask<List<T>> ExecuteAsync<T1, T2, T3>(T1 p1, T2 p2, T3 p3, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateParameterCount(3);
+        EnsureNotParallelReads();
+        return ExecuteTyped3Async(p1, p2, p3, ct);
+    }
+
+    /// <summary>OPT-9：4 参强类型执行重载（零 <c>object?[]</c> 分配，PG 零值类型装箱）。</summary>
+    public ValueTask<List<T>> ExecuteAsync<T1, T2, T3, T4>(T1 p1, T2 p2, T3 p3, T4 p4, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateParameterCount(4);
+        EnsureNotParallelReads();
+        return ExecuteTyped4Async(p1, p2, p3, p4, ct);
+    }
 
     /// <summary>按位置绑定参数并执行，返回物化列表。参数个数必须等于声明个数；
     /// 同一参数位在多次执行间的运行时类型必须一致（首次执行建立参数对象，之后只写 Value）。</summary>
@@ -62,21 +115,226 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
     /// <param name="ct">取消令牌。</param>
     public async ValueTask<List<T>> ExecuteAsync(object?[] values, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(values);
-        if (values.Length != _parameterNames.Length)
-            throw new ArgumentException(
-                $"Compiled query expects {_parameterNames.Length} parameter value(s) but received {values.Length}.",
-                nameof(values));
+        ValidateParameterCount(values.Length);
+        EnsureNotParallelReads();
 
-        // 契约 ⑤（2026-11-24 补运行期守卫）：计划持有会话主连接与唯一命令/参数数组，
-        // 并行读作用域放行的并发执行会互相覆盖参数值；此前只有文档声明，无拦截。
+        using SessionOperationState.SessionOperationLease operation = _session.EnterReadOnly();
+        bool freshlyCreated = EnsureCommand(values, out DbCommand command);
+        ApplyCommandState(command);
+        if (!freshlyCreated)
+            BindValuesInPlace(values);
+        return await ExecuteAndReadAsync(command, ct).ConfigureAwait(false);
+    }
+
+    private void ValidateParameterCount(int count)
+    {
+        if (count != _parameterNames.Length)
+            throw new ArgumentException(
+                $"Compiled query expects {_parameterNames.Length} parameter value(s) but received {count}.");
+    }
+
+    private void EnsureNotParallelReads()
+    {
         if (_session.CompiledParallelReadsActive)
             throw new InvalidOperationException(
                 "Compiled queries share the session's primary connection and command; " +
                 "they cannot execute inside a parallel-read scope. Exit the scope first.");
+    }
 
+    private async ValueTask<List<T>> ExecuteTypedCoreAsync(
+        int count, Action<DbCommand, DbParameter[]> createParams, Action<DbParameter[], Type?[]> bindParams, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateParameterCount(count);
+        EnsureNotParallelReads();
         using SessionOperationState.SessionOperationLease operation = _session.EnterReadOnly();
-        DbCommand command = EnsureCommand();
+        DbCommand command = EnsureCommandWithBuilder(createParams, out bool freshlyCreated);
+        ApplyCommandState(command);
+        if (!freshlyCreated)
+            bindParams(_parameters!, _parameterTypes!);
+        return await ExecuteAndReadAsync(command, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<List<T>> ExecuteTyped1Async<T1>(T1 p1, CancellationToken ct)
+    {
+        using SessionOperationState.SessionOperationLease operation = _session.EnterReadOnly();
+        bool freshlyCreated = TryReuseExistingCommand(out DbCommand? command);
+        if (!freshlyCreated)
+        {
+            command = CreateFreshCommandShell(out DbParameter[] parameters, out Type?[] types);
+            AddTypedParameter(command, parameters, types, 0, p1);
+            CommitFreshCommand(command, parameters, types);
+        }
+        else
+        {
+            UpdateTypedParameter(0, p1);
+        }
+        ApplyCommandState(command!);
+        return await ExecuteAndReadAsync(command!, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<List<T>> ExecuteTyped2Async<T1, T2>(T1 p1, T2 p2, CancellationToken ct)
+    {
+        using SessionOperationState.SessionOperationLease operation = _session.EnterReadOnly();
+        bool freshlyCreated = TryReuseExistingCommand(out DbCommand? command);
+        if (!freshlyCreated)
+        {
+            command = CreateFreshCommandShell(out DbParameter[] parameters, out Type?[] types);
+            AddTypedParameter(command, parameters, types, 0, p1);
+            AddTypedParameter(command, parameters, types, 1, p2);
+            CommitFreshCommand(command, parameters, types);
+        }
+        else
+        {
+            UpdateTypedParameter(0, p1);
+            UpdateTypedParameter(1, p2);
+        }
+        ApplyCommandState(command!);
+        return await ExecuteAndReadAsync(command!, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<List<T>> ExecuteTyped3Async<T1, T2, T3>(T1 p1, T2 p2, T3 p3, CancellationToken ct)
+    {
+        using SessionOperationState.SessionOperationLease operation = _session.EnterReadOnly();
+        bool freshlyCreated = TryReuseExistingCommand(out DbCommand? command);
+        if (!freshlyCreated)
+        {
+            command = CreateFreshCommandShell(out DbParameter[] parameters, out Type?[] types);
+            AddTypedParameter(command, parameters, types, 0, p1);
+            AddTypedParameter(command, parameters, types, 1, p2);
+            AddTypedParameter(command, parameters, types, 2, p3);
+            CommitFreshCommand(command, parameters, types);
+        }
+        else
+        {
+            UpdateTypedParameter(0, p1);
+            UpdateTypedParameter(1, p2);
+            UpdateTypedParameter(2, p3);
+        }
+        ApplyCommandState(command!);
+        return await ExecuteAndReadAsync(command!, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<List<T>> ExecuteTyped4Async<T1, T2, T3, T4>(T1 p1, T2 p2, T3 p3, T4 p4, CancellationToken ct)
+    {
+        using SessionOperationState.SessionOperationLease operation = _session.EnterReadOnly();
+        bool freshlyCreated = TryReuseExistingCommand(out DbCommand? command);
+        if (!freshlyCreated)
+        {
+            command = CreateFreshCommandShell(out DbParameter[] parameters, out Type?[] types);
+            AddTypedParameter(command, parameters, types, 0, p1);
+            AddTypedParameter(command, parameters, types, 1, p2);
+            AddTypedParameter(command, parameters, types, 2, p3);
+            AddTypedParameter(command, parameters, types, 3, p4);
+            CommitFreshCommand(command, parameters, types);
+        }
+        else
+        {
+            UpdateTypedParameter(0, p1);
+            UpdateTypedParameter(1, p2);
+            UpdateTypedParameter(2, p3);
+            UpdateTypedParameter(3, p4);
+        }
+        ApplyCommandState(command!);
+        return await ExecuteAndReadAsync(command!, ct).ConfigureAwait(false);
+    }
+
+    private bool TryReuseExistingCommand(out DbCommand? existing)
+    {
+        if (_command is not null)
+        {
+            if (ReferenceEquals(_command.Connection, _session.BatchConnection))
+            {
+                existing = _command;
+                return true;
+            }
+            _command.Dispose();
+            _command = null;
+            _parameters = null;
+            _parameterTypes = null;
+        }
+        existing = null;
+        return false;
+    }
+
+    private DbCommand CreateFreshCommandShell(out DbParameter[] parameters, out Type?[] types)
+    {
+        DbCommand command = _session.CreateCompiledCommand();
+        command.CommandText = _sql;
+        parameters = new DbParameter[_parameterNames.Length];
+        types = new Type?[_parameterNames.Length];
+        return command;
+    }
+
+    private void CommitFreshCommand(DbCommand command, DbParameter[] parameters, Type?[] types)
+    {
+        _command = command;
+        _parameters = parameters;
+        _parameterTypes = types;
+        _needsPrepare = TProvider.PrepareReusedCommands;
+        _prepareRetryAfterMilliseconds = 0;
+        _appliedTransaction = null;
+        _appliedTimeoutSeconds = int.MinValue;
+    }
+
+    private DbCommand EnsureCommandWithBuilder(
+        Action<DbCommand, DbParameter[]> createParams, out bool freshlyCreated)
+    {
+        if (TryReuseExistingCommand(out DbCommand? existing))
+        {
+            freshlyCreated = false;
+            return existing!;
+        }
+        DbCommand command = CreateFreshCommandShell(out DbParameter[] parameters, out Type?[] types);
+        createParams(command, parameters);
+        CommitFreshCommand(command, parameters, types);
+        freshlyCreated = true;
+        return command;
+    }
+
+    private void AddTypedParameter<TParam>(
+        DbCommand command, DbParameter[] parameters, Type?[] types, int index, TParam value)
+    {
+        if (value is not null)
+            types[index] = value.GetType();
+        DbParameter parameter = TProvider.CreateTypedParameter(_parameterNames[index], value)
+            ?? TProvider.CreateParameter(_parameterNames[index], value);
+        command.Parameters.Add(parameter);
+        parameters[index] = parameter;
+    }
+
+    private void UpdateTypedParameter<TParam>(int index, TParam value)
+    {
+        DbParameter parameter = _parameters![index];
+        Type?[] parameterTypes = _parameterTypes!;
+        if (value is not null)
+        {
+            // 运行时类型而非泛型实参：object 实参不得掩盖实际值类型差异，
+            // Nullable<T> 装箱后自动归一为 T
+            Type valueType = value.GetType();
+            if (parameterTypes[index] is { } expected)
+            {
+                if (expected != valueType)
+                {
+                    throw new InvalidOperationException(
+                        $"Compiled query parameter '{_parameterNames[index]}' was first bound as " +
+                        $"'{expected.Name}' and cannot be rebound as '{valueType.Name}'. " +
+                        "Compile a separate plan for each runtime parameter type.");
+                }
+            }
+            else
+            {
+                parameter.ResetDbType();
+                parameterTypes[index] = valueType;
+            }
+        }
+        TProvider.SetParameterValue(parameter, value);
+    }
+
+    private void ApplyCommandState(DbCommand command)
+    {
         DbTransaction? transaction = _session.CompiledTransaction;
         if (!ReferenceEquals(_appliedTransaction, transaction))
         {
@@ -89,64 +347,125 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
             command.CommandTimeout = timeoutSeconds;
             _appliedTimeoutSeconds = timeoutSeconds;
         }
+    }
 
-        DbParameter[] parameters = _parameters!;
-        for (int i = 0; i < values.Length; i++)
+    private async ValueTask<List<T>> ExecuteAndReadAsync(DbCommand command, CancellationToken ct)
+    {
+        // P2 修订（2026-12-04）：失败后按 30 秒窗口重试，窗口内跳过 Prepare 直接执行。
+        // 原实现置 _prepareFailed=true 后永不复位：一次连接抖动即让该计划永久失去预编译，
+        // 且静默无日志。时间窗用 PalORMClock（单调毫秒，测试可注入）。
+        if (_needsPrepare && PalORMClock.Now >= _prepareRetryAfterMilliseconds)
         {
-            object value = values[i] ?? DBNull.Value;
-            object? existing = parameters[i].Value;
-            if (existing is not null and not DBNull && value is not DBNull
-                && existing.GetType() != value.GetType())
+            try
             {
-                throw new InvalidOperationException(
-                    $"Compiled query parameter '{_parameterNames[i]}' was first bound as " +
-                    $"'{existing.GetType().Name}' and cannot be rebound as '{value.GetType().Name}'. " +
-                    "Compile a separate plan for each runtime parameter type.");
+                await command.PrepareAsync(ct).ConfigureAwait(false);
+                _needsPrepare = false;
+                _prepareRetryAfterMilliseconds = 0;
             }
-            parameters[i].Value = value;
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                _prepareRetryAfterMilliseconds = PalORMClock.Now + PrepareRetryDelayMilliseconds;
+                System.Diagnostics.Debug.WriteLine(
+                    $"[PalORM] CompiledQuery prepare failed; retry in {PrepareRetryDelayMilliseconds}ms: "
+                    + $"{ex.GetType().Name}: {ex.Message}");
+            }
         }
-
-        await using DbDataReader reader =
-            await _session.ExecuteReaderWithPoisonAsync(command, ct).ConfigureAwait(false);
-        List<T> list = await ResultListReader.ReadAllAsync(
-            reader, DataSession<TProvider>.GetRowFactory<T>(), _session.CompiledCapacity<T>(), ct,
-            syncRead: _session.CompiledSyncRowRead).ConfigureAwait(false);
+        // L-4（2026-12-05）：编译计划可执行任意 SQL（入口不限定 SELECT）——执行前标脏
+        // 连接态，池化租出路径据此复位（与原始 SQL 入口同口径）。
+        _session.MarkConnectionStateUnknownForRawSql(command.Connection);
+        CommandReader execution =
+            await _session.ExecuteReaderWithPoisonAsync(command, CommandKind.Select, ct).ConfigureAwait(false);
+        List<T> list;
+        await using (DbDataReader reader = execution.Reader)
+        {
+            list = await ResultListReader.ReadAllAsync(
+                reader, _rowFactory, _session.CompiledCapacity<T>(), ct,
+                syncRead: _session.CompiledSyncRowRead).ConfigureAwait(false);
+        }
+        execution.Completion.Complete(list.Count);
         _session.CompiledRecordCount<T>(list.Count);
         return list;
     }
 
-    private DbCommand EnsureCommand()
+    private void BindValuesInPlace(object?[] values)
+    {
+        DbParameter[] parameters = _parameters!;
+        Type?[] parameterTypes = _parameterTypes!;
+        for (int i = 0; i < values.Length; i++)
+        {
+            object value = values[i] ?? DBNull.Value;
+            if (value is not DBNull)
+            {
+                Type valueType = value.GetType();
+                if (parameterTypes[i] is { } expected)
+                {
+                    if (expected != valueType)
+                    {
+                        throw new InvalidOperationException(
+                            $"Compiled query parameter '{_parameterNames[i]}' was first bound as " +
+                            $"'{expected.Name}' and cannot be rebound as '{valueType.Name}'. " +
+                            "Compile a separate plan for each runtime parameter type.");
+                    }
+                }
+                else
+                {
+                    parameters[i].ResetDbType();
+                    parameterTypes[i] = valueType;
+                }
+            }
+            parameters[i].Value = value;
+        }
+    }
+
+    private bool EnsureCommand(object?[] initialValues, out DbCommand result)
     {
         if (_command is not null)
         {
             // C1：连接重建后旧命令绑定在已释放的连接上，必须失效重建
             if (ReferenceEquals(_command.Connection, _session.BatchConnection))
-                return _command;
+            {
+                result = _command;
+                return false;
+            }
             _command.Dispose();
             _command = null;
             _parameters = null;
+            _parameterTypes = null;
         }
 
         DbCommand command = _session.CreateCompiledCommand();
         command.CommandText = _sql;
         var parameters = new DbParameter[_parameterNames.Length];
+        var parameterTypes = new Type?[_parameterNames.Length];
         for (int i = 0; i < _parameterNames.Length; i++)
         {
-            DbParameter parameter = TProvider.CreateParameter(_parameterNames[i], DBNull.Value);
+            object? initialValue = initialValues[i];
+            if (initialValue is not null and not DBNull)
+                parameterTypes[i] = initialValue.GetType();
+            DbParameter parameter = TProvider.CreateParameter(_parameterNames[i], initialValue);
             command.Parameters.Add(parameter);
             parameters[i] = parameter;
         }
         _command = command;
         _parameters = parameters;
-        return command;
+        _parameterTypes = parameterTypes;
+        _needsPrepare = TProvider.PrepareReusedCommands;
+        _prepareRetryAfterMilliseconds = 0;
+        _appliedTransaction = null;
+        _appliedTimeoutSeconds = int.MinValue;
+        result = command;
+        return true;
     }
 
     /// <summary>释放计划持有的命令。计划不被会话自动释放，须在会话释放前调用。</summary>
     public void Dispose()
     {
+        _disposed = true;
         _command?.Dispose();
         _command = null;
         _parameters = null;
+        _parameterTypes = null;
         GC.SuppressFinalize(this);
     }
 }

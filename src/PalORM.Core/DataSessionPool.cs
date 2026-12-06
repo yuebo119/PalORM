@@ -15,13 +15,14 @@ namespace PalORM;
 /// （MaxPoolSize 等）照常工作——池满（<c>maxIdleSize</c>）时多归还的会话真实释放（物理连接
 /// 归还驱动池），不放大连接占用。</para>
 /// <para><b>线程安全</b>：租/还/释放全程锁内快照，锁外执行 IO（建连/释放）。</para></summary>
-public sealed class DataSessionPool<TProvider> : IAsyncDisposable
+public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>, IAsyncDisposable
     where TProvider : IDbProvider
 {
     private readonly DbOptions _options;
     private readonly int _maxIdleSize;
     private readonly Lock _sync = new();
-    private readonly Queue<DataSession<TProvider>> _idle = new();
+    // OPT-8（2026-12-03）：LIFO Stack 优先复用最近刚归还的热会话，降低空闲探活命中率
+    private readonly Stack<DataSession<TProvider>> _idle = new();
     private bool _disposed;
 
     private DataSessionPool(DbOptions options, int maxIdleSize)
@@ -52,8 +53,9 @@ public sealed class DataSessionPool<TProvider> : IAsyncDisposable
 
     /// <summary>租出一个会话——空闲优先复用（连接非 Open 的闲置项丢弃重建：池化期间被
     /// 外部关闭的连接不进入租期）；无空闲则新建（含连接建立与初始化）。租出即用
-    /// <c>await using</c> 消费，DisposeAsync 即归还。</summary>
-    public async ValueTask<DataSession<TProvider>> RentAsync(CancellationToken ct = default)
+    /// <c>await using</c> 消费，DisposeAsync 即归还。
+    /// OPT-8（2026-12-03）：非 async 同步快路径——命中干净暖会话时直接返回已完成 ValueTask，零堆分配。</summary>
+    public ValueTask<DataSession<TProvider>> RentAsync(CancellationToken ct = default)
     {
         DataSession<TProvider>? rented = null;
         List<DataSession<TProvider>>? discarded = null;
@@ -62,16 +64,61 @@ public sealed class DataSessionPool<TProvider> : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             while (_idle.Count > 0 && rented is null)
             {
-                DataSession<TProvider> candidate = _idle.Dequeue();
+                DataSession<TProvider> candidate = _idle.Pop();
                 if (candidate.IsConnectionHealthyForRent)
                     rented = candidate;
                 else
                     (discarded ??= []).Add(candidate);
             }
         }
-        // 锁外释放被丢弃的闲置会话（健康校验失败的连接走真实释放）。加固（2026-10-13）：
-        // 清理失败不得打穿租出方——连接已判死，其释放异常无诊断价值（DiscardReadConnectionAsync
-        // 同口径静默），租出方不该为一个死资源的清理买单。
+        if (discarded is null && rented is not null)
+        {
+            ValueTask prep;
+            try
+            {
+                prep = rented.PrepareForRentAsync(ct);
+            }
+            catch
+            {
+                // L-6（2026-12-05）：PrepareForRentAsync 的同步路径可能直接抛出（非返回
+                // faulted ValueTask）——此时会话已从空闲队列弹出，不销毁会让它脱离池管理
+                // （既不驻留也不归还）。走与异步失败相同的销毁重建路径。
+                return RentAfterPrepareFailureAsync(rented, ct);
+            }
+            if (prep.IsCompletedSuccessfully)
+                return new ValueTask<DataSession<TProvider>>(rented);
+            return FinishRentedPrepareAsync(rented, prep, ct);
+        }
+        return RentSlowAsync(rented, discarded, ct);
+    }
+
+    private async ValueTask<DataSession<TProvider>> RentAfterPrepareFailureAsync(
+        DataSession<TProvider> rented, CancellationToken ct)
+    {
+        try { await rented.TearDownFromPoolAsync().ConfigureAwait(false); }
+        catch (Exception cleanupException) { _ = cleanupException; }
+        return await CreateFreshSessionAsync(ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<DataSession<TProvider>> FinishRentedPrepareAsync(
+        DataSession<TProvider> rented, ValueTask prep, CancellationToken ct)
+    {
+        try
+        {
+            await prep.ConfigureAwait(false);
+            return rented;
+        }
+        catch
+        {
+            try { await rented.TearDownFromPoolAsync().ConfigureAwait(false); }
+            catch (Exception cleanupException) { _ = cleanupException; }
+            return await CreateFreshSessionAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask<DataSession<TProvider>> RentSlowAsync(
+        DataSession<TProvider>? rented, List<DataSession<TProvider>>? discarded, CancellationToken ct)
+    {
         if (discarded is not null)
         {
             foreach (DataSession<TProvider> dead in discarded)
@@ -121,7 +168,7 @@ public sealed class DataSessionPool<TProvider> : IAsyncDisposable
         {
             if (_disposed || _idle.Count >= _maxIdleSize)
                 return false;
-            _idle.Enqueue(session);
+            _idle.Push(session);
             return true;
         }
     }

@@ -27,20 +27,19 @@ public sealed class FormattableSqlDialectTests
     }
 
     [Test]
-    public async Task MySql_BackslashEscapedQuote_KeepsPlaceholderInsideString()
+    public async Task MySql_BackslashEscapedQuote_MakesHoleInsideString_Throws()
     {
         const string format = @"SELECT 'it\'s {0}' AS x";
         FormattableString sql = FormattableStringFactory.Create(format, 10);
 
-        string mysql = FormattableSqlFormatter.Format(
-            sql.Format, 0, sql.ArgumentCount, SqlDialect.MySql);
+        // MySQL：\' 是转义引号，字符串未闭合——{0} 因此处于字符串内。
+        // H14（2026-12-06）：引号内数字花括号显式失败（旧行为透传为字面量、参数值静默丢失）。
+        var ex = Assert.Throws<FormatException>(() => FormattableSqlFormatter.Format(
+            sql.Format, 0, sql.ArgumentCount, SqlDialect.MySql));
+        await Assert.That(ex.Message).Contains("inside a string literal");
+        // SQLite 对照：\' 被当作闭合引号，{0} 落到字符串外并被参数化。
         string sqlite = FormattableSqlFormatter.Format(
             sql.Format, 0, sql.ArgumentCount, SqlDialect.Sqlite);
-
-        // MySQL：\' 是转义引号，字符串未闭合，{0} 仍是字符串内容。
-        await Assert.That(mysql).Contains(@"'it\'s {0}'");
-        await Assert.That(mysql).DoesNotContain("@p0");
-        // SQLite 对照：\' 被当作闭合引号，{0} 落到字符串外并被参数化。
         await Assert.That(sqlite).Contains("@p0");
     }
 }

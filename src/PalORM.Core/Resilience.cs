@@ -1,9 +1,13 @@
+using System.ComponentModel;
+
 namespace PalORM;
 
-/// <summary>弹性执行器——重试+退避+超时+熔断。
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>弹性执行器——重试+退避+超时+熔断。</para>
 /// <para><b>重试策略</b>: 默认3次，指数退避(100ms→200ms→400ms)。仅重试 Provider 判定的瞬时异常和内部命令超时；调用方取消与确定性异常不重试。</para>
 /// <para><b>熔断器</b>: 连续失败≥阈值→快速失败(抛 CircuitBreakerOpenException)→resetAfter 后恢复。熔断状态机抽到独立的 <see cref="CircuitBreaker"/> 类。</para>
 /// <para><b>为什么不是 Polly</b>: 零外部依赖。核心弹性逻辑~100行, 引入 Polly(500K+)过度。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class ResilienceExecutor
 {
     private readonly int _maxRetries;
@@ -145,6 +149,10 @@ public sealed class ResilienceExecutor
 
         try
         {
+            // M2（2026-12-03）：ExecuteAfterFirstFailureAsync（startAttempt == 1）进入循环时，
+            // 首次尝试已经失败，必须先执行第 0 次退避再发起第 2 次尝试（不再 0ms 立即重试且退避序号对齐）。
+            if (startAttempt > 0)
+                await DelayBeforeRetryAsync(startAttempt - 1, overall, attemptScope).ConfigureAwait(false);
             for (int attempt = startAttempt; ; attempt++)
             {
                 CancellationTokenSource? timeout = null;
@@ -187,14 +195,12 @@ public sealed class ResilienceExecutor
                 catch (OperationCanceledException) when (timeout is not null
                     && timeout.IsCancellationRequested && attempt < _maxRetries)
                 {
-                    // ITM-630：仅超时 token 触发的 OCE 可重试——operation 内部自取消
-                    // （非调用方 ct、非超时）原样上抛：重试会放大已取消操作的副作用。
-                    await DelayBeforeRetryAsync(attempt - startAttempt, overall, attemptScope).ConfigureAwait(false);
+                    await DelayBeforeRetryAsync(attempt, overall, attemptScope).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException
                     && attempt < _maxRetries && _isTransient(exception))
                 {
-                    await DelayBeforeRetryAsync(attempt - startAttempt, overall, attemptScope).ConfigureAwait(false);
+                    await DelayBeforeRetryAsync(attempt, overall, attemptScope).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException timeoutException) when (timeout is not null
                     && timeout.IsCancellationRequested)
@@ -237,7 +243,11 @@ public sealed class ResilienceExecutor
             // 在此解包，使调用方按超时类型捕获时能同时覆盖连接超时与命令超时两条路径。
             // 熔断计数已按原异常算完，解包不影响判定。
             if (exception is not TimeoutException && exception.InnerException is TimeoutException timeout)
-                throw new TimeoutException(timeout.Message, exception);
+            {
+                var unwrapped = new TimeoutException(timeout.Message, exception);
+                unwrapped.Data["PalORM.InfrastructureTimeout"] = true;
+                throw unwrapped;
+            }
             throw;
         }
     }
@@ -366,6 +376,15 @@ public sealed class ResilienceExecutor
             var wrappedTimeout = new TimeoutException(
                 $"Command timed out after {_timeout} (non-idempotent write; no retry attempted).",
                 timeoutException);
+            wrappedTimeout.Data["PalORM.InfrastructureTimeout"] = true;
+            throw wrappedTimeout;
+        }
+        catch (Exception exception) when (exception.InnerException is TimeoutException innerTimeout)
+        {
+            // 驱动级 CommandTimeout 先于 CTS 定时器触发：统一解包为带标记的 TimeoutException
+            var wrappedTimeout = new TimeoutException(
+                $"Command timed out after {_timeout} (non-idempotent write; no retry attempted).",
+                innerTimeout);
             wrappedTimeout.Data["PalORM.InfrastructureTimeout"] = true;
             throw wrappedTimeout;
         }

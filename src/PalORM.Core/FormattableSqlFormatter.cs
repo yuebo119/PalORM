@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace PalORM;
@@ -28,22 +29,89 @@ internal static class FormattableSqlFormatter
     // 会让同一格式串产生不同键——因此"有限键集"只对单看 Format 成立，需要显式上限兜底。
     private const int MaxEntries = 4096;
 
+    // OPT-12（2026-12-03）：合并 FormattableSqlFormatter 与 QueryBuilderShared.ClauseText 为单一有界表；
+    // prefixFlags 位编码：0=裸格式化，1=括号包裹，2=AND+括号，3=OR+括号，4=HAVING+空格，5=HAVING AND+空格。
+    // 命中路径由两次 ConcurrentDictionary 查找合并为一次，且天然有界根治 M10。
+    internal const byte ClauseModeNone = 0;
+    internal const byte ClauseModeParen = 1;
+    internal const byte ClauseModeAndParen = 2;
+    internal const byte ClauseModeOrParen = 3;
+    internal const byte ClauseModeHaving = 4;
+    internal const byte ClauseModeHavingAnd = 5;
+
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect), string> ShapeCache = new();
+        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode), string> ShapeCache = new();
+
+    /// <summary>PT-4（2026-12-03）：容量近似计数——替代每次未命中调用的 <c>ShapeCache.Count</c>
+    /// （ConcurrentDictionary 的全分段锁扫描）。满员拒写替代整体清空：清空会让临界状态下
+    /// 全部形状反复重建（抖动），而拒写只让新形状逐次重建、既有条目继续命中（与
+    /// <c>SqlShapeCache</c> 同纪律）。并发窗口下可略超上限，偏差量为并发 Add 数，无害。</summary>
+    private static int _shapeCacheCount;
 
     /// <summary>带形状缓存的格式化入口——QueryBuilder 热路径经此调用。
     /// P2-11：方言进键（MySQL 反斜杠转义改变引号状态机输出）。</summary>
     internal static string FormatCached(string format, int baseIndex, int argumentCount, SqlDialect dialect)
+        => FormatClauseCached(format, baseIndex, argumentCount, dialect, ClauseModeNone);
+
+    /// <summary>OPT-12（2026-12-03）：单表缓存格式化并一步产出带前缀/括号的最终子句文本。</summary>
+    internal static string FormatClauseCached(
+        string format, int baseIndex, int argumentCount, SqlDialect dialect, byte clauseMode)
     {
-        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect) key =
-            (format, baseIndex, argumentCount, dialect);
-        // 命中路径零额外开销（与原先的 GetOrAdd 同为一次查表）
+        var key = (format, baseIndex, argumentCount, dialect, clauseMode);
         if (ShapeCache.TryGetValue(key, out string? cached)) return cached;
-        // 未命中才做容量治理：超限整体清空（自愈式重置）。格式化是纯函数，重建成本远低于
-        // "拒写导致缓存冻结在早期形状"的永久失效（与 SqlShapeCache 的拒写纪律不同，
-        // 那是因为形状缓存条目构建更贵且可观测计数被外部依赖）。
-        if (ShapeCache.Count >= MaxEntries) ShapeCache.Clear();
-        return ShapeCache.GetOrAdd(key, static k => Format(k.Format, k.BaseIndex, k.ArgumentCount, k.Dialect));
+        string built = BuildClauseValue(key);
+        if (System.Threading.Volatile.Read(ref _shapeCacheCount) >= MaxEntries)
+            return built;   // 满员拒写：此后逐次重建，正确性不受影响
+        if (ShapeCache.TryAdd(key, built))
+            System.Threading.Interlocked.Increment(ref _shapeCacheCount);
+        return built;
+    }
+
+    /// <summary>PT-4：格式化与子句模式包装的纯函数体（缓存未命中与满员拒写路径共用）。</summary>
+    private static string BuildClauseValue(
+        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode) k)
+    {
+        string formatted = Format(k.Format, k.BaseIndex, k.ArgumentCount, k.Dialect);
+        if (k.ClauseMode == ClauseModeNone)
+            return formatted;
+        if (string.IsNullOrWhiteSpace(formatted))
+            return string.Empty;
+        return k.ClauseMode switch
+        {
+            ClauseModeParen => string.Concat("(", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeAndParen => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeOrParen => string.Concat("OR (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeHaving => "HAVING " + formatted,
+            ClauseModeHavingAnd => "AND " + formatted,
+            _ => formatted,
+        };
+    }
+
+    /// <summary>P-04（2026-12-04）：快路径的批次判定——引号外遇到这些起始字符时必须落回
+    /// 逐字符状态机。集合与 <see cref="Format(string, int, int, SqlDialect)"/> 的全部分支起始字符一一对应：行注释
+    /// <c>-</c>（<c>--</c>）与 MySQL <c>#</c>、块注释 <c>/</c>（<c>/*</c>）、<c>{{</c>/<c>}}</c>
+    /// 转义、引号 <c>'</c> <c>"</c>、保留名拦截 <c>@</c>，以及占位符 <c>{</c> 与孤立 <c>}</c>。
+    /// 不在集合内的字符在状态机里只有"原样落盘"一条出路，故整段批量 Append 输出逐位不变。
+    /// <para>内联是收益成立的前提（探针实测，2026-12-04）：未内联时每字符一次方法调用的开销
+    /// 抵消并超过整段 Append 的收益，快路径反而慢 0.7%~16.2%；<c>AggressiveInlining</c> 后
+    /// 转为快 31%~50%（六种 SQL 形状，分配不变）。</para></summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsFormatSpecial(char c, SqlDialect dialect)
+        => c is '-' or '/' or '{' or '}' or '\'' or '"' or '@'
+            || (dialect == SqlDialect.MySql && c == '#');
+
+    /// <summary>H18①（2026-12-03）：闭合括号前检查尾随行注释（-- 或 MySQL #），
+    /// 若末行存在行注释且未换行则补 <c>\n</c>，防止自动拼接的闭括号被注释吞掉。</summary>
+    internal static string CloseParenthesisSuffix(string sql, SqlDialect dialect)
+    {
+        int lastNewLine = sql.LastIndexOf('\n');
+        ReadOnlySpan<char> lastLine = lastNewLine >= 0 ? sql.AsSpan(lastNewLine + 1) : sql.AsSpan();
+        if (lastLine.Contains("--", StringComparison.Ordinal)
+            || (dialect == SqlDialect.MySql && lastLine.IndexOf('#') >= 0))
+        {
+            return "\n)";
+        }
+        return ")";
     }
 
     /// <summary>便捷重载——委托给纯字符串签名版本（保持既有调用点与契约测试不变）。</summary>
@@ -74,8 +142,9 @@ internal static class FormattableSqlFormatter
         // 同一时刻至多一种引号活跃（'…' 字面量 / "…" 引用标识符），活跃引号内的另一种
         // 引号是普通数据。原双布尔独立跟踪：'{"a":1}' 里的 " 会打开标识符态且永不关闭，
         // 扫描状态卡死——其后裸 @pN 拦截与占位符替换对剩余文本全部失真。
-        // 引号内：''/"" 成对续写，其余字符（含 {N}/}/@pN）一律原样透传——引号内的花括号
-        // 是字面量数据（'{0}'、JSON 文本），此前被替换为 '@p0' 文本或误抛 FormatException。
+        // 引号内：''/"" 成对续写，其余字符（含 @pN、非数字花括号与 JSON 文本）一律原样透传；
+        // 数字花括号（{0}/{0,5}/{0:X}）是未转义的插值洞，H14（2026-12-06）起抛 FormatException
+        //（旧行为透传为字面量 + 参数仍绑定 = 值静默丢失，无任何信号）。
         // 引号外：{N}→@pN 替换、裸 @pN 拦截、孤立 } 拒绝。{{ }} 转义全局生效
         //（与旧实现一致——引号内需要单个花括号仍用 '{{'/'}}' 转义）。
         char activeQuote = '\0';
@@ -84,6 +153,20 @@ internal static class FormattableSqlFormatter
             for (int index = 0; index < format.Length; index++)
             {
                 char current = format[index];
+
+                // P-04（2026-12-04）：段级快路径——引号外的普通字面段整段 Append(ReadOnlySpan)，
+                // 替代逐字符 Append(char)。IsFormatSpecial 覆盖下方全部分支的起始字符
+                //（注释 - / #、块注释 /、转义 { }、引号 ' "、保留名拦截 @），因此批量跳过
+                // 的字符在状态机里恒走"原样落盘"分支，输出逐位不变。
+                if (activeQuote == '\0' && !IsFormatSpecial(current, dialect))
+                {
+                    int runEnd = index + 1;
+                    while (runEnd < format.Length && !IsFormatSpecial(format[runEnd], dialect))
+                        runEnd++;
+                    sb.Append(format.AsSpan(index, runEnd - index));
+                    index = runEnd - 1;
+                    continue;
+                }
 
                 // P2-11：引号外的 SQL 注释原样透传——注释内的 {N}/@pN 不是可执行 token，
                 // 既不能参数化也不能触发保留名拦截。-- 与 /* */ 三方言；# 仅 MySQL。
@@ -98,8 +181,36 @@ internal static class FormattableSqlFormatter
                 }
                 if (activeQuote == '\0' && current == '/' && index + 1 < format.Length && format[index + 1] == '*')
                 {
-                    int closeComment = format.IndexOf("*/", index + 2, StringComparison.Ordinal);
-                    int commentEnd = closeComment < 0 ? format.Length : closeComment + 2;
+                    // M12（2026-12-03）：PG 支持嵌套块注释 /* ... /* ... */ ... */
+                    int commentEnd;
+                    if (dialect == SqlDialect.PostgreSql)
+                    {
+                        int depth = 1;
+                        int scan = index + 2;
+                        while (scan < format.Length && depth > 0)
+                        {
+                            if (scan + 1 < format.Length && format[scan] == '/' && format[scan + 1] == '*')
+                            {
+                                depth++;
+                                scan += 2;
+                            }
+                            else if (scan + 1 < format.Length && format[scan] == '*' && format[scan + 1] == '/')
+                            {
+                                depth--;
+                                scan += 2;
+                            }
+                            else
+                            {
+                                scan++;
+                            }
+                        }
+                        commentEnd = scan;
+                    }
+                    else
+                    {
+                        int closeComment = format.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                        commentEnd = closeComment < 0 ? format.Length : closeComment + 2;
+                    }
                     for (int c = index; c < commentEnd; c++)
                         sb.Append(format[c]);
                     index = commentEnd - 1;
@@ -154,6 +265,20 @@ internal static class FormattableSqlFormatter
                 // 引号内其余字符原样透传（含 @pN 与花括号——T9 拦截与占位符替换都不适用）
                 if (activeQuote != '\0')
                 {
+                    // H14（2026-12-06）：引号内的数字花括号是未转义的插值洞——显式失败。
+                    // 旧行为把它透传为字面量 {N}，但 FormattableString 的参数仍被绑定，
+                    // 洞的值静默丢失（查询按字面量执行，结果与调用方意图不符且无信号）。
+                    // 判定只认「数字开头」：JSON 字面量的 {'"' 与非数字花括号继续透传（C17
+                    // 核心场景）；字面 {0} 用 {{0}} 转义（转义折叠在 229 行先于本判定）。
+                    if (current == '{' && index + 1 < format.Length && char.IsAsciiDigit(format[index + 1]))
+                    {
+                        throw new FormatException(
+                            $"Formattable SQL has an unescaped interpolation hole at position {index} " +
+                            "inside a string literal or quoted identifier; its argument value would be " +
+                            "silently discarded because placeholders inside quotes are not parameterized. " +
+                            "Move the hole outside the quotes, or write literal braces with doubled " +
+                            "braces ({{{{ and }}}}).");
+                    }
                     // P2-11：MySQL 默认 sql_mode 下反斜杠转义下一字符（\' 不闭合字符串）。
                     // PG/SQLite 走标准引号语义，反斜杠不是转义，保持旧行为。
                     if (dialect == SqlDialect.MySql && current == '\\' && index + 1 < format.Length)
@@ -178,7 +303,8 @@ internal static class FormattableSqlFormatter
                     // "there is no parameter $1"响亮失败，在 Microsoft.Data.Sqlite 上却按未绑定
                     // NULL 静默返回空集（实测复现），同一错输入两方言两形态，故在此统一拦掉。
                     if (current == '@' && index + 2 < format.Length
-                        && format[index + 1] == 'p' && char.IsAsciiDigit(format[index + 2]))
+                        && (format[index + 1] is 'p' or 'P') && char.IsAsciiDigit(format[index + 2])
+                        && (index == 0 || !(char.IsLetterOrDigit(format[index - 1]) || format[index - 1] == '_')))
                         throw new InvalidOperationException(
                             $"Formattable SQL contains the literal text '@p…' at position {index}, " +
                             "which collides with PalORM's reserved parameter naming (@p0..@pN). " +

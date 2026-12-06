@@ -73,6 +73,6 @@ public class MySqlBenchmarks : IAsyncDisposable
         await using var db = await DataSession<MySqlProvider>.CreateAsync(_options);
         var entities = Enumerable.Range(1, 1000)
             .Select(i => new BenchOrder { id = i, status = "U", total = i, created_at = i }).ToList();
-        await db.BulkUpdateBatchAsync(entities);
+        await db.BulkUpdateSetBasedAsync(entities);
     }
 }

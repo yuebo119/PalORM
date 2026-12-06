@@ -1,6 +1,10 @@
 using System.Diagnostics.Metrics;
 using PalORM.Testing;
 
+// 本文件验证 builder 级 WithMetrics 指标通道（多结果集收尾 outcome）——
+// 会话新入口不携带 builder 修饰，故保留旧宿主调用（预期 CS0618）。
+#pragma warning disable CS0618
+
 namespace PalORM.Integration.Tests;
 
 /// <summary>查询指标契约——低基数 outcome 标签、错误/取消分类、GridReader 收尾（原 FinalTests 拆分，审计 TEST-012）。
@@ -85,8 +89,9 @@ public sealed class QueryMetricsTests
     }
 
     [Test]
-    public async Task QueryMultipleMetrics_CompletesWhenGridReaderIsDisposed()
+    public async Task QueryMultipleMetrics_SessionEntry_CompletesWhenGridReaderIsDisposed()
     {
+        // B3（7.2.0）：builder 旧宿主删除后，多结果集观测收归会话参数（metricsName/enableTracing）。
         long successCount = 0;
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, meterListener) =>
@@ -106,9 +111,8 @@ public sealed class QueryMetricsTests
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
 
-        GridReader reader = await db.From<Product>()
-            .WithMetrics("multiple")
-            .QueryMultipleAsync($"SELECT * FROM products");
+        GridReader reader = await db.QueryMultipleAsync<Product>(
+            $"SELECT * FROM products", metricsName: "multiple");
         await Assert.That(successCount).IsEqualTo(0);
         await reader.DisposeAsync();
 
@@ -139,9 +143,8 @@ public sealed class QueryMetricsTests
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
 
-        GridReader reader = await db.From<Product>()
-            .WithMetrics("multiple-error")
-            .QueryMultipleAsync($"SELECT 1");
+        GridReader reader = await db.QueryMultipleAsync<Product>(
+            $"SELECT 1", metricsName: "multiple-error");
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await reader.ReadAsync<UnregisteredResult>());
         await reader.DisposeAsync();
@@ -196,5 +199,6 @@ public sealed class QueryMetricsTests
         await Assert.That(outcomes).Contains("cancelled");
     }
 
+    // 无 RowFactory 的读取目标：触发 ReadAsync 的"未注册类型"错误路径（观测应记 error）
     private sealed class UnregisteredResult;
 }

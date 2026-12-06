@@ -2,8 +2,13 @@
 // 用法：
 //   dotnet run --file scripts/public-api-snapshot.cs -- --check [--configuration Release]
 //   dotnet run --file scripts/public-api-snapshot.cs -- --update [--configuration Release]
+//   dotnet run --file scripts/public-api-snapshot.cs -- --split [--configuration Release]
 // --check 与 bench/baselines/public-api/<assembly>.txt 逐行比对；任何新增/删除/签名变化
 // 都以非零退出码报红（PR 上即"破坏性变更报红"）。基线只由 --update 显式重写。
+// --split（API-06，2026-12-05）：按 internal-contract-types.txt 名单把现场快照分流为
+// <assembly>.surface.txt（用户 API）与 <assembly>.internal.txt（内部契约），并自检
+// 两分片行数之和 == 全量行数。--update/--archive 同时写出分片（归档完整）。
+// --check 仍比对全量（Package Validation 的强约束不变）；semver-bump-check 只读 surface 分片。
 //
 // 实现说明：API 快照天然需要读取程序集元数据，这里的反射只作用于本仓库构建产物，
 // 不进产品运行时路径。加载用可回收 AssemblyLoadContext + 同目录依赖解析，
@@ -16,6 +21,7 @@ using System.Text;
 Console.OutputEncoding = new UTF8Encoding(false);
 
 string mode = args.Contains("--update", StringComparer.Ordinal) ? "--update" : "--check";
+bool splitMode = args.Contains("--split", StringComparer.Ordinal);
 string configuration = ReadOption("--configuration") ?? "Debug";
 // --root：从另一份检出（如 v6.8.0 worktree）读取已构建程序集，用于补历史归档基线
 string assemblyRoot = ReadOption("--root") is { Length: > 0 } rootArg
@@ -34,9 +40,23 @@ Directory.CreateDirectory(baselineDir);
 
 // PalORM.SourceGen 2026-11-05 纳入（G5）：它确有 4 个公开类型（PalORMGenerator /
 // PalORMAnalyzer / SqlTemplates / InterceptionTarget），此前不在快照面内，破坏不可见。
+// PalORM.Testing 登记为非发布 API（IsPackable=false，API-35）：不纳入本快照与 SemVer 分片。
 string[] assemblies = ["PalORM.Core", "PalORM.MySql", "PalORM.PostgreSql", "PalORM.Sqlite", "PalORM.SourceGen"];
 List<string> failures = [];
 int changedFiles = 0;
+
+// API-06 补面（T3，2026-12-06）：分片需要判定「I: 行实现的接口是否为 internal」——
+// 该接口可能定义在另一个程序集（如 Provider 实现 Core 的 IDbProvider），因此先行收集
+// 五个程序集的导出类型并集。只在 --update/--split 模式需要（--check 不写分片）。
+HashSet<string>? exportedUnion = splitMode || mode == "--update" ? [] : null;
+if (exportedUnion is not null)
+{
+    foreach (string assemblyName in assemblies)
+    {
+        string dll = ResolveAssemblyPath(assemblyRoot, assemblyName, configuration);
+        if (dll.Length > 0) CollectExportedTypes(dll, exportedUnion);
+    }
+}
 
 foreach (string assemblyName in assemblies)
 {
@@ -50,12 +70,20 @@ foreach (string assemblyName in assemblies)
     string[] current = Snapshot(dll);
     string baselinePath = Path.Combine(baselineDir, $"{assemblyName}.txt");
 
-    if (mode == "--update")
+    if (mode == "--update" || splitMode)
     {
-        File.WriteAllLines(baselinePath, current, new UTF8Encoding(false));
-        Console.WriteLine(archiveVersion.Length > 0
-            ? $"{assemblyName}: 归档 v{archiveVersion} 写入（{current.Length} 行）→ {baselinePath}"
-            : $"{assemblyName}: 基线已更新（{current.Length} 行）");
+        if (mode == "--update")
+        {
+            File.WriteAllLines(baselinePath, current, new UTF8Encoding(false));
+            Console.WriteLine(archiveVersion.Length > 0
+                ? $"{assemblyName}: 归档 v{archiveVersion} 写入（{current.Length} 行）→ {baselinePath}"
+                : $"{assemblyName}: 基线已更新（{current.Length} 行）");
+        }
+        // --update/--archive 顺带写分片（归档完整）；--split 单独跑时只重写分片。
+        if (WriteSplits(baselineDir, assemblyName, current, exportedUnion ?? [], repoRoot, out string splitError))
+        {
+            failures.Add($"{assemblyName}: {splitError}");
+        }
         continue;
     }
 
@@ -270,6 +298,94 @@ static string Normalize(string line)
 
 static string ParameterList(ParameterInfo[] parameters)
     => string.Join(", ", parameters.Select(static p => p.ParameterType.FullName ?? p.ParameterType.Name));
+
+// API-06（2026-12-05）：按 internal-contract-types.txt 把快照分片。
+// 自检 surface + internal == 全量；名单缺失/空视为配置错误（fail-closed）。
+// T3（2026-12-06）：I: 行实现的接口若为 internal（不在五程序集导出类型并集内，且属
+// PalORM 命名空间），整行归 internal 分片——原实现只按行首类型名分流，
+// `I:PalORM.DataSession`1|PalORM.IQuerySessionResilience` 这类泄漏留在 surface 分片。
+// 返回 true 表示失败（error 非空）。
+bool WriteSplits(string directory, string assemblyName, string[] all, HashSet<string> exportedUnion,
+    string root, out string error)
+{
+    error = "";
+    string typesPath = Path.Combine(root, "bench", "baselines", "public-api", "internal-contract-types.txt");
+    HashSet<string> internalTypes = File.Exists(typesPath)
+        ? [.. File.ReadLines(typesPath).Select(static line => line.Trim())
+            .Where(static line => line.Length > 0 && !line.StartsWith('#'))]
+        : [];
+    if (internalTypes.Count == 0)
+    {
+        error = $"分片名单缺失或为空：{typesPath}（先运行 --update 生成或补名单）";
+        return true;
+    }
+    List<string> surface = [];
+    List<string> internalLines = [];
+    foreach (string line in all)
+    {
+        bool isInternal = internalTypes.Contains(TypeNameOf(line))
+            || (exportedUnion.Count > 0 && IsInternalInterfaceImplementation(line, exportedUnion));
+        (isInternal ? internalLines : surface).Add(line);
+    }
+    if (surface.Count + internalLines.Count != all.Length)
+    {
+        error = $"分片自检失败：surface {surface.Count} + internal {internalLines.Count} != 全量 {all.Length}";
+        return true;
+    }
+    File.WriteAllLines(Path.Combine(directory, $"{assemblyName}.surface.txt"), surface, new UTF8Encoding(false));
+    File.WriteAllLines(Path.Combine(directory, $"{assemblyName}.internal.txt"), internalLines, new UTF8Encoding(false));
+    Console.WriteLine($"{assemblyName}: 分片 surface {surface.Count} / internal {internalLines.Count}（合计 {all.Length}）");
+    return false;
+}
+
+// I: 行形如 "I:PalORM.DataSession`1|PalORM.IQuerySessionResilience"；
+// 实现的接口在 PalORM 命名空间内、去泛型实参后不在五程序集导出类型并集 → internal 接口。
+static bool IsInternalInterfaceImplementation(string snapshotLine, HashSet<string> exportedUnion)
+{
+    if (!snapshotLine.StartsWith("I:", StringComparison.Ordinal)) return false;
+    int bar = snapshotLine.IndexOf('|');
+    if (bar < 0 || bar == snapshotLine.Length - 1) return false;
+    string implemented = snapshotLine[(bar + 1)..];
+    int genericArgs = implemented.IndexOf("[[", StringComparison.Ordinal);
+    if (genericArgs > 0) implemented = implemented[..genericArgs];
+    int arity = implemented.IndexOf('`');
+    if (arity > 0) implemented = implemented[..arity];
+    return implemented.StartsWith("PalORM.", StringComparison.Ordinal)
+        && !exportedUnion.Contains(implemented);
+}
+
+// 只加载元数据面，不构造快照（分片判定的输入；与 Snapshot 同依赖解析策略）。
+static void CollectExportedTypes(string assemblyPath, HashSet<string> sink)
+{
+    string directory = Path.GetDirectoryName(assemblyPath)!;
+    var context = new AssemblyLoadContext("public-api-types", isCollectible: true);
+    context.Resolving += (loadContext, name) =>
+    {
+        string? candidate = ResolveDependencyPath(directory, name.Name ?? "");
+        return candidate is not null ? loadContext.LoadFromAssemblyPath(candidate) : null;
+    };
+    try
+    {
+        Assembly assembly = context.LoadFromAssemblyPath(assemblyPath);
+        foreach (Type type in assembly.GetExportedTypes())
+        {
+            if (type.FullName is { } fullName) sink.Add(fullName);
+        }
+    }
+    finally
+    {
+        context.Unload();
+    }
+}
+
+// 快照行形如 "M:PalORM.Type|Member(...)|...|<T:|I:|P:|F:|E:"，类型名在首个 ':' 与首个 '|' 之间。
+static string TypeNameOf(string snapshotLine)
+{
+    int colon = snapshotLine.IndexOf(':');
+    if (colon < 0) return snapshotLine;
+    int bar = snapshotLine.IndexOf('|', colon + 1);
+    return bar < 0 ? snapshotLine[(colon + 1)..] : snapshotLine[(colon + 1)..bar];
+}
 
 static string FindRepoRoot()
 {

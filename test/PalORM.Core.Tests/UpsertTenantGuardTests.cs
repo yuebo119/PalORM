@@ -59,6 +59,41 @@ internal sealed class UpsertTenantGuardTests
         await Assert.That(value).IsEqualTo(150);
     }
 
+    /// <summary>S-04（2026-12-04）：批量 UPSERT 的返回值改为数据库受影响行数——租户守卫
+    /// 挡下的冲突行计 0，只有真正插入的行计 1。修复前按输入行数累加（返回 2），
+    /// 调用方会把跨租户跳过当成功。</summary>
+    [Test]
+    public async Task BulkMerge_PartiallySkippedByTenantGuard_ReturnsAffectedRowCount()
+    {
+        using SqliteConnection keeper = await OpenKeeperAsync(Guid.NewGuid().ToString("N"));
+
+        // 租户 1 先占住 Id=1
+        await using (DataSession<SqliteProvider> sessionA = await CreateSessionAsync(keeper, 1))
+        {
+            await sessionA.SaveAsync(new TenantUpsertProbe { Id = 1, TenantId = 1, Value = 100 });
+        }
+
+        // 租户 2 同批提交：Id=1 冲突且守卫不命中（跳过），Id=2 全新插入（成功）
+        long affected;
+        await using (DataSession<SqliteProvider> sessionB = await CreateSessionAsync(keeper, 2))
+        {
+            affected = await sessionB.BulkMergeAsync(
+            [
+                new TenantUpsertProbe { Id = 1, TenantId = 2, Value = 999 },
+                new TenantUpsertProbe { Id = 2, TenantId = 2, Value = 200 },
+            ]);
+        }
+
+        // 返回值 = DB 实际受影响行数（1），与库内状态一致：他租户行未被改写，新行已落库
+        await Assert.That(affected).IsEqualTo(1L);
+        var (foreignTenant, foreignValue) = await ReadRow(keeper, 1);
+        await Assert.That(foreignTenant).IsEqualTo(1);
+        await Assert.That(foreignValue).IsEqualTo(100);
+        var (newTenant, newValue) = await ReadRow(keeper, 2);
+        await Assert.That(newTenant).IsEqualTo(2);
+        await Assert.That(newValue).IsEqualTo(200);
+    }
+
     [Test]
     public async Task BulkMerge_NonTenantSession_DoesNotMoveTenantId_RegardlessOfCacheWarmupOrder()
     {

@@ -84,7 +84,6 @@ public sealed class PalORM_RuntimeTests
 
         Type entityType = typeof(InconsistentFragmentEntity);
         await Assert.That(PalORM_Runtime.TableNames.ContainsKey(entityType)).IsFalse();
-        await Assert.That(PalORM_Runtime.CommandSqls.ContainsKey(entityType)).IsFalse();
         await Assert.That(PalORM_Runtime.BindInsert.ContainsKey(entityType)).IsFalse();
         await Assert.That(PalORM_Runtime.PropertyToColumn.ContainsKey(entityType)).IsFalse();
         await Assert.That(PalORM_Runtime.CrudMetadatas.ContainsKey(entityType)).IsFalse();
@@ -189,7 +188,6 @@ public sealed class PalORM_RuntimeTests
             CrudMetadatas = new Dictionary<Type, CrudMetadata>
             {
                 [entityType] = new(
-                    new("I", "U", "D", "IR", "UR", "UM", "IL"),
                     new CrudBindings(BindWithOffset, null, Bind, Bind, new object()),
                     new CrudColumns(insertColumns, upsertColumns, updateColumns),
                     null, static _ => false)

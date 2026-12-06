@@ -277,7 +277,7 @@ public sealed class LifecycleAndExistenceApiTests
                 .Where($"Status = {1}").Select(x => x.Status).ExecuteDeleteAsync())
             .Throws<NotSupportedException>();
         await Assert.That(async () => await db.From<LifecycleProbe>()
-                .Where($"Status = {1}").AsSplitQuery().ExecuteDeleteAsync())
+                .Where($"Status = {1}").SplitJoinQuery().ExecuteDeleteAsync())
             .Throws<NotSupportedException>();
         await Assert.That(async () => await db.From<LifecycleProbe>()
                 .Where($"Status = {1}").WithCache("probe").ExecuteDeleteAsync())

@@ -241,7 +241,10 @@ public sealed class IncidentSetBindingTests
         // 契约（B7 文档化）：软删实体的 Update SET 含 deleted_at，实体携带自身值；
         // 置 null 即复活。这条与"SET 不触碰 deleted_at"的直觉相反，是 SET 谓词面的一部分。
         await using SharedSqliteDb shared = await SharedSqliteDb.CreateAsync("incident_set_binding_soft_delete");
-        await using DataSession<SqliteProvider> db = await shared.OpenSessionAsync();
+        // M15 软删护栏（e8797f9）默认拦截已软删行的 UPDATE；本用例验证 SET 谓词含 deleted_at 的
+        // 绑定面（B7 契约），故显式打开逃生口（放行更新，不恢复行）
+        DbOptions options = shared.CreateOptions() with { IgnoreSoftDeleteOnUpdate = true };
+        await using DataSession<SqliteProvider> db = await DataSession<SqliteProvider>.CreateAsync(options);
 
         CfSoftDeleteEntity entity = new() { Name = "resurrect-me" };
         await db.InsertAsync(entity);

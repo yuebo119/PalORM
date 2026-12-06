@@ -63,7 +63,7 @@ public sealed class BulkUpdateBatchDialectTests
 
             List<BatchUpdEntity> viaExplicit =
                 [.. seed.Select(e => new BatchUpdEntity { Id = e.Id, Qty = e.Id * 7, Label = "batch-" + e.Id })];
-            await Assert.That(await db.BulkUpdateBatchAsync(viaExplicit)).IsEqualTo(rows);
+            await Assert.That(await db.BulkUpdateSetBasedAsync(viaExplicit)).IsEqualTo(rows);
             await AssertAllRowsAsync(db, rows, id => id * 7, id => "batch-" + id);
         }
         finally
@@ -109,7 +109,7 @@ public sealed class BulkUpdateBatchDialectTests
             for (int i = 1; i <= 4; i++)
                 rows.Add(new BatchUpdEntity { Id = i, Qty = i * 10, Label = "upd-" + i });
 
-            long affected = await db.BulkUpdateBatchAsync(rows);
+            long affected = await db.BulkUpdateSetBasedAsync(rows);
 
             await Assert.That(affected).IsEqualTo(4);
             var after = await db.From<BatchUpdEntity>().OrderBy(x => x.Id).ToListAsync();

@@ -34,6 +34,9 @@ public sealed class ArchitectureInvariantTests
         // PERF-1.1（2026-11-05）：多键点读——主键集合读，软删/租户过滤经
         // GetDefaultFilterFragment + BindDefaultFilterParameters 在内核 GetByKeyManyCoreAsync 内绑定
         "GetByKeyManyAsync",
+        // ADR-P v2（2026-12-06）：行级冲突诊断——软删/租户过滤在 ReadCurrentVersionsAsync
+        // 内核内经 GetDefaultFilterFragment + BindDefaultFilterParameters 绑定（与更新同视角）
+        "DiagnoseBulkUpdateConflictsAsync",
         // 2026-11-06：生命周期与存在性三入口
         // HardDeleteAsync → DeletePhysicalAsync（租户绑定在内核内）
         // RestoreAsync    → 体内 BindDefaultFilterParameters（租户条件与软删方向条件同句）
@@ -56,7 +59,7 @@ public sealed class ArchitectureInvariantTests
         ["SaveAsync"] = "UPSERT 委托 Insert/Update 路径",
         ["BulkInsertAsync"] = "同 InsertAsync（租户列值由实体携带）",
         ["BulkUpdateAsync"] = "逐条委托 UpdateCoreAsync（已过滤路由）",
-        ["BulkUpdateBatchAsync"] = "v5.0 阶段 4.3b：批量 UPDATE 单语句（CASE WHEN/FROM VALUES）。租户过滤在 SQL 末尾自动追加，与 BulkUpdateAsync 对齐",
+        ["BulkUpdateSetBasedAsync"] = "v5.0 阶段 4.3b：批量 UPDATE 单语句（CASE WHEN/FROM VALUES）。租户过滤在 SQL 末尾自动追加，与 BulkUpdateAsync 对齐（7.2.0 起唯一入口，旧名已删除）",
         ["BulkMergeAsync"] = "逐条委托 SaveCoreAsync（Insert/Update 语义）",
         ["SeedAsync"] = "委托 BulkMergeAsync",
         // ITM-677：实体物化原始 SQL 流式入口——与 QueryAsync 同族，文档已声明过滤不适用
@@ -101,6 +104,8 @@ public sealed class ArchitectureInvariantTests
             // GetAllCoreAsync 内核，薄包装体以内核调用名为路由凭证（L3 同款先例）
             || body.Contains("GetByKeyCoreAsync", StringComparison.Ordinal)
             || body.Contains("GetAllCoreAsync", StringComparison.Ordinal)
+            // ADR-P v2（2026-12-06）：诊断薄入口——过滤子句与绑定在 ReadCurrentVersionsAsync 内核
+            || body.Contains("ReadCurrentVersionsAsync", StringComparison.Ordinal)
             // 2026-11-06：HardDeleteAsync 薄入口——租户绑定在 DeletePhysicalAsync 内核内
             //（与 DeleteAsync 的物理分支同一实现，抽出后两入口共用）
             || body.Contains("DeletePhysicalAsync", StringComparison.Ordinal)

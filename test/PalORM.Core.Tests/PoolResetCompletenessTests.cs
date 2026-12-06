@@ -21,7 +21,10 @@ public sealed class PoolResetCompletenessTests
     [
         "_ignoreFilters", "_tenantId", "_tenantScopeEntry", "_isolationLevel",
         "_options", "_resilience", "_commandTimeoutSeconds",
-        "_lastMigrationResult",
+        "_lastMigrationResult", "_rentDirtyMask", "_reusableCommandPromotions",
+        // P2-8（2026-12-06）：两个 Last* 统一语义——都是「本会话最近一次迁移操作的产物」，
+        // 归还时一起复位（原实现只清 Result，跳过清单跨租期残留）。
+        "_lastMigrationSkippedIndexes",
     ];
 
     /// <summary>跨租期保留的字段（含理由）：
@@ -32,12 +35,13 @@ public sealed class PoolResetCompletenessTests
     /// _readConnection（会话级读连接，AcquireReadConnectionAsync 自带死连接重建）；
     /// _readConnProvider/_readConnReturner（W1 惰性读路由委托：绑定 this 的方法组，
     /// 幂等无状态，保留使第二租期起 From&lt;T&gt; 免重建）；
-    /// _lastMigrationSkippedIndexes（DDL 幂等跳过缓存：类型级事实，与租期无关——守卫测试
-    /// 首跑即抓到该遗漏，登记实证）；_connectionStateMayBeDirty（原生 SQL 脏标记：租期内置位，
+    /// _connectionStateMayBeDirty（原生 SQL 脏标记：租期内置位，
     /// 跨租期存活以触发下一次租出复位，PrepareForRentAsync 复位成功后清零）；
     /// _lastReturnedTimestamp（空闲探活时刻：归还时写 TickCount64，跨租期保留以判定空闲时长）；
     /// _pool/_poolBaseOptions/_poolBaseResilience（池标记与
-    /// 复位基准，永不复位）；ResilienceGeneration（单调代际，仅用于 builder 的弹性配置
+    /// 复位基准，永不复位）；_poolBaseCommandInterceptors（S2 命令拦截器池基准，同上——
+    /// 租期加项在 dirty 位置位时释放并复位回本基准）；
+    /// ResilienceGeneration（单调代际，仅用于 builder 的弹性配置
     /// 快照判定；builder 不跨租期存活，代际无需随池基准复位）。</summary>
     private static readonly HashSet<string> KeptAcrossRentals =
     [
@@ -49,17 +53,19 @@ public sealed class PoolResetCompletenessTests
         "_parallelReadConnections", "_idleParallelReadConnections",
         "_readConnection",
         "_readConnProvider", "_readConnReturner",
-        "_lastMigrationSkippedIndexes",
         "_connectionStateMayBeDirty",
         // 连接判死标记（FLT-4，2026-11-04）：命中 IsConnectionFailure 后置位，
         // 下次建命令前重建连接后清零；跨租期存活是刻意的——物理连接跨租期复用，
         // 判死标记必须活到下一次建命令才能触发重建
         "_connectionPoisoned",
         // _conn（FLT-4，2026-11-04 起非 readonly）：连接判死后整体替换，
-        // 新连接跨租期保留；旧连接在替换时释放
-        "_conn",
+        // 新连接跨租期保留；旧连接在替换时释放；_ownsConnection 随重建接管新连接所有权（C7）
+        "_conn", "_ownsConnection", "_rebuildingAsync",
         "_lastReturnedTimestamp",
-        "_pool", "_poolBaseOptions", "_poolBaseResilience",
+        // F10（2026-12-04）：异步重建单飞完成信号——只在重建进行中非 null，重建 finally
+        // 即置 null；Park 前置校验保证归还时无活动操作（重建是操作内行为），故恒 null。
+        "_rebuildCompletion",
+        "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseCommandInterceptors", "_poolBaseResilience",
         "ResilienceGeneration",
     ];
 
@@ -79,17 +85,17 @@ public sealed class PoolResetCompletenessTests
     private static readonly HashSet<string> OperationStateClassified =
     [
         // Park 收口复位
-        "_transaction", "_transactionOperationOwner", "_externalTransaction", "_state",
+        "_transaction", "_transactionOperationOwner", "_externalTransaction",
         // Exit/事务流退出归零（Park 前置校验兜底）
-        "_isActive", "_activeOperation", "_activeOperationOwner", "_activeTransaction",
+        "_activeOperation", "_activeOperationOwner", "_activeTransaction",
         "_transactionOwner", "_transactionResources", "_transactionCompleting",
-        "_parallelReadScopes", "_activeReadLeases", "_readLeasesDrained",
+        "_readLeasesDrained",
         // 归还复位（ReturnToPoolAsync）
         "DefersPostCommitActions", "_postCommitBackfills",
-        // 无锁门禁镜像（Park/Unpark/Exit 收口）
-        "_fastState", "_disposing", "_prewarmed",
+        // C6/OPT-2 单字原子门禁状态机与预热标志（Park/Unpark/Exit 收口）
+        "_packedState", "_prewarmed",
         // 生命周期终态
-        "_disposeTask",
+        "_disposeTask", "_fastDisposeRunning", "_fastDisposeReady",
         // 跨租期保留
         "CompletedOps", "DisposeWaitTimeout",
         // 跨租期保留（M4.6：物化容量启发是"上次行数"近似量，不随租期复位；

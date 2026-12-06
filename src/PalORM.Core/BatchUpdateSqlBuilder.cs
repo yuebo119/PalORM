@@ -39,7 +39,22 @@ internal static class BatchUpdateSqlBuilder
         UnnestArrays,
     }
 
-    /// <summary>构造批量 UPDATE SQL。</summary>
+    /// <summary>构造批量 UPDATE SQL（无软删护栏形态，2026-12-04 前的既有签名）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S107:MethodsShouldNotHaveTooManyParameters",
+        Justification = "沿用既有公开签名（9 参数），仅为向后兼容转发到含软删护栏的新重载；"
+            + "参数集合由批量 UPDATE 的输入面决定。")]
+    public static string Build(
+        SqlDialect dialect, string quotedTable, string quotedPk, string[] setColumns,
+        int rowCount, bool hasTenantFilter, string tenantParameterName,
+        BatchUpdateForm form = BatchUpdateForm.CaseWhen,
+        string? quotedConcurrencyColumn = null)
+        => Build(dialect, quotedTable, quotedPk, setColumns, rowCount, hasTenantFilter,
+            tenantParameterName, form, quotedConcurrencyColumn,
+            hasSoftDeleteGuard: false, quotedSoftDeleteColumn: null);
+
+    /// <summary>构造批量 UPDATE SQL，可选追加软删护栏
+    /// <c>AND &lt;deleted_at&gt; IS NULL</c>（M15 批量面，2026-12-04）。</summary>
     /// <param name="dialect">SQL 方言。</param>
     /// <param name="quotedTable">引号包裹的表名。</param>
     /// <param name="quotedPk">引号包裹的主键列名。</param>
@@ -50,22 +65,28 @@ internal static class BatchUpdateSqlBuilder
     /// <param name="form">MySQL 方言的形态选择（非 MySQL 方言忽略，恒走方言既有形态）。</param>
     /// <param name="quotedConcurrencyColumn">版本化批量更新时引号包裹的并发令牌列名；null 表示
     /// 非版本化形态。仅 PostgreSQL UNNEST 与 MySQL JoinValuesRow 支持非 null。</param>
-    /// <exception cref="ArgumentException">SET 列集为空，或 hasTenantFilter 为 true 而租户参数名为空。</exception>
+    /// <exception cref="ArgumentException">SET 列集为空、hasTenantFilter 为 true 而租户参数名为空，
+    /// 或 hasSoftDeleteGuard 为 true 而软删列名为空。</exception>
     /// <exception cref="ArgumentOutOfRangeException">rowCount 小于 1。</exception>
+    /// <param name="hasSoftDeleteGuard">是否在 WHERE/ON 之后追加软删谓词；true 时
+    /// <paramref name="quotedSoftDeleteColumn"/> 必填。</param>
+    /// <param name="quotedSoftDeleteColumn">已引号包裹的软删列名（方言引号由调用方决定）。</param>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
-        Justification = "方言 × 形态 × 版本化三维修正项：分派、参数序与租户谓词落位共享同一组"
+        Justification = "方言 × 形态 × 版本化三维修正项：分派、参数序与租户/软删谓词落位共享同一组"
             + "布尔；拆分会把占位符与 WHERE/ON 结构的单一真源分散到多个方法。")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S107:MethodsShouldNotHaveTooManyParameters",
         Justification = "MySQL-7：form 是方言内形态参数（MySQL ≥ 8.0.19 走 JoinValuesRow），"
-            + "与 dialect 二维描述同一条语句的构建；聚合为对象会把'构造参数'变成'构造输入对象'，"
-            + "而调用方（DataSession_Bulk）每次调用一个批，无跨批复用——YAGNI。")]
+            + "与 dialect 二维描述同一条语句的构建；M15 批量面再加两个软删护栏参数。"
+            + "聚合为对象会把'构造参数'变成'构造输入对象'，而调用方每次调用一个批，无跨批复用。")]
     public static string Build(
         SqlDialect dialect, string quotedTable, string quotedPk, string[] setColumns,
         int rowCount, bool hasTenantFilter, string tenantParameterName,
-        BatchUpdateForm form = BatchUpdateForm.CaseWhen,
-        string? quotedConcurrencyColumn = null)
+        BatchUpdateForm form,
+        string? quotedConcurrencyColumn,
+        bool hasSoftDeleteGuard,
+        string? quotedSoftDeleteColumn)
     {
         ArgumentNullException.ThrowIfNull(setColumns);
         // R9：空 SET 集会生成 "UPDATE t AS tgt SET  FROM ..." / "UPDATE t SET  WHEN ..."，
@@ -75,6 +96,10 @@ internal static class BatchUpdateSqlBuilder
         if (setColumns.Length == 0)
             throw new ArgumentException("Batch UPDATE requires at least one SET column.", nameof(setColumns));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rowCount);
+        if (hasSoftDeleteGuard && string.IsNullOrWhiteSpace(quotedSoftDeleteColumn))
+            throw new ArgumentException(
+                "quotedSoftDeleteColumn is required when hasSoftDeleteGuard is true.",
+                nameof(quotedSoftDeleteColumn));
         // R10：租户参数名直接拼进 SQL 文本——当前值源自内部常量，开放为可配置项前
         // 先在校验上闭合注入面（白名单与 IdentifierSafety 同族）。
         if (hasTenantFilter && !IsSafeParameterName(tenantParameterName))
@@ -121,33 +146,45 @@ internal static class BatchUpdateSqlBuilder
                 BuildCaseWhen(ref sb, quotedTable, quotedPk, setColumns, rowCount, paramsPerRow, setColCount);
             }
 
+            // v5.0 修复 P2-2：按方言选择引号——MySQL 用反引号，PG/SQLite 用双引号。
+            // 之前硬编码双引号在 MySQL 默认 sql_mode 下会把 "tenant_id" 当字符串字面量。
+            char q = dialect == SqlDialect.MySql ? '`' : '"';
+            // B8 二修（2026-10-01 全 API 逐项轮）：JoinValuesRow 形态<b>没有 WHERE 子句</b>
+            // （连接条件在 ON，语句以 SET 结尾）——原盲追加 " AND ..." 会落进 SET 表达式。
+            // A′：以 usesJoinValuesRow 为唯一判据落位；本布尔在软删护栏（2026-12-04）加入后
+            // 升级为「当前语句是否已有 WHERE」，两个谓词块共享同一状态，避免重复 WHERE。
+            bool hasWhereClause = !usesJoinValuesRow;
             if (hasTenantFilter)
             {
-                // v5.0 修复 P2-2：按方言选择引号——MySQL 用反引号，PG/SQLite 用双引号。
-                // 之前硬编码双引号在 MySQL 默认 sql_mode 下会把 "tenant_id" 当字符串字面量。
-                char q = dialect == SqlDialect.MySql ? '`' : '"';
-                // B8 二修（2026-10-01 全 API 逐项轮）：JoinValuesRow 形态<b>没有 WHERE 子句</b>
-                // （连接条件在 ON，语句以 SET 结尾）——原盲追加 " AND ..." 会落进 SET 表达式
-                //（tgt.label = v.c1 AND tenant_id = @__tenant0），MySQL 对字符串列求布尔触发
-                // "Truncated incorrect DOUBLE value"（真库 Integration 实测，租户实体 + MySQL
-                // 8.0.19+ 路径此前后无覆盖）。A′：以 usesJoinValuesRow 为唯一判据落位——
-                // 该形态补完整 WHERE 并以 tgt 限定列名，其余形态（皆有 WHERE）追加 AND。
-                if (usesJoinValuesRow)
+                if (hasWhereClause)
                 {
-                    sb.Append(" WHERE tgt.");
-                    sb.Append(q);
-                    sb.Append("tenant_id");
-                    sb.Append(q);
+                    sb.Append(" AND ");
                 }
                 else
                 {
-                    sb.Append(" AND ");
-                    sb.Append(q);
-                    sb.Append("tenant_id");
-                    sb.Append(q);
+                    sb.Append(" WHERE tgt.");
+                    hasWhereClause = true;
                 }
+                sb.Append(q);
+                sb.Append("tenant_id");
+                sb.Append(q);
                 sb.Append(" = ");
                 sb.Append(tenantParameterName);
+            }
+            if (hasSoftDeleteGuard)
+            {
+                // M15 批量面（2026-12-04）：与单行 UpdateCoreAsync 同契约——已软删行不被
+                // 批量更新写活。谓词文本不含参数，批宽与参数序不受影响。
+                if (hasWhereClause)
+                {
+                    sb.Append(" AND ");
+                }
+                else
+                {
+                    sb.Append(" WHERE tgt.");
+                }
+                sb.Append(quotedSoftDeleteColumn);
+                sb.Append(" IS NULL");
             }
             sb.TrimEnd();
             return sb.ToString();
@@ -402,7 +439,8 @@ internal static class BatchUpdateSqlBuilder
     }
 
     /// <summary>为批量 UPDATE 的目标命令建立参数池：<c>@p0…@p{rowParamCount-1}</c> 按行递增
-    /// （SET 列在前、主键在每行末尾），租户参数以固定名追加在末尾——与 <see cref="Build"/>
+    /// （SET 列在前、主键在每行末尾），租户参数以固定名追加在末尾——与
+    /// <see cref="Build(SqlDialect, string, string, string[], int, bool, string, BatchUpdateForm, string?)"/>
     /// 的占位符逐位对应，并按批大小把池内参数挂到命令集合。
     /// <para><b>池的意义在 v5.6 才成立</b>：上一版只把参数创建挪进池、取值仍靠 probe 逐行
     /// <c>BindUpdate</c> 建参数，创建总量不变——真库 A/B 实测净负收益，已回退。现在取值走

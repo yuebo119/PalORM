@@ -251,7 +251,7 @@ internal static class Program
         int renamed = await db.From<AotChildEntity>()
             .Set(x => x.Label, "renamed")
             .Where($"label = {"c2"}")
-            .ExecuteNonQueryAsync().ConfigureAwait(false);
+            .ExecuteUpdateAsync().ConfigureAwait(false);
         if (renamed != 1)
             throw new InvalidOperationException("Set/ExecuteNonQueryAsync failed");
 
@@ -270,14 +270,14 @@ internal static class Program
     private static async Task VerifyJoinsAndCteAsync(DataSession<SqliteProvider> db)
     {
         var withInclude = db.From<AotChildEntity>()
-            .Include<AotParentEntity>(c => c.ParentId, p => p.Id)
+            .JoinRelated<AotParentEntity>(c => c.ParentId, p => p.Id)
             .Where($"label = {"c0"}");
         if (!withInclude.AsDryRun().Sql.Contains("aot_parent", StringComparison.Ordinal)
             || (await withInclude.ToListAsync().ConfigureAwait(false)).Count != 1)
             throw new InvalidOperationException("Include failed");
 
         var withThenInclude = db.From<AotChildEntity>()
-            .ThenInclude<AotParentEntity, AotChildEntity>(p => p.Id, c => c.ParentId);
+            .ThenJoinRelated<AotParentEntity, AotChildEntity>(p => p.Id, c => c.ParentId);
         if ((await withThenInclude.ToListAsync().ConfigureAwait(false)).Count == 0)
             throw new InvalidOperationException("ThenInclude failed");
 
@@ -331,12 +331,12 @@ internal static class Program
             throw new InvalidOperationException("Tag failed");
 
         var split = db.From<AotChildEntity>()
-            .Include<AotParentEntity>(c => c.ParentId, p => p.Id)
+            .JoinRelated<AotParentEntity>(c => c.ParentId, p => p.Id)
             .Where($"label = {"c0"}")
-            .AsSplitQuery();
+            .SplitJoinQuery();
         if (split.AsDryRun().Sql.Contains("JOIN", StringComparison.Ordinal)
             || (await split.ToListAsync().ConfigureAwait(false)).Count != 1)
-            throw new InvalidOperationException("AsSplitQuery failed");
+            throw new InvalidOperationException("SplitJoinQuery failed");
     }
 
     /// <summary>聚合、键集分页、流式物化、多结果集 GridReader、部分更新、更新形态 DryRun 的
@@ -382,8 +382,8 @@ internal static class Program
                 $"ForEachAsync failed: total={forEachTotal}, visited={forEachCount}");
 
         // CA2007：await using 的隐式 Dispose await 无法挂 ConfigureAwait，改 try/finally 显式释放
-        GridReader grid = await db.From<AotChildEntity>()
-            .QueryMultipleAsync($"SELECT * FROM aot_child; SELECT * FROM aot_child WHERE label = {"c0"}")
+        GridReader grid = await db
+            .QueryMultipleAsync<AotChildEntity>($"SELECT * FROM aot_child; SELECT * FROM aot_child WHERE label = {"c0"}")
             .ConfigureAwait(false);
         try
         {
@@ -473,17 +473,17 @@ internal static class Program
         }
     }
 
-    /// <summary>会话池（S7）与查询拦截器的原生 AOT 执行验证：池租还/复用与
-    /// 拦截器委托分派此前均无 AOT 锚点（对账缺口 r25）。</summary>
+    /// <summary>会话池（S7）与命令拦截器的原生 AOT 执行验证：池租还/复用与
+    /// 拦截器委托分派此前均无 AOT 锚点（对账缺口 r25）。7.2.0 起旧查询拦截器退役，
+    /// 锚点迁到 ICommandInterceptor（v9 删除旧接口后本锚点仍有效）。</summary>
     private static async Task VerifyPoolAndInterceptorAsync(
         DataSession<SqliteProvider> db, DbOptions options)
     {
-        var interceptor = new CountingInterceptor();
-        db.AddInterceptor(interceptor);
-        // 拦截面在 builder 执行管线（ITM-582：COUNT 族不经过 IQueryInterceptor）
+        var interceptor = new CountingCommandInterceptor();
+        db.AddCommandInterceptor(interceptor);
         _ = await db.From<AotChildEntity>().ToListAsync().ConfigureAwait(false);
-        if (interceptor.BeforeCount == 0 || interceptor.AfterCount == 0)
-            throw new InvalidOperationException("interceptor callbacks not dispatched");
+        if (interceptor.ExecutingCount == 0 || interceptor.ExecutedCount == 0)
+            throw new InvalidOperationException("command interceptor callbacks not dispatched");
 
         DataSessionPool<SqliteProvider> pool = DataSessionPool<SqliteProvider>.Create(options, maxIdleSize: 1);
         try
@@ -567,17 +567,17 @@ internal static class Program
             throw new InvalidOperationException("[Projection] materialization failed");
     }
 
-    // 拦截器委托分派的 AOT 载体：OnError 契约为不抛（本冒烟无错误路径，空体即契约）
-    private sealed class CountingInterceptor : IQueryInterceptor
+    // 拦截器委托分派的 AOT 载体：OnFailed 契约为不抛（本冒烟无错误路径，空体即契约）
+    private sealed class CountingCommandInterceptor : ICommandInterceptor
     {
-        internal int BeforeCount;
-        internal int AfterCount;
+        internal int ExecutingCount;
+        internal int ExecutedCount;
 
-        public void OnBefore(QueryContext context) => BeforeCount++;
+        public void OnExecuting(in CommandContext context) => ExecutingCount++;
 
-        public void OnAfter(QueryContext context, TimeSpan elapsed, int rowCount) => AfterCount++;
+        public void OnExecuted(in CommandContext context, in CommandResult result) => ExecutedCount++;
 
-        public void OnError(QueryContext context, Exception exception)
+        public void OnFailed(in CommandContext context, Exception exception)
         {
         }
     }

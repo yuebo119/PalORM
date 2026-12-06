@@ -31,7 +31,14 @@ internal static class MemberResolver
     internal static string GetMemberName<TEntity, TKey>(Expression<Func<TEntity, TKey>> member)
     {
         if (member.Body is MemberExpression { Expression: ParameterExpression } memberExpression) return memberExpression.Member.Name;
-        if (member.Body is UnaryExpression { Operand: MemberExpression { Expression: ParameterExpression } unaryExpression }) return unaryExpression.Member.Name;
+        if (member.Body is UnaryExpression
+            {
+                NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked,
+                Operand: MemberExpression { Expression: ParameterExpression } unaryExpression,
+            })
+        {
+            return unaryExpression.Member.Name;
+        }
         throw new InvalidOperationException(
             $"Cannot resolve a direct member of '{typeof(TEntity).Name}' from {member.Body}. " +
             "Nested member expressions (x => x.Nav.Prop) are not supported; reference a direct property.");
@@ -50,17 +57,21 @@ internal static class MemberResolver
     internal static string GetColumnName<TEntity>(string propertyName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);
-        ColumnMapPer<TEntity>.ColumnMapEntry? entry = ColumnMapPer<TEntity>.Current;
-        IReadOnlyDictionary<string, string>? mapping = entry is not null
-            && entry.Generation == PalORM_Runtime.RegistryGeneration
-                ? entry.Map
-                : null;
-        if (mapping is null
-            && PalORM_Runtime.PropertyToColumn.TryGetValue(typeof(TEntity), out var loaded))
+        IReadOnlyDictionary<string, string>? mapping;
+        if (!EntityInfoCache.TryGetPropertyToColumn<TEntity>(out mapping))
         {
-            mapping = loaded;
-            ColumnMapPer<TEntity>.Current =
-                new ColumnMapPer<TEntity>.ColumnMapEntry(loaded, PalORM_Runtime.RegistryGeneration);
+            ColumnMapPer<TEntity>.ColumnMapEntry? entry = ColumnMapPer<TEntity>.Current;
+            mapping = entry is not null
+                && entry.Generation == PalORM_Runtime.RegistryGeneration
+                    ? entry.Map
+                    : null;
+            if (mapping is null
+                && PalORM_Runtime.PropertyToColumn.TryGetValue(typeof(TEntity), out var loaded))
+            {
+                mapping = loaded;
+                ColumnMapPer<TEntity>.Current =
+                    new ColumnMapPer<TEntity>.ColumnMapEntry(loaded, PalORM_Runtime.RegistryGeneration);
+            }
         }
         if (mapping is null || !mapping.TryGetValue(propertyName, out string? columnName))
         {

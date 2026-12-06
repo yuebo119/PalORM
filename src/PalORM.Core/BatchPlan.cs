@@ -27,4 +27,9 @@ internal static class BatchPlan
         int rows = Math.Min(Math.Max(1, parameterLimited), rowCap);
         return rows;
     }
+
+    /// <summary>API-28（2026-12-05）：调用方显式批宽（0 = 自动）在内部计算值上取较小者——
+    /// 显式值只能收紧、不能突破方言参数上限与单批行数上限（越界风险留在库内）。</summary>
+    internal static int Clamp(int computed, int requested)
+        => requested > 0 ? Math.Min(computed, requested) : computed;
 }

@@ -41,11 +41,35 @@ dotnet run --file "$(git rev-parse --show-toplevel)/scripts/stub-check.cs" || ex
 echo "── pre-commit: 受影响项目构建 ──"
 dotnet run --file "$(git rev-parse --show-toplevel)/scripts/precommit-build-check.cs" || exit 1
 
+# 契约快照（D2，2026-12-06，方案 docs/架构与API长期稳定性方案-2026-12-06.md §5.3）：
+# public-api-snapshot --check 此前只在 CI（verify.yml:182），本地新增公共类型不报红——
+# S2/S3 六笔提交新增 4 个公共类型与 69 个用例，推送才暴露两处必红。本段放在构建段之后
+# （需要构建产物；Debug 与 Release 的公共面差异只来自条件编译，src 唯一的 #if 是
+# PALORM_SOURCEGEN，符号由 csproj 定义、与构建配置无关，故 Debug 基线可代表 Release）。
+# 地板不做本地精确比对（需全量测试），只做「test/ 有暂存变更而地板未变更」的新鲜度提示。
+echo "── pre-commit: 公开 API 快照（D2）──"
+STAGED_FILES="$(git -c core.quotepath=false diff --cached --name-only)"
+if printf '%s\n' "$STAGED_FILES" | grep -qE '^(src/|scripts/public-api-snapshot\.cs$)'; then
+    dotnet run --file "$ROOT/scripts/public-api-snapshot.cs" -- --check --configuration Debug || exit 1
+else
+    echo "  跳过：暂存无 src/ 或快照脚本变更"
+fi
+if printf '%s\n' "$STAGED_FILES" | grep -qE '^test/' \
+    && ! printf '%s\n' "$STAGED_FILES" | grep -qxF 'bench/baselines/test-counts.json'; then
+    echo "  ⚠ 暂存含 test/ 变更但 bench/baselines/test-counts.json 未变更——推送后 assert-test-counts 会报红（本地不跑全量测试，无法精确比对；加用例后请跑 --update）"
+fi
+
 # 参数集合复用纪律（R-UNNESTB，2026-10-02）：src/ 内每处 Parameters.Clear()/RemoveAt
 # 必须在邻近声明理由码——PG auto-prepare 下「复用命令 + 换参数实例」会静默发旧值，
 # 而 SQLite 套件对 PG 缺陷零判别力，只能机械化拦截。详见 docs/编码规范.md §20。
 echo "── pre-commit: 参数集合复用门禁 ──"
 dotnet run --file "$(git rev-parse --show-toplevel)/scripts/gate-param-collection-reuse.cs" || exit 1
+
+# 内核唯一性（2026-12-05，S3）：PalORM.Core 内除白名单外禁止直接调用 DbCommand/DbBatch 的
+# Execute*——参数归一/拦截/判死/观测必须在五个内核实现一次（历史连续五次漏路径；
+# 白名单与理由见 scripts/architecture-guard.cs）。
+echo "── pre-commit: 内核唯一性门禁 ──"
+dotnet run --file "$(git rev-parse --show-toplevel)/scripts/architecture-guard.cs" || exit 1
 
 # .ai 系统一致性（2026-09-25 起；2026-10-08 判定层 C# 化迁主仓 scripts/）：lessons/test 的
 # "计数与标题声明"必须等于实测。这类漂移已发生过 3 次（lessons 标题停 v7.14、§II 声明
@@ -89,5 +113,9 @@ dotnet run --file "$(git rev-parse --show-toplevel)/scripts/doc-consistency-chec
 # 登记 SQLite 豁免、条目被掏空都报。纯文本解析，约 1 秒。
 echo "── pre-commit: 契约覆盖账本 ──"
 dotnet run --file "$(git rev-parse --show-toplevel)/scripts/assert-conformance-contracts.cs" || exit 1
+# 内部契约发射面扫描（T27，2026-12-06）：生成器在用户程序集里发射的 PalORM 类型引用必须
+# 全部分类——内部契约名单（internal-contract-types.txt）或用户 API 白名单。差集非空即
+# "生成代码依赖了未登记的契约类型"（SemVer 与快照分片都会漏判）。纯文本扫描，约 1 秒。
+dotnet run --file "$(git rev-parse --show-toplevel)/scripts/internal-contract-scan.cs" -- --check || exit 1
 
 exit 0

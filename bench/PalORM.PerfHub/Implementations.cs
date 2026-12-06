@@ -2681,7 +2681,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     private static Task<long> BulkUpdateCoreAsync<TProvider>(
         DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         where TProvider : IDbProvider, new()
-        => Session<TProvider>(conn).BulkUpdateAsync(rows, ct).AsTask();
+        => Session<TProvider>(conn).BulkUpdateAsync(rows, ct: ct).AsTask();
 
     public Task<long> BulkDeleteAsync(DbConnection conn, IReadOnlyList<object> keys, CancellationToken ct)
         => D switch
@@ -2966,9 +2966,9 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     public Task<long> UpsertBatchAsync(DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         => D switch
         {
-            Dialect.Sqlite => Session<SqliteProvider>(conn).BulkMergeAsync(rows, ct).AsTask(),
-            Dialect.MySql => Session<MySqlProvider>(conn).BulkMergeAsync(rows, ct).AsTask(),
-            Dialect.PostgreSql => Session<PostgreSqlProvider>(conn).BulkMergeAsync(rows, ct).AsTask(),
+            Dialect.Sqlite => Session<SqliteProvider>(conn).BulkMergeAsync(rows, ct: ct).AsTask(),
+            Dialect.MySql => Session<MySqlProvider>(conn).BulkMergeAsync(rows, ct: ct).AsTask(),
+            Dialect.PostgreSql => Session<PostgreSqlProvider>(conn).BulkMergeAsync(rows, ct: ct).AsTask(),
             _ => throw UnsupportedDialect(D)
         };
 
@@ -3040,7 +3040,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     {
         // Include 生成 INNER JOIN；Select 列含父全列 + 子两列，行按父 Id 去重计数
         List<S1Row> flat = await Session<TProvider>(conn).From<S1Row>()
-            .Include<ChildRow>(static p => p.Id, static c => c.ParentId)
+            .JoinRelated<ChildRow>(static p => p.Id, static c => c.ParentId)
             .Where(Dataset.WhereIdLe(DialectOf<TProvider>(), parentCount))
             .ToListAsync(ct).ConfigureAwait(false);
         long last = 0;

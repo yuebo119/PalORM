@@ -1125,6 +1125,34 @@ internal sealed class GeneratorPhase2Tests
     }
 
     [Test]
+    public async Task MySqlIndexedStringColumn_WithExplicitLength_EmitsDeclaredVarchar()
+    {
+        // F13 锁定（2026-12-04，P1-09）：显式 [Column(Length)] 优先于隐式 VARCHAR(255)——
+        // 原实现无条件落 255，声明的 Length 在有索引/主键时不生效（用户以为 64，
+        // 实际 DDL 是 255）。
+        const string source = """
+            using PalORM;
+
+            [Table("indexed_items")]
+            [Index("ux_indexed_items_sku", "sku", Unique = true)]
+            public sealed partial class IndexedItem
+            {
+                [Key] public long Id { get; set; }
+                [Column("sku", Length = 64)] [Required] public string Sku { get; set; } = "";
+                [Column("note")] public string? Note { get; set; }
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        string migration = result.GeneratedSources.Single(pair =>
+            pair.Key.StartsWith("Migration_", StringComparison.Ordinal)).Value;
+
+        await Assert.That(FormatErrors(result.OutputCompilation)).IsEmpty();
+        string mysqlSection = ExtractMethod(migration, "CreateTableMySql", "CreateIndexesSqlite");
+        await Assert.That(mysqlSection).Contains("`sku` VARCHAR(64)");
+    }
+
+    [Test]
     public async Task NonNullableAnnotatedColumn_EmitsNotNull_WithoutRequired()
     {
         // ITM-312：DDL NOT NULL 与 RowFactory 的 IsDBNull 守卫必须共用可空性语义源——

@@ -87,6 +87,22 @@ internal sealed class GetByKeyManyTests
     }
 
     [Test]
+    public async Task TypedNumericKeys_Sqlite_UsesJsonEachWithoutBoxing()
+    {
+        // OPT-7（2026-12-03）：GetByKeyManyAsync<T, TKey> 泛型无装箱直通 SQLite json_each
+        await using DataSession<ReadManySqliteProvider> session = await CreateSessionAsync();
+        await SeedNumericAsync(session, 500);
+
+        long[] typedKeys = [.. Enumerable.Range(1, 500).Select(static i => (long)i)];
+        Statements.Clear();
+        List<ReadManyRow> rows = await session.GetByKeyManyAsync<ReadManyRow, long>(typedKeys);
+
+        await Assert.That(rows.Count).IsEqualTo(500);
+        await Assert.That(Statements.Count).IsEqualTo(1);
+        await Assert.That(Statements[0]).Contains("json_each(");
+    }
+
+    [Test]
     public async Task EmptyKeyCollection_ReturnsEmptyWithoutSql()
     {
         await using DataSession<ReadManySqliteProvider> session = await CreateSessionAsync();

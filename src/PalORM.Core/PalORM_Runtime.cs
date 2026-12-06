@@ -1,12 +1,21 @@
 using System.Collections.Frozen;
+using System.ComponentModel;
 using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>一个模型程序集在编译期生成的实体元数据片段。</summary>
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>一个模型程序集在编译期生成的实体元数据片段。</para></summary>
 /// <remarks>片段仅包含显式构造的类型键和委托，不执行反射或程序集扫描。</remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class RegistryFragment
 {
+    /// <summary>生成器与运行时的契约协议版本（P1-8/D9，2026-12-06）。0 = 旧生成器未赋值
+    /// （兼容路径，跳过校验）；非 0 且与运行时支持版本不符时 <see cref="PalORM_Runtime.Register"/>
+    /// 抛带迁移指引的异常。生成物由 <c>PalORM.SourceGen</c> 在用户程序集编译，Core 与 SourceGen
+    /// 是两个独立 NuGet 包——本字段是两者唯一的版本握手点。</summary>
+    public int ApiVersion { get; init; }
+
     /// <summary>类型 → 行读取工厂委托（装箱为 object，调用方按实体类型还原泛型）。</summary>
     public required IReadOnlyDictionary<Type, object> RowFactories { get; init; }
 
@@ -100,11 +109,13 @@ public sealed class RegistryFragment
     public IReadOnlyList<Type>? TableMigrationOrder { get; init; }
 }
 
-/// <summary>P1-2（2026-10-12 全量重读）：实体热路径元数据的合并视图——把
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>P1-2（2026-10-12 全量重读）：实体热路径元数据的合并视图——把
 /// <c>From&lt;T&gt;</c>/GetAsync/GetAllAsync 原先的三次独立字典查找
 ///（RowFactories/TableNames/ColumnNames）收敛为一次；CRUD 元数据与能力标志一并携带，
 /// 供 GetByKey 晋升判定与过滤判定免二次查找。Register 时由既有字典构建（键集 = TableNames，
-/// 三个源字典经 Register 的键集校验对实体类型恒同时存在），读取零额外开销。</summary>
+/// 三个源字典经 Register 的键集校验对实体类型恒同时存在），读取零额外开销。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class EntityRuntimeInfo
 {
     /// <summary>行读取工厂委托（装箱为 object，调用方按实体类型还原泛型）。</summary>
@@ -153,7 +164,8 @@ public sealed class EntityRuntimeInfo
     public Action<IReadOnlyList<object>, int, int, Array>? FillVersionArray { get; init; }
 }
 
-/// <summary>编译时注册表。各模型程序集的 ModuleInitializer 通过 <see cref="Register"/> 合并片段。</summary>
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>编译时注册表。各模型程序集的 ModuleInitializer 通过 <see cref="Register"/> 合并片段。</para></summary>
 /// <remarks>
 /// 注册在锁内构造完整不可变状态，并通过一次引用交换发布；外部调用方只能读取快照。
 /// <para><b>触达时机契约（评审 2026-09-02 补记）</b>：ModuleInitializer 在其所在模块
@@ -162,6 +174,7 @@ public sealed class EntityRuntimeInfo
 /// "not registered"。跨程序集消费方请确保实体类型被真实引用（或触达该程序集的
 /// 任意 PalORM 生成类型）后再使用 <see cref="DataSession{TProvider}"/>。</para>
 /// </remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class PalORM_Runtime
 {
     private static readonly Lock _registrationLock = new();
@@ -196,9 +209,6 @@ public static class PalORM_Runtime
     /// <summary>类型 → 数据库表名。</summary>
     public static FrozenDictionary<Type, string> TableNames => Volatile.Read(ref _state)._tableNames;
 
-    /// <summary>类型 → CRUD SQL 集（legacy 兼容载荷，仅旧版本生成器片段写入；运行时不消费）。</summary>
-    public static FrozenDictionary<Type, CommandSqlSet> CommandSqls => Volatile.Read(ref _state)._commandSqls;
-
     /// <summary>类型 → 按数据库方言生成的 CRUD SQL。</summary>
     public static FrozenDictionary<Type, CommandSqlByDialect> CommandSqlsByDialect
         => Volatile.Read(ref _state)._commandSqlsByDialect;
@@ -220,9 +230,6 @@ public static class PalORM_Runtime
 
     /// <summary>类型 → (属性名→列名) 映射 (用于 Include JOIN ON 子句翻译)。</summary>
     public static FrozenDictionary<Type, FrozenDictionary<string, string>> PropertyToColumn => Volatile.Read(ref _state)._propertyToColumn;
-
-    /// <summary>类型 → CREATE TABLE DDL（legacy 兼容载荷，仅旧版本生成器片段写入；运行时不执行）。</summary>
-    public static FrozenDictionary<Type, string> CreateTableSql => Volatile.Read(ref _state)._createTableSql;
 
     /// <summary>类型 → 按数据库方言生成的 CREATE TABLE DDL。</summary>
     public static FrozenDictionary<Type, CreateTableSqlSet> CreateTableSqlByDialect
@@ -251,11 +258,31 @@ public static class PalORM_Runtime
     public static IReadOnlyList<Type>? TableMigrationOrder
         => Volatile.Read(ref _state)._tableMigrationOrder;
 
+    /// <summary>当前运行时支持的生成器契约协议版本（P1-8/D9，2026-12-06）。内部契约的破坏性
+    /// 变更（删除/改名/改类型/改构造签名/新增 required 成员）必须递增本值；生成器在
+    /// <see cref="RegistryFragment.ApiVersion"/> 写入同一值，混用版本在模块初始化期即得到
+    /// 可读异常而非 MissingMethodException / NRE。
+    /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26）。</summary>
+    public const int ContractApiVersion = 2;
+
     /// <summary>原子验证并合并一个模型程序集生成的实体元数据片段。</summary>
-    /// <exception cref="InvalidOperationException">同一实体类型已由另一个片段注册。</exception>
+    /// <exception cref="InvalidOperationException">同一实体类型已由另一个片段注册，或
+    /// <see cref="RegistryFragment.ApiVersion"/> 与运行时协议不兼容。</exception>
     public static void Register(RegistryFragment fragment)
     {
         ArgumentNullException.ThrowIfNull(fragment);
+
+        // P1-8/D9：版本握手先于一切校验——0 是旧生成器（未赋值）走兼容路径；
+        // 非 0 且不等于当前协议版本时给出可操作的迁移指引（堆栈会指向用户模块初始化，
+        // 若无本消息排查成本极高：旧生成物在新运行时上表现为 MissingMethodException/NRE）。
+        if (fragment.ApiVersion != 0 && fragment.ApiVersion != ContractApiVersion)
+        {
+            throw new InvalidOperationException(
+                $"PalORM registry contract mismatch: the generated code uses API version "
+                + $"{fragment.ApiVersion} but this PalORM.Core runtime supports {ContractApiVersion}. "
+                + "PalORM.Core and PalORM.SourceGen are separate NuGet packages — upgrade both to the "
+                + "same major version (and rebuild), then rerun. Mixed versions cannot be mixed at runtime.");
+        }
 
         lock (_registrationLock)
         {

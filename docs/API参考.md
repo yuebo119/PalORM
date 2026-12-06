@@ -1,7 +1,7 @@
 # PalORM API 参考
 
-> v6.9.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1718 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
+> 测试: 全仓库 1962 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -20,8 +20,11 @@
 | M4 | `[Unique]` / `[Index]` | `Annotations.cs` | 三方言索引 DDL（ADR-B） |
 | M5 | `[Index(name,cols,unique)]` | `Annotations.cs` | 复合索引 |
 
-### 编译时验证 — 47 条 PALORM 诊断（44 条分析器 + 3 条生成器：PALORM041/045/046）
-> PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）。
+### 编译时验证 — 51 条 PALORM 诊断（48 条分析器 + 3 条生成器：PALORM041/045/046）
+> P3-18 边界说明：`PalORM.SourceGen` 的公开 `DiagnosticDescriptor` 构成公开面（规则 ID 与
+> 描述文本供测试、抑制配置与 IDE 引用），但生成器/分析器类型本身不承诺 API 兼容；诊断 ID 永不复用。
+> PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）；
+> PALORM011 随 `[Schema]`/`[Database]` 属性在 7.2.0 删除（限定名配置已无可用写法）。
 > PALORM017 已删除（r24，ITM-899）：v6.1 起 StoreAs 参与读写双路径后停报，描述符与
 > 空方法为死残留——ID 永不复用（诊断编号历史保留记录）。
 > v5.0 扩充（2026-07-26）：PALORM023-027（实体级硬规则）+ PALORM031-033（调用级 API 误用）+ PALORM034-037/040（防静默错误）。
@@ -49,7 +52,6 @@
 | PALORM004 | [ForeignKey] 缺 OnDelete | P2 |
 | PALORM005 | N+1 查询检测（循环内 From/Insert/Bulk/Save 等） | P0 |
 | PALORM008-010 | OwnedJson 上下文验证 | P0 |
-| PALORM011 | 拒绝限定表名（Schema/Database） | P0 |
 | PALORM012-013 | 并发令牌类型约束 | P0 |
 | PALORM014 | [SoftDelete] 必须有 deleted_at 列 | P0 |
 | PALORM015 | 拒绝无法生成的实体形状 | P0 |
@@ -62,7 +64,7 @@
 | **PALORM025** | **[Timestamp] 标在非时间类型** | **P0** |
 | **PALORM026** | **[NotMapped] 与映射特性互斥** | **P0** |
 | **PALORM027** | **[Converter] 与 [OwnedJson] 互斥** | **P0** |
-| **PALORM031** | **BulkUpdateBatchAsync 对 [ConcurrencyCheck] 实体调用**（PG/MySQL 路径必抛；SQLite 回退逐条故 Warning） | **P1** |
+| **PALORM031** | **BulkUpdateSetBasedAsync 对 [ConcurrencyCheck] 实体调用**（PG/MySQL 路径必抛；SQLite 回退逐条故 Warning） | **P1** |
 | **PALORM032** | **Include/Join 引用未注册实体** | **P0** |
 | **PALORM033** | **Select(projection).ToListAsync()**（必崩） | **P0** |
 | **PALORM034** | **[Key] 非默认初值让 SaveAsync 永远走 Update** | **P1** |
@@ -80,32 +82,35 @@
 | **PALORM048** | **[DefaultValue] 表达式 NUL 或括号不平衡（v6.0 R2，与 PALORM044 同型判定）** | **P1** |
 | **PALORM049** | **[Projection] 与 [Table] 同标（v6.0 R1——物化注册与实体注册语义冲突）** | **P0** |
 | **PALORM050** | **[Projection] 属性带 [OwnedJson]（v6.0 R1——对象 OwnedJson 依赖实体 CommandFactory 的 JsonTypeInfo，投影不生成；字符串属性接收原始 JSON 是替代）** | **P0** |
-| **PALORM051** | **[Column] 架构参数值域（v6.0 R3——负 Length/Precision/Scale、Scale>Precision、空白 TypeName 拦截；0 视为未设置）** | **P0** |
+| **PALORM051** | **[Column] 架构参数值域（v6.0 R3——负 Length/Precision/Scale、Scale>Precision、空白或含控制字符的 TypeName 拦截；0 视为未设置）** | **P0** |
 | **PALORM052** | **索引名超最严方言上限（v6.0.1，ITM-874——PG 63 / MySQL 64，超限则迁移期 CREATE INDEX 失败；Warning 提示改短名，不自动截断防撞名）** | **P2** |
 | **PALORM054** | **SaveAsync 对 `[ConcurrencyCheck]` 实体（D5，2026-10-29——UPSERT 无条件覆盖、无法遵守乐观锁，产品在所有方言上显式抛 `NotSupportedException`；改用 InsertAsync 或 UpdateAsync；Error）** | **P1** |
 | **PALORM053** | **[Column(StoreAs)] 适用面三态（v6.1，ITM-553——非枚举属性 / ×[Converter] 双通道 / AsInt32 对底层宽于 int 的枚举（uint/long/ulong 值截断即静默错数据）；Error）** | **P1** |
+| **PALORM055** | **[Key(PreventIdReuse = true)] 与 AutoIncrement = false 并存（P1-2，2026-11-26——应用侧赋值主键不经 ROWID 分配，AUTOINCREMENT 无从生效，配置静默无效；Error）** | **P1** |
+| **PALORM056** | **MySQL 索引键超 3072 字节（G-06——`[Column(Length=n)]` 的字符串列被 [Index]/[Unique] 引用且 4×n>3072 时迁移期 CREATE INDEX 报 1071；仅目标方言含 MySQL 时报告；Error）** | **P0** |
+| **PALORM057** | **[Computed] 与自增 [Key] 同标（G-07——GENERATED ALWAYS AS 列不能同时是 AUTO_INCREMENT/IDENTITY 列，三方言均拒绝该 DDL；Error）** | **P0** |
 
-### 基础注解 (23 个)
+### 基础注解 (21 个)
 
-`[Table]` `[Column]` `[Key]` `[NotMapped]` `[ForeignKey]`（随 `CREATE TABLE` 内联生成三方言表级 FK 子句，`OnDelete` 显式必填、默认 NO ACTION；引用表/列名为字面 DDL 名，须与被引用实体实际映射列名逐字对齐——PG 引号标识符大小写敏感；SQLite 引擎强制需连接级 `PRAGMA foreign_keys=ON`，已建表不补齐属迁移幂等新建口径） `[ConcurrencyCheck]` `[IgnoreOnInsert]` `[Required]` `[DefaultValue]` `[Timestamp]` `[Computed]` `[SensitiveData]` `[Converter]` `[SoftDelete]` `[TenantAware]` `[OwnedJson]` `[Index]` `[Unique]` `[SqlFile]` `[Schema]` `[Database]` `[SqlTemplate]` `[Projection]`（v6.0 R1：DTO 投影物化——`QueryAsync<T>`/`GridReader.Read<T>`/存储过程结果集直接映射到非表类型，ordinal 契约同 ADR-A；不生成写命令与迁移 DDL；当前开发线起支持 `readonly struct` 投影，配合 `QueryStructsAsync<T>` 零每行堆分配）
+`[Table]` `[Column]` `[Key]` `[NotMapped]` `[ForeignKey]`（随 `CREATE TABLE` 内联生成三方言表级 FK 子句，`OnDelete` 显式必填、默认 NO ACTION；引用表/列名为字面 DDL 名，须与被引用实体实际映射列名逐字对齐——PG 引号标识符大小写敏感；SQLite 引擎强制需连接级 `PRAGMA foreign_keys=ON`，已建表不补齐属迁移幂等新建口径） `[ConcurrencyCheck]` `[IgnoreOnInsert]` `[Required]` `[DefaultValue]` `[Timestamp]` `[Computed]` `[SensitiveData]` `[Converter]` `[SoftDelete]` `[TenantAware]` `[OwnedJson]` `[Index]` `[Unique]` `[SqlFile]` `[SqlTemplate]` `[Projection]`（v6.0 R1：DTO 投影物化——`QueryAsync<T>`/`GridReader.Read<T>`/存储过程结果集直接映射到非表类型，ordinal 契约同 ADR-A；不生成写命令与迁移 DDL；当前开发线起支持 `readonly struct` 投影，配合 `QueryStructsAsync<T>` 零每行堆分配）
 
 ### 查询构建器 (struct QueryBuilder&lt;T&gt;)
 
 | API | 说明 |
 |------|------|
 | `From<T>()` | 返回 struct（值类型，copy-on-write） |
-| `.Where(FormattableString)` / `.OrWhere(...)` | 编译时参数化 |
+| `.Where(FormattableString)` / `.OrWhere(...)` | 编译时参数化；混合链按调用顺序左结合（`Where(A).Where(B).OrWhere(C)` = `(A AND B) OR C`） |
 | `.WhereIn(expr, values)` / `.WhereNotIn(...)` | 自动分批（参数上限钳制） |
 | `.OrderBy(expr)` / `.OrderByDescending` / `.ThenBy` / `.ThenByDescending` | 表达式排序 |
 | `.Select(expr[])` | 源生成列映射投影（仅 DryRun/ToSql） |
 | `.Take(n)` / `.Skip(n)` | 分页 |
 | `.GroupBy(expr)` / `.Having(FormattableString)` | 聚合 |
 | `.InnerJoin<T>()` / `.LeftJoin` / `.RightJoin` | JOIN |
-| `.Include<TChild>(fk,pk)` / `.ThenInclude<TGC,TP>(gk,pk)` | 多级导航 |
+| `.JoinRelated<TChild>(fk,pk)` / `.ThenJoinRelated<TGC,TP>(gk,pk)` | 多级导航 JOIN（原 `Include` / `ThenInclude`，7.2.0 更名） |
 | `.Set(expr, value)` | UPDATE SET |
 | `.With("cte", subquery)` | CTE |
 | `.UnsafeWindowOver(func, over)` | 窗口函数 |
-| `.AsSplitQuery()` | 根查询模式（不执行导航装配） |
+| `.SplitJoinQuery()` | 根查询模式（不执行导航装配） |
 | `BulkInsertAsync(rows)` | 批量插入，走各方言最快形态（PG Binary COPY / MySQL LOAD DATA 或多值 INSERT / SQLite 行预编译）；**不回填自增主键** |
 | `BulkInsertReturningAsync(rows)` | 批量插入并**回填自增主键**：PG/SQLite 走多行 `INSERT ... RETURNING`；MySQL 不支持，调用即抛 `NotSupportedException` |
 | 批量原子性 | `BulkInsertAsync` 与 `BulkMergeAsync` 都包整段事务：任一批失败时已成功的批次同样回滚，**不留下已提交前缀**（2026-10-31 三方言实测，见 `BulkAtomicityTests`）。`BulkMergeAsync` 的重复主键是 UPSERT 合并语义（有则更新），不会报错；唯一约束冲突才会失败并整段回滚 |
@@ -117,10 +122,10 @@
 | `.WithCache(key, TTL?)` | 有界缓存（超容量先剔过期、仍满则拒绝写入；非 LRU） |
 | `.AsPrepared()` | DbCommand.PrepareAsync 预编译 |
 | `.WithTransaction(tran)` | 显式事务绑定 |
-| `.WithTracing()` / `.WithMetrics(name)` | ActivitySource + Meter |
+| `.WithTracing()` / `.WithMetrics(name)` | ActivitySource + Meter（P3-22：仅按查询开启；全局开启用拦截器 AddInterceptor 统一埋点，或经 OTel 订阅 `PalORM` ActivitySource/Meter） |
 | `.AsDryRun()` → `DryRunResult` | SQL + 参数预览 |
 | `.ForEachAsync(action, ct?)` | 流式消费——逐行回调不物化列表（大结果集省整表 List 分配；不写 WithCache；语义契约见 XML doc） |
-| `CreateBatch().Append(...).ExecuteNonQueryAsync()` | 显式批量——N 条非查询语句一次往返（PG 实测 3.4×/10 语句；MySQL 驱动批；SQLite 回退顺序执行）；自动绑定活跃事务 |
+| `CreateBatch().Append(...)` 后 `.ExecuteNonQueryAsync()` | 显式批量——N 条非查询语句一次往返（PG 实测 3.4×/10 语句；MySQL 驱动批；SQLite 回退顺序执行）；自动绑定活跃事务 |
 
 > **性能提示（表达式类构建器）**：上表中标注 `expr` 的方法接收 `Expression<Func<T, ...>>`。
 > C# 在调用点构造表达式树，库无法缓存，每次调用都重建，实测每棵树 512 字节加 0.5~1.6 µs。
@@ -136,9 +141,9 @@
 | `.FirstAsync(ct)` / `.FirstOrDefaultAsync(ct)` | LIMIT 1 |
 | `.SingleAsync(ct)` / `.SingleOrDefaultAsync(ct)` | LIMIT 2 + 行数断言 |
 | `.ToPageAsync(size, orderBy, lastValue?, descending?)` | Keyset 游标分页 → `(rows, total)` |
-| `.ExecuteNonQueryAsync(ct)` | UPDATE 执行（要求 `Set` 子句） |
+| `.ExecuteUpdateAsync(ct)` | UPDATE 执行（要求 `Set` 子句） |
 | `.ExecuteDeleteAsync(ct)` | DELETE 执行（要求至少一个用户 `Where`；`[SoftDelete]` 实体改写成 `UPDATE deleted_at`；`Set`/`Take`/`Skip`/`Join`/`OrderBy`/`GroupBy`/`Having`/`Lock`/`Window`/CTE 构建期拒绝） |
-| `.QueryMultipleAsync(sql)` → `GridReader` | 多结果集（单活动读取） |
+| `.QueryMultipleAsync(sql)` → `GridReader` | 多结果集（单活动读取）；builder 旧宿主已于 7.2.0 删除，唯一入口是 `session.QueryMultipleAsync<T>(sql, readFromReplica, ct)` |
 
 ### 直查 / CRUD
 
@@ -148,8 +153,9 @@
 | `QueryFirstAsync<T>(...)` / `QuerySingleAsync<T>(...)` | 限制行数 |
 | `ScalarAsync<T>(FormattableString)` | 标量 |
 | `GetAsync<T>(object key)` | 按主键 |
-| `GetByKeyManyAsync<T>(IReadOnlyList<object> keys)` | 多键点读：SQLite 单参数 `json_each`、PostgreSQL `= ANY(数组)`、MySQL 分批 `IN`（方言感知）。软删/租户过滤照常适用；缺键静默跳过、空集合不发 SQL、返回顺序不承诺输入序。实测比逐键 `GetAsync` 快 5.0~7.8 倍、内存低 3.2~3.5 倍（`bench/crossbench/ReadManyProbe`，2026-11-05） |
+| `GetByKeyManyAsync<T>(IReadOnlyList<object> keys)` | 多键点读：SQLite 单参数 `json_each`、PostgreSQL `= ANY(数组)`、MySQL 单参数 `JSON_TABLE`（8.0.4+；更低版本与 Guid/byte[] 等键形态回退分批 `IN`）。软删/租户过滤照常适用；缺键静默跳过、空集合不发 SQL、返回顺序不承诺输入序。实测比逐键 `GetAsync` 快 5.0~7.8 倍、内存低 3.2~3.5 倍（`bench/crossbench/ReadManyProbe`，2026-11-05）；MySQL `JSON_TABLE` 对 20K 键比 `IN` 分批快 2.1 倍（`tmp/probe-json-table`，2026-12-06） |
 | `GetAllAsync<T>()` | 全表 |
+| `DiagnoseBulkUpdateConflictsAsync<T, TKey>(keys, expectedVersions)` | 版本化批量更新的行级冲突诊断（ADR-P v2）：返回 `Missing`（删除/已软删/跨租户，与更新同视角）与 `VersionMismatch`（库内版本）。按输入序；空列表=无冲突；只读、不上更新热路径、不替代乐观锁判定。整型与字符串主键 |
 | `InsertAsync<T>(T)` → `T` | PG/SQLite RETURNING / MySQL LAST_INSERT_ID |
 | `UpdateAsync<T>(T)` | 乐观锁自动检查；[TenantAware] 的 tenant_id 不在 SET 内 |
 | `UpdateColumnsAsync<T>(T, [columns])` | 列子集更新：只 SET 选中列，未选列保持库内值；版本列照常 `+1`/冲突检测；租户谓词自动追加（宽表大值列只发被改列） |
@@ -166,6 +172,8 @@
 |------|------|
 | `BulkInsertAsync<T>(items, batchSize)` | PG Binary COPY / SQLite+MySQL 多值 INSERT |
 | `BulkUpdateAsync<T>(items)` | 单事务 + 乐观锁；PG/MySQL 版本化实体走单语句（能力不全回退 DbBatch 逐条）；租户列不在 SET 内 |
+| `BulkUpdateSetBasedAsync<T>(items, ct)` | 强制单语句多行 SET（PG `FROM VALUES`/UNNEST、MySQL `JOIN VALUES ROW`、SQLite 回退逐条）；结果计数为驱动受影响行数 |
+| `DiagnoseBulkUpdateConflictsAsync<T, TKey>(keys, expectedVersions, ct)` | 批量更新冲突后的行级诊断（ADR-P v2）：只读、固定读主连接、与更新同视角（软删 + 租户过滤）；返回 `BulkUpdateConflict<TKey>` 序列（`Key`/`Kind`=`Missing`\|`VersionMismatch`/`CurrentVersion`）；调用形状 `.DiagnoseBulkUpdateConflictsAsync(keys, expectedVersions)` |
 | `BulkMergeAsync<T>(items)` | 逐项 UPSERT |
 | `BulkDeleteAsync<T>(keys)` | 500/批 IN 子句 |
 
@@ -198,7 +206,7 @@
 | `DataSessionPool<TProvider>.Create(options, maxIdleSize = 16)` | 创建会话池。`options` 为池基准配置（租期内的 With* 覆写在归还时复位回此形态；拦截器清单为池级共享且由调用方持有，会话归还释放租期加项） |
 | `RentAsync()` | 租出会话——空闲复用（连接不健康的闲置项丢弃重建），无空闲新建。`await using` 消费，`DisposeAsync` 即归还 |
 | `IdleCount` | 空闲会话数（诊断观测） |
-| `DataSessionFactory<TProvider>(options, maxIdleSize = 16)` / `IDataSessionFactory<TProvider>` | 池的 DI 友好封装：注册为单例，请求作用域内 `RentAsync` 租出、`DisposeAsync` 归还；不需要额外 DI 包依赖 |
+| `IDataSessionFactory<TProvider>` | 池的 DI 友好抽象（`IdleCount` + `RentAsync`）；`DataSessionPool<TProvider>` 自身实现本接口，直接注册单例即可。`DataSessionFactory<TProvider>` 纯转发壳已在 7.2.0 删除 |
 
 归还语义：瞬态状态（`WithTenant`/`IgnoreFilters`/`WithIsolationLevel`/`WithTimeout`/`WithRetry`/`WithCircuitBreaker` 覆写、`AddInterceptor` 加项）全部复位（租期加项释放）；**复用槽（命令/参数池）、读连接、物化容量启发保留**——跨租期存活是池化的核心收益（单行 CRUD/查询命令复用槽在"一请求一会话"形态下不经池化永不激活）。归还门禁：活动事务、未消费的流式枚举器、并行读作用域未收口时 `DisposeAsync` 抛出。空闲上限：满员归还的会话真实释放（不放大物理连接占用）。SQLite 本地实测（探针）：GetByKey per-op 会话 45.5µs → 池化 3.3µs（13.8×），与长会话（2.5µs）只差约 1µs 租还成本。租出时对脏会话执行连接态复位：SQLite 脏句柄只重设 `foreign_keys`；PostgreSQL 执行 `RESET ALL; RESET ROLE`、MySQL 执行 `COM_RESET_CONNECTION`（不清 prepared statements），随后重放池基准 `SessionSetupSql`——修复上一租期原生 SQL 改写的 GUC/角色/会话变量带入下一租期。空闲超过 `PoolConnectionValidationInterval`（默认 30s，0=关闭）的会话租出时先执行 `SELECT 1` 探活（PG/MySQL），失败由池丢弃并换新。
 
@@ -212,6 +220,43 @@
 | 单次大调用（整批批量插入） | per-op，不要池化 | 租还开销摊在单次调用上：SQLite/PostgreSQL 实测慢 7%~8%，MySQL 持平 |
 
 实际数字与复现命令见 README「调用形态对照」。
+
+### 入口选择矩阵（先看过滤语义）
+
+PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动附加 `[SoftDelete]`/`[TenantAware]` 条件；原始 SQL 入口逐字执行 SQL，**不应用任何默认过滤**（租户会话可读到全部租户与已软删数据）。
+
+| 目标 | 推荐入口 | 默认过滤 |
+|------|----------|----------|
+| 按主键/条件读实体（常规） | `GetAsync` / `From<T>().Where(...).ToListAsync()` | 自动（软删 + 租户） |
+| 按主键集合读实体 | `GetByKeyManyAsync(keys)`（按主键集合，顺序不承诺） | 自动 |
+| 全表/条件聚合 | `CountAsync` / `AnyAsync` / `SumAsync` / `MaxAsync` / `MinAsync` / `AvgAsync` | 自动 |
+| 原始 SQL 读实体 | `QueryAsync<T>(sql)` / `QueryFirstAsync` / `QuerySingleAsync` | **不应用**（SQL 自带条件） |
+| 原始 SQL 结构体投影 | `QueryStructsAsync<T>(sql)`（`[Projection] struct`） | **不应用** |
+| 原始 SQL 流式 | `QueryAsyncEnumerable<T>(sql)` | **不应用** |
+| 原始 SQL 标量 | `ScalarAsync<T>(sql)` | **不应用** |
+| 原始 SQL DDL/DML | `ExecuteAsync(sql)` | **不应用** |
+| 多结果集（会话级） | `QueryMultipleAsync<T>(sql)` | **不应用** |
+
+写入口：`InsertAsync` / `UpdateAsync` / `SaveAsync`（UPSERT）/ `UpdateColumnsAsync`（部分列）。删除入口：`DeleteAsync`（软删）/ `HardDeleteAsync` / `ExecuteDeleteAsync`（按条件）/ `BulkDeleteAsync`。批量族：`BulkInsertAsync` / `BulkUpdateAsync`（能力支持时自动路由到版本化单语句）/ `BulkUpdateSetBasedAsync`（强制单语句）/ `BulkMergeAsync` / `SeedAsync`。
+
+更新终结符：`From<T>().Set(...).ExecuteUpdateAsync()`；需要 builder 级修饰（`WithMetrics`/`WithTracing`/`WithCommandTimeout`）时在 builder 上设置后调用同一终结符。
+
+事务双入口：`session.UseTransaction(tran)` 是会话级绑定（后续所有操作复用，`null` 清除）；`builder.WithTransaction(tran)` 是单查询级绑定（事务须属于 builder 主连接）。EF Core 用户可对照其 `UseTransaction` 与查询级 `Transaction` 参数。
+
+会话创建三形态：per-op `DataSession.CreateAsync`、per-request `DataSessionPool.Create`、DI 抽象 `IDataSessionFactory<TProvider>`（由池直接实现）。选择判据见上一节。
+
+#### 部分列更新：UpdateColumnsAsync 与 Set + ExecuteUpdateAsync
+
+| 场景 | 推荐入口 | 依据 |
+|------|----------|------|
+| 有实体对象、按主键更新若干列 | `UpdateColumnsAsync(entity, columns)` | 单命令；列名表达式编译期校验；未选列不进 SET |
+| 高频小更新（1~2 列、实体已加载） | `UpdateColumnsAsync(entity, ReadOnlySpan<string>)` | 列名重载零装箱；≤64 列全程零额外堆分配 |
+| 按非主键条件更新（动态 WHERE） | `From<T>().Set(...).Where(...).ExecuteUpdateAsync()` | `UpdateColumnsAsync` 只按主键定位 |
+| 多行同值更新（条件批量） | `From<T>().Set(...).Where(...).ExecuteUpdateAsync()` 或 `BulkUpdateAsync` | 后者走实体批量并自动路由版本化单语句 |
+| 并发令牌实体（version 自增 + 冲突检测） | `UpdateColumnsAsync` / `UpdateAsync` / `BulkUpdateAsync` | builder 的 Set 路径不承载 `[ConcurrencyCheck]` 自增 |
+| 需要 builder 级修饰（`WithMetrics`/`WithCommandTimeout`） | `From<T>().Set(...).WithMetrics(...).ExecuteUpdateAsync()` | `UpdateColumnsAsync` 没有 builder 修饰面 |
+
+两端共同点：WHERE 自动含软删与租户过滤；写操作恒走主连接；返回值都是受影响行数。
 
 ### 查询管道（QueryPipeline，请求级单往返）
 
@@ -227,7 +272,7 @@
 | `pipeline.ExecuteAsync(ct)` | 执行整批。活动事务自动绑定；各结果按入队顺序存放 |
 | `pipeline.Dispose()` | 释放句柄（结果随之失效） |
 
-契约：builder 入队即视为被消费（参数对象挂到批命令上，不得再次执行）；`WithCache`/`AsPrepared`/`WithTracing`/`WithMetrics`/`ForRead`/builder 级 `WithTransaction` 入队时明确拒绝；与并行读作用域互斥；拦截器按逻辑查询逐个 OnBefore/OnAfter，整批失败时 OnError 覆盖全部逻辑查询。
+契约：builder 入队即视为被消费（参数对象挂到批命令上，不得再次执行）；`WithCache`/`AsPrepared`/`ForRead`/builder 级 `WithTransaction` 入队时明确拒绝；`WithTracing`/`WithMetrics` 受支持——各入队 builder 的开关合并为批级开关，由执行内核发射一份批级观测（7.2.0）；与并行读作用域互斥；拦截器按逻辑查询逐个 OnBefore/OnAfter，整批失败时 OnError 覆盖全部逻辑查询。
 
 ### 弹性配置
 
@@ -247,12 +292,38 @@
 | `[ConcurrencyCheck]` + Version | 乐观锁自动检查 |
 | `IgnoreFilters()` | 显式跳过全局过滤；会话内无复位 API，管理查询后换会话（池化归还重租即可） |
 | `WithTenant(id)` | 切换租户 |
-| `AddInterceptor(IQueryInterceptor)` | OnBefore/OnAfter/OnError + 优先级 |
+| `AddInterceptor(IQueryInterceptor)` | OnBefore/OnAfter/OnError + 优先级（7.2.0 起接口标 `[Obsolete]`、v9 删除） |
+| `.AddCommandInterceptor(ICommandInterceptor)` | 命令级拦截：覆盖全部执行路径（S2，2026-12-05；`AuditCommandInterceptor` 为现成实现） |
+| `.OnExecuting(in CommandContext)` / `.OnExecuted(in CommandContext, in CommandResult)` / `.OnFailed(in CommandContext, Exception)` | `ICommandInterceptor` 的三个回调（接口默认无实现，必须全部实现）；`CommandContext` 携带 SQL/参数/种类/方言/事务/读路由/`SensitiveParameterMasks` |
 | `StoredProc("name").WithParam().WithOutputParam().ExecuteAsync()` | 存储过程 |
 | `QueryAsyncEnumerable<T>(sql)` → `IAsyncEnumerable<T>` | 流式读取 |
 | `HealthCheckAsync()` → `HealthResult` | SELECT 1 探活 |
 | `GetRawConnection()` → `DbConnection` | 逃生舱 |
 | `EvictQueryCache()` | 清空本会话使用的缓存实例（未注入 `QueryCache` 时为进程级默认实例；ADR-O C3：写后显式失效，口径同查询路径） |
+
+#### 拦截器与观测覆盖矩阵（2026-12-06）
+
+两套拦截器分工：`IQueryInterceptor` 是查询语义钩子（既有覆盖面，7.2.0 标 `[Obsolete]`、v9 删除），`ICommandInterceptor` 是命令审计入口（全路径，唯一推荐入口）。同时注册会产生两份事件，且 `Priority` 不跨接口比较、重试语义相反（查询拦截器在重试核之外，命令拦截器按每次尝试触发），不要叠加。命令观测由 `DbOptions.EnableCommandTracing` / `EnableCommandMetrics` 开启（会话级默认）；builder 的 `WithTracing()` / `WithMetrics()` 是逐查询开关，两者是**合并**关系（任一开启即观测，同一命令只发一份样本）。
+
+| 入口 | `IQueryInterceptor` | `ICommandInterceptor` | 命令级 Activity/Meter | 敏感参数掩码 |
+|---|:--:|:--:|:--:|:--:|
+| builder 读终结符（ToList/First/Single/ForEach/ToPage） | 是 | 是 | 开关开启时 | 无（读路径无 SET 掩码） |
+| builder 写终结符（ExecuteUpdate/ExecuteDelete） | 是 | 是 | 开关开启时 | **有**（`Set` 写 `[SensitiveData]` 列时登记） |
+| builder 聚合（Count/Any/Sum/Max/Min/Avg） | 否 | 是 | 开关开启时 | 无 |
+| `GetAsync` / `GetAllAsync` / `GetByKeyManyAsync` | 否 | 是 | 开关开启时 | 无（实体属性路径无列掩码映射） |
+| 会话原始 SQL 读（Query/First/Single/Scalar/Structs/Enumerable） | 否 | 是 | 开关开启时 | 无 |
+| 会话聚合（Count/Any/Sum/Max/Min/Avg） | 否 | 是 | 开关开启时 | 无 |
+| 单行写（Insert/Update/UpdateColumns/Delete/HardDelete/Restore/Save） | 否 | 是 | 开关开启时 | 无（同上，掩码表只随 `Set` 产生） |
+| 批量族（BulkInsert/BulkUpdate/BulkDelete/BulkMerge/Seed） | 否 | 是（按批命令计数；Provider 内部 COPY 骨架除外） | 开关开启时 | 无（同上） |
+| `StoredProc` | 否 | 是 | 开关开启时 | 无 |
+| `SessionBatch`（用户语句） | 否 | 是（`CommandKind.Raw`） | 开关开启时 | 无 |
+| `QueryPipeline` | 是（读项） | 是 | builder 或会话开关（合并） | 各入队 builder 掩码取并集 |
+| `CompiledQuery` | 否 | 是 | 开关开启时 | 无 |
+| `GridReader` 流式多结果集 | 否 | 否（无单一物化行数，登记缺口） | 否 | 无 |
+| 迁移 DDL（建表/索引） | 否 | 仅 `InterceptInternalCommands=true`（`CommandKind.Ddl`） | 仅开关开启时 | 无 |
+| 会话 setup / 健康检查 | 否 | 仅 `InterceptInternalCommands=true`（`Setup`/`HealthCheck`） | 仅开关开启时 | 无 |
+
+数据由 `CommandInterceptorCoverageTests`（8 组入口族）与 `CommandInterceptorCoreTests`（内核语义 6 条）机械锁定；矩阵变更须同步测试。`CommandKind` 分类规则：builder 的 `ExecuteDeleteAsync` 报 `Delete`、聚合报 `Aggregate`、`SessionBatch`/`ExecuteAsync` 报 `Raw`（映射到 `raw` 操作名）——新增枚举值缺映射会抛异常（`CommandKindSingleSourceTests`）。
 
 ### 横切注解
 
@@ -277,9 +348,12 @@
 | `MaxRetries` / `RetryBackoff` | 重试策略 |
 | `CircuitBreakerThreshold` / `CircuitBreakerResetAfter` | 熔断策略 |
 | `MaxPoolSize` / `PoolIdleTimeoutSeconds` / `PoolLifetimeMinutes` | 连接池（PG/MySQL） |
-| `Interceptors` | `List<IQueryInterceptor>` |
+| `Interceptors` | `List<IQueryInterceptor>`——查询级钩子（既有覆盖面） |
+| `CommandInterceptors` | `List<ICommandInterceptor>`——命令级审计入口（全路径，S2 2026-12-05） |
+| `InterceptInternalCommands` | 内部命令（Ddl/Setup/HealthCheck）是否也触发命令拦截器（默认 false） |
+| `EnableCommandTracing` / `EnableCommandMetrics` | 命令级 Activity / Meter 观测（默认 false；builder 的 WithTracing/WithMetrics 是逐查询开关） |
 | `LoggerFactory` | `ILoggerFactory?` |
-| `QueryCache` | `IQueryCache?`——未注入时各会话共享进程级 `BoundedQueryCache` 默认实例（容量 1024）。`BoundedQueryCache` 自 .NET 11 起暴露 OTel 指标（对齐 MemoryCache 标准口径）：`palorm.cache.requests{outcome=hit\|miss}`、`palorm.cache.evictions`、`palorm.cache.entries`、`palorm.cache.estimated_size`，经 `PalORM` Meter 上游 OTLP 导出。 |
+| `QueryCache` | `IQueryCache?`——未注入时的默认实例由 internal `ScopedQueryCache.Default` 持有（按连接串指纹 + 方言分桶，每桶容量 1024，桶上限 32）。`BoundedQueryCache` 自 .NET 11 起暴露 OTel 指标（对齐 MemoryCache 标准口径）：`palorm.cache.requests{outcome=hit\|miss}`、`palorm.cache.evictions`、`palorm.cache.entries`、`palorm.cache.estimated_size`，经 `PalORM` Meter 上游 OTLP 导出。需要跨请求共享/按租户隔离时注入自己的实例（ADR-C / ADR-L）。 |
 | `ValidateQueryColumnOrder` | ADR-A 列序契约 |
 | `ValidateMigrationDrift` | 迁移后 schema 漂移检测（默认 **true**，ADR-W）。`MigrateWithResultAsync` 比对实体声明列与库内实际列，结果写入 `MigrationResult.SchemaDrift` 并记 Warning。PostgreSQL/MySQL 一次 `information_schema` 查询，SQLite 逐表 `PRAGMA table_xinfo`；不需要的部署可显式关闭 |
 | `UseSynchronousRowRead` | 全量物化逐行读走同步 `Read()`（MySQL 需开启；SQLite 恒同步；默认 false）。MySQL 实测约 998 vs 1846~2043 ns/行；流式 API 始终异步 |
@@ -320,7 +394,7 @@
 | `float` `NaN`/`MaxValue` | `NaN` 拒绝；`MaxValue` 精确 | 精确 | `NaN` 拒绝；`MaxValue`/`MinValue` 读回抛 `InvalidCastException`（REAL=FLOAT 4 字节） | 驱动限制 |
 | `Guid`（含 `Empty`、全 `FF`） | 精确 | 精确（`UUID`） | 精确（`CHAR(36)`） | 实测 |
 | `byte[]`（空数组、`null`、含 `0x00`、1 MB） | 精确 | 精确（`BYTEA`） | 精确（`LONGBLOB`） | 实测 |
-| `char` `' '` | 精确 | 拒绝（UTF8 不含 0x00，`22021`） | 精确 | 列型语义 |
+| `char` `''` | 精确 | 拒绝（UTF8 不含 0x00，`22021`） | 精确 | 列型语义 |
 | `char` 非 ASCII | 精确 | 精确 | 精确 | 实测 |
 | `string` 孤立代理项 | 静默替换为 U+FFFD | 编码器拒绝（`EncoderFallbackException`） | 静默替换为 U+FFFD | 驱动编码器 |
 | `string` 100k 字符 | 精确 | 精确（`TEXT`） | 拒绝（`TEXT` 上限 65535 字节，`Data too long`） | 列型上限 |
@@ -383,11 +457,44 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 
 ---
 
+## 完整方法索引（API-36，2026-12-05）
+
+按域列出用户 API 的完整方法面；参数细节见各节表格与 XML doc。Provider 扩展面（`WithParam`/`WithOutputParam`/`SetParameterValue` 等）与内部辅助不进本索引（分层规则见 `docs/API设计规范.md`）。
+
+### 会话与生命周期
+
+| 类别 | 方法 |
+|------|------|
+| 会话创建 | `.CreateAsync(` `.RentAsync(` |
+| 配置 | `.WithTenant(` `.WithIsolationLevel(` `.WithTimeout(` `.WithRetry(` `.WithCircuitBreaker(` `.IgnoreFilters(` `.AddInterceptor(` `.WithPool(` |
+| 事务 | `.BeginTransactionAsync(` `.WithTransaction(` `.WithTransactionRetry(` `.UseTransaction(` `.SavepointAsync(` `.RollbackToAsync(` |
+| 流式/管道/计划 | `.CreateBatch(` `.CreatePipeline(` `.ForParallelReads(` `.Compile(` |
+| Schema/诊断 | `.MigrateAsync(` `.MigrateWithResultAsync(` `.ValidateSchemaAsync(` `.HealthCheckAsync(` `.EvictQueryCache(` `.GetRawConnection(` `.PreWarmAsync(` `.StoredProc(` |
+
+### 查询与聚合
+
+| 类别 | 方法 |
+|------|------|
+| 读入口 | `.From(` `.GetAsync(` `.GetAllAsync(` `.GetByKeyManyAsync(` `.QueryAsync(` `.QueryFirstAsync(` `.QuerySingleAsync(` `.ScalarAsync(` `.QueryStructsAsync(` `.QueryAsyncEnumerable(` `.QueryMultipleAsync(` `.ExecuteAsync(` |
+| 聚合 | `.CountAsync(` `.AnyAsync(` `.SumAsync(` `.MaxAsync(` `.MinAsync(` `.AvgAsync(` |
+| 链式子句 | `.Where(` `.OrWhere(` `.OrderBy(` `.OrderByDescending(` `.ThenBy(` `.ThenByDescending(` `.Take(` `.Skip(` `.Select(` `.WhereIn(` `.WhereNotIn(` `.GroupBy(` `.Having(` `.Set(` `.InnerJoin(` `.LeftJoin(` `.RightJoin(` `.JoinRelated(` `.ThenJoinRelated(` `.SplitJoinQuery(` `.With(` `.Raw(` `.Tag(` `.WithCache(` `.AsPrepared(` `.ForUpdate(` `.ForShare(` `.WithTracing(` `.WithMetrics(` `.WithCommandTimeout(` `.UnsafeWindowOver(` `.ForRead(` `.ForWrite(` `.ToSql(` `.AsDryRun(` |
+| 结果读取 | `.ToListAsync(` `.FirstAsync(` `.FirstOrDefaultAsync(` `.SingleAsync(` `.SingleOrDefaultAsync(` `.ToPageAsync(` `.ForEachAsync(` `.ReadAsync(` `.ReadFirstAsync(` |
+
+### 写入、批量与执行
+
+| 类别 | 方法 |
+|------|------|
+| 单行写 | `.InsertAsync(` `.UpdateAsync(` `.DeleteAsync(` `.HardDeleteAsync(` `.RestoreAsync(` `.SaveAsync(` `.UpdateColumnsAsync(` |
+| 批量 | `.BulkInsertAsync(` `.BulkInsertReturningAsync(` `.BulkUpdateAsync(` `.BulkUpdateSetBasedAsync(` `.BulkMergeAsync(` `.BulkDeleteAsync(` `.SeedAsync(` |
+| 条件终结符 | `.ExecuteUpdateAsync(` `.ExecuteDeleteAsync(` |
+
+---
+
 ## 设计决策记录
 
 | 决策 | 理由 |
 |------|------|
-| struct QueryBuilder | 值类型避免堆分配；copy-on-write 保证条件隔离 |
+| struct QueryBuilder | 值类型避免堆分配；链式方法修改接收者并返回 this（明确可变，2026-12-05 A/B 实测定案）；需要独立分支时从源头重建 |
 | static abstract Provider | 编译时分发，零虚调用，AOT 友好 |
 | ValueStringBuilder | 栈分配 + ArrayPool 兜底，消除热路径 GC 压力 |
 | FrozenDictionary 注册表 | 不可变快照，读无锁，AOT 友好 |
@@ -397,3 +504,53 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | CircuitBreaker 独立 | 熔断状态机与重试循环正交组合 |
 | LoggerMessage 源生成 | 零装箱 + 零字符串格式化开销 |
 | FormattableString 参数化 | 编译时提取参数值，杜绝 SQL 注入 |
+
+---
+
+## v8 删除清单（ADR-M，已在 7.2.0 执行）
+
+以下成员已于 7.2.0 删除（原计划 v8.0，用户裁决提前执行；后备清理项同版执行）。迁移按「替代入口」列改名；限定名配置写法报 CS0117/CS0246。完整执行记录与签名变化见 [ADR-M](adr/ADR-M-弃用清单与移除窗口.md)。
+
+| 已删除（7.2.0） | 替代入口 | 删除理由 |
+|---|---|---|
+| `QueryBuilder<T>.Include<TChild>` | `JoinRelated<TChild>` | 名称暗示导航装配，实际只生成 JOIN |
+| `QueryBuilder<T>.ThenInclude<TGrandChild, TParent>` | `ThenJoinRelated<TGrandChild, TParent>` | 同上 |
+| `QueryBuilder<T>.AsSplitQuery()` | `SplitJoinQuery()` | 同上（不装配导航） |
+| `BulkUpdateBatchAsync<T>` | `BulkUpdateSetBasedAsync<T>` | Batch 指 SQL 形态而非批宽，按名选错入口 |
+| `ExecuteNonQueryAsync`（builder 条件终结符） | `ExecuteUpdateAsync` | 与 ADO.NET 同名异义 |
+| builder 版 `QueryMultipleAsync` | `DataSession.QueryMultipleAsync<T>` | builder 版本拒收任何子句，宿主语义错位 |
+| `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 注入 `DbOptions.QueryCache` | 全局可变状态（ADR-C）；且静态入口读共享单桶，与 `WithCache` 的连接分桶**不共享存储** |
+| `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
+| `ScopedQueryCache`（public 形态） | 默认实例由 internal `ScopedQueryCache.Default` 持有；外部注入用 `QueryCache` | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
+| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 51 = 48 + 3） |
+| `PalORM_Runtime.CommandSqls` / `CreateTableSql`（公共只读视图） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` | API-26：运行时内部字段保留，旧生成物注册兼容不受影响 |
+| `CrudMetadata.Sqls` 与 legacy 6 参构造（内部契约） | 方言 SQL（`CommandSqlsByDialect`） | 契约协议版本升至 2；旧模型程序集与新 Core 混用由版本握手拦为可读异常 |
+
+同版签名变化（原计划不在删除清单，属 API-23/F20 的有意变更）：
+
+| 成员 | 7.1.0 → 7.2.0 | 迁移动作 |
+|---|---|---|
+| `BulkUpdateAsync` / `BulkMergeAsync` | `(entities, ct)` → `(entities, int batchSize = 0, ct)` | 位置调用补中间实参 `0` 或改命名实参 |
+| `BulkContext` 构造 / `Deconstruct` | 6 参 → 7 参（新增 `NormalizeCommandParameters`） | 直接构造补 `null`；解构补末位变量 |
+
+## v8 废弃 → v9 删除（ADR-M）
+
+| 成员 | 7.2.0 处置 | v8 处置 | v9 处置 | 替代入口 |
+|---|---|---|---|---|
+| `IQueryInterceptor` | **已标 `[Obsolete]`**（消息指向 `ICommandInterceptor`） | 保持标注 | 删除 | `ICommandInterceptor`（全路径） |
+| `AuditInterceptor` | **已标 `[Obsolete]`** | 保持标注 | 删除 | `AuditCommandInterceptor`（唯一审计实现，含敏感列掩码脱敏） |
+| `DbOptions.Interceptors` | **已标 `[Obsolete]`** | 保持标注 | 删除 | `DbOptions.CommandInterceptors` |
+
+窗口依据见 ADR-M 与方案 §5.6：替代接口 `ICommandInterceptor` 已在 7.2.0 引入并覆盖全部执行路径，v9 删除旧接口。
+
+## 前缀语义（P3-1/P3-2）
+
+`As*`/`For*`/`With*` 各自承担多类语义，完整表见 [架构不变量](架构不变量.md)「前缀语义表」。要点：`AsDryRun` 是唯一返回非 builder 的 `As*`（终结符，返回 `DryRunResult`）；`ForRead`/`ForWrite` 是连接路由，`ForUpdate`/`ForShare` 是行锁。本轮不改名——误用会在编译期暴露（`DryRunResult` 没有链式方法）。
+
+## 缓存键构成（P1-4）
+
+`WithCache(key)` 的实际键 = `#c{连接指纹:x8}s{形状哈希:x8}:{租户作用域}:{userKey}`。形状哈希覆盖子句 SQL 文本、表名、实体类型、方言、Take/Skip 形态与参数个数，**不含参数值**——`key` 必须唯一标识本次查询的全部参数值，否则不同参数值会 false hit 返回旧结果。`WithCache(null/空白)` 抛 `ArgumentException`。
+
+legacy 载荷 `RegistryFragment.CommandSqls` / `CreateTableSql` 按 ADR-I/ADR-J 同窗口删除（非公共 API，不列上表）。
+
+<!-- B190-PROBE: dirty-tree marker must survive full verify -->

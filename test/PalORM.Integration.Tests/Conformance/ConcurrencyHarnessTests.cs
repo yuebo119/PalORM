@@ -83,9 +83,9 @@ public sealed class ConcurrencyHarnessTests
     [Test]
     public async Task Harness_ResetProcessState_ClearsDefaultQueryCache()
     {
-        CacheStore.Set("cs-harness-probe", "value");
+        ScopedQueryCache.Default.Set("cs-harness-probe", "value");
         ConcurrencyHarness.ResetProcessState();
-        bool found = CacheStore.TryGet<string>("cs-harness-probe", out _);
+        bool found = ScopedQueryCache.Default.TryGet<string>("cs-harness-probe", out _);
         await Assert.That(found).IsFalse();
     }
 }

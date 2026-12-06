@@ -3,7 +3,7 @@ using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>行预编译批量 INSERT 骨架——SQLite 专属（A 方案，2026-10-25 立项）。
+/// <summary>Internal contract: not a public API. 行预编译批量 INSERT 骨架——SQLite 专属（A 方案，2026-10-25 立项）。
 /// <para>形态：单行 INSERT 语句 + columnCount 个参数一次建立挂命令，事务内逐行只写
 /// <c>Value</c> 执行。命令文本恒定命中 Microsoft.Data.Sqlite 的连接级语句缓存，
 /// 每行成本从"巨型多值语句解析"（多值路径，探针实测 8.6~9.4µs/行）降到
@@ -104,7 +104,8 @@ public static class RowPreparedBulkInsert
         try
         {
             total = await ExecuteRowsAsync(conn, tran, entities, sql, binder, valuesBinder,
-                metadata.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct).ConfigureAwait(false);
+                metadata.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct,
+                ctx.NormalizeParameters).ConfigureAwait(false);
             if (ownsTransaction)
             {
                 commitAttempted = true;
@@ -124,8 +125,10 @@ public static class RowPreparedBulkInsert
                     || !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
                         SqlDialect.Sqlite, exception)))
             {
+                // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
+                // H1 修复同口径）——调用方取消时不得让回滚自身被取消，否则事务悬置到连接归还。
                 await TransactionCleanup.RollbackPreservingAsync(
-                    tran, exception, ctx.CommandTimeoutSeconds, ct: ct).ConfigureAwait(false);
+                    tran, exception, ctx.CommandTimeoutSeconds, ct: CancellationToken.None).ConfigureAwait(false);
             }
             throw;
         }
@@ -155,7 +158,8 @@ public static class RowPreparedBulkInsert
         Action<DbParameter[], int>? initInsertParameters,
         int columnCount,
         int commandTimeoutSeconds,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct,
+        Action<DbCommand>? normalizeParameters = null) where T : class, new()
     {
         long total = 0;
         // 不用 await using：释放统一走 finally 的 DisposePreservingAsync（附加到主异常
@@ -189,6 +193,8 @@ public static class RowPreparedBulkInsert
                 foreach (T entity in entities)
                 {
                     valuesBinder(pool, entity, 0);
+                    // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）
+                    normalizeParameters?.Invoke(cmd);
                     total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
             }
@@ -201,6 +207,7 @@ public static class RowPreparedBulkInsert
                     // PARAM-REUSE-OK[legacy] 仅旧版生成器模型程序集可达（无 BindInsertValues），命令复用 + 每行整建参数
                     cmd.Parameters.Clear();
                     binder(cmd, entity, 0);
+                    normalizeParameters?.Invoke(cmd);
                     total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
             }

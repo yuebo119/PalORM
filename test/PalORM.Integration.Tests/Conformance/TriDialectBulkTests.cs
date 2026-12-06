@@ -112,7 +112,7 @@ public sealed class TriDialectBulkTests
 
         rows[0].Amount = 11;
         rows[1].Amount = 12;
-        await db.BulkUpdateBatchAsync(rows);
+        await db.BulkUpdateSetBasedAsync(rows);
         await MirrorTable.ExecuteAsync(raw, dialect,
             DialectSql.UpdateColumn(dialect, MirrorTable.BulkMirror, "amount", "Id"), [("@p0", 11L), ("@p1", 1L)]);
         await MirrorTable.ExecuteAsync(raw, dialect,

@@ -45,7 +45,7 @@ public sealed class SensitiveDataMaskingE2ETests
         await session.From<MaskingE2EEntity>()
             .Set(e => e.SensitiveValue, "new-secret-value")
             .Where($"id = {1L}")
-            .ExecuteNonQueryAsync();
+            .ExecuteUpdateAsync();
 
         string audit = string.Join("\n", logger.Messages);
         // 敏感参数被掩码替代
@@ -71,7 +71,7 @@ public sealed class SensitiveDataMaskingE2ETests
         await session.From<MaskingE2EEntity>()
             .Set(e => e.Name, "renamed-plain-value")
             .Where($"id = {1L}")
-            .ExecuteNonQueryAsync();
+            .ExecuteUpdateAsync();
 
         string audit = string.Join("\n", logger.Messages);
         await Assert.That(audit.Contains("renamed-plain-value", StringComparison.Ordinal)).IsTrue();
@@ -89,7 +89,7 @@ public sealed class SensitiveDataMaskingE2ETests
         await session.From<CustomMaskEntity>()
             .Set(e => e.Token, "plain-token")
             .Where($"id = {1L}")
-            .ExecuteNonQueryAsync();
+            .ExecuteUpdateAsync();
 
         string audit = string.Join("\n", logger.Messages);
         await Assert.That(audit.Contains("###", StringComparison.Ordinal)).IsTrue();

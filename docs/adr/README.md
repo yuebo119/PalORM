@@ -31,3 +31,5 @@
 | [ADR-U](ADR-U-IQueryInterceptor覆盖边界.md) | IQueryInterceptor 覆盖边界与 ICommandInterceptor 窗口 | 已采纳 | 2026-10-31 架构评审 D1 裁决 |
 | [ADR-V](ADR-V-迁移原子性与方言差异.md) | 迁移原子性与方言差异 | 已实施 | 2026-10-31 架构评审 D2 裁决 |
 | [ADR-W](ADR-W-迁移漂移检测.md) | 迁移漂移检测的默认关闭与复用性取舍 | 已实施 | 2026-11-06 迁移假绿审计（SchemaDrift + ValidateMigrationDrift） |
+| [ADR-X](ADR-X-综合裁决-2026-11-09.md) | 综合裁决（六项判据与门禁修复） | 已采纳 | 2026-11-09 综合根治方案 |
+| [ADR-Y](ADR-Y-内部契约二进制稳定性与版本握手.md) | 内部契约的二进制稳定性与 ApiVersion 握手 | 已采纳 | 2026-12-06 第三轮长期稳定性审计 D9/P1-8 |

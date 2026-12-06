@@ -52,22 +52,19 @@ internal readonly record struct QueryClause(
     bool QualifyColumn = false);
 
 /// <summary>子句持久化链表节点（cons list）——AddClause 每次只分配一个节点、零复制。
-/// <para>QueryBuilder 是 struct，副本共享链引用；链不可变（节点只读、追加即新建节点），
-/// 因此副本隔离天然成立——这正是原 List 写时复制（COW）要保证的性质，
-/// 但 COW 每个子句要复制整个列表（列表对象 + 内部数组 + 逐元素拷贝）。</para>
-/// <para>遍历：链是"尾指向头"的逆序结构，<c>MaterializeClauses</c> 负责倒排成数组
-/// （每次执行一次，之后由 builder 的缓存数组供所有只读遍历复用）。</para>
-/// <para><b>链上哈希（2026-10-31 极致性能轮）</b>：节点构造时把子句 Sql 累积进
-/// <see cref="ClausesHash"/>——链不可变使哈希随节点一次算定，<c>BuildSql</c> 不再每次
-/// 遍历子句串重新哈希（O(Σ子句长度) 的字符串哈希退化为链头一次 int 合并）。哈希只用于
-/// 选桶，命中核对仍是全量子句比较，分布变化只影响首轮冷缓存，不影响正确性。</para></summary>
-internal sealed class ClauseNode
+/// <para><b>OPT-4（2026-12-03）</b>：节点内联单个 <see cref="ParameterBinding"/> 槽并实现
+/// <see cref="IReadOnlyList{ParameterBinding}"/>，0 参与 1 参子句彻底消除 <c>new ParameterBinding[1]</c>
+/// 堆数组分配；单贡献者查询的参数提取直接返回该节点引用，零额外分配。</para></summary>
+internal sealed class ClauseNode : IReadOnlyList<ParameterBinding>
 {
     public readonly ClauseNode? Previous;
     public readonly QueryClause Clause;
     public readonly int Count;
     /// <summary>追加序的子句文本累积哈希——<c>HashCode.Combine(previous?.ClausesHash ?? 0, clause.Sql)</c>。</summary>
     public readonly int ClausesHash;
+
+    private readonly ParameterBinding _singleParameter;
+    private readonly bool _hasSingleParameter;
 
     public ClauseNode(ClauseNode? previous, in QueryClause clause)
     {
@@ -76,4 +73,30 @@ internal sealed class ClauseNode
         Count = previous?.Count + 1 ?? 1;
         ClausesHash = System.HashCode.Combine(previous?.ClausesHash ?? 0, clause.Sql);
     }
+
+    public ClauseNode(ClauseNode? previous, QueryClauseKind kind, string sql, in ParameterBinding singleParameter, bool qualifyColumn = false)
+    {
+        Previous = previous;
+        _singleParameter = singleParameter;
+        _hasSingleParameter = true;
+        Clause = new QueryClause(kind, sql, this, qualifyColumn);
+        Count = previous?.Count + 1 ?? 1;
+        ClausesHash = System.HashCode.Combine(previous?.ClausesHash ?? 0, sql);
+    }
+
+    int IReadOnlyCollection<ParameterBinding>.Count => _hasSingleParameter ? 1 : 0;
+
+    ParameterBinding IReadOnlyList<ParameterBinding>.this[int index]
+        => _hasSingleParameter && index == 0
+            ? _singleParameter
+            : throw new ArgumentOutOfRangeException(nameof(index));
+
+    IEnumerator<ParameterBinding> IEnumerable<ParameterBinding>.GetEnumerator()
+    {
+        if (_hasSingleParameter)
+            yield return _singleParameter;
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
+        => ((IEnumerable<ParameterBinding>)this).GetEnumerator();
 }

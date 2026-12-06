@@ -15,10 +15,15 @@ namespace PalORM.PostgreSql;
 /// （P1-8），临时表仍跨池租客可见，需隔离时用独立连接。</para></summary>
 public sealed class PostgreSqlProvider : IDbProvider
 {
-    /// <summary>连接判死（2026-11-04，FLT-4）：57P01/57P02/57P03 = 管理命令终止、后端崩溃、
-    /// 无法连接。这些形态下旧连接不可复用，会话会在下次建命令前重建。</summary>
+    /// <summary>连接判死（2026-11-04，FLT-4；M13 2026-12-03 补全）：57P01/57P02/57P03 = 管理命令终止、
+    /// 后端崩溃、无法连接；另覆盖 SqlState == null 时的底层 IOException/SocketException 断线。</summary>
     public static bool IsConnectionFailure(Exception exception)
-        => (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" })
+        => (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" or "57P05" or "08003" or "08006" })
+            || (exception is NpgsqlException { SqlState: null } npg
+                && (npg.InnerException is System.IO.IOException or System.Net.Sockets.SocketException
+                    || npg.Message.Contains("Reading as fast as possible", System.StringComparison.Ordinal)
+                    || npg.Message.Contains("Exception while reading from stream", System.StringComparison.Ordinal)
+                    || npg.Message.Contains("Exception while writing to stream", System.StringComparison.Ordinal)))
             // 连接被外部终止后驱动抛的是普通 InvalidOperationException（非 NpgsqlException）
             || (exception is InvalidOperationException invalid && invalid.Message.Contains("Connection is not open", System.StringComparison.Ordinal));
 
@@ -29,15 +34,40 @@ public sealed class PostgreSqlProvider : IDbProvider
     public static SqlDialect Dialect => SqlDialect.PostgreSql;
 
     /// <summary>2026-10-22 终审 P1-8：池化租出复位——RESET ALL 清 GUC、RESET ROLE 清角色。
-    /// 不用 DISCARD ALL：Npgsql auto-prepare 语句会被服务端销毁而客户端缓存仍持有。</summary>
+    /// 不用 DISCARD ALL：Npgsql auto-prepare 语句会被服务端销毁而客户端缓存仍持有。
+    /// <para><b>F16（2026-12-04，P1-12）</b>：RESET ALL 把会话 GUC 回到<b>启动默认</b>——
+    /// Npgsql 对连接串 <c>Search Path</c>/<c>Timezone</c>/<c>Application Name</c> 的设置在
+    /// 连接打开后下发（非 startup packet 语义），RESET 后即丢失：带
+    /// <c>Search Path=foo</c> 的池化连接第二次租出起查的是默认 <c>"$user", public</c>。
+    /// 复位末尾经 <c>set_config</c> 重放这三个连接串显式值（参数化，值不经字符串拼接）。
+    /// 同一命令文本内顺序执行，单次往返。</para></summary>
     public static async Task ResetConnectionStateAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
+        var builder = new NpgsqlConnectionStringBuilder(connection.ConnectionString);
         await using DbCommand command = connection.CreateCommand();
         command.CommandTimeout = commandTimeoutSeconds;
-        command.CommandText = "RESET ALL; RESET ROLE";
+        var sql = new System.Text.StringBuilder("RESET ALL; RESET ROLE");
+        AppendReplay(command, sql, builder.SearchPath, "search_path");
+        AppendReplay(command, sql, builder.Timezone, "timezone");
+        AppendReplay(command, sql, builder.ApplicationName, "application_name");
+        command.CommandText = sql.ToString();
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>F16：把连接串显式给出的会话参数经 <c>set_config</c> 重放（参数化——值不进 SQL 文本）。
+    /// 空/未给出时跳过（RESET 已回到正确默认）。</summary>
+    private static void AppendReplay(DbCommand command, System.Text.StringBuilder sql, string? value, string gucName)
+    {
+        if (string.IsNullOrEmpty(value))
+            return;
+        string parameterName = "@replay_" + gucName;
+        sql.Append("; SELECT set_config('").Append(gucName).Append("', ").Append(parameterName).Append(", false)");
+        DbParameter parameter = command.CreateParameter();
+        parameter.ParameterName = parameterName;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
     }
 
     /// <summary>P2-2：池化空闲会话租出前的轻量探活。</summary>
@@ -84,14 +114,17 @@ public sealed class PostgreSqlProvider : IDbProvider
         // 形态下不成立（每租户一条连接串 = 无界增长，且值含凭据副本）——上限封顶 + 满清
         // 自愈（FormattableSqlFormatter 同纪律：改写是纯函数，重建成本远低于冻结）。
         // 工厂失败（非法连接串）不缓存，异常照旧传播。
-        if (RewrittenConnectionStringCache.Count >= RewrittenCacheCapacity)
-            RewrittenConnectionStringCache.Clear();
-        string rewritten = RewrittenConnectionStringCache.GetOrAdd(
-            (connectionString, options.MaxPoolSize, options.MinPoolSize,
-                options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes,
-                options.PrepareCacheSize, options.PrepareThreshold),
-            static (key, opts) => RewriteConnectionString(key.ConnectionString, opts),
-            options);
+        var cacheKey = (ConnectionStringFingerprint.Compute(connectionString), options.MaxPoolSize,
+            options.MinPoolSize, options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes,
+            options.PrepareCacheSize, options.PrepareThreshold);
+        // OPT-3（2026-12-03）：无锁 TryGetValue 快路径，仅未命中时检查容量，消除每次建连的 Count 全桶锁
+        if (!RewrittenConnectionStringCache.TryGetValue(cacheKey, out string? rewritten))
+        {
+            rewritten = RewriteConnectionString(connectionString, options);
+            if (RewrittenConnectionStringCache.Count >= RewrittenCacheCapacity)
+                RewrittenConnectionStringCache.Clear();
+            RewrittenConnectionStringCache.TryAdd(cacheKey, rewritten);
+        }
         return new NpgsqlConnection(rewritten);
     }
 
@@ -99,8 +132,12 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// 键空间上限 = 连接串变体数 × 池参数组合数（应用内通常个位数），与
     /// <see cref="QuotedInsertTargetCache"/> 同族的有限键集豁免。工厂失败（非法连接串）
     /// 不缓存，异常照旧传播。</summary>
+    /// <remarks>F19（2026-12-04，P1-15）：键用连接串 64 位指纹（FNV-1a）而非明文——明文键会让
+    /// 含密码的连接串常驻进程堆并可被内存 dump 读出（P0 凭据红线）。指纹碰撞仅表现为两个
+    /// 连接串共享改写结果（改写是纯函数，同旋钮下结果一致；不同旋钮组合由其余键字段隔开），
+    /// 不会产生错误连接串。</remarks>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (string ConnectionString, int MaxPoolSize, int MinPoolSize, int PoolIdleTimeoutSeconds,
+        (ulong ConnectionStringFingerprint, int MaxPoolSize, int MinPoolSize, int PoolIdleTimeoutSeconds,
             int PoolLifetimeMinutes, int PrepareCacheSize, int PrepareThreshold), string>
         RewrittenConnectionStringCache = new();
 
@@ -243,16 +280,22 @@ public sealed class PostgreSqlProvider : IDbProvider
         return 0;
     }
 
-    /// <summary>DEC-4（ADR-X）：DateTime 归一 UTC——与 timestamptz 列语义一致（Local 转 UTC 时刻，
-    /// Unspecified 按 UTC 标记），避免本地时区静默偏移。</summary>
-    private static object? NormalizeDateTime(object? value)
+    /// <summary>H20（2026-12-03）：无装箱值类型 DateTime 归一，供 Binary COPY WriteDateTime 使用。</summary>
+    private static DateTime NormalizeDateTimeValue(DateTime dt)
     {
-        if (value is not DateTime dt || dt.Kind == DateTimeKind.Utc)
-            return value;
+        if (dt.Kind == DateTimeKind.Utc)
+            return dt;
         return dt.Kind == DateTimeKind.Local
             ? dt.ToUniversalTime()
             : new DateTime(dt.Ticks, DateTimeKind.Utc);
     }
+
+    /// <summary>DEC-4（ADR-X）：DateTime 归一 UTC——与 timestamptz 列语义一致（Local 转 UTC 时刻，
+    /// Unspecified 按 UTC 标记），避免本地时区静默偏移。</summary>
+    private static object? NormalizeDateTime(object? value)
+        => value is DateTime dt && dt.Kind != DateTimeKind.Utc
+            ? NormalizeDateTimeValue(dt)
+            : value;
 
     /// <summary>执行前归一已绑定参数（DEC-4 的兜底面，2026-11-23）：<see cref="IDbProvider.NormalizeCommandParameters"/>。
     /// <para>只处理 <c>DateTime</c>（单值）与 <c>DateTime[]</c>（UNNEST 数组形态的元素），其余原样；
@@ -264,6 +307,61 @@ public sealed class PostgreSqlProvider : IDbProvider
     {
         ArgumentNullException.ThrowIfNull(command);
         NormalizeParameterCollection(command.Parameters);
+    }
+
+    /// <summary>OPT-9（2026-12-03）：PG 零装箱强类型参数创建（JIT 编译期按 typeof(T) 折叠分支）。</summary>
+    public static DbParameter? CreateTypedParameter<T>(string name, T value)
+    {
+        if (typeof(T) == typeof(DateTime))
+        {
+            DateTime dt = System.Runtime.CompilerServices.Unsafe.As<T, DateTime>(ref value);
+            return new NpgsqlParameter<DateTime>(name, NormalizeDateTimeValue(dt));
+        }
+        if (typeof(T) == typeof(DateTime?))
+        {
+            DateTime? ndt = System.Runtime.CompilerServices.Unsafe.As<T, DateTime?>(ref value);
+            return ndt.HasValue
+                ? new NpgsqlParameter<DateTime>(name, NormalizeDateTimeValue(ndt.Value))
+                : new NpgsqlParameter(name, DBNull.Value);
+        }
+        if (value is null)
+            return new NpgsqlParameter(name, DBNull.Value);
+        return new NpgsqlParameter<T>(name, value);
+    }
+
+    /// <summary>OPT-9（2026-12-03）：PG 零装箱强类型参数就地更新。</summary>
+    public static void SetParameterValue<T>(DbParameter parameter, T value)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        if (typeof(T) == typeof(DateTime))
+        {
+            DateTime dt = NormalizeDateTimeValue(System.Runtime.CompilerServices.Unsafe.As<T, DateTime>(ref value));
+            if (parameter is NpgsqlParameter<DateTime> typedDt)
+                typedDt.TypedValue = dt;
+            else
+                parameter.Value = dt;
+            return;
+        }
+        if (parameter is NpgsqlParameter<T> typed && value is not null)
+        {
+            typed.TypedValue = value;
+            return;
+        }
+        parameter.Value = value is null ? DBNull.Value : NormalizeDateTime(value);
+    }
+
+    /// <summary>H11（2026-12-03）：复制参数到 DbBatchCommand 时保留 <see cref="NpgsqlDbType"/>
+    /// （如 Jsonb/Array/TimestampTz 等扩展类型），避免通过通用 DbType 丢失类型提示。</summary>
+    public static void CopyParameterValue(DbParameter source, DbParameter target)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(target);
+        target.ParameterName = source.ParameterName;
+        if (source is NpgsqlParameter npgSrc && target is NpgsqlParameter npgDst)
+            npgDst.NpgsqlDbType = npgSrc.NpgsqlDbType;
+        else
+            target.DbType = source.DbType;
+        target.Value = source.Value;
     }
 
     /// <summary><see cref="IDbProvider.NormalizeBatchCommandParameters"/> 的 PG 实现：
@@ -551,7 +649,7 @@ public sealed class PostgreSqlProvider : IDbProvider
         // 固化为"该类型永不再验证/向后续调用者重放故障"。
         if (!metadata.InsertBinderValidated)
         {
-            (Type, SqlDialect) probeKey = (typeof(T), Dialect);
+            (Type, SqlDialect, int) probeKey = (typeof(T), Dialect, PalORM_Runtime.RegistryGeneration);
             Lazy<Task> probe = InsertProbeLazyCache.GetOrAdd(
                 probeKey,
                 static (_, state) => new Lazy<Task>(
@@ -576,6 +674,34 @@ public sealed class PostgreSqlProvider : IDbProvider
         // （方法组转委托 + LINQ 迭代器 + string.Join 中间数组 + 每列一次 QuoteIdentifier）。
         // B18（2026-10-01）：COPY 命令文本同缓存，每批不再插值。
         (_, _, string copyCommand) = GetQuotedInsertTarget(typeof(T));
+        // S-02（2026-12-04）：COPY 列类型能力判定必须在事务开始前完成——Binary COPY 要求
+        // 每列显式 NpgsqlDbType，Unknown 无法写入（旧实现只跳过缓存、仍把数组交给
+        // PgCopyRowSink：首行可空列为 null 时真库报"无法写入未知类型"）。检出 Unknown 即
+        // 整次 BulkInsert 回退参数化多值 INSERT（MultiValueBulkInsert，与 MySQL
+        // local_infile=OFF 回退同一骨架）；该路径自建/接管事务，不能落在本方法随后创建的
+        // bulkTransaction 生命周期里。批宽取 SqlLimits.MaxRowsPerBatch——多值语句文本随
+        // 行数×列数增长，PG 的 COPY 侧 1000 行上限不适用于此形态。
+        Action<IBinaryRowSink, object>? copyWriter = metadata.CopyWriteRow;
+        Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
+        NpgsqlDbType[]? columnTypes = null;
+        if (copyWriter is not null && valuesBinder is not null)
+        {
+            columnTypes = GetOrBuildColumnTypes<T>(npgsqlConnection, binder, entities[0], columnCount);
+            if (Array.IndexOf(columnTypes, NpgsqlDbType.Unknown) >= 0)
+            {
+                return await MultiValueBulkInsert.ExecuteAsync(
+                    npgsqlConnection, transaction, entities,
+                    new BulkContext(
+                        Math.Min(batchSize, SqlLimits.MaxRowsPerBatch),
+                        SqlLimits.MaxBindParametersFor(Dialect),
+                        QuoteIdentifier, CreateParameter, commandTimeoutSeconds,
+                        IsolationLevel: isolationLevel,
+                        // F20（2026-12-04，P1-16）：COPY 回退路径执行前归一——DateTime Kind
+                        // 归一（DEC-4 兜底面）原只挂单条 CRUD 执行叶子，回退到多值 INSERT 时被绕过。
+                        NormalizeParameters: NormalizeCommandParameters),
+                    ct).ConfigureAwait(false);
+            }
+        }
         long total = 0;
         DbTransaction bulkTransaction = transaction
             ?? await npgsqlConnection.BeginTransactionAsync(isolationLevel, ct).ConfigureAwait(false);  // r6-N2
@@ -585,10 +711,8 @@ public sealed class PostgreSqlProvider : IDbProvider
         //（服务端已终止事务，回滚只会得到 "already completed" 噪音 + 一次徒劳往返），
         // 与 Core MultiValueBulkInsert 的 TrySkip 裁决同语义（经 BulkOperationFramework 共享）。
         bool commitAttempted = false;
-        // ITM-760(r21)：超时判定线索提升到方法级——catch 原本拿不到循环内的 timeoutCts，
-        // 只能用 "!ct.IsCancellationRequested && timeout>0" 近似，驱动自抛 OCE 会被误标
-        // InfrastructureTimeout。现以方法级标志记录"本批超时 CTS 确已触发"。
-        bool[] timeoutFlag = [false];  // ITM-760：数组包装供 Register 回调写
+        // OPT-6（2026-12-03）：commandTimeoutSeconds <= 0 时不会创建超时 CTS，跳过 timeoutFlag 分配与注册
+        bool[]? timeoutFlag = commandTimeoutSeconds > 0 ? [false] : null;
 
         try
         {
@@ -606,27 +730,11 @@ public sealed class PostgreSqlProvider : IDbProvider
                 // 361 B/行。绑定改用生成器已产出的 BindInsertValues（只写 Value、
                 // 零创建），与 MultiValueBulkInsert 的 v4.6 池同一机制，无需改生成器。
                 // 旧版生成器模型程序集 BindInsertValues 为 null 时回退逐行 binder。
-                Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
-                // O1（2026-10-01）：定型 COPY 行写入器——生成器仅在全部可插入列的 provider
-                // 类型可直写（IBinaryRowSink 支持面）时发射；null 回退参数池路径（零行为变化）。
-                // 行循环走定型直写后，每行不再付值类型装箱（S1Row 形态 104 B/行）。
-                Action<IBinaryRowSink, object>? copyWriter = metadata.CopyWriteRow;
                 // 池的引用数组：参数对象仍留在 rowCommand.Parameters 内——
                 // SampleColumnTypes 从集合读每列 NpgsqlDbType（PG-4），脱离集合会丢失类型来源。
                 DbParameter[]? pool = null;
-                // PG-4：每列 NpgsqlDbType 的调用级缓存（首行绑定后采样一次）
-                NpgsqlDbType[]? columnTypes = null;
-                // O1：copyWriter 路径把"首行建池 + 类型采样"提升到批循环外——类型真源仍是
-                // 参数 DbType 采样（PG-4 单一来源不变），行循环只走定型直写。
-                // B17（2026-10-01 全 API 逐项轮）：类型数组按实体类型缓存——O1 路径的
-                // "建池 + 采样"只为 NpgsqlDbType 真源服务（行循环走定型直写不读池）；
-                // 原实现每次 BulkInsert 调用都付 columnCount 个参数对象 + 装箱 + 采样读，
-                // 缓存命中后整段跳过。同一 Type 的列集在进程内恒定（Register 拒绝重复注册，
-                // 热重载不改变类型级元数据），校验降频与 B9（probe 结果缓存）同口径。
-                if (copyWriter is not null && valuesBinder is not null)
-                {
-                    columnTypes = GetOrBuildColumnTypes<T>(rowCommand, binder, entities[0], columnCount);
-                }
+                // O1：copyWriter / valuesBinder / columnTypes 已在事务开始前解析（S-02），
+                // 含 Unknown 的形态已整体回退多值 INSERT，此处只消费结果。
                 for (int start = 0; start < entities.Count; start += batchSize)
                 {
                     int end = Math.Min(start + batchSize, entities.Count);
@@ -638,9 +746,12 @@ public sealed class PostgreSqlProvider : IDbProvider
                     try
                     {
                         CancellationToken commandCt = timeoutCts?.Token ?? ct;
-                        // ITM-760：注册回调记录超时触发（回调先于 OCE 抛出点的传播）
-                        using CancellationTokenRegistration reg = commandCt.Register(
-                            static state => ((bool[])state!)[0] = true, timeoutFlag);
+                        // M13 + OPT-6：每批重置 timeoutFlag；仅实际存在超时 CTS 时注册回调
+                        if (timeoutFlag is not null)
+                            Volatile.Write(ref timeoutFlag[0], false);
+                        using CancellationTokenRegistration reg = timeoutCts is not null && timeoutFlag is not null
+                            ? timeoutCts.Token.Register(static state => Volatile.Write(ref ((bool[])state!)[0], true), timeoutFlag)
+                            : default;
                         NpgsqlBinaryImporter importer = await npgsqlConnection.BeginBinaryImportAsync(
                             copyCommand, commandCt)
                             .ConfigureAwait(false);
@@ -713,11 +824,8 @@ public sealed class PostgreSqlProvider : IDbProvider
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested
                         && timeoutCts is not null && timeoutCts.IsCancellationRequested)
                     {
-                        // ITM-869（r23）：超时触发的状态补记——Cancel() 先置 token 状态再执行注册回调，
-                        // WriteRow 行边界的轮询检查可在回调执行前抛 OCE（timeoutFlag 仍 false），
-                        // 外层 wrapAsTimeout 判定随之失守（超时以裸 OCE 逃逸，熔断/超时分类 miss）。
-                        // 本 filter 在 timeoutCts.Dispose() 前执行，状态读取时序安全。
-                        timeoutFlag[0] = true;
+                        if (timeoutFlag is not null)
+                            Volatile.Write(ref timeoutFlag[0], true);
                         throw;
                     }
                     finally
@@ -764,7 +872,7 @@ public sealed class PostgreSqlProvider : IDbProvider
             // 先判定是否包装，再以最终抛出对象为主异常挂载。
             bool wrapAsTimeout = exception is OperationCanceledException
                 && !ct.IsCancellationRequested
-                && timeoutFlag[0];  // ITM-760：本批超时 CTS 确已触发（驱动自抛 OCE 不会置位）
+                && timeoutFlag is not null && Volatile.Read(ref timeoutFlag[0]);
             Exception thrown = exception;
             if (wrapAsTimeout)
             {
@@ -782,7 +890,11 @@ public sealed class PostgreSqlProvider : IDbProvider
                 && (!commitAttempted
                     || !BulkOperationFramework.TrySkipRollbackAfterCommitFailure(thrown)))
             {
-                await BulkOperationFramework.RollbackPreservingAsync(bulkTransaction, thrown, commandTimeoutSeconds, ct)
+                // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
+                // H1 修复同口径）——调用方取消触发的批失败不得让回滚自身被取消，否则服务端
+                // 事务悬置到连接归还并持续持锁。
+                await BulkOperationFramework.RollbackPreservingAsync(
+                    bulkTransaction, thrown, commandTimeoutSeconds, CancellationToken.None)
                     .ConfigureAwait(false);
             }
             throw thrown;
@@ -810,15 +922,12 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// <para>B18（2026-10-01 全 API 逐项轮）：值扩为三元组含 COPY 命令文本——原实现每批
     /// 1 个插值字符串（内容只由 Type 决定，恒定）。</para></summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Type EntityType, SqlDialect Dialect),
+        (Type EntityType, SqlDialect Dialect, int Generation),
         Lazy<(string QuotedTable, string QuotedColumns, string CopyCommand)>>
         QuotedInsertTargetCache = new();
 
-    /// <summary>R50（2026-09-26）：INSERT binder 首次探测的每 (Type, Dialect) 单实例化
-    /// （机制与失败摘除语义见 <c>BulkInsertAsync</c> 内注释）。键空间同
-    /// <see cref="QuotedInsertTargetCache"/>（实体数 × 3，天然有限）。</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Type EntityType, SqlDialect Dialect), Lazy<Task>> InsertProbeLazyCache = new();
+        (Type EntityType, SqlDialect Dialect, int Generation), Lazy<Task>> InsertProbeLazyCache = new();
 
     /// <summary>R49 可观测面：COPY 目标引用形态的实际构建次数（缓存未命中且抢到桶锁时 +1）。
     /// 仅测试读（Integration 并发夹具断言首次并发只构建一次）；生产路径每次 BulkInsertAsync
@@ -835,7 +944,9 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// 失败即摘除：Lazy 会缓存已完成的 Task/值（含故障），不摘除会把一次构建失败固化。</para></summary>
     private static (string QuotedTable, string QuotedColumns, string CopyCommand) GetQuotedInsertTarget(Type entityType)
     {
-        (Type EntityType, SqlDialect Dialect) key = (entityType, Dialect);
+        // H21（2026-12-03）：绑定 RegistryGeneration，重注册/热重载后自动失效不返过期 SQL
+        (Type EntityType, SqlDialect Dialect, int Generation) key =
+            (entityType, Dialect, PalORM_Runtime.RegistryGeneration);
         Lazy<(string QuotedTable, string QuotedColumns, string CopyCommand)> lazy = QuotedInsertTargetCache.GetOrAdd(
             key,
             static (k, _) => new Lazy<(string QuotedTable, string QuotedColumns, string CopyCommand)>(
@@ -946,27 +1057,41 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// （类型由生成器静态决定，同一进程内恒定；PG-4/S3 的"binder 显式 DbType → 采样"
     /// 真源仅在首次构建时执行一次）。键空间 = 实体数，天然有限。并发首次构建可重复
     /// （纯函数、同值），与 DataSessionCache 的 TryGetValue/TryAdd 纪律一致。</summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, NpgsqlDbType[]>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        (Type EntityType, int Generation), NpgsqlDbType[]>
         CopyColumnTypesCache = new();
 
-    /// <summary>B17：取（或首建）列类型数组——未命中时走原"清参 + binder + 参数数校验 +
-    /// 采样"路径（首行实体仅用于本次构建）。</summary>
+    /// <summary>B17 + H21（2026-12-03）：键纳入 RegistryGeneration；S-02（2026-12-04）：
+    /// 未命中时自建探测命令采样（调用方不再传长期存活的 rowCommand），含 Unknown 的数组
+    /// 不写缓存（防永久毒化），由调用方据此整批回退非 COPY 路径。缓存命中零命令分配。</summary>
     private static NpgsqlDbType[] GetOrBuildColumnTypes<T>(
-        DbCommand rowCommand, Action<DbCommand, object, int> binder, T firstEntity, int columnCount)
+        NpgsqlConnection connection, Action<DbCommand, object, int> binder, T firstEntity, int columnCount)
         where T : class
     {
-        if (CopyColumnTypesCache.TryGetValue(typeof(T), out NpgsqlDbType[]? cached))
+        (Type, int) key = (typeof(T), PalORM_Runtime.RegistryGeneration);
+        if (CopyColumnTypesCache.TryGetValue(key, out NpgsqlDbType[]? cached))
             return cached;
 
-        // PARAM-REUSE-OK[carrier] rowCommand 仅用于采样列类型，从不执行（类型按类型缓存）
-        rowCommand.Parameters.Clear();
-        binder(rowCommand, firstEntity, 0);
-        if (rowCommand.Parameters.Count != columnCount)
+        // PARAM-REUSE-OK[carrier] 探测命令仅用于采样列类型，从不执行（类型按类型缓存）
+        using DbCommand probeCommand = connection.CreateCommand();
+        probeCommand.Parameters.Clear();
+        binder(probeCommand, firstEntity, 0);
+        if (probeCommand.Parameters.Count != columnCount)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' generated {columnCount} insert columns but " +
-                $"{rowCommand.Parameters.Count} parameters.");
-        NpgsqlDbType[] built = SampleColumnTypes(rowCommand, columnCount);
-        CopyColumnTypesCache.TryAdd(typeof(T), built);
+                $"{probeCommand.Parameters.Count} parameters.");
+        NpgsqlDbType[] built = SampleColumnTypes(probeCommand, columnCount);
+        bool hasUnknown = false;
+        for (int i = 0; i < built.Length; i++)
+        {
+            if (built[i] == NpgsqlDbType.Unknown)
+            {
+                hasUnknown = true;
+                break;
+            }
+        }
+        if (!hasUnknown)
+            CopyColumnTypesCache.TryAdd(key, built);
         return built;
     }
 
@@ -1028,9 +1153,8 @@ public sealed class PostgreSqlProvider : IDbProvider
 
         /// <inheritdoc />
         public void WriteDateTime(int ordinal, DateTime value)
-            // DEC-4 补面（2026-11-24）：O1 定型直写绕过参数对象，必须在此归一（同 WriteRow 兜底）。
-            => _importer.Write(value.Kind == DateTimeKind.Utc ? value : NormalizeDateTime(value),
-                _columnTypes[ordinal]);
+            // H20（2026-12-03）：改走值类型 NormalizeDateTimeValue，彻底消除 UTC/非 UTC 全路径装箱
+            => _importer.Write(NormalizeDateTimeValue(value), _columnTypes[ordinal]);
 
         /// <inheritdoc />
         public void WriteDateTimeOffset(int ordinal, DateTimeOffset value)

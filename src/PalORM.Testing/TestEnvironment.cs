@@ -80,14 +80,27 @@ public static class TestEnvironment
     /// <exception cref="InvalidDataException">连接串模板格式非法（未闭合 <c>${</c> 或占位符名为空）。
     /// ITM-746(r21)：异常消息不回显模板内容（模板可能含字面量凭据），仅报偏移量。</exception>
     public static string ResolvePostgreSqlConnectionString()
-        => ResolveWithFullOverride(Settings.ConnectionStrings.PostgreSql, _pgFullEnvVar);
+    {
+        // M13（2026-12-03）：纯环境变量覆盖优先，不强依赖 appsettings.test.json 文件存在
+        LoadDotEnvIfPresent();
+        string? full = Environment.GetEnvironmentVariable(_pgFullEnvVar);
+        return !string.IsNullOrEmpty(full)
+            ? full
+            : ResolveWithFullOverride(Settings.ConnectionStrings.PostgreSql, _pgFullEnvVar);
+    }
 
     /// <summary>解析 MySQL 连接串。同 PG 的优先级规则。</summary>
     /// <exception cref="InvalidOperationException">占位符对应的环境变量未设置。</exception>
     /// <exception cref="InvalidDataException">连接串模板格式非法（未闭合 <c>${</c> 或占位符名为空）。
     /// ITM-746(r21)：异常消息不回显模板内容（模板可能含字面量凭据），仅报偏移量。</exception>
     public static string ResolveMySqlConnectionString()
-        => ResolveWithFullOverride(Settings.ConnectionStrings.MySql, _mySqlFullEnvVar);
+    {
+        LoadDotEnvIfPresent();
+        string? full = Environment.GetEnvironmentVariable(_mySqlFullEnvVar);
+        return !string.IsNullOrEmpty(full)
+            ? full
+            : ResolveWithFullOverride(Settings.ConnectionStrings.MySql, _mySqlFullEnvVar);
+    }
 
     /// <summary>SQLite 连接串（无凭据，固定 <c>Data Source=:memory:</c>）。</summary>
     public static string ResolveSqliteConnectionString()

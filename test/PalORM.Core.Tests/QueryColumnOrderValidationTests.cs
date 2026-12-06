@@ -97,8 +97,8 @@ public sealed class QueryColumnOrderValidationTests
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
         await SeedAsync(session);
 
-        await using GridReader grid = await session.From<ColumnOrderEntity>()
-            .QueryMultipleAsync($"SELECT Id, last_name, first_name FROM colorder");
+        await using GridReader grid = await session
+            .QueryMultipleAsync<ColumnOrderEntity>($"SELECT Id, last_name, first_name FROM colorder");
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await grid.ReadAsync<ColumnOrderEntity>());
 
@@ -111,8 +111,8 @@ public sealed class QueryColumnOrderValidationTests
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
         await SeedAsync(session);
 
-        await using GridReader grid = await session.From<ColumnOrderEntity>()
-            .QueryMultipleAsync($"SELECT Id, last_name, first_name FROM colorder");
+        await using GridReader grid = await session
+            .QueryMultipleAsync<ColumnOrderEntity>($"SELECT Id, last_name, first_name FROM colorder");
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await grid.ReadFirstAsync<ColumnOrderEntity>());
     }
@@ -123,8 +123,8 @@ public sealed class QueryColumnOrderValidationTests
         await using DataSession<SqliteProvider> session = await CreateSessionAsync(validate: false);
         await SeedAsync(session);
 
-        await using GridReader grid = await session.From<ColumnOrderEntity>()
-            .QueryMultipleAsync($"SELECT Id, last_name, first_name FROM colorder");
+        await using GridReader grid = await session
+            .QueryMultipleAsync<ColumnOrderEntity>($"SELECT Id, last_name, first_name FROM colorder");
         var rows = await grid.ReadAsync<ColumnOrderEntity>();
 
         await Assert.That(rows[0].FirstName).IsEqualTo("Lovelace");
