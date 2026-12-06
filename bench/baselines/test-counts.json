@@ -13,8 +13,8 @@
     "passed": 318
   },
   "PalORM.Integration.Tests": {
-    "passed": 743,
-    "externalDatabase": 259,
+    "passed": 759,
+    "externalDatabase": 270,
     "families": {
       "concurrency": 29,
       "dialect": 132,

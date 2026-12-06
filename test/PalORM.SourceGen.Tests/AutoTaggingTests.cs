@@ -171,9 +171,12 @@ public class AutoTaggingTests
         await Assert.That($"count={interceptCount} missing=[{missing}]").IsEqualTo("count=9 missing=[]");
 
         // API-10 缺口收口：会话宿主拦截器签名与转发形态（无 Tag，泛型实参 <T> 显式）。
+        // B3（2026-12-06）：转发参数随会话入口扩至 5 参（含 enableTracing/metricsName）。
         await Assert.That(generated.Contains(
             "global::PalORM.DataSession<TProvider> session", StringComparison.Ordinal)
-            && generated.Contains("session.QueryMultipleAsync<T>(sql, readFromReplica, ct)", StringComparison.Ordinal)).IsTrue();
+            && generated.Contains(
+                "session.QueryMultipleAsync<T>(sql, readFromReplica, enableTracing, metricsName, ct)",
+                StringComparison.Ordinal)).IsTrue();
 
         // ITM-914 签名正确性锁（文本级）：三个多参/双泛型终态的拦截签名必须逐字含类型参数与
         // 全部参数。旧硬编码 <T> 两参模板（撤模板化）下生成的是错误签名——计数断言无判别力
@@ -189,7 +192,9 @@ public class AutoTaggingTests
         await Assert.That(generated.Contains(
             "QueryMultipleAsync_AutoTag_", StringComparison.Ordinal)
             && generated.Contains("global::System.FormattableString sql", StringComparison.Ordinal)
-            && generated.Contains(".QueryMultipleAsync<T>(sql, readFromReplica, ct)", StringComparison.Ordinal)).IsTrue();
+            && generated.Contains(
+                ".QueryMultipleAsync<T>(sql, readFromReplica, enableTracing, metricsName, ct)",
+                StringComparison.Ordinal)).IsTrue();
     }
 
     private static readonly string[] s_allNineTerminalNames =

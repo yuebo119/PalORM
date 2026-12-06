@@ -60,15 +60,15 @@ internal static class AutoTaggingEmitter
             ExpectedParamCount: 6),
         // API-10 缺口收口（2026-12-05）：会话实例方法宿主——DataSession<TProvider>.QueryMultipleAsync<T>。
         // 7.2.0 删除 builder 旧宿主后，这是多结果集的唯一入口（自动标签只覆盖此形态）。
-        // 目标方法 1 个类型参数（T；TProvider 来自类型），3 个参数；拦截器是扩展方法形态
-        // （this 接收者 = 会话实例），转发不带 Tag（DataSession 无 Tag 面）。
+        // B3（2026-12-06）：会话入口补 enableTracing/metricsName 两参——签名模板与参数个数同步
+        // 为 5 参（否则参数个数门控把调用点过滤掉，自动标签在会话宿主上静默失效）。
         new TerminalMethod("QueryMultipleAsync", "global::System.Threading.Tasks.ValueTask<global::PalORM.GridReader>",
             TypeParams: "<TProvider, T>",
-            Params: "(this global::PalORM.DataSession<TProvider> session, global::System.FormattableString sql, bool readFromReplica = false, global::System.Threading.CancellationToken ct = default)",
+            Params: "(this global::PalORM.DataSession<TProvider> session, global::System.FormattableString sql, bool readFromReplica = false, bool enableTracing = false, string? metricsName = null, global::System.Threading.CancellationToken ct = default)",
             Constraints: "where TProvider : global::PalORM.IDbProvider where T : class, new()",
-            ForwardArgs: "sql, readFromReplica, ct",
+            ForwardArgs: "sql, readFromReplica, enableTracing, metricsName, ct",
             ExpectedTypeParamCount: 1,
-            ExpectedParamCount: 3,
+            ExpectedParamCount: 5,
             ContainingTypeName: "DataSession",
             ForwardTemplate: "session.{name}<T>({args})"),
     }.ToImmutableArray();
