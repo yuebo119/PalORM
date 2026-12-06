@@ -141,6 +141,7 @@ partial class Program
         ["DataSession.Transactions.cs"] = "事务控制语句 BEGIN/COMMIT/ROLLBACK（方案 §4.7 白名单）",
         ["DataSession.cs"] = "会话 setup SQL、连接重建 setup、健康检查探针（Kind=Setup/HealthCheck）",
         ["DataSession_Bulk.cs"] = "引擎能力探测 SQL（本地能力判定，Kind=Setup + isInternal）",
+        ["DataSession.JsonTable.cs"] = "MySQL JSON_TABLE 引擎能力探测 SQL（Kind=Setup，同 json_each 探测口径；键集读写走内核）",
         ["MultiValueBulkInsert.cs"] = "Provider COPY 骨架（方案 §4.7 Provider 白名单；由 Provider 内部调用，无会话上下文）",
         ["RowPreparedBulkInsert.cs"] = "Provider COPY 骨架（同上）",
         ["QueryBuilderExtensions.cs"] = "无会话直连形态（builder 直连/GridReader 流式集）——无 IQuerySessionResilience 可注入",

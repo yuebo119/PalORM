@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1905 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 1913 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -153,7 +153,7 @@
 | `QueryFirstAsync<T>(...)` / `QuerySingleAsync<T>(...)` | 限制行数 |
 | `ScalarAsync<T>(FormattableString)` | 标量 |
 | `GetAsync<T>(object key)` | 按主键 |
-| `GetByKeyManyAsync<T>(IReadOnlyList<object> keys)` | 多键点读：SQLite 单参数 `json_each`、PostgreSQL `= ANY(数组)`、MySQL 分批 `IN`（方言感知）。软删/租户过滤照常适用；缺键静默跳过、空集合不发 SQL、返回顺序不承诺输入序。实测比逐键 `GetAsync` 快 5.0~7.8 倍、内存低 3.2~3.5 倍（`bench/crossbench/ReadManyProbe`，2026-11-05） |
+| `GetByKeyManyAsync<T>(IReadOnlyList<object> keys)` | 多键点读：SQLite 单参数 `json_each`、PostgreSQL `= ANY(数组)`、MySQL 单参数 `JSON_TABLE`（8.0.4+；更低版本与 Guid/byte[] 等键形态回退分批 `IN`）。软删/租户过滤照常适用；缺键静默跳过、空集合不发 SQL、返回顺序不承诺输入序。实测比逐键 `GetAsync` 快 5.0~7.8 倍、内存低 3.2~3.5 倍（`bench/crossbench/ReadManyProbe`，2026-11-05）；MySQL `JSON_TABLE` 对 20K 键比 `IN` 分批快 2.1 倍（`tmp/probe-json-table`，2026-12-06） |
 | `GetAllAsync<T>()` | 全表 |
 | `InsertAsync<T>(T)` → `T` | PG/SQLite RETURNING / MySQL LAST_INSERT_ID |
 | `UpdateAsync<T>(T)` | 乐观锁自动检查；[TenantAware] 的 tenant_id 不在 SET 内 |

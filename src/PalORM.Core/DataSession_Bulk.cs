@@ -186,6 +186,18 @@ public partial class DataSession<TProvider>
                 ct).ConfigureAwait(false);
         }
 
+        // C01（2026-12-06）：MySQL JSON_TABLE 单参数键集——探针 0.48× vs IN 分批 1000 键。
+        // 键形态（整型/字符串）与引擎版本（8.0.4+）双门控，不满足时保持下方 IN 分批路径。
+        if (!useArrayForm
+            && await ResolveJsonTableKeySetAsync<T>(info, keys, ct).ConfigureAwait(false) is { } jsonTableColumn)
+        {
+            return await RunInTransactionScopeAsync(
+                operation.Owner,
+                (tran, token) => ExecuteJsonTableDeleteAsync<T>(
+                    tran, info.Crud.ConvertDeleteKey, keys, identifiers, isSoftDelete, jsonTableColumn, token),
+                ct).ConfigureAwait(false);
+        }
+
         // BULK-001（2026-09-23）：本路径每批一次独立往返，批大小取"方言参数上限"与"单批行数上限"
         // 的较小者。原用 InClauseBatchSize（500，单语句内拼 IN 片段的约束）把 10 万键放大成 200 次往返；
         // PG/MySQL 为 5000（20 次），SQLite 受 999 参数上限约束（100 次；32766 大值经
@@ -262,6 +274,11 @@ public partial class DataSession<TProvider>
             && CanUseTypedJsonEach<T, TKey>(keys))
         {
             return BulkDeleteTypedJsonEachAsync<T, TKey>(keys, ct);
+        }
+        // C01（2026-12-06）：MySQL JSON_TABLE 泛型无装箱直通（同一键类型白名单与引擎门控）
+        if (CanUseTypedJsonTable<T, TKey>(keys))
+        {
+            return BulkDeleteTypedJsonTableAsync<T, TKey>(keys, ct);
         }
         // 回退：装箱后委托既有对象路径（单键/空列表/类型不匹配/数组形态不可用——
         // 单键装箱只 1 次，探针成本反高于收益；空列表保持对象路径的守卫次序语义）

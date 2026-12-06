@@ -1416,6 +1416,18 @@ public sealed partial class DataSession<TProvider>
         internal static Task<bool> JsonEachProbeTaskOrStart(Func<Task<bool>> factory)
             => JsonEachProbeTask ??= factory();
 
+        /// <summary>C01（2026-12-06）：MySQL JSON_TABLE 键集合形态的能力缓存（每 (TProvider, T)
+        /// 只探测一次）。false 含 MySQL &lt; 8.0.4 / MariaDB（无 JSON_TABLE 表函数）与连接级失败
+        /// 两类——均回退 IN 形态。读写方向共用同一能力位（引擎能力与方向无关）。</summary>
+        public static bool? JsonTableSupported;
+
+        /// <summary>C01：JSON_TABLE 引擎探测的单飞载体——并发首次调用只探一次（同 json_each）。</summary>
+        internal static Task<bool>? JsonTableProbeTask;
+
+        /// <summary>C01：取或创建单飞探测任务（赋值收进静态方法 —— S2696）。</summary>
+        internal static Task<bool> JsonTableProbeTaskOrStart(Func<Task<bool>> factory)
+            => JsonTableProbeTask ??= factory();
+
         /// <summary>B02（2026-12-04，P2-05）：SQL 槽代际——所有由注册表（表名/列集/过滤位）
         /// 派生的静态 SQL 槽共享一个代际号；<c>DataSessionCache.ClearForTesting</c> 递增
         /// <see cref="QueryBuilderShared.QualifiedColumnVersion"/> 后，下一次取用先清空全部槽，
@@ -1431,6 +1443,8 @@ public sealed partial class DataSession<TProvider>
                 return;
             GetByKeyManyJsonEach[0] = GetByKeyManyJsonEach[1] = GetByKeyManyJsonEach[2] = GetByKeyManyJsonEach[3] = null;
             GetByKeyManyArray[0] = GetByKeyManyArray[1] = GetByKeyManyArray[2] = GetByKeyManyArray[3] = null;
+            for (int slot = 0; slot < GetByKeyManyJsonTable.Length; slot++)
+                GetByKeyManyJsonTable[slot] = null;
             UpsertGuarded[0] = UpsertGuarded[1] = UpsertGuarded[2] = UpsertGuarded[3] = null;
             UpsertGuardedShape[0] = UpsertGuardedShape[1] = UpsertGuardedShape[2] = UpsertGuardedShape[3] = null;
             QuotedTableName = null;
@@ -1445,6 +1459,11 @@ public sealed partial class DataSession<TProvider>
 
         /// <summary>PT-3：多键点读 SQL 的 <c>= ANY(数组)</c> 形态 4 槽（布局同 json_each 槽）。</summary>
         public static readonly string?[] GetByKeyManyArray = new string?[4];
+
+        /// <summary>C01（2026-12-06）：多键点读 SQL 的 JSON_TABLE 形态 8 槽——4 个过滤位 ×
+        /// 2 个 COLUMNS 键形态（bit2=string 用 TEXT；否则整型用 BIGINT）。键形态位防止同一
+        /// 实体在 int/long 键混用时串用错误类型的语句。</summary>
+        public static readonly string?[] GetByKeyManyJsonTable = new string?[8];
 
         /// <summary>S1：多行 INSERT ... RETURNING 的引用列清单（(TProvider, T) 恒定）。</summary>
         public static string? InsertReturningQuotedColumns;
@@ -1955,6 +1974,11 @@ public sealed partial class DataSession<TProvider>
     /// <param name="keys">主键值集合（不得为 null，引用类型元素不得为 null）。</param>
     /// <param name="ct">取消令牌。</param>
     /// <returns>命中实体的列表，行数 ≤ <paramref name="keys"/> 的数量；顺序不承诺。</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3776:CognitiveComplexity",
+        Justification = "公共入口的守卫（null/空集/单主键/元素 null）+ 三条零装箱快路径门控"
+            + "（SQLite json_each / PG 数组 / MySQL JSON_TABLE）是方言分流的必然复杂度；"
+            + "抽分会重复元数据守卫或引入跨方法状态传递。")]
     public ValueTask<List<T>> GetByKeyManyAsync<T, TKey>(
         IReadOnlyList<TKey> keys, CancellationToken ct = default)
         where T : class, new()
@@ -1992,6 +2016,12 @@ public sealed partial class DataSession<TProvider>
             return GetByKeyManyTypedJsonEachEntryAsync<T, TKey>(keys, ct);
         if (typedFastPathAllowed && TProvider.Dialect == SqlDialect.PostgreSql && CanUseTypedKeyArrayCopy<T, TKey>(keys))
             return GetByKeyManyTypedPgArrayEntryAsync<T, TKey>(keys, ct);
+        // C01（2026-12-06）：MySQL JSON_TABLE 单参数键集（探针 0.48× vs IN 分批）。
+        // 不经 typedFastPathAllowed 门控：MySQL 的 RequiresElapsedCheck 恒 true（默认超时 > 0），
+        // 而 typed Entry/Core 自带 CommandTimeoutNormalizer 的 Begin/RunAsync 包装（与 SQLite
+        // typed 同构），故超时归一与零装箱正交。
+        if (TProvider.Dialect == SqlDialect.MySql && CanUseTypedJsonTable<T, TKey>(keys))
+            return GetByKeyManyTypedJsonTableEntryAsync<T, TKey>(keys, ct);
 
         object[] boxed = new object[keys.Count];
         for (int i = 0; i < boxed.Length; i++)
@@ -2263,7 +2293,12 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    /// <summary>多键点读执行核心：三条方言形态分流（json_each / = ANY / 分批 IN）。</summary>
+    /// <summary>多键点读执行核心：四条方言形态分流（json_each / JSON_TABLE / = ANY / 分批 IN）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3776:CognitiveComplexity",
+        Justification = "四种键集形态（json_each / MySQL JSON_TABLE / PG 数组 / IN 回退）与单批/分批"
+            + "两层循环是方言分流的必然复杂度；抽分会引入跨方法状态传递，损害可读性"
+            + "（BulkDeleteAsync 的同款抑制先例）。")]
     private async ValueTask<List<T>> GetByKeyManyCoreAsync<T>(
         EntityRuntimeInfo info, DbTransaction? activeTransaction, IReadOnlyList<object> keys, CancellationToken token)
         where T : class, new()
@@ -2319,6 +2354,14 @@ public sealed partial class DataSession<TProvider>
                     combinedJson.AddRange(chunk);
                 }
                 return CommandTimeoutNormalizer.Complete(combinedJson, startTimestamp, _commandTimeoutSeconds);
+            }
+
+            // ①b MySQL：JSON_TABLE 单参数键集（C01，2026-12-06；探针 0.48× vs IN 分批）
+            if (await ResolveJsonTableKeySetAsync<T>(info, keys, token).ConfigureAwait(false) is { } jsonTableColumn)
+            {
+                List<T> jsonTableRows = await ExecuteJsonTableReadAsync<T>(
+                    info, activeTransaction, keys, convertKey, jsonTableColumn, token).ConfigureAwait(false);
+                return CommandTimeoutNormalizer.Complete(jsonTableRows, startTimestamp, _commandTimeoutSeconds);
             }
 
             // ② PostgreSQL：原生数组 pk = ANY(@ids)（生成物提供主键数组构造器且 Provider 接受该元素类型）
