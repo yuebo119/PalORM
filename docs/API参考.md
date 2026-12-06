@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1913 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 1921 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -155,6 +155,7 @@
 | `GetAsync<T>(object key)` | 按主键 |
 | `GetByKeyManyAsync<T>(IReadOnlyList<object> keys)` | 多键点读：SQLite 单参数 `json_each`、PostgreSQL `= ANY(数组)`、MySQL 单参数 `JSON_TABLE`（8.0.4+；更低版本与 Guid/byte[] 等键形态回退分批 `IN`）。软删/租户过滤照常适用；缺键静默跳过、空集合不发 SQL、返回顺序不承诺输入序。实测比逐键 `GetAsync` 快 5.0~7.8 倍、内存低 3.2~3.5 倍（`bench/crossbench/ReadManyProbe`，2026-11-05）；MySQL `JSON_TABLE` 对 20K 键比 `IN` 分批快 2.1 倍（`tmp/probe-json-table`，2026-12-06） |
 | `GetAllAsync<T>()` | 全表 |
+| `DiagnoseBulkUpdateConflictsAsync<T, TKey>(keys, expectedVersions)` | 版本化批量更新的行级冲突诊断（ADR-P v2）：返回 `Missing`（删除/已软删/跨租户，与更新同视角）与 `VersionMismatch`（库内版本）。按输入序；空列表=无冲突；只读、不上更新热路径、不替代乐观锁判定。整型与字符串主键 |
 | `InsertAsync<T>(T)` → `T` | PG/SQLite RETURNING / MySQL LAST_INSERT_ID |
 | `UpdateAsync<T>(T)` | 乐观锁自动检查；[TenantAware] 的 tenant_id 不在 SET 内 |
 | `UpdateColumnsAsync<T>(T, [columns])` | 列子集更新：只 SET 选中列，未选列保持库内值；版本列照常 `+1`/冲突检测；租户谓词自动追加（宽表大值列只发被改列） |
