@@ -21,6 +21,8 @@
 | `assert-conformance-contracts.cs` | 契约覆盖账本门禁，双模式。源码侧（无参）：能力契约目录 10 条与方言契约目录 20 条的 ID 集合、`DialectUnsupported` 的 SQLite 豁免数、每条目断言数，与 `bench/baselines/conformance-contracts.json` 双向对账；只读源文件，与测试方法是否存在无关。报告侧（`--report <json>`）：按报告 `displayName` 数每条契约的执行次数（能力 1 次、方言 3 次），补「条目还在源码里但没跑」。两模式互补：源码侧证明声明存在，报告侧证明实际执行 | 源码侧 ✅ pre-commit + verify.yml gate；报告侧 ✅ verify.yml integration |
 | `diff-coverage.cs` | diff 覆盖率门禁（T1-diff，测试体系优化方案 T0-5）：只统计本次改动行、阈值 80%；白名单注释行/.g.cs/test·tools·scripts·docs。`-- <base> <head|""> <xml>...`，空 head 表示对工作树；`--self-check` 内嵌夹具自证（Linux/Windows 两种 XML 路径形态） | ✅ verify.yml unit |
 | `public-api-snapshot.cs` | 公开 API 基线快照（`--check` PR 比对，`--update` 显式冻结，`--archive <ver>` 归档到 `bench/baselines/public-api/v<ver>/` 供跨版本比对，`--root <path>` 读取另一份检出用于补历史基线；覆盖 5 个包含 SourceGen） | ✅ verify.yml unit |
+| `architecture-guard.cs` | 统一执行内核唯一性门禁（I1）：PalORM.Core 内除白名单外禁止直调 `DbCommand`/`DbBatch` 的 `Execute*`；文件级白名单附理由（内核 / 迁移 DDL / Provider COPY 骨架等），`--self-check` 三条夹具 | ✅ pre-commit + verify.yml gate |
+| `internal-contract-scan.cs` | 生成器发射面分类对账：生成的注册代码引用的每个 PalORM 类型必须落在「内部契约名单」或「用户 API 白名单」，未分类即红；名单漂移（漏登新内部契约）在同一处暴露 | ✅ pre-commit |
 | `flake-ledger.cs` | 每周 flake 台账（Core 3 次 / Integration 2 次独立进程；失败不自动重试；台账在 `artifacts/flake-ledger/`） | ✅ flake-ledger.yml 每周 |
 | `ci-health-check.cs` | CI 健康检查（CI-5）：最近 N 天（默认 7）各工作流结论，红即打印告警；`--strict` 有红 exit 1。数据源 `gh run list --json` | 手工 / 周度报告（分支保护配置后纳入） |
 

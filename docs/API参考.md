@@ -550,3 +550,5 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 `WithCache(key)` 的实际键 = `#c{连接指纹:x8}s{形状哈希:x8}:{租户作用域}:{userKey}`。形状哈希覆盖子句 SQL 文本、表名、实体类型、方言、Take/Skip 形态与参数个数，**不含参数值**——`key` 必须唯一标识本次查询的全部参数值，否则不同参数值会 false hit 返回旧结果。`WithCache(null/空白)` 抛 `ArgumentException`。
 
 legacy 载荷 `RegistryFragment.CommandSqls` / `CreateTableSql` 按 ADR-I/ADR-J 同窗口删除（非公共 API，不列上表）。
+
+<!-- B190-PROBE: dirty-tree marker must survive full verify -->

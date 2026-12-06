@@ -128,8 +128,10 @@ void ScanFile(string rel, string text, List<string> weakNotnull, List<string> ze
         var end = BlockEnd(text, bodyIndex);
         var block = text[attrIndex..(end + 1)];
         if (assertRe.IsMatch(block)) continue;
-        // helper 跟随：调用了本文件内含断言的方法即视为有断言（LINQ Any，方法名逐个转义后匹配调用点）
-        if (assertingHelpers.Any(h => Regex.IsMatch(block, $@"\b{Regex.Escape(h)}\s*\("))) continue;
+        // helper 跟随：调用了本文件内含断言的方法即视为有断言（LINQ Any，方法名逐个转义后匹配调用点）。
+        // 2026-12-06 修正：调用点可能带泛型实参（`RunCoreScenarioAsync<SqliteProvider, DiagCoreRow>(`），
+        // 原 `\s*\(` 在 `<` 前不匹配，把泛型 helper 调用误判成零断言。
+        if (assertingHelpers.Any(h => Regex.IsMatch(block, $@"\b{Regex.Escape(h)}\s*(?:<[^<>()]*>)?\s*\("))) continue;
         zeroAssert.Add($"{rel}:{name}");
     }
 }

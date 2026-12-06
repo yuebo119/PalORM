@@ -1326,7 +1326,8 @@ public static class QueryBuilderExtensions
     /// <para>ITM-548: 流式多结果集<b>不经过</b> IQueryInterceptor——GridReader 无单一 rowCount，
     /// 异常发生在调用方逐集读取阶段（本方法已返回），单端 OnBefore 会让 begin/end 配对型
     /// 拦截器泄漏。可观测性用 WithTracing/WithMetrics（QueryObservation 随 GridReader.DisposeAsync 收尾）。</para></summary>
-    internal static async ValueTask<GridReader> QueryMultipleCoreAsync<T>(this QueryBuilder<T> builder, FormattableString sql, CancellationToken ct = default) where T : class, new()
+    internal static async ValueTask<GridReader> QueryMultipleCoreAsync<T>(
+        this QueryBuilder<T> builder, FormattableString sql, CancellationToken ct = default) where T : class, new()
     {
         builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(sql);

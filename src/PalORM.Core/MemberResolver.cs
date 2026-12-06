@@ -31,7 +31,14 @@ internal static class MemberResolver
     internal static string GetMemberName<TEntity, TKey>(Expression<Func<TEntity, TKey>> member)
     {
         if (member.Body is MemberExpression { Expression: ParameterExpression } memberExpression) return memberExpression.Member.Name;
-        if (member.Body is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Operand: MemberExpression { Expression: ParameterExpression } unaryExpression }) return unaryExpression.Member.Name;
+        if (member.Body is UnaryExpression
+            {
+                NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked,
+                Operand: MemberExpression { Expression: ParameterExpression } unaryExpression,
+            })
+        {
+            return unaryExpression.Member.Name;
+        }
         throw new InvalidOperationException(
             $"Cannot resolve a direct member of '{typeof(TEntity).Name}' from {member.Body}. " +
             "Nested member expressions (x => x.Nav.Prop) are not supported; reference a direct property.");
