@@ -35,8 +35,8 @@
 | `BulkUpdateAsync` / `BulkMergeAsync` | `(entities, ct)` | `(entities, int batchSize = 0, ct)` | 位置调用 `(entities, ct)` 改为 `(entities, 0, ct)` 或命名实参 |
 | `BulkContext` 构造 / `Deconstruct` | 6 参 | 7 参（新增 `NormalizeCommandParameters`） | 直接构造场景补 `null`；解构调用补末位变量 |
 
-破坏清单与 Package Validation 抑制：`src/PalORM.Core/CompatibilitySuppressions.xml`（CP0001 ×2
-类型删除 + CP0002 ×10 成员删除/签名变化）。**发版后删除该文件并把
+破坏清单与 Package Validation 抑制：`src/PalORM.Core/CompatibilitySuppressions.xml`（CP0001 ×4
+类型删除 + CP0002 ×18 成员删除/签名变化，共 22 条）。**发版后删除该文件并把
 `PackageValidationBaselineVersion` 推进到 7.2.0。**
 
 **连带能力变化**：builder 旧宿主删除后，多结果集（GridReader）不再有 `WithMetrics`/`WithTracing`

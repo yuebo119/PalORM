@@ -90,9 +90,9 @@
 | **PALORM056** | **MySQL 索引键超 3072 字节（G-06——`[Column(Length=n)]` 的字符串列被 [Index]/[Unique] 引用且 4×n>3072 时迁移期 CREATE INDEX 报 1071；仅目标方言含 MySQL 时报告；Error）** | **P0** |
 | **PALORM057** | **[Computed] 与自增 [Key] 同标（G-07——GENERATED ALWAYS AS 列不能同时是 AUTO_INCREMENT/IDENTITY 列，三方言均拒绝该 DDL；Error）** | **P0** |
 
-### 基础注解 (23 个)
+### 基础注解 (21 个)
 
-`[Table]` `[Column]` `[Key]` `[NotMapped]` `[ForeignKey]`（随 `CREATE TABLE` 内联生成三方言表级 FK 子句，`OnDelete` 显式必填、默认 NO ACTION；引用表/列名为字面 DDL 名，须与被引用实体实际映射列名逐字对齐——PG 引号标识符大小写敏感；SQLite 引擎强制需连接级 `PRAGMA foreign_keys=ON`，已建表不补齐属迁移幂等新建口径） `[ConcurrencyCheck]` `[IgnoreOnInsert]` `[Required]` `[DefaultValue]` `[Timestamp]` `[Computed]` `[SensitiveData]` `[Converter]` `[SoftDelete]` `[TenantAware]` `[OwnedJson]` `[Index]` `[Unique]` `[SqlFile]` `[Schema]` `[Database]` `[SqlTemplate]` `[Projection]`（v6.0 R1：DTO 投影物化——`QueryAsync<T>`/`GridReader.Read<T>`/存储过程结果集直接映射到非表类型，ordinal 契约同 ADR-A；不生成写命令与迁移 DDL；当前开发线起支持 `readonly struct` 投影，配合 `QueryStructsAsync<T>` 零每行堆分配）
+`[Table]` `[Column]` `[Key]` `[NotMapped]` `[ForeignKey]`（随 `CREATE TABLE` 内联生成三方言表级 FK 子句，`OnDelete` 显式必填、默认 NO ACTION；引用表/列名为字面 DDL 名，须与被引用实体实际映射列名逐字对齐——PG 引号标识符大小写敏感；SQLite 引擎强制需连接级 `PRAGMA foreign_keys=ON`，已建表不补齐属迁移幂等新建口径） `[ConcurrencyCheck]` `[IgnoreOnInsert]` `[Required]` `[DefaultValue]` `[Timestamp]` `[Computed]` `[SensitiveData]` `[Converter]` `[SoftDelete]` `[TenantAware]` `[OwnedJson]` `[Index]` `[Unique]` `[SqlFile]` `[SqlTemplate]` `[Projection]`（v6.0 R1：DTO 投影物化——`QueryAsync<T>`/`GridReader.Read<T>`/存储过程结果集直接映射到非表类型，ordinal 契约同 ADR-A；不生成写命令与迁移 DDL；当前开发线起支持 `readonly struct` 投影，配合 `QueryStructsAsync<T>` 零每行堆分配）
 
 ### 查询构建器 (struct QueryBuilder&lt;T&gt;)
 
@@ -106,7 +106,7 @@
 | `.Take(n)` / `.Skip(n)` | 分页 |
 | `.GroupBy(expr)` / `.Having(FormattableString)` | 聚合 |
 | `.InnerJoin<T>()` / `.LeftJoin` / `.RightJoin` | JOIN |
-| `.Include<TChild>(fk,pk)` / `.ThenInclude<TGC,TP>(gk,pk)` | 多级导航 |
+| `.JoinRelated<TChild>(fk,pk)` / `.ThenJoinRelated<TGC,TP>(gk,pk)` | 多级导航 JOIN（原 `Include` / `ThenInclude`，7.2.0 更名） |
 | `.Set(expr, value)` | UPDATE SET |
 | `.With("cte", subquery)` | CTE |
 | `.UnsafeWindowOver(func, over)` | 窗口函数 |
@@ -290,7 +290,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `[ConcurrencyCheck]` + Version | 乐观锁自动检查 |
 | `IgnoreFilters()` | 显式跳过全局过滤；会话内无复位 API，管理查询后换会话（池化归还重租即可） |
 | `WithTenant(id)` | 切换租户 |
-| `AddInterceptor(IQueryInterceptor)` | OnBefore/OnAfter/OnError + 优先级（v8 起接口标 `[Obsolete]`、v9 删除） |
+| `AddInterceptor(IQueryInterceptor)` | OnBefore/OnAfter/OnError + 优先级（7.2.0 起接口标 `[Obsolete]`、v9 删除） |
 | `.AddCommandInterceptor(ICommandInterceptor)` | 命令级拦截：覆盖全部执行路径（S2，2026-12-05；`AuditCommandInterceptor` 为现成实现） |
 | `.OnExecuting(in CommandContext)` / `.OnExecuted(in CommandContext, in CommandResult)` / `.OnFailed(in CommandContext, Exception)` | `ICommandInterceptor` 的三个回调（接口默认无实现，必须全部实现）；`CommandContext` 携带 SQL/参数/种类/方言/事务/读路由/`SensitiveParameterMasks` |
 | `StoredProc("name").WithParam().WithOutputParam().ExecuteAsync()` | 存储过程 |
@@ -301,7 +301,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 
 #### 拦截器与观测覆盖矩阵（2026-12-06）
 
-两套拦截器分工：`IQueryInterceptor` 是查询语义钩子（既有覆盖面，v8 标 `[Obsolete]`、v9 删除），`ICommandInterceptor` 是命令审计入口（全路径，唯一推荐入口）。同时注册会产生两份事件，且 `Priority` 不跨接口比较、重试语义相反（查询拦截器在重试核之外，命令拦截器按每次尝试触发），不要叠加。命令观测由 `DbOptions.EnableCommandTracing` / `EnableCommandMetrics` 开启（会话级默认）；builder 的 `WithTracing()` / `WithMetrics()` 是逐查询开关，两者是**合并**关系（任一开启即观测，同一命令只发一份样本）。
+两套拦截器分工：`IQueryInterceptor` 是查询语义钩子（既有覆盖面，7.2.0 标 `[Obsolete]`、v9 删除），`ICommandInterceptor` 是命令审计入口（全路径，唯一推荐入口）。同时注册会产生两份事件，且 `Priority` 不跨接口比较、重试语义相反（查询拦截器在重试核之外，命令拦截器按每次尝试触发），不要叠加。命令观测由 `DbOptions.EnableCommandTracing` / `EnableCommandMetrics` 开启（会话级默认）；builder 的 `WithTracing()` / `WithMetrics()` 是逐查询开关，两者是**合并**关系（任一开启即观测，同一命令只发一份样本）。
 
 | 入口 | `IQueryInterceptor` | `ICommandInterceptor` | 命令级 Activity/Meter | 敏感参数掩码 |
 |---|:--:|:--:|:--:|:--:|
