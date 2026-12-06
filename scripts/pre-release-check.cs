@@ -2,7 +2,9 @@
 // 发布前预检（发布规范 §4 的"模拟 CI 消费者路径"，2026-09-29 v6.1.0 发布事故固化）。
 //
 // 用法: dotnet run --file scripts/pre-release-check.cs -- <新版本>
-// 步骤（与 verify.yml "NuGet Consumer Native AOT" job 同序同参）:
+// 步骤（pack 五包 + 消费者 restore；verify.yml 的 "NuGet Consumer Native AOT" job 只 pack
+//   其引用的 SourceGen/Core/Sqlite 三包，PostgreSql/MySql 两包由发布 job 的 pack 步覆盖，
+//   本地预检按五包全查，超出 CI 消费者 job 的覆盖面）:
 //   0. 版本残留扫描（release-version-scan，含 placeholder 双判据）
 //   1. CHANGELOG 版本段结构校验（changelog-check，发布变更日志规范 §四）
 //   2. SemVer 升版类型对账（semver-bump-check，发布规范 §1.4）
