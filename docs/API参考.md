@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1904 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 1903 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -20,10 +20,11 @@
 | M4 | `[Unique]` / `[Index]` | `Annotations.cs` | 三方言索引 DDL（ADR-B） |
 | M5 | `[Index(name,cols,unique)]` | `Annotations.cs` | 复合索引 |
 
-### 编译时验证 — 52 条 PALORM 诊断（49 条分析器 + 3 条生成器：PALORM041/045/046）
-> P3-18 边界说明：`PalORM.SourceGen` 的 46 个公开 `DiagnosticDescriptor` 构成公开面（规则 ID 与
+### 编译时验证 — 51 条 PALORM 诊断（48 条分析器 + 3 条生成器：PALORM041/045/046）
+> P3-18 边界说明：`PalORM.SourceGen` 的公开 `DiagnosticDescriptor` 构成公开面（规则 ID 与
 > 描述文本供测试、抑制配置与 IDE 引用），但生成器/分析器类型本身不承诺 API 兼容；诊断 ID 永不复用。
-> PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）。
+> PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）；
+> PALORM011 随 `[Schema]`/`[Database]` 属性在 7.2.0 删除（限定名配置已无可用写法）。
 > PALORM017 已删除（r24，ITM-899）：v6.1 起 StoreAs 参与读写双路径后停报，描述符与
 > 空方法为死残留——ID 永不复用（诊断编号历史保留记录）。
 > v5.0 扩充（2026-07-26）：PALORM023-027（实体级硬规则）+ PALORM031-033（调用级 API 误用）+ PALORM034-037/040（防静默错误）。
@@ -51,7 +52,6 @@
 | PALORM004 | [ForeignKey] 缺 OnDelete | P2 |
 | PALORM005 | N+1 查询检测（循环内 From/Insert/Bulk/Save 等） | P0 |
 | PALORM008-010 | OwnedJson 上下文验证 | P0 |
-| PALORM011 | 拒绝限定表名（Schema/Database） | P0 |
 | PALORM012-013 | 并发令牌类型约束 | P0 |
 | PALORM014 | [SoftDelete] 必须有 deleted_at 列 | P0 |
 | PALORM015 | 拒绝无法生成的实体形状 | P0 |
@@ -506,7 +506,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 
 ## v8 删除清单（ADR-M，已在 7.2.0 执行）
 
-以下成员已于 7.2.0 删除（原计划 v8.0，用户裁决提前执行）。迁移按「替代入口」列改名；`[Schema]` / `[Database]` 使用即编译错误（CS0619）。完整执行记录与签名变化见 [ADR-M](adr/ADR-M-弃用清单与移除窗口.md)。
+以下成员已于 7.2.0 删除（原计划 v8.0，用户裁决提前执行；后备清理项同版执行）。迁移按「替代入口」列改名；限定名配置写法报 CS0117/CS0246。完整执行记录与签名变化见 [ADR-M](adr/ADR-M-弃用清单与移除窗口.md)。
 
 | 已删除（7.2.0） | 替代入口 | 删除理由 |
 |---|---|---|
@@ -519,6 +519,9 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 注入 `DbOptions.QueryCache` | 全局可变状态（ADR-C）；且静态入口读共享单桶，与 `WithCache` 的连接分桶**不共享存储** |
 | `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
 | `ScopedQueryCache`（public 形态） | 默认实例由 internal `ScopedQueryCache.Default` 持有；外部注入用 `QueryCache` | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
+| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 51 = 48 + 3） |
+| `PalORM_Runtime.CommandSqls` / `CreateTableSql`（公共只读视图） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` | API-26：运行时内部字段保留，旧生成物注册兼容不受影响 |
+| `CrudMetadata.Sqls` 与 legacy 6 参构造（内部契约） | 方言 SQL（`CommandSqlsByDialect`） | 契约协议版本升至 2；旧模型程序集与新 Core 混用由版本握手拦为可读异常 |
 
 同版签名变化（原计划不在删除清单，属 API-23/F20 的有意变更）：
 
@@ -531,10 +534,11 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 
 | 成员 | 7.2.0 处置 | v8 处置 | v9 处置 | 替代入口 |
 |---|---|---|---|---|
-| `IQueryInterceptor` | 不标（查询语义钩子，行为不变） | 标 `[Obsolete]`（消息写明"只覆盖 builder 路径；改用 `ICommandInterceptor`"） | 删除 | `ICommandInterceptor`（全路径） |
-| `AuditInterceptor` | 不标 | 同步标注 | 删除 | `AuditCommandInterceptor`（唯一审计实现，含敏感列掩码脱敏） |
+| `IQueryInterceptor` | **已标 `[Obsolete]`**（消息指向 `ICommandInterceptor`） | 保持标注 | 删除 | `ICommandInterceptor`（全路径） |
+| `AuditInterceptor` | **已标 `[Obsolete]`** | 保持标注 | 删除 | `AuditCommandInterceptor`（唯一审计实现，含敏感列掩码脱敏） |
+| `DbOptions.Interceptors` | **已标 `[Obsolete]`** | 保持标注 | 删除 | `DbOptions.CommandInterceptors` |
 
-窗口依据见 ADR-M 与方案 §5.6：替代接口 `ICommandInterceptor` 已在 7.2.0 引入并覆盖全部执行路径，v8 标注给用户一个 MINOR 周期迁移，v9 删除。
+窗口依据见 ADR-M 与方案 §5.6：替代接口 `ICommandInterceptor` 已在 7.2.0 引入并覆盖全部执行路径，v9 删除旧接口。
 
 ## 前缀语义（P3-1/P3-2）
 

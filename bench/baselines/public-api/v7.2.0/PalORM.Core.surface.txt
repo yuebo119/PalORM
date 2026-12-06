@@ -175,7 +175,6 @@ M:PalORM.DataSession`1|WithTransaction(System.Func`2[[System.Threading.Cancellat
 M:PalORM.DataSession`1|WithTransaction<1>(Func`2, System.Nullable`1[[System.Data.IsolationLevel, System.Data.Common]], System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.DataSession`1|WithTransactionRetry(System.Func`2[[System.Threading.CancellationToken, System.Private.CoreLib],[System.Threading.Tasks.Task, System.Private.CoreLib]], System.Int32, System.Nullable`1[[System.Data.IsolationLevel, System.Data.Common]], System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask|instance
 M:PalORM.DataSession`1|WithTransactionRetry<1>(Func`2, System.Int32, System.Nullable`1[[System.Data.IsolationLevel, System.Data.Common]], System.Threading.CancellationToken)|ValueTask`1|instance
-M:PalORM.DatabaseAttribute|.ctor(System.String)
 M:PalORM.DbOptions|.ctor()
 M:PalORM.DbOptions|<Clone>$()|PalORM.DbOptions|instance
 M:PalORM.DbOptions|Development(System.String)|PalORM.DbOptions|static
@@ -342,7 +341,6 @@ M:PalORM.QueryPipeline`1|Query<1>(QueryBuilder`1)|PipelineQuery`2|instance
 M:PalORM.QueryPipeline`1|QueryFirst<1>(QueryBuilder`1)|PipelineFirst`2|instance
 M:PalORM.QueryPipeline`1|QueryStructs<1>(System.FormattableString)|PipelineStructQuery`2|instance
 M:PalORM.RequiredAttribute|.ctor()
-M:PalORM.SchemaAttribute|.ctor(System.String)
 M:PalORM.SensitiveDataAttribute|.ctor()
 M:PalORM.SessionBatch`1|Append(System.FormattableString)|PalORM.SessionBatch`1|instance
 M:PalORM.SessionBatch`1|Dispose()|System.Void|instance
@@ -383,7 +381,6 @@ P:PalORM.DataSessionPool`1|IdleCount|System.Int32
 P:PalORM.DataSession`1|IsInTransaction|System.Boolean
 P:PalORM.DataSession`1|LastMigrationResult|PalORM.MigrationResult
 P:PalORM.DataSession`1|LastMigrationSkippedIndexes|System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]
-P:PalORM.DatabaseAttribute|Name|System.String
 P:PalORM.DbOptions|CircuitBreakerResetAfter|System.TimeSpan
 P:PalORM.DbOptions|CircuitBreakerScope|PalORM.CircuitBreakerScope
 P:PalORM.DbOptions|CircuitBreakerThreshold|System.Int32
@@ -458,14 +455,11 @@ P:PalORM.QueryBuilder`1|Dialect|PalORM.SqlDialect
 P:PalORM.QueryContext|Parameters|System.Collections.Generic.IReadOnlyList`1[[System.Data.Common.DbParameter, System.Data.Common]]
 P:PalORM.QueryContext|SensitiveParameterMasks|System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.QueryContext|Sql|System.String
-P:PalORM.SchemaAttribute|Name|System.String
 P:PalORM.SensitiveDataAttribute|Mask|System.String
 P:PalORM.SqlFileAttribute|Path|System.String
 P:PalORM.SqlFileAttribute|Provider|System.String
 P:PalORM.SqlTemplateAttribute|Name|System.String
-P:PalORM.TableAttribute|Database|System.String
 P:PalORM.TableAttribute|Name|System.String
-P:PalORM.TableAttribute|Schema|System.String
 T:PalORM.AuditCommandInterceptor|base=System.Object
 T:PalORM.AuditInterceptor|base=System.Object
 T:PalORM.BoundedQueryCache|base=System.Object
@@ -483,7 +477,6 @@ T:PalORM.ConverterAttribute|base=System.Attribute
 T:PalORM.DataSessionPool`1|base=System.Object
 T:PalORM.DataSession`1+ParallelReadScope|base=System.Object
 T:PalORM.DataSession`1|base=System.Object
-T:PalORM.DatabaseAttribute|base=System.Attribute
 T:PalORM.DbOptions|base=System.Object
 T:PalORM.DefaultValueAttribute|base=System.Attribute
 T:PalORM.DeleteAction|base=System.Enum
@@ -516,7 +509,6 @@ T:PalORM.QueryBuilder`1|base=System.ValueType
 T:PalORM.QueryContext|base=System.ValueType
 T:PalORM.QueryPipeline`1|base=System.Object
 T:PalORM.RequiredAttribute|base=System.Attribute
-T:PalORM.SchemaAttribute|base=System.Attribute
 T:PalORM.SensitiveDataAttribute|base=System.Attribute
 T:PalORM.SessionBatch`1|base=System.Object
 T:PalORM.SoftDeleteAttribute|base=System.Attribute

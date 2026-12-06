@@ -10,6 +10,7 @@ namespace PalORM.SourceGen;
 /// 并由测试 <c>ContractApiVersionTests</c> 锁定两者一致。纯加法不递增。</para></summary>
 internal static class GeneratorContract
 {
-    /// <summary>当前协议版本（与 PalORM.Core 的 <c>PalORM_Runtime.ContractApiVersion</c> 同步）。</summary>
-    internal const int ApiVersion = 1;
+    /// <summary>当前协议版本（与 PalORM.Core 的 <c>PalORM_Runtime.ContractApiVersion</c> 同步）。
+    /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26 内部契约收口）。</summary>
+    internal const int ApiVersion = 2;
 }

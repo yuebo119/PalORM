@@ -24,6 +24,9 @@
 | `CacheStore`（静态类，`Set`/`TryGet`/`Clear`） | `[Obsolete]` | **删除** | 注入 `DbOptions.QueryCache`；默认实例为 internal `ScopedQueryCache.Default` |
 | `DataSessionFactory<T>` | `[Obsolete]` | **删除** | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） |
 | `ScopedQueryCache`（public 形态） | `[Obsolete]` | **改 internal** | 默认实例由 `ScopedQueryCache.Default` 内部持有；外部注入 `DbOptions.QueryCache` |
+| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | `Obsolete(error: true)`（API-04） | **删除**（含 PALORM011；诊断 51 = 48 + 3） | 无（限定名从未被支持）；写这些形态报 CS0117/CS0246 |
+| `PalORM_Runtime.CommandSqls` / `CreateTableSql` | `[Obsolete]`（API-26） | **删除公共只读视图**（内部字段保留，旧生成物注册兼容） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` |
+| `CrudMetadata.Sqls` + legacy 6 参构造（内部契约） | 仅旧生成器兼容保留 | **删除**；`ContractApiVersion` 1→2 | 方言 SQL（`CommandSqlsByDialect`）；旧模型程序集混用由版本握手拦为可读异常 |
 
 同版承载的签名变化（API-23 批宽参数与 F20 归一回调，均有意）：
 
@@ -44,7 +47,7 @@
 
 | 成员 | v7.2.0 处置 | v8 处置 | v9 处置 | 替代 |
 |------|-------------|---------|---------|------|
-| `IQueryInterceptor` + `AuditInterceptor` | 不标（查询语义钩子，行为不变） | `[Obsolete]`（消息写明"只覆盖 builder 路径；改用 `ICommandInterceptor`"） | 删除 | `ICommandInterceptor` + `AuditCommandInterceptor`（全路径，含敏感列掩码脱敏） |
+| `IQueryInterceptor` + `AuditInterceptor` + `DbOptions.Interceptors` | **已标 `[Obsolete]`**（消息指向命令拦截器） | 保持标注 | 删除 | `ICommandInterceptor` + `AuditCommandInterceptor`（全路径，含敏感列掩码脱敏） |
 
 窗口依据：替代接口 `ICommandInterceptor` 已在 7.2.0 引入并覆盖全部执行路径；`IQueryInterceptor`
 在 v8 标 Obsolete 给用户一个 MINOR 周期迁移，v9 删除。`DeprecationContractTests` 锁定

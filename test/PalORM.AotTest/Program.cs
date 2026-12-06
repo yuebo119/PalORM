@@ -473,17 +473,17 @@ internal static class Program
         }
     }
 
-    /// <summary>会话池（S7）与查询拦截器的原生 AOT 执行验证：池租还/复用与
-    /// 拦截器委托分派此前均无 AOT 锚点（对账缺口 r25）。</summary>
+    /// <summary>会话池（S7）与命令拦截器的原生 AOT 执行验证：池租还/复用与
+    /// 拦截器委托分派此前均无 AOT 锚点（对账缺口 r25）。7.2.0 起旧查询拦截器退役，
+    /// 锚点迁到 ICommandInterceptor（v9 删除旧接口后本锚点仍有效）。</summary>
     private static async Task VerifyPoolAndInterceptorAsync(
         DataSession<SqliteProvider> db, DbOptions options)
     {
-        var interceptor = new CountingInterceptor();
-        db.AddInterceptor(interceptor);
-        // 拦截面在 builder 执行管线（ITM-582：COUNT 族不经过 IQueryInterceptor）
+        var interceptor = new CountingCommandInterceptor();
+        db.AddCommandInterceptor(interceptor);
         _ = await db.From<AotChildEntity>().ToListAsync().ConfigureAwait(false);
-        if (interceptor.BeforeCount == 0 || interceptor.AfterCount == 0)
-            throw new InvalidOperationException("interceptor callbacks not dispatched");
+        if (interceptor.ExecutingCount == 0 || interceptor.ExecutedCount == 0)
+            throw new InvalidOperationException("command interceptor callbacks not dispatched");
 
         DataSessionPool<SqliteProvider> pool = DataSessionPool<SqliteProvider>.Create(options, maxIdleSize: 1);
         try
@@ -567,17 +567,17 @@ internal static class Program
             throw new InvalidOperationException("[Projection] materialization failed");
     }
 
-    // 拦截器委托分派的 AOT 载体：OnError 契约为不抛（本冒烟无错误路径，空体即契约）
-    private sealed class CountingInterceptor : IQueryInterceptor
+    // 拦截器委托分派的 AOT 载体：OnFailed 契约为不抛（本冒烟无错误路径，空体即契约）
+    private sealed class CountingCommandInterceptor : ICommandInterceptor
     {
-        internal int BeforeCount;
-        internal int AfterCount;
+        internal int ExecutingCount;
+        internal int ExecutedCount;
 
-        public void OnBefore(QueryContext context) => BeforeCount++;
+        public void OnExecuting(in CommandContext context) => ExecutingCount++;
 
-        public void OnAfter(QueryContext context, TimeSpan elapsed, int rowCount) => AfterCount++;
+        public void OnExecuted(in CommandContext context, in CommandResult result) => ExecutedCount++;
 
-        public void OnError(QueryContext context, Exception exception)
+        public void OnFailed(in CommandContext context, Exception exception)
         {
         }
     }

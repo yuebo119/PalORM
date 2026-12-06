@@ -209,12 +209,6 @@ public static class PalORM_Runtime
     /// <summary>类型 → 数据库表名。</summary>
     public static FrozenDictionary<Type, string> TableNames => Volatile.Read(ref _state)._tableNames;
 
-    /// <summary>类型 → CRUD SQL 集（legacy 兼容载荷，仅旧版本生成器片段写入；运行时不消费）。
-    /// <b>下个 MAJOR 删除</b>（API-26，2026-12-05）：方言 SQL 走 <see cref="CommandSqlsByDialect"/>。</summary>
-    [Obsolete("CommandSqls is a legacy payload the runtime never consumes; use CommandSqlsByDialect. "
-        + "Removed in the next major version.")]
-    public static FrozenDictionary<Type, CommandSqlSet> CommandSqls => Volatile.Read(ref _state)._commandSqls;
-
     /// <summary>类型 → 按数据库方言生成的 CRUD SQL。</summary>
     public static FrozenDictionary<Type, CommandSqlByDialect> CommandSqlsByDialect
         => Volatile.Read(ref _state)._commandSqlsByDialect;
@@ -236,12 +230,6 @@ public static class PalORM_Runtime
 
     /// <summary>类型 → (属性名→列名) 映射 (用于 Include JOIN ON 子句翻译)。</summary>
     public static FrozenDictionary<Type, FrozenDictionary<string, string>> PropertyToColumn => Volatile.Read(ref _state)._propertyToColumn;
-
-    /// <summary>类型 → CREATE TABLE DDL（legacy 兼容载荷，仅旧版本生成器片段写入；运行时不执行）。
-    /// <b>下个 MAJOR 删除</b>（API-26，2026-12-05）：方言 DDL 走 <see cref="CreateTableSqlByDialect"/>。</summary>
-    [Obsolete("CreateTableSql is a legacy payload the runtime never executes; use CreateTableSqlByDialect. "
-        + "Removed in the next major version.")]
-    public static FrozenDictionary<Type, string> CreateTableSql => Volatile.Read(ref _state)._createTableSql;
 
     /// <summary>类型 → 按数据库方言生成的 CREATE TABLE DDL。</summary>
     public static FrozenDictionary<Type, CreateTableSqlSet> CreateTableSqlByDialect
@@ -273,8 +261,9 @@ public static class PalORM_Runtime
     /// <summary>当前运行时支持的生成器契约协议版本（P1-8/D9，2026-12-06）。内部契约的破坏性
     /// 变更（删除/改名/改类型/改构造签名/新增 required 成员）必须递增本值；生成器在
     /// <see cref="RegistryFragment.ApiVersion"/> 写入同一值，混用版本在模块初始化期即得到
-    /// 可读异常而非 MissingMethodException / NRE。</summary>
-    public const int ContractApiVersion = 1;
+    /// 可读异常而非 MissingMethodException / NRE。
+    /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26）。</summary>
+    public const int ContractApiVersion = 2;
 
     /// <summary>原子验证并合并一个模型程序集生成的实体元数据片段。</summary>
     /// <exception cref="InvalidOperationException">同一实体类型已由另一个片段注册，或

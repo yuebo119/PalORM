@@ -245,23 +245,6 @@ internal sealed class SourceGenIntegrationTests
     }
 
     [Test]
-    public async Task QualifiedTableConfiguration_ReportsPalorm011()
-    {
-        const string source = """
-            using PalORM;
-            [Table("entities", Schema = "app")]
-            public sealed class Entity
-            {
-                [Key] public long Id { get; set; }
-            }
-            """;
-
-        var diagnostics = await GetAnalyzerDiagnosticsAsync(source);
-
-        await Assert.That(diagnostics.Any(diagnostic => diagnostic.Id == "PALORM011")).IsTrue();
-    }
-
-    [Test]
     public async Task InvalidConcurrencyTokenType_ReportsPalorm012()
     {
         const string source = """
@@ -327,10 +310,9 @@ internal sealed class SourceGenIntegrationTests
         await Assert.That(sqls.Insert.Contains("RETURNING", StringComparison.OrdinalIgnoreCase)).IsFalse();
         await Assert.That(sqls.Update).Contains("UPDATE \"test_users\"");
         await Assert.That(sqls.Delete).Contains("DELETE FROM \"test_users\"");
-        // 新生成器片段不再携带 legacy 载荷
-#pragma warning disable CS0618 // API-26 只标 Obsolete，字典仍在注册面内供断言
-        await Assert.That(PalORM_Runtime.CommandSqls.ContainsKey(typeof(TestUser))).IsFalse();
-#pragma warning restore CS0618
+        // 新生成器片段不再携带 legacy 载荷：公共视图已随 API-26 在 7.2.0 删除，
+        // 此处由方言分片的存在性间接印证（legacy 路径运行时本就不消费）。
+        await Assert.That(PalORM_Runtime.CommandSqlsByDialect.ContainsKey(typeof(TestUser))).IsTrue();
     }
 
     [Test]
@@ -411,10 +393,9 @@ internal sealed class SourceGenIntegrationTests
         // 单调」语义的实体显式标注 [Key(PreventIdReuse = true)]，由 KeyPreventIdReuseTests 锁定。
         await Assert.That(ddl).Contains("INTEGER PRIMARY KEY");
         await Assert.That(ddl).DoesNotContain("AUTOINCREMENT");
-        // 新生成器片段不再携带 legacy 载荷
-#pragma warning disable CS0618 // API-26 只标 Obsolete，字典仍在注册面内供断言
-        await Assert.That(PalORM_Runtime.CreateTableSql.ContainsKey(typeof(TestUser))).IsFalse();
-#pragma warning restore CS0618
+        // 新生成器片段不再携带 legacy 载荷：公共视图已随 API-26 在 7.2.0 删除，
+        // 此处由方言分片的存在性间接印证。
+        await Assert.That(PalORM_Runtime.CreateTableSqlByDialect.ContainsKey(typeof(TestUser))).IsTrue();
     }
 
     [Test]

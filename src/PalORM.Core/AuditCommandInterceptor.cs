@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // 复用 AuditInterceptor.GetLoggableValue 的脱敏策略（v9 随旧拦截器删除时一并迁移）
 using System.Data.Common;
 using System.Text;
 using Microsoft.Extensions.Logging;

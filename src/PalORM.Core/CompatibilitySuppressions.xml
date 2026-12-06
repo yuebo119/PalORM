@@ -10,7 +10,28 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:PalORM.DatabaseAttribute</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:PalORM.DataSessionFactory`1</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:PalORM.SchemaAttribute</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>F:PalORM.CrudMetadata.Sqls</Target>
     <Left>lib/net11.0/PalORM.Core.dll</Left>
     <Right>lib/net11.0/PalORM.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -25,6 +46,13 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:PalORM.BulkContext.Deconstruct(System.Int32@,System.Int32@,System.Func{System.String,System.String}@,System.Func{System.String,System.Object,System.Data.Common.DbParameter}@,System.Int32@,System.Data.IsolationLevel@)</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:PalORM.CrudMetadata.#ctor(PalORM.CommandSqlSet,PalORM.CrudBindings,PalORM.CrudColumns,System.Action{System.Object},System.Func{System.Object,System.Boolean},System.Boolean)</Target>
     <Left>lib/net11.0/PalORM.Core.dll</Left>
     <Right>lib/net11.0/PalORM.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -46,6 +74,20 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:PalORM.DataSession`1.BulkUpdateBatchAsync``1(System.Collections.Generic.IReadOnlyList{``0},System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:PalORM.PalORM_Runtime.get_CommandSqls</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:PalORM.PalORM_Runtime.get_CreateTableSql</Target>
     <Left>lib/net11.0/PalORM.Core.dll</Left>
     <Right>lib/net11.0/PalORM.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
@@ -81,6 +123,34 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:PalORM.QueryBuilderExtensions.QueryMultipleAsync``1(PalORM.QueryBuilder{``0},System.FormattableString,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:PalORM.TableAttribute.get_Database</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:PalORM.TableAttribute.get_Schema</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:PalORM.TableAttribute.set_Database(System.String)</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:PalORM.TableAttribute.set_Schema(System.String)</Target>
     <Left>lib/net11.0/PalORM.Core.dll</Left>
     <Right>lib/net11.0/PalORM.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

@@ -16,7 +16,14 @@ namespace PalORM;
 /// </list>
 /// <para><b>定位</b>：本接口不是全量 SQL 审计机制。写入审计、存储过程审计与多结果集审计请使用
 /// 数据库层审计（如 PG log_statement / MySQL general_log）或 OpenTelemetry（WithTracing）。
-/// 各方法的异常契约见下方。</para></summary>
+/// 各方法的异常契约见下方。</para>
+/// <para><b>7.2.0 起标 <c>[Obsolete]</c></b>（ADR-M v9 删除）：替代入口
+/// <see cref="ICommandInterceptor"/> 已覆盖读、写、批量、存储过程、原始 SQL 与聚合；
+/// 本接口仅保留既有覆盖面以兼容已实现者。**迁移动作**：实现类改实现
+/// <see cref="ICommandInterceptor"/>，注册改 <c>DbOptions.CommandInterceptors</c> /
+/// <c>DataSession.AddCommandInterceptor</c>；v9 删除本接口与 <see cref="AuditInterceptor"/>。</para></summary>
+[Obsolete("IQueryInterceptor covers builder paths only; use ICommandInterceptor (full execution paths) "
+    + "with DbOptions.CommandInterceptors / DataSession.AddCommandInterceptor. Removed in v9.")]
 public interface IQueryInterceptor
 {
     /// <summary>拦截器优先级——数值越小越先执行（默认 100）。</summary>

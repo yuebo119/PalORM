@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // IQueryInterceptor/DbOptions.Interceptors 自 7.2.0 标 Obsolete（v9 删除）；框架内部保留既有覆盖面
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;

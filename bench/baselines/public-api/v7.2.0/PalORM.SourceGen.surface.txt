@@ -45,7 +45,6 @@ F:PalORM.SourceGen.PalORMAnalyzer|UnknownTable|Microsoft.CodeAnalysis.Diagnostic
 F:PalORM.SourceGen.PalORMAnalyzer|UnsafeIdentifierName|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|UnsupportedEntityDeclaration|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|UnsupportedOwnedJsonDeclaration|Microsoft.CodeAnalysis.DiagnosticDescriptor
-F:PalORM.SourceGen.PalORMAnalyzer|UnsupportedQualifiedTable|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|UnsupportedTimestampType|Microsoft.CodeAnalysis.DiagnosticDescriptor
 I:PalORM.SourceGen.PalORMGenerator|Microsoft.CodeAnalysis.IIncrementalGenerator
 M:PalORM.SourceGen.PalORMAnalyzer|.ctor()

@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // 本文件同时声明 Obsolete 的 Interceptors 属性并读取自身 copy ctor
 namespace PalORM;
 
 /// <summary>数据库配置——record 类型(值相等+with 表达式)。
@@ -167,7 +168,10 @@ public sealed record DbOptions
     /// <para>RES-002（2026-09-23）。</para></summary>
     public CircuitBreakerScope CircuitBreakerScope { get; init; } = CircuitBreakerScope.Session;
 
-    /// <summary>查询拦截器列表。</summary>
+    /// <summary>查询拦截器列表（7.2.0 起随 <see cref="IQueryInterceptor"/> 标 Obsolete，v9 删除）。
+    /// <para>迁移：改用 <see cref="CommandInterceptors"/>（覆盖全部执行路径）。</para></summary>
+    [Obsolete("DbOptions.Interceptors is deprecated with IQueryInterceptor; use CommandInterceptors "
+        + "(full execution paths). Removed in v9.")]
     public IReadOnlyList<IQueryInterceptor>? Interceptors { get; init; }
 
     /// <summary>命令拦截器列表（S2，2026-12-05）——覆盖全部执行路径（读/写/批量/存储过程/原始 SQL）。

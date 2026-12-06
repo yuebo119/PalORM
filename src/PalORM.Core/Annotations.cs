@@ -10,14 +10,6 @@ public sealed class TableAttribute(string name) : Attribute
 {
     /// <summary>数据库表名。</summary>
     public string Name { get; } = name;
-    /// <summary>保留的 Schema 配置。当前源生成器通过 PALORM011 拒绝使用。
-    /// <b>下个 MAJOR 删除</b>（API-04，2026-12-05）：使用即编译错误（CS0619）。</summary>
-    [Obsolete("Schema-qualified tables are not supported by PalORM; Table.Schema will be removed in the next major version.", error: true)]
-    public string? Schema { get; init; }
-    /// <summary>保留的 Database 配置。当前源生成器通过 PALORM011 拒绝使用。
-    /// <b>下个 MAJOR 删除</b>（API-04，2026-12-05）：使用即编译错误（CS0619）。</summary>
-    [Obsolete("Database-qualified tables are not supported by PalORM; Table.Database will be removed in the next major version.", error: true)]
-    public string? Database { get; init; }
 }
 
 /// <summary>标记属性对应的数据库列名。</summary>
@@ -240,32 +232,6 @@ public sealed class SqlFileAttribute : Attribute
     /// <summary>初始化外置 SQL 文件标记。</summary>
     /// <param name="path">.sql 文件路径。</param>
     public SqlFileAttribute(string path) => Path = path;
-}
-
-/// <summary>保留的数据库 Schema 注解。当前源生成器通过 PALORM011 拒绝使用。
-/// <b>下个 MAJOR 删除</b>（API-04，2026-12-05）：使用即编译错误（CS0619）。</summary>
-[Obsolete("Schema-qualified tables are not supported by PalORM; [Schema] will be removed in the next major version.", error: true)]
-[AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
-public sealed class SchemaAttribute : Attribute
-{
-    /// <summary>Schema 名。</summary>
-    public string Name { get; }
-    /// <summary>初始化 Schema 注解。</summary>
-    /// <param name="name">Schema 名。</param>
-    public SchemaAttribute(string name) => Name = name;
-}
-
-/// <summary>保留的数据库名称注解。当前源生成器通过 PALORM011 拒绝使用。
-/// <b>下个 MAJOR 删除</b>（API-04，2026-12-05）：使用即编译错误（CS0619）。</summary>
-[Obsolete("Database-qualified tables are not supported by PalORM; [Database] will be removed in the next major version.", error: true)]
-[AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
-public sealed class DatabaseAttribute : Attribute
-{
-    /// <summary>数据库名。</summary>
-    public string Name { get; }
-    /// <summary>初始化数据库名称注解。</summary>
-    /// <param name="name">数据库名。</param>
-    public DatabaseAttribute(string name) => Name = name;
 }
 
 /// <summary>标记只读物化类型（DTO/投影，v6.0 R1）。

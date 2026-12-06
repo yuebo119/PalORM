@@ -15,7 +15,7 @@
 - **校验收紧**：分页前 `OrderBy()`、`maxRetries > 10`、非法整数环境变量、复合主键空集合、MySQL 索引超限与计算列自增主键，全部改为编译期或启动期显式失败。逐项迁移动作见[升级指南](docs/升级指南.md)。
 - **租户与软删特性沿基类链继承**：标在基类上的特性现在作用于派生实体。派生实体若缺 `deleted_at` / `tenant_id` 列，补列或改标到具体实体。
 - **拦截器触发与所有权统一**：`OnBefore` 改为每次调用触发一次，`DbOptions.*Interceptors` 归调用方。`Add*Interceptor` 加项由会话释放（修非池化路径的漏释放与误释放）；按尝试计数的埋点改为按调用计数。
-- **API 表面收敛（v8 删除清单提前执行）**：六个旧名与两个类型删除，`ScopedQueryCache` 改 internal，`[Schema]` / `[Database]` 使用即编译错误。按 `docs/API参考.md` 替换表逐个改名；版本号经用户裁决保持 7.2.0（例外登记见 `bench/baselines/semver-exceptions.json`）。
+- **API 表面收敛（v8 清单与后备项全部执行）**：六个旧名、`CacheStore`、`DataSessionFactory<T>` 与 `[Schema]`/`[Database]` 等遗留类型删除，`ScopedQueryCache` 改 internal，`IQueryInterceptor` 标 Obsolete。同版删除 `PalORM_Runtime.CommandSqls`/`CreateTableSql` 公共视图与 `CrudMetadata.Sqls`、契约版本升至 2；按 `docs/API参考.md` 替换表迁移。版本号经用户裁决保持 7.2.0（例外登记见 `bench/baselines/semver-exceptions.json`）。
 - **批量方法与 `BulkContext` 签名变化**：两个批量方法第二参数新增 `batchSize`，`BulkContext` 构造与解构新增归一回调。位置调用 `(entities, ct)` 改 `(entities, 0, ct)`，解构补末位变量。
 - **多结果集观测入口随 builder 旧宿主移除**：GridReader 不再有 `WithMetrics` / `WithTracing`。需要观测的调用方改在会话或连接外层埋点（命令拦截器按 ITM-548 不覆盖流式集）。
 - **`Select` 调用点提示能力边界**：仅 `ToSql` / `AsDryRun` 可用，实体终结符抛 `NotSupportedException`。投影查询改用 `QueryStructsAsync<T>` + `[Projection] struct`；调用点出现 PALORM060（Info 级）。

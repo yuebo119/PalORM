@@ -10,25 +10,15 @@ public sealed class AnnotationsTests
     }
 
     [Test]
-    public async Task SchemaAndDatabaseSurface_IsObsoleteError()
+    public async Task SchemaAndDatabaseTypes_AreRemoved()
     {
-        // API-04（2026-12-05）：Table.Schema/Table.Database 与 [Schema]/[Database] 使用即
-        // 编译错误（CS0619），下个 MAJOR 删除。这里用反射锁定 Obsolete(error:true) 契约
-        //（直接赋值/标注会触发 CS0619，测试代码本身无法引用）。
-        System.Reflection.MemberInfo[] members =
-        [
-            typeof(TableAttribute).GetProperty("Schema")!,
-            typeof(TableAttribute).GetProperty("Database")!,
-            // 类型引用本身也触发 CS0619，用程序集反射字符串取类型。
-            typeof(TableAttribute).Assembly.GetType("PalORM.SchemaAttribute", throwOnError: true)!,
-            typeof(TableAttribute).Assembly.GetType("PalORM.DatabaseAttribute", throwOnError: true)!,
-        ];
-        foreach (System.Reflection.MemberInfo member in members)
-        {
-            var obsolete = (ObsoleteAttribute?)Attribute.GetCustomAttribute(member, typeof(ObsoleteAttribute));
-            await Assert.That(obsolete).IsNotNull();
-            await Assert.That(obsolete!.IsError).IsTrue();
-        }
+        // API-04 终态（7.2.0）：限定名配置已从公共面删除——属性与特性都不存在，
+        // 用户代码写 [Table("t", Schema = "s")] 直接在编译期失败（CS0117）。
+        System.Reflection.Assembly core = typeof(TableAttribute).Assembly;
+        await Assert.That(core.GetType("PalORM.SchemaAttribute", throwOnError: false)).IsNull();
+        await Assert.That(core.GetType("PalORM.DatabaseAttribute", throwOnError: false)).IsNull();
+        await Assert.That(typeof(TableAttribute).GetProperty("Schema")).IsNull();
+        await Assert.That(typeof(TableAttribute).GetProperty("Database")).IsNull();
     }
 
     [Test]

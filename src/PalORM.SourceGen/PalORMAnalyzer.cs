@@ -66,12 +66,6 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         "Property '{0}' uses [OwnedJson] in unsupported declaration '{1}'; entities and JSON contexts must be non-generic top-level types",
         "PalORM", DiagnosticSeverity.Error, true);
 
-    public static readonly DiagnosticDescriptor UnsupportedQualifiedTable = new(
-        "PALORM011", "Schema and database-qualified tables are not supported",
-        "Type '{0}' configures Schema or Database, but qualified table names are not supported by the generated CRUD and migration pipeline. "
-        + "The [Schema]/[Database] attributes and Table.Schema/Table.Database properties are obsolete and will be removed in the next major version.",
-        "PalORM", DiagnosticSeverity.Error, true);
-
     // F5（消息精准化）：补"emitter 用 ++ 自增，需整型"理由说明。
     public static readonly DiagnosticDescriptor InvalidConcurrencyTokenType = new(
         "PALORM012", "Concurrency token is not supported",
@@ -367,7 +361,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
         [MissingPrimaryKey, ColumnNameMismatch, UnknownTable, MissingForeignKey,
          NPlusOneDetected, MissingOwnedJsonContext,
-         InvalidOwnedJsonContext, UnsupportedOwnedJsonDeclaration, UnsupportedQualifiedTable,
+         InvalidOwnedJsonContext, UnsupportedOwnedJsonDeclaration,
          InvalidConcurrencyTokenType, MultipleConcurrencyTokens, MissingSoftDeleteColumn,
          UnsupportedEntityDeclaration, InvalidValueMapping,
          MissingTenantColumn, CompositePrimaryKey, InvalidIndexDeclaration, DuplicateColumnName,
@@ -870,7 +864,6 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             SourceGenerationValidation.EnumerateMappedProperties(type).ToImmutableArray();
         ImmutableArray<AttributeData> typeAttributes = type.GetAttributes();
 
-        CheckQualifiedTable(ctx, type, typeAttributes);
         CheckIdentifierSafety(ctx, type);     // PALORM043（ITM-640 收口）
         CheckSoftDeleteColumn(ctx, type, mappedProperties);     // PALORM014
         CheckTenantColumn(ctx, type, mappedProperties);         // PALORM018
@@ -882,20 +875,6 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         CheckUpdatableColumns(ctx, type, mappedProperties);     // PALORM024
         CheckNullableContext(ctx, type, mappedProperties);      // PALORM036
         CheckPropertyLevelDiagnostics(ctx, type, mappedProperties, ref assemblyTables, identifierComparer); // PALORM002/003/004/017/019/025/026/027/034/035/037
-    }
-
-    /// <summary>PALORM011：带 Schema/Database 限定符的 [Table] 不被支持。</summary>
-    private static void CheckQualifiedTable(
-        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<AttributeData> typeAttributes)
-    {
-        var tableAttribute = typeAttributes.FirstOrDefault(a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Table));
-        bool hasQualifiedTable = tableAttribute!.NamedArguments.Any(argument =>
-                argument.Key is "Schema" or "Database" && argument.Value.Value is string)
-            || typeAttributes.Any(attribute =>
-                SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Schema)
-                || SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Database));  // ITM-512
-        if (hasQualifiedTable)
-            ctx.ReportDiagnostic(Diagnostic.Create(UnsupportedQualifiedTable, type.Locations[0], type.Name));
     }
 
     /// <summary>PALORM014：[SoftDelete] 实体必须映射 deleted_at 列。
