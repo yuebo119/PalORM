@@ -71,7 +71,11 @@ internal sealed class Linq2DbImpl(DialectInfo dialect) : IPerfImplementation, ID
                 //（1295µs/行 vs Dapper 28µs）在报告异常节单列归因，不在此臆改。
                 // linq2db 6.6.0：旧 DataConnection(string provider, string cs) 已标 Obsolete（v7 移除），
                 // 改用 DataOptions 形态（官方建议写法，行为等价）。
-                _db = new DataConnection(new DataOptions().UseConnectionString(provider, _cs));
+                // UseCombinedCommands(true)：6.6.0 新增 opt-in 优化，eager load 与 SQLite/MySQL 的
+                // identity insert 合并为单次往返。属"各组契约各自行业最优写法"口径（横评取各库
+                // 最新推荐配置）；本仓 S1Row 主键 AutoIncrement=false，受益面为 GetAll 等 eager load。
+                _db = new DataConnection(
+                    new DataOptions().UseConnectionString(provider, _cs).UseCombinedCommands(true));
                 _db.AddMappingSchema(_schema);
             }
 
