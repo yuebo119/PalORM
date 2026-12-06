@@ -59,7 +59,7 @@
          基线包而 pack 失败（PalORM.Testing 虽在 src/ 但 IsPackable=false，pack 被跳过）。
          离线逃生口：-p:EnablePackageValidation=false（仅本地排查，CI 不放行）。 -->
     <EnablePackageValidation Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">true</EnablePackageValidation>
-    <PackageValidationBaselineVersion Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">7.1.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">7.2.0</PackageValidationBaselineVersion>
 
     <!-- SourceLink：NuGet.org 包页显示源码链接，F12 可步入源码（现代实践标准）。
          EmbedUntrackedSources 把未跟踪源文件嵌入 PDB；PublishRepositoryUrl 把仓库 URL 写入 PDB。

@@ -173,7 +173,7 @@ internal sealed class CapabilityProbeCacheTests
         _ = await CapabilityProbeCache<FingerprintProbeValue>.GetOrProbeAsync(second, 60_000, Probe, default);
 
         await Assert.That(probes).IsEqualTo(2);   // 两条连接串各自探测，未因指纹误撞命中
-        ulong[] keys = CapabilityProbeCache<FingerprintProbeValue>.CacheFingerprintKeysForTests;
+        ulong[] keys = CapabilityProbeCache<FingerprintProbeValue>.CacheFingerprintKeysForTests();
         await Assert.That(keys.Length).IsEqualTo(2);
         await Assert.That(System.Array.IndexOf(keys, firstKey) >= 0).IsTrue();
         await Assert.That(System.Array.IndexOf(keys, secondKey) >= 0).IsTrue();
