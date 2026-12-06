@@ -29,6 +29,10 @@ public sealed class QueryPipelineContractsTests
         using QueryPipeline<SqliteProvider> pipeline = session.CreatePipeline();
 
         await pipeline.ExecuteAsync();
+
+        await Assert.That(async () => await pipeline.ExecuteAsync())
+            .Throws<InvalidOperationException>()
+            .Because("空管道执行后即进入已执行态（单次语义仍成立）");
     }
 
     [Test]
@@ -98,6 +102,10 @@ public sealed class QueryPipelineContractsTests
         QueryPipeline<SqliteProvider> pipeline = session.CreatePipeline();
         pipeline.Dispose();
         pipeline.Dispose();
+
+        await Assert.That(async () => await pipeline.ExecuteAsync())
+            .Throws<ObjectDisposedException>()
+            .Because("二次 Dispose 幂等，且释放态不可再执行");
     }
 }
 

@@ -31,7 +31,8 @@ public sealed class StoredProcBuilderContractsTests
         using NpgsqlConnection conn = new();
         StoredProcBuilder builder = Create(conn, name);
 
-        await Assert.That(builder).IsNotNull();
+        await Assert.That(await builder.ExecuteAsync()).IsEqualTo(0)
+            .Because("合法过程名应可构造并执行");
     }
 
     [Test]
@@ -117,7 +118,7 @@ public sealed class StoredProcBuilderContractsTests
 
         await Assert.That(async () => await builder.ExecuteAsync())
             .Throws<InvalidOperationException>();
-        await Assert.That(seen).IsNotNull();
+        await Assert.That(seen!).IsTypeOf<InvalidOperationException>();
     }
 
     [Test]
@@ -142,7 +143,7 @@ public sealed class StoredProcBuilderContractsTests
 
         await Assert.That(async () => await builder.QueryAsync<CompiledRow>())
             .Throws<Exception>();
-        await Assert.That(seen).IsNotNull()
+        await Assert.That(seen!).IsTypeOf<InvalidOperationException>()
             .Because("读阶段打开失败须通知会话判死（M12）");
     }
 
