@@ -68,8 +68,10 @@ internal sealed class Linq2DbImpl(DialectInfo dialect) : IPerfImplementation, ID
 
                 // 连接串构造 + 臂级持久 DataConnection：连接在首次使用时打开、臂 Dispose 时释放
                 //（查询路径实测与其他臂同量级=连接复用成立）；SQLite 单行 Insert 的独有慢路径
-                //（1295µs/行 vs Dapper 28µs）在报告异常节单列归因，不在此臆改
-                _db = new DataConnection(provider, _cs);
+                //（1295µs/行 vs Dapper 28µs）在报告异常节单列归因，不在此臆改。
+                // linq2db 6.6.0：旧 DataConnection(string provider, string cs) 已标 Obsolete（v7 移除），
+                // 改用 DataOptions 形态（官方建议写法，行为等价）。
+                _db = new DataConnection(new DataOptions().UseConnectionString(provider, _cs));
                 _db.AddMappingSchema(_schema);
             }
 

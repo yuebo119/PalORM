@@ -176,7 +176,8 @@ internal static partial class Program
             {
                 throw new ArgumentOutOfRangeException(
                     "--arms", string.Join(',', armFilter),
-                    "有效臂名：ado、dapper、dapper-aot、repodb、freesql、palorm、linq2db、efcore、sqlsugar");
+                    "有效臂名：ado、dapper、dapper-aot、repodb、freesql、palorm、linq2db、efcore、sqlsugar"
+                    + "（方言级 provider 缺失也会得到空集，如 MySQL 档 EfCore——见 BuildArms 注记）");
             }
             try
             {

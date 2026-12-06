@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace PalORM.PerfHub;
 
-/// <summary>EF Core 臂（清单条目 efcore，EF Core 10.0.14 线）。
+/// <summary>EF Core 臂（清单条目 efcore，EF Core 11.0.0 线）。
 /// <para>形态决策：
 /// <list type="bullet">
 /// <item><b>DbContext 生命周期</b>：每操作单元一个 DbContext（EF 的官方用法——
@@ -16,8 +16,9 @@ namespace PalORM.PerfHub;
 /// BulkDelete = ExecuteDeleteAsync（EF7+ 集合式，官方路径）。</item>
 /// <item><b>UpsertBatch</b>：EF Core 无 upsert API，用官方「查已有行 → 改属性/Add →
 /// SaveChanges」路径（2026-11-01 审计起，替换原 ExecuteSqlRaw 手写 SQL 通道）。</item>
-/// <item><b>MySQL provider</b>：Oracle 官方 MySql.EntityFrameworkCore 10.0.12（镜像无 Pomelo
-/// EF10 线）；连接串与连接池由 EF 管理。</item>
+/// <item><b>MySQL provider</b>：无 EF11 稳定版——Oracle 官方 MySql.EntityFrameworkCore 停在 10.0.12
+/// （EF10 编译，EF11 上 MissingMethodException），Pomelo 停在 EF9 线。MySQL 档本臂不构造，
+/// 覆盖账本记 N/A（见 SqlAudit.BuildArms 的方言过滤）。</item>
 /// <item><b>枚举列</b>：HasConversion&lt;string&gt; 官方形态；EnumInserts 为事务内
 /// AddRange + SaveChanges（EF 的批量写原生形态，单 SaveChanges 自动批处理）。</item>
 /// </list></para></summary>
@@ -35,7 +36,10 @@ internal sealed class EfCoreImpl(DialectInfo dialect) : IPerfImplementation
         _ = dialect.Dialect switch
         {
             Dialect.Sqlite => builder.UseSqlite(cs),
-            Dialect.MySql => builder.UseMySQL(cs),
+            // MySQL 档本臂不参与（BuildArms 方言过滤）：Oracle provider 停在 EF10、Pomelo 停在 EF9，
+            // 均无 EF Core 11 稳定版。
+            Dialect.MySql => throw new NotSupportedException(
+                "MySql.EntityFrameworkCore 无 EF Core 11 稳定版（Oracle 停留在 10.0.12），MySQL 档 EfCore 臂不参与横评。"),
             Dialect.PostgreSql => builder.UseNpgsql(cs),
             _ => throw new ArgumentOutOfRangeException(nameof(dialect), dialect.Dialect, null)
         };
