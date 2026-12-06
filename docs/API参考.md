@@ -269,7 +269,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `pipeline.ExecuteAsync(ct)` | 执行整批。活动事务自动绑定；各结果按入队顺序存放 |
 | `pipeline.Dispose()` | 释放句柄（结果随之失效） |
 
-契约：builder 入队即视为被消费（参数对象挂到批命令上，不得再次执行）；`WithCache`/`AsPrepared`/`ForRead`/builder 级 `WithTransaction` 入队时明确拒绝；`WithTracing`/`WithMetrics` 受支持——各入队 builder 的开关合并为批级开关，由执行内核发射一份批级观测（v7.3）；与并行读作用域互斥；拦截器按逻辑查询逐个 OnBefore/OnAfter，整批失败时 OnError 覆盖全部逻辑查询。
+契约：builder 入队即视为被消费（参数对象挂到批命令上，不得再次执行）；`WithCache`/`AsPrepared`/`ForRead`/builder 级 `WithTransaction` 入队时明确拒绝；`WithTracing`/`WithMetrics` 受支持——各入队 builder 的开关合并为批级开关，由执行内核发射一份批级观测（7.2.0）；与并行读作用域互斥；拦截器按逻辑查询逐个 OnBefore/OnAfter，整批失败时 OnError 覆盖全部逻辑查询。
 
 ### 弹性配置
 
