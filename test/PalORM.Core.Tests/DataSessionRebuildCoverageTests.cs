@@ -24,6 +24,7 @@ internal sealed class DataSessionRebuildCoverageTests
     public async Task Rebuild_ConcurrentCallerWaits_ThenReturnsAfterSuccess()
     {
         RebuildTestProvider.Reset();
+        RebuildTestProvider.BlockOpens();
         string cs = $"Data Source=rb_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
         await using var keeper = new SqliteConnection(cs);
         await keeper.OpenAsync();
@@ -51,6 +52,7 @@ internal sealed class DataSessionRebuildCoverageTests
     public async Task Rebuild_ConcurrentWaiters_WhenRebuildFails_BothObserveFailure()
     {
         RebuildTestProvider.Reset();
+        RebuildTestProvider.BlockOpens();
         RebuildTestProvider.FailSecondOpen(new InvalidOperationException("rebuild open failed (test)"));
         string cs = $"Data Source=rbf_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
         await using var keeper = new SqliteConnection(cs);
@@ -91,6 +93,10 @@ internal sealed class RebuildTestProvider : IDbProvider
     internal static TaskCompletionSource _secondOpenStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal static int _secondOpenAttempts;
     internal static Exception? _secondOpenFailure;
+    internal static int _initializeCalls;
+    internal static int _failInitializeSyncOrdinal;
+    internal static int _failInitializeAsyncOrdinal;
+    internal static bool _blockOpens;
 
     public static string Name => "RebuildTest";
 
@@ -102,11 +108,18 @@ internal sealed class RebuildTestProvider : IDbProvider
     {
         _secondOpenAttempts = 0;
         _secondOpenFailure = null;
+        _initializeCalls = 0;
+        _failInitializeSyncOrdinal = 0;
+        _failInitializeAsyncOrdinal = 0;
+        _blockOpens = false;
         _secondOpenStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         SecondOpenGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     internal static void FailSecondOpen(Exception failure) => _secondOpenFailure = failure;
+
+    /// <summary>开启重建打开的阻塞/失败形态（仅重建并发用例使用；池用例须保持关闭）。</summary>
+    internal static void BlockOpens() => _blockOpens = true;
 
     internal static Task WaitForSecondOpenAttemptAsync()
         => _secondOpenStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -132,6 +145,24 @@ internal sealed class RebuildTestProvider : IDbProvider
 
     public static DbParameter CreateParameter(string name, object? value)
         => new SqliteParameter(name, value ?? DBNull.Value);
+
+    /// <summary>池租出准备失败注入：第 N 次 InitializeConnectionAsync 同步抛（L-6）或返回 faulted Task。</summary>
+    internal static void FailInitialize(int? syncOrdinal = null, int? asyncOrdinal = null)
+    {
+        _failInitializeSyncOrdinal = syncOrdinal ?? 0;
+        _failInitializeAsyncOrdinal = asyncOrdinal ?? 0;
+    }
+
+    public static Task InitializeConnectionAsync(DbConnection connection, CancellationToken ct)
+    {
+        _ = ct;
+        int call = Interlocked.Increment(ref _initializeCalls);
+        if (call == Volatile.Read(ref _failInitializeSyncOrdinal))
+            throw new InvalidOperationException("pool init boom (sync, test)");
+        if (call == Volatile.Read(ref _failInitializeAsyncOrdinal))
+            return Task.FromException(new InvalidOperationException("pool init boom (async, test)"));
+        return Task.CompletedTask;
+    }
 
     public static bool IsConnectionFailure(Exception exception)
         => exception is InvalidOperationException
@@ -185,7 +216,7 @@ internal sealed class RebuildTestConnection : DbConnection
     {
         // 会话初始连接是外部 keeper（不经本 provider）；这里每次 Open 都是重建打开
         int attempt = Interlocked.Increment(ref RebuildTestProvider._secondOpenAttempts);
-        if (attempt >= 1)
+        if (attempt >= 1 && Volatile.Read(ref RebuildTestProvider._blockOpens))
         {
             RebuildTestProvider._secondOpenStarted.TrySetResult();
             await RebuildTestProvider.SecondOpenGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
