@@ -74,7 +74,7 @@
       "id": "R-D4",
       "file": "src/PalORM.Core/CommandTimeoutNormalizer.cs",
       "original": "        if (ex.InnerException is TimeoutException timeout)\n        {\n            var unwrapped = new TimeoutException(timeout.Message, ex);\n            unwrapped.Data[\"PalORM.InfrastructureTimeout\"] = true;\n            return unwrapped;\n        }",
-      "mutated": "        if (ex.InnerException is TimeoutException timeout)\n        {\n            return null;\n        }",
+      "mutated": "        if (ex.InnerException is TimeoutException)\n        {\n            return null;\n        }",
       "filter": "/*/*/ErrorContractTests/*",
       "note": "D4 超时不解包（删 NormalizeOnce 的内层 TimeoutException 解包，保留 D7 耗时判定）；可观测量：PG 命令超时异常类型不再是 TimeoutException。2026-12-07 重锚：解包块改为 unwrapped 局部变量形态"
     },
@@ -152,7 +152,7 @@
       "id": "R-C05",
       "file": "src/PalORM.Core/DataSession.PartialUpdate.cs",
       "original": "            selected.Add(bit);",
-      "mutated": "            for (int all = 0; all < plan.UpdateColumns.Count; all++) selected.Add(all);",
+      "mutated": "            _ = bit;\n            for (int all = 0; all < plan.UpdateColumns.Count; all++) selected.Add(all);",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
       "note": "部分更新忽略列选择器，改写全部列。2026-12-07 重锚：列选择改为 ulong 位掩码解包（bit 变量）",
       "expectedContracts": [
@@ -402,10 +402,10 @@
     {
       "id": "R-C28",
       "file": "src/PalORM.SourceGen/CommandFactoryEmitter.cs",
-      "original": "        sb.AppendLine($\"        return global::System.Collections.Generic.EqualityComparer<{pkColumn.ClrTypeName}>.Default.Equals({pkExpression}, default);\");",
+      "original": "        sb.AppendLine($\"        return {pkExpression} == 0 || {pkExpression} == long.MinValue;\");",
       "mutated": "        sb.AppendLine(\"        return true;\");",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
-      "note": "HasDefaultKey 恒 true：SaveAsync 的 UPSERT 分支永远不进入",
+      "note": "HasDefaultKey 恒 true：SaveAsync 的 UPSERT 分支永远不进入。2026-12-07 重锚：注入 long 键分支（契约实体 long 主键，原 else 引用键分支对其不可达）",
       "expectedContracts": [
         "D-SAVE-02"
       ]
