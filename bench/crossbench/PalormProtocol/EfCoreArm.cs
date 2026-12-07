@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace PalORM.PerfHub;
 
-/// <summary>EF Core 臂（清单条目 efcore，EF Core 10.0.14 线）。
+/// <summary>EF Core 臂（清单条目 efcore，EF Core 11.0.0 线）。
 /// <para>形态决策：
 /// <list type="bullet">
 /// <item><b>DbContext 生命周期</b>：每操作单元一个 DbContext（EF 的官方用法——
@@ -16,8 +16,9 @@ namespace PalORM.PerfHub;
 /// BulkDelete = ExecuteDeleteAsync（EF7+ 集合式，官方路径）。</item>
 /// <item><b>UpsertBatch</b>：EF Core 无 upsert API，用官方「查已有行 → 改属性/Add →
 /// SaveChanges」路径（2026-11-01 审计起，替换原 ExecuteSqlRaw 手写 SQL 通道）。</item>
-/// <item><b>MySQL provider</b>：Oracle 官方 MySql.EntityFrameworkCore 10.0.12（镜像无 Pomelo
-/// EF10 线）；连接串与连接池由 EF 管理。</item>
+/// <item><b>MySQL provider</b>：Oracle 官方 MySql.EntityFrameworkCore 11.0.0-preview（2026-12-07 接入；
+/// 稳定版停在 10.0.12，预览版依赖 EF 11.0.0-preview.7，稳定运行时 11.0.0 满足其最低版本要求；
+/// Pomelo 停在 EF9 线）。三方言均完整参与，覆盖账本不再记 N/A。</item>
 /// <item><b>枚举列</b>：HasConversion&lt;string&gt; 官方形态；EnumInserts 为事务内
 /// AddRange + SaveChanges（EF 的批量写原生形态，单 SaveChanges 自动批处理）。</item>
 /// </list></para></summary>
@@ -34,7 +35,12 @@ internal sealed class EfCoreImpl(DialectInfo dialect) : IPerfImplementation
         var builder = new DbContextOptionsBuilder<BenchDbContext>();
         _ = dialect.Dialect switch
         {
-            Dialect.Sqlite => builder.UseSqlite(cs),
+            // D9（2026-12-07 用户裁决）：EF 保持自己的标准连接模式（每操作一个 DbContext、
+            // 连接池按需打开），连接性能参数用官方 DbConnectionInterceptor 在每次物理连接
+            // 打开时对齐到与 ADO/PalORM 同款的 SQLite PRAGMA。
+            Dialect.Sqlite => builder.UseSqlite(cs).AddInterceptors(new SqlitePragmaInterceptor()),
+            // 2026-12-07：Oracle 官方 provider 有 11.0.0-preview（依赖 EF 11.0.0-preview.7，
+            // 稳定运行时 11.0.0 满足其最低版本要求），与 SQLite/PG 一致用官方标准模式。
             Dialect.MySql => builder.UseMySQL(cs),
             Dialect.PostgreSql => builder.UseNpgsql(cs),
             _ => throw new ArgumentOutOfRangeException(nameof(dialect), dialect.Dialect, null)
@@ -52,6 +58,27 @@ internal sealed class EfCoreImpl(DialectInfo dialect) : IPerfImplementation
         }
 
         return builder.Options;
+    }
+
+    /// <summary>SQLite 连接级 PRAGMA 注入（D9 裁决 2026-12-07）。EF 每次操作新建 DbContext，
+    /// 连接由 ADO.NET 池按需打开且无公开的逐连接配置入口——官方唯一可靠钩子是
+    /// <see cref="DbConnectionInterceptor"/>：物理连接每次打开时执行同款 PRAGMA，
+    /// 与 ADO/Dapper/PalORM 臂的连接参数对齐（文件级 WAL 之外的 cache_size / mmap_size /
+    /// synchronous / temp_store 都是连接级设置，不注入则 EF 臂按驱动默认值跑）。</summary>
+    private sealed class SqlitePragmaInterceptor : DbConnectionInterceptor
+    {
+        public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
+        {
+            Program.ApplySqlitePragma(connection);
+            base.ConnectionOpened(connection, eventData);
+        }
+
+        public override async Task ConnectionOpenedAsync(
+            DbConnection connection, ConnectionEndEventData eventData, CancellationToken cancellationToken = default)
+        {
+            await Program.ApplySqlitePragmaAsync(connection, cancellationToken).ConfigureAwait(false);
+            await base.ConnectionOpenedAsync(connection, eventData, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>从 EF 的 CommandExecuted 日志条目里取 SQL 文本。

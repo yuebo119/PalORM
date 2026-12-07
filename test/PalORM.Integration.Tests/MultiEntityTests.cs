@@ -543,16 +543,6 @@ public partial class AuditLog
     [Column("entity_id")] public long EntityId { get; set; }
 }
 
-// 实体6: OwnedJson 测试
-public class Address { public string Street { get; set; } = ""; public string City { get; set; } = ""; }
-[Table("json_entity")]
-public partial class JsonEntity
-{
-    [Key] public long Id { get; set; }
-    [Column("name")] public string Name { get; set; } = "";
-    [Column("metadata")] [OwnedJson] public string Metadata { get; set; } = "{}";
-}
-
 public readonly record struct BinaryId(Guid Value);
 
 public sealed class BinaryIdConverter : IValueConverter<BinaryId, string>

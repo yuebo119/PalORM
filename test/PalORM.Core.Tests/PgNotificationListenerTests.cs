@@ -250,13 +250,6 @@ internal sealed class FakePgNotificationConnection : IPgNotificationConnection
         if (BlockOpen) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
     }
 
-    public Task ListenAsync(string quotedChannel, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        ListenedChannels.Add(quotedChannel);
-        return Task.CompletedTask;
-    }
-
     // B7：合并 LISTEN——Fake 记录全部 channel（契约与逐条版一致：都进 ListenedChannels）
     public Task ListenAllAsync(IReadOnlyList<string> quotedChannels, CancellationToken cancellationToken)
     {

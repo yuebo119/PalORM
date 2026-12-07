@@ -20,13 +20,13 @@ internal static class Program
             return PerfEntry.Usage();
         return cmd switch
         {
-            "smoke" => PerfEntry.Smoke(),
+            "smoke" => NoArg("smoke", rest, PerfEntry.Smoke),
             "full" => PerfEntry.Full(rest),
             "compare" => PerfHubAb.Run(rest),
-            "gate" => PerfEntry.Gate(),
-            "report" => PerfEntry.Report(),
-            "index" => PerfEntry.Index(),
-            "l0" => PerfEntry.L0(),
+            "gate" => NoArg("gate", rest, () => PerfEntry.Gate()),
+            "report" => NoArg("report", rest, PerfEntry.Report),
+            "index" => NoArg("index", rest, PerfEntry.Index),
+            "l0" => NoArg("l0", rest, PerfEntry.L0),
             "timing-report" => TimingReport.Build(
                 rest.Length > 0 ? rest[0] : null,
                 rest.Length > 1 ? rest[1] : null),
@@ -36,8 +36,22 @@ internal static class Program
                 skipReport: Environment.GetEnvironmentVariable("SKIP_REPORT") == "1",
                 withRemote: Environment.GetEnvironmentVariable("WITH_REMOTE") == "1"),
             "dappersuite" => DapperSuite.Run(rest),
-            "crossbench" => PerfEntry.CrossBench(),
+            "crossbench" => NoArg("crossbench", rest, () => PerfEntry.CrossBench()),
             _ => PerfEntry.Usage(),
         };
+    }
+
+    /// <summary>无参子命令的统一护栏：未知参数响亮拒绝（不静默忽略后开跑），-h/--help 打印用法。
+    /// <para>B135 同类缺陷的推广：gate/report/l0 等曾把 <c>&lt;cmd&gt; --whatever</c> 当"少一个参数"直接执行，
+    /// 昂贵动作静默降级比报错危险。</para></summary>
+    private static int NoArg(string name, string[] rest, Func<int> action)
+    {
+        if (rest.Length == 0)
+            return action();
+        if (rest is ["-h"] or ["--help"])
+            return PerfEntry.Usage();
+        Console.Error.WriteLine($"错误：{name} 不接受参数（收到：{string.Join(' ', rest)}）。");
+        PerfEntry.Usage();
+        return 1;
     }
 }

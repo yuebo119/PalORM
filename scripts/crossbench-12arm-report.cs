@@ -331,7 +331,22 @@ static List<Measurement>? LoadOrNull(string path)
     {
         using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
         var items = new List<Measurement>();
-        foreach (JsonElement m in doc.RootElement.EnumerateArray())
+        // 批次两种形态（2026-12-07 起）：新信封 { "meta":.., "measurements":[..] } 与旧裸数组
+        JsonElement batchItems;
+        if (doc.RootElement.ValueKind == JsonValueKind.Array)
+        {
+            batchItems = doc.RootElement;
+        }
+        else if (doc.RootElement.TryGetProperty("measurements", out JsonElement inner))
+        {
+            batchItems = inner;
+        }
+        else
+        {
+            batchItems = default;
+        }
+
+        foreach (JsonElement m in batchItems.EnumerateArray())
         {
             items.Add(new Measurement(
                 m.GetProperty("Dialect").GetString() ?? "",

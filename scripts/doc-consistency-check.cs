@@ -508,7 +508,22 @@ else
     var sums = new Dictionary<string, (double Sum, int Count)>(StringComparer.Ordinal);
     using (var doc = JsonDocument.Parse(File.ReadAllText(latestBatch)))
     {
-        foreach (var e in doc.RootElement.EnumerateArray())
+        // 批次两种形态（2026-12-07 起）：新信封 { "meta":.., "measurements":[..] } 与旧裸数组
+        JsonElement batchItems;
+        if (doc.RootElement.ValueKind == JsonValueKind.Array)
+        {
+            batchItems = doc.RootElement;
+        }
+        else if (doc.RootElement.TryGetProperty("measurements", out JsonElement inner))
+        {
+            batchItems = inner;
+        }
+        else
+        {
+            batchItems = default;
+        }
+
+        foreach (var e in batchItems.EnumerateArray())
         {
             string key = string.Concat(e.GetProperty("Dialect").GetString(), "|",
                 e.GetProperty("Operation").GetString(), "|", e.GetProperty("Rows").GetInt32(), "|",
@@ -714,6 +729,80 @@ foreach (var file in d18Files)
 }
 if (d18Bad.Count == 0) Pass("D18 文档无控制字符");
 else Fail($"D18 文档含控制字符（{string.Join("；", d18Bad.Take(5))}）");
+
+// ── D19: README 版本声明 = 包版本真源（2026-12-07：人工核对变机械）──
+// 两处声明：版本行（PalORM / Dapper / Dapper.AOT / EF Core / RepoDb）与 AOT 选型表行
+// （PalORM / Dapper.AOT / RepoDb / EF Core / FreeSql）。期望值来源：Directory.Build.props
+// <Version> 与 bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj 的 PackageReference。
+// 任一处漂移即红——升级依赖时 README 必须在同一提交内同步（与横评批次 meta.packages 同源）。
+static string? D19CrossBenchVersion(string packageId)
+{
+    const string csproj = "bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj";
+    if (!File.Exists(csproj)) return null;
+    string text = File.ReadAllText(csproj);
+    var m = Regex.Match(text, $@"<PackageReference\s+Include=""{Regex.Escape(packageId)}""\s+Version=""([^""]+)""");
+    return m.Success ? m.Groups[1].Value : null;
+}
+
+var d19Readme = File.Exists("README.md") ? File.ReadAllText("README.md") : "";
+if (d19Readme.Length == 0)
+{
+    Fail("D19 README.md 不存在");
+}
+else
+{
+    var d19Bad = new List<string>();
+    var d19Declared = Regex.Match(d19Readme,
+        @"版本（\d{4}-\d{2}-\d{2} 核对）：PalORM ([\d.]+) · Dapper ([\d.]+) \+ Dapper\.AOT ([\d.]+) · EF Core ([\d.]+) · RepoDb ([\d.]+)");
+    if (!d19Declared.Success)
+    {
+        d19Bad.Add("未找到版本声明行（格式应为「版本（YYYY-MM-DD 核对）：PalORM x · Dapper y + Dapper.AOT z · EF Core w · RepoDb v」）");
+    }
+    else
+    {
+        (string Name, string Declared, string? Actual)[] d19Expectations =
+        [
+            ("PalORM", d19Declared.Groups[1].Value, pkgVersion),
+            ("Dapper", d19Declared.Groups[2].Value, D19CrossBenchVersion("Dapper")),
+            ("Dapper.AOT", d19Declared.Groups[3].Value, D19CrossBenchVersion("Dapper.AOT")),
+            ("EF Core", d19Declared.Groups[4].Value, D19CrossBenchVersion("Microsoft.EntityFrameworkCore.Sqlite")),
+            ("RepoDb", d19Declared.Groups[5].Value, D19CrossBenchVersion("RepoDb")),
+        ];
+        foreach ((string name, string declaredVersion, string? actual) in d19Expectations)
+        {
+            if (actual is null) d19Bad.Add($"{name} 未在 crossbench csproj 找到 PackageReference（README 声明 {declaredVersion}）");
+            else if (actual != declaredVersion) d19Bad.Add($"{name} README {declaredVersion} ≠ 实际 {actual}");
+        }
+    }
+
+    var d19AotRow = Regex.Match(d19Readme,
+        @"\|\s*选型维度\s*\|\s*PalORM ([\d.]+)\s*\|\s*Dapper\.AOT ([\d.]+)\s*\|\s*RepoDb ([\d.]+)\s*\|\s*EF Core ([\d.]+)\s*\|\s*FreeSql ([\d.]+)");
+    if (!d19AotRow.Success)
+    {
+        d19Bad.Add("未找到 AOT 选型表版本行");
+    }
+    else
+    {
+        (string Name, string Declared, string? Actual)[] d19AotExpectations =
+        [
+            ("PalORM", d19AotRow.Groups[1].Value, pkgVersion),
+            ("Dapper.AOT", d19AotRow.Groups[2].Value, D19CrossBenchVersion("Dapper.AOT")),
+            ("RepoDb", d19AotRow.Groups[3].Value, D19CrossBenchVersion("RepoDb")),
+            ("EF Core", d19AotRow.Groups[4].Value, D19CrossBenchVersion("Microsoft.EntityFrameworkCore.Sqlite")),
+            ("FreeSql", d19AotRow.Groups[5].Value, D19CrossBenchVersion("FreeSql")),
+        ];
+        foreach ((string name, string declaredVersion, string? actual) in d19AotExpectations)
+        {
+            if (actual is not null && actual != declaredVersion)
+            {
+                d19Bad.Add($"AOT 表 {name} README {declaredVersion} ≠ 实际 {actual}");
+            }
+        }
+    }
+
+    if (d19Bad.Count == 0) Pass("D19 README 版本声明与包版本真源一致（2 处声明 × 5 包）");
+    else Fail($"D19 README 版本声明漂移：{string.Join("；", d19Bad)}（升级依赖时同一提交内同步 README）");
+}
 
 Console.WriteLine();
 Console.WriteLine($"通过: {passed}  失败: {failed}  跳过: {skipped}");

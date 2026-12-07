@@ -24,7 +24,7 @@ internal sealed record LayerStat(int Pass, int Applicable)
     public bool AnyApplicable => Applicable > 0;
 }
 
-/// <summary>判定输入（v2.3）：P0 用 AOT 特有通过率（JIT 同败从分母剔除）；
+/// <summary>判定输入（v2.4）：P0 用 AOT 特有通过率（JIT 同败从分母剔除）；
 /// P0Root = A 组 TrimmerRootAssembly 诊断臂（默认形态失败后的配置兜底形态）。</summary>
 internal sealed record GradeInput(
     bool CompileOk, bool IlcOk, bool StartupOk,
@@ -33,15 +33,39 @@ internal sealed record GradeInput(
 {
     /// <summary>AOT 特有 P0 通过率：JIT 通过集合内 AOT 也通过的比例。
     /// JIT 未过的探针不计入分母（库在本平台固有失败，非 AOT 责任）。
-    /// JIT 臂本身全败（P0Jit.Pass = 0）时无有效分母，返回 -1 表示"无法判定"。</summary>
-    public double AotSpecificP0Rate =>
-        P0Jit.Applicable == 0 || P0Jit.Pass == 0
-            ? -1
-            : Math.Min(1.0, (double)P0.Pass / P0Jit.Pass);
+    /// <para>JIT 臂未跑（Applicable = 0，只跑 AOT 臂的批次）：退化为 AOT 绝对通过率——
+    /// 不再"伪造自身当对照"（v2.3 及以前 ReportCommand 把 P0Jit 填成自身，2/8 被算成
+    /// 100% 通过，freesql 因此从 R5 误升 R8，2026-12-07 实测）。</para>
+    /// <para>JIT 臂跑了但全败（Applicable > 0 且 Pass = 0）：环境/适配器故障，返回 -1。</para></summary>
+    public double AotSpecificP0Rate
+    {
+        get
+        {
+            if (P0Jit.Applicable == 0)
+            {
+                return P0.Applicable == 0 ? -1 : Math.Min(1.0, (double)P0.Pass / P0.Applicable);
+            }
+            return P0Jit.Pass == 0 ? -1 : Math.Min(1.0, (double)P0.Pass / P0Jit.Pass);
+        }
+    }
 
-    /// <summary>Root 配置形态通过率（Root 臂未跑时为 -1，不参与判定）。</summary>
-    public double RootP0Rate =>
-        P0Root.Applicable == 0 ? -1 : Math.Min(1.0, (double)P0Root.Pass / Math.Max(1, P0Jit.Pass));
+    /// <summary>是否有 JIT 对照臂（决定通过率口径：AOT 特有 vs AOT 绝对）。</summary>
+    public bool HasJitControl => P0Jit.Applicable > 0;
+
+    /// <summary>Root 配置形态通过率（Root 臂未跑时为 -1，不参与判定）。无 JIT 对照时
+    /// 分母退化为 AOT 自身适用探针数（不拿 1 当分母伪造全过）。</summary>
+    public double RootP0Rate
+    {
+        get
+        {
+            if (P0Root.Applicable == 0)
+            {
+                return -1;
+            }
+            int denominator = HasJitControl ? P0Jit.Pass : P0.Applicable;
+            return Math.Min(1.0, (double)P0Root.Pass / Math.Max(1, denominator));
+        }
+    }
 }
 
 /// <summary>归因输入：升级阶梯 + B 组各臂的 P0 结果。null = 该臂未跑（避免"缺失臂"被
@@ -53,14 +77,17 @@ internal sealed record GradeResult(Grade Grade, string RuleId, string RuleText);
 
 internal static class GradingRules
 {
-    public const string RulesVersion = "v2.3-2026-10-29";
+    public const string RulesVersion = "v2.4-2026-12-07";
 
-    /// <summary>判定模型 v2.3（用户裁决 2026-10-29 三轮收敛）：
+    /// <summary>判定模型 v2.4（用户裁决 2026-10-29 三轮收敛 + 2026-12-07 口径缺陷修复）：
     /// <para>v2：P0 分母 = JIT 通过集合（库固有缺陷不扣 AOT 分）。</para>
     /// <para>v2.2：告警只拦 ✅，裁剪得当不降档（用户原话「API 在裁剪，裁剪的好，也算 aot」）。</para>
     /// <para>v2.3（用户追问「还能再宽松点吗」）：默认形态失败但 TrimmerRootAssembly 后可救
     /// 的库，从 🟥 升 🟹（需配置）——Root 是合法的 AOT 部署形态，审计已实测 FreeSql Root 后 9/9、
-    /// LiteDB Root 后 7/7。低于此线的宽松（0% 通过率评为部分可用）无证据支撑，不做。</para></summary>
+    /// LiteDB Root 后 7/7。低于此线的宽松（0% 通过率评为部分可用）无证据支撑，不做。</para>
+    /// <para>v2.4：JIT 臂未跑时按 AOT 绝对通过率判定并标注口径（此前 ReportCommand 把 P0Jit
+    /// 填成自身，"自己比自己"把 freesql 2/8 算成 100% 通过、freesql/litedb/smartsql/insight
+    /// 四库被误评为 🟦 全过，2026-12-07 实测修复）。</para></summary>
     internal static GradeResult Evaluate(GradeInput f)
     {
         if (!f.CompileOk)
@@ -80,27 +107,34 @@ internal static class GradingRules
     private static GradeResult? EvaluateByRate(GradeInput f)
     {
         double rate = f.AotSpecificP0Rate;
-        string rateText = $"{f.P0.Pass}/{f.P0Jit.Pass}（AOT 特有）";
+        // 口径显式标注：有 JIT 对照时是"AOT 特有"，没有时是"AOT 绝对"——两种数不可混读
+        string rateText = f.HasJitControl
+            ? $"{f.P0.Pass}/{f.P0Jit.Pass}（AOT 特有）"
+            : $"{f.P0.Pass}/{f.P0.Applicable}（AOT 绝对，无 JIT 对照）";
         if (rate < 0)
-            return new(Grade.Unsupported, "R3b",
-                $"JIT 对照臂 P0 全败（{f.P0Jit.Pass}/{f.P0Jit.Applicable}），环境或适配器故障，非 AOT 结论");
+        {
+            return new GradeResult(Grade.Unsupported, "R3b",
+                f.HasJitControl
+                    ? $"JIT 对照臂 P0 全败（{f.P0Jit.Pass}/{f.P0Jit.Applicable}），环境或适配器故障，非 AOT 结论"
+                    : "P0 探针无适用项（矩阵未派发任何探针，检查适配器与清单）");
+        }
         if (rate < 0.25)
         {
             // v2.3：Root 配置形态可救 → 部分实现（需配置），比"不支持"准确
             if (f.RootP0Rate >= 0.75)
             {
-                return new(Grade.Partial, "R5c",
-                    $"默认形态 {rateText} 不可用，但 TrimmerRootAssembly 后 {f.P0Root.Pass}/{Math.Max(1, f.P0Jit.Pass)} 通过"
+                return new GradeResult(Grade.Partial, "R5c",
+                    $"默认形态 {rateText} 不可用，但 TrimmerRootAssembly 后 {f.P0Root.Pass}/{Math.Max(1, f.HasJitControl ? f.P0Jit.Pass : f.P0.Applicable)} 通过"
                     + "（需配置：库本身可在 AOT 下工作，应用须显式保根）");
             }
-            return new(Grade.Unsupported, "R4", $"AOT 特有 P0 通过率 {rateText} < 25%");
+            return new GradeResult(Grade.Unsupported, "R4", $"AOT P0 通过率 {rateText} < 25%");
         }
         if (rate < 0.50)
-            return new(Grade.Partial, "R5", $"AOT 特有 P0 通过率 {rateText}，特定场景可用");
+            return new GradeResult(Grade.Partial, "R5", $"AOT 通过率 {rateText}，特定场景可用");
         if (rate < 0.75)
-            return new(Grade.Low, "R6", $"AOT 特有 P0 通过率 {rateText}");
+            return new GradeResult(Grade.Low, "R6", $"AOT 通过率 {rateText}");
         if (rate < 1.0)
-            return new(Grade.Mid, "R7", $"AOT 特有 P0 通过率 {rateText}");
+            return new GradeResult(Grade.Mid, "R7", $"AOT 通过率 {rateText}");
         return null;
     }
 

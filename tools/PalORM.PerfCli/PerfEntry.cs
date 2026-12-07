@@ -131,8 +131,8 @@ internal static class PerfEntry
 
         // 8+1 组横评（2026-11-02 单源重组）：表一~表七与回归节合并为同一份产物，数据源 =
         // 最近完整 CrossBench 批（9 组 × 三方言 × 两档，同批同轮），分母统一为同批 ADO 基准。
-        // 旧的 CrossBench 五臂节（scripts/crossbench-report.cs 冻结模板）不再追加：它只覆盖
-        // 5 组，与横评表重复且组数口径不一致。
+        // 旧的 CrossBench 五臂模板（2026-12-07 已随退役脚本删除）不追加：它只覆盖 5 组，
+        // 与横评表重复且组数口径不一致。
         VerifyReportSections(outPath);
         return 0;
     }
@@ -200,7 +200,7 @@ internal static class PerfEntry
             return code;
         }
 
-        Perf.Step("[2/2] 冻结模板单批报告（scripts/crossbench-report.cs）");
+        Perf.Step("[2/2] 8+1 组横评表（PerfGate tables，表一~表八）");
         t0 = DateTime.Now;
         code = CrossBenchReportLatest(root);
         if (ownSession)
@@ -312,6 +312,12 @@ internal static class PerfEntry
         // B135（2026-10-04 实录）：full 是 20 分钟级的昂贵动作，曾把 `full --help` 的 --help
         // 当未知参数静默忽略直接开跑全量。未知参数一律响亮拒绝（含 -h/--help 输出用法），
         // 防拼错参数名（如 --with-dappersuit）被静默降级成默认全量。
+        // 2026-12-07 复核实测：--help 在 known 列表里，RejectUnknownOptions 放行后仍会开跑——
+        // help 必须显式短路（与"未知参数拒绝"是两个分支）。
+        if (IsHelpRequest(options))
+        {
+            return Usage();
+        }
         if (RejectUnknownOptions(options))
         {
             return Usage();
@@ -597,6 +603,10 @@ internal static class PerfEntry
 
     /// <summary>full 的参数白名单校验（B135）：未知参数或 -h/--help 一律打印用法并拒绝执行。
     /// 返回 true 表示"不要开跑"。</summary>
+    /// <summary>help 请求判定（含与其他参数混用：`full --help --with-crossbench` 也只看用法）。</summary>
+    private static bool IsHelpRequest(string[]? options)
+        => options is not null && Array.Exists(options, o => o is "-h" or "--help" or "help");
+
     private static bool RejectUnknownOptions(string[] options)
     {
         string[] known = ["--with-dappersuite", "--with-crossbench", "-h", "--help"];

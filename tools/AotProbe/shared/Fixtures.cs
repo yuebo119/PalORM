@@ -86,5 +86,32 @@ internal static class Fixtures
             new("commit.visible", MatchKind.Exact, "True"),
             new("rollback.visible", MatchKind.Exact, "False"),
         ],
+        // ── P1（仅 PalORM）：v7.x 新增 API 面 ──────────────────────────────
+        [ProbeId.P1BulkInsert] =
+        [
+            new("bulk.affected", MatchKind.Exact, "3"),
+            new("count.total", MatchKind.Exact, "3"),
+            new("names.byid", MatchKind.Exact, $"{OrderName}|{OrderName2}|{OrderName3}"),
+        ],
+        [ProbeId.P1StreamQuery] =
+        [
+            new("stream.count", MatchKind.Exact, "3"),
+            new("names.byid", MatchKind.Exact, $"{OrderName}|{OrderName2}|{OrderName3}"),
+            new("item.type", MatchKind.TypeSuffix, "OrderRow"),
+        ],
+        [ProbeId.P1CompiledQuery] =
+        [
+            new("compiled.count", MatchKind.Exact, "1"),
+            new("compiled.name", MatchKind.Exact, OrderName),
+            new("item.type", MatchKind.TypeSuffix, "OrderRow"),
+        ],
+        [ProbeId.P1CommandInterceptor] =
+        [
+            // 拦截器只统计插入命令（MigrateAsync 的 DDL 不计入——适配器在拦截器安装后才执行插入，
+            // 且按 SQL 文本过滤 INSERT），故计数可精确断言
+            new("interceptor.executing", MatchKind.Exact, "1"),
+            new("interceptor.executed", MatchKind.Exact, "1"),
+            new("interceptor.failed", MatchKind.Exact, "0"),
+        ],
     };
 }

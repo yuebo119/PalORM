@@ -22,5 +22,5 @@ concurrency:
 
 jobs:
     verify:
-        name: Verify (security + build + tests + gates + 4×AOT)
+        name: Verify (security + build + tests + gates + 5 平台 AOT 矩阵 + PG/MySQL)
         uses: ./.github/workflows/verify.yml

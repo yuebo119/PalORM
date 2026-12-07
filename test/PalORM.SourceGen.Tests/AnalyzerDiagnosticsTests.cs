@@ -6,8 +6,8 @@ using Microsoft.CodeAnalysis.Diagnostics;
 namespace PalORM.SourceGen.Tests;
 
 /// <summary>PALORM002-005 与 PALORM017 诊断负向测试——验证触发条件且不级联生成错误。
-/// PALORM006/007 当前无 Analyzer 报告点（006 由 SqlFileEmitter 的 Obsolete-error 机制承担），
-/// 见 DiagnosticDescriptors_006And007_RemainRegisteredWithoutAnalyzerTrigger。</summary>
+/// PALORM006/007 当前无 Analyzer 报告点（006 由 SqlFileEmitter 的 Obsolete-error 机制承担，
+/// 见 SqlFile_MissingAdditionalFile_EmitsObsoleteErrorPlaceholder）。</summary>
 public sealed class AnalyzerDiagnosticsTests
 {
     [Test]
@@ -1442,15 +1442,15 @@ public sealed class AnalyzerDiagnosticsTests
     }
 
     [Test]
-    public async Task PALORM031_NonPalORMBulkUpdateBatchAsync_DoesNotReport()
+    public async Task PALORM031_NonPalORMBulkUpdateSetBasedAsync_DoesNotReport()
     {
-        // ITM-716(r20)：同型面——非 PalORM 接收者的同名 BulkUpdateBatchAsync 不得误报
+        // ITM-716(r20)：同型面——非 PalORM 接收者的同名 BulkUpdateSetBasedAsync 不得误报
         const string source = """
             namespace FakeOrm
             {
                 public sealed class Repo
                 {
-                    public void BulkUpdateBatchAsync<T>(System.Collections.Generic.List<T> list) { }
+                    public void BulkUpdateSetBasedAsync<T>(System.Collections.Generic.List<T> list) { }
                 }
             }
             [PalORM.Table("t")]
@@ -1467,7 +1467,11 @@ public sealed class AnalyzerDiagnosticsTests
                 }
             }
             """;
-        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+        (ImmutableArray<Diagnostic> diagnostics, ImmutableArray<Diagnostic> compileErrors) =
+            await AnalyzeAsync(source);
+        // 输入源码必须真实可编译：旧假类只声明旧名而调用新名 → CS1061，
+        // 分析器不进入目标分支，"无 PALORM031" 恒真（2026-12-07 审计发现）
+        await Assert.That(compileErrors).IsEmpty();
         await Assert.That(diagnostics.Any(d => d.Id == "PALORM031")).IsFalse();
     }
 

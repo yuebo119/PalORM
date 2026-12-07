@@ -511,36 +511,55 @@ jobs:
               # 该门禁扫描 src/ 全部参数集合变更调用点的理由码声明，缺声明即失败。
               run: dotnet run --file scripts/gate-param-collection-reuse.cs
 
-    aot-sqlite:
-        name: SQLite Native AOT
-        runs-on: ubuntu-24.04
+    # 跨平台 Native AOT 矩阵（2026-12-08 增，取代原 aot-sqlite 与 aot-package-consumer 两个
+    # linux-x64 单点 job）：5 个宿主各跑 SQLite 臂与 NuGet consumer 臂。
+    # * PostgreSQL / MySQL 臂不进矩阵：它们依赖 services 容器，GitHub 只在 Linux 提供该能力。
+    # * runner 版本显式钉住而不用 -latest：AOT 产物与宿主 glibc / macOS SDK 绑定，
+    #   隐式漂移会让「验证通过的二进制」与用户实际部署的基线脱节。
+    # * linux-arm64 条目额外承载 Core 测试的 JIT 路径（原 arm64-smoke 的职责），
+    #   架构断言前置，防 runner 池退回 x64 时给出假绿。
+    aot-matrix:
+        name: Native AOT (${{ matrix.rid }})
+        runs-on: ${{ matrix.os }}
         needs: build
-        timeout-minutes: 20
+        timeout-minutes: 35
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - { os: ubuntu-22.04, rid: linux-x64, arch: x86_64, exe: "" }
+                    - { os: ubuntu-22.04-arm, rid: linux-arm64, arch: aarch64, exe: "", jit: "1" }
+                    - { os: windows-2022, rid: win-x64, arch: x86_64, exe: ".exe" }
+                    - { os: macos-15-intel, rid: osx-x64, arch: x86_64, exe: "" }
+                    - { os: macos-15, rid: osx-arm64, arch: arm64, exe: "" }
+        defaults:
+            run:
+                shell: bash
         steps:
             - uses: actions/checkout@v7
             - uses: actions/setup-dotnet@v6
               with:
                   global-json-file: global.json
 
-            - name: Publish
+            - name: Confirm host architecture
+              # runner 标签失效或池退回另一架构时，测试照样绿，但证据变成假绿。
+              run: |
+                  uname -m
+                  test "$(uname -m)" = "${{ matrix.arch }}"
+
+            - name: Core tests (JIT path, arm64 only)
+              if: matrix.jit == '1'
+              # AOT 测的是 ILC 生成的代码；JIT 路径由这一臂覆盖（原 arm64-smoke 职责）。
+              run: dotnet run --project test/PalORM.Core.Tests -c Release
+
+            - name: Publish SQLite Native AOT
               run: >-
-                  dotnet publish test/PalORM.AotTest -c Release -r linux-x64
+                  dotnet publish test/PalORM.AotTest -c Release -r ${{ matrix.rid }}
                   --self-contained true -p:PublishAot=true -p:PublishTrimmed=true
                   -p:JsonSerializerIsReflectionEnabledByDefault=false -o artifacts/aot/sqlite
 
-            - name: Run native binary
-              run: ./artifacts/aot/sqlite/PalORM.AotTest
-
-    aot-package-consumer:
-        name: NuGet Consumer Native AOT
-        runs-on: ubuntu-24.04
-        needs: build
-        timeout-minutes: 25
-        steps:
-            - uses: actions/checkout@v7
-            - uses: actions/setup-dotnet@v6
-              with:
-                  global-json-file: global.json
+            - name: Run SQLite native binary
+              run: ./artifacts/aot/sqlite/PalORM.AotTest${{ matrix.exe }}
 
             - name: Pack local packages
               run: |
@@ -558,16 +577,17 @@ jobs:
 
             - name: Publish package consumer
               run: >-
-                  dotnet publish test/PalORM.PackageConsumer.Aot -c Release -r linux-x64
+                  dotnet publish test/PalORM.PackageConsumer.Aot -c Release -r ${{ matrix.rid }}
                   --self-contained true --no-restore -p:PublishAot=true -p:PublishTrimmed=true
                   -p:JsonSerializerIsReflectionEnabledByDefault=false -o artifacts/aot/package-consumer
 
-            - name: Run native binary
-              run: ./artifacts/aot/package-consumer/PalORM.PackageConsumer.Aot
+            - name: Run package consumer
+              run: ./artifacts/aot/package-consumer/PalORM.PackageConsumer.Aot${{ matrix.exe }}
 
-            - name: Cold start wall clock (5 runs)
-              # 冷启动墙钟观测（不作为门禁）：每轮新进程，记录进程启动到退出的毫秒数。
-              # 与启动量具（单方法 IL 上界）互补——后者测规模，前者测真实进程启动。
+            - name: Cold start (5 runs, linux-x64 only)
+              # 冷启动观测不做门禁；date +%s%N 是 GNU 扩展，BSD date（macOS）不支持，
+              # 故只在 linux-x64 臂采集，避免平台脚本差异掩盖被测行为。
+              if: matrix.rid == 'linux-x64'
               run: |
                   {
                     echo "### AOT consumer cold start"

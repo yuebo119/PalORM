@@ -304,9 +304,6 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>首发直接执行是否可用（会话级熔断且尚未物化执行器）。</summary>
     internal bool SessionDirectFirstAllowed => _session?.SessionDirectFirstAllowed ?? false;
 
-    /// <summary>是否已有物化执行器（会话级首发直路只在没有时启用）。</summary>
-    internal bool HasResilienceExecutor => _resilience is not null;
-
     /// <summary>S4：把弹性相关字段一次投影为只读上下文，执行管线不再持有 builder。</summary>
     internal QueryBuilderExtensions.ResilienceContext CreateResilienceContext()
         => new(
@@ -1456,9 +1453,6 @@ public struct QueryBuilder<T> where T : class, new()
 
     internal IReadOnlyList<ParameterBinding> GetAggregateParameterBindings()
         => GetParametersForKinds(QueryClauseKinds.Aggregate);
-
-    internal IReadOnlyList<DbParameter> GetAggregateParameters()
-        => QueryBuilderShared.Materialize(GetAggregateParameterBindings(), _paramFactory, _copyParameter);
 
     internal string BuildUpdateSql()
     {

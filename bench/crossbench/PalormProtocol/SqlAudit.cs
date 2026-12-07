@@ -357,6 +357,11 @@ internal static partial class Program
         bool Want(string token) =>
             armFilter.Length == 0 || armFilter.Contains(token, StringComparer.OrdinalIgnoreCase);
 
+        // EF Core 11 线三方言全接入（2026-12-07）：MySQL 用 Oracle 官方
+        // MySql.EntityFrameworkCore 11.0.0-preview（稳定版停在 10.0.12，见 csproj 注记）。
+        // 保留局部函数形态（Want 过滤先于构造，与其它臂一致）。
+        IPerfImplementation[] EfCoreArm() => Want("efcore") ? [new EfCoreImpl(info)] : [];
+
         List<IPerfImplementation> all =
         [
             .. When(Want("ado"), new AdoNetImpl(info)),
@@ -366,7 +371,7 @@ internal static partial class Program
             .. When(Want("palorm"), new PalormImpl(info)),
             .. When(Want("dapper-aot"), new DapperAotImpl(info)),
             .. When(Want("linq2db"), new Linq2DbImpl(info)),
-            .. When(Want("efcore"), new EfCoreImpl(info)),
+            .. EfCoreArm(),
             .. When(Want("sqlsugar"), TryArm(() => new SqlSugarImpl(info), "sqlsugar")!),
         ];
         return armFilter.Length == 0

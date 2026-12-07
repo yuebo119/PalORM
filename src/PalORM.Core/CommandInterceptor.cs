@@ -168,8 +168,6 @@ internal readonly struct CommandCompletion
         _startTimestamp = startTimestamp;
     }
 
-    internal bool IsActive => _interceptors is not null || _observation is not null;
-
     internal void Complete(int? rows)
     {
         if (_interceptors is { Count: > 0 } interceptors)

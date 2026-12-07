@@ -2,6 +2,7 @@ using System.Data.Common;
 using LinqToDB;
 using LinqToDB.Async;
 using LinqToDB.Data;
+using LinqToDB.DataProvider;
 using LinqToDB.Mapping;
 
 namespace PalORM.PerfHub;
@@ -52,6 +53,28 @@ internal sealed class Linq2DbImpl(DialectInfo dialect) : IPerfImplementation, ID
         return schema;
     }
 
+    /// <summary>臂持有的常驻连接：构造时打开（SQLite 注入与 ADO/PalORM 同款 PRAGMA），
+    /// 臂 Dispose 时释放（D9，2026-12-07）。用具体驱动类型 new——linq2db 的
+    /// <see cref="DataConnection.GetDataProvider(string, string)"/> 只负责 SQL 方言，
+    /// 连接对象归调用方管理。</summary>
+    private static DbConnection CreateOwnedConnection(Dialect dialect, string connectionString)
+    {
+        DbConnection conn = dialect switch
+        {
+            Dialect.Sqlite => new Microsoft.Data.Sqlite.SqliteConnection(connectionString),
+            Dialect.MySql => new MySqlConnector.MySqlConnection(connectionString),
+            Dialect.PostgreSql => new Npgsql.NpgsqlConnection(connectionString),
+            _ => throw new ArgumentOutOfRangeException(nameof(dialect), dialect, null),
+        };
+        conn.Open();
+        if (dialect == Dialect.Sqlite)
+        {
+            Program.ApplySqlitePragma(conn);
+        }
+
+        return conn;
+    }
+
     private DataConnection Db
     {
         get
@@ -66,10 +89,29 @@ internal sealed class Linq2DbImpl(DialectInfo dialect) : IPerfImplementation, ID
                     _ => throw new ArgumentOutOfRangeException(nameof(_d), _d, null)
                 };
 
-                // 连接串构造 + 臂级持久 DataConnection：连接在首次使用时打开、臂 Dispose 时释放
+                // 连接串构造 + 臂级持久 DataConnection：连接在构造时打开并常驻、臂 Dispose 时释放
                 //（查询路径实测与其他臂同量级=连接复用成立）；SQLite 单行 Insert 的独有慢路径
-                //（1295µs/行 vs Dapper 28µs）在报告异常节单列归因，不在此臆改
-                _db = new DataConnection(provider, _cs);
+                //（1295µs/行 vs Dapper 28µs）在报告异常节单列归因，不在此臆改。
+                // linq2db 6.6.0：旧 DataConnection(string provider, string cs) 已标 Obsolete（v7 移除），
+                // 改用 DataOptions 形态（官方建议写法，行为等价）。
+                // UseCombinedCommands(true)：6.6.0 新增 opt-in 优化，eager load 与 SQLite/MySQL 的
+                // identity insert 合并为单次往返。属"各组契约各自行业最优写法"口径（横评取各库
+                // 最新推荐配置）；本仓 S1Row 主键 AutoIncrement=false，受益面为 GetAll 等 eager load。
+                // D9（2026-12-07 用户裁决）：连接性能参数按测试场景对齐——KeepConnectionAlive
+                // 让连接常驻（与 ADO/PalORM 臂的共用连接同形态），构造时打开并注入同款 SQLite
+                // PRAGMA；连接级参数（cache_size/mmap_size/synchronous/temp_store）不会因按查询
+                // 重开而丢。6.6 无公开的连接打开事件，故在构造点主动 Open 后注入。
+                // D9（2026-12-07 用户裁决）：连接性能参数按测试场景对齐。linq2db 6.6 没有公开的
+                // 连接打开事件，DataConnection 也不暴露 KeepConnectionAlive/Open（该属性在
+                // DataContext 上）——改用官方 UseConnection 传入臂持有的常驻连接
+                //（closeAfterUse: false），构造时打开并注入同款 SQLite PRAGMA；与 ADO/PalORM
+                // 臂的共用连接同形态，连接级参数不因按查询重开而丢。
+                _ownedConn = CreateOwnedConnection(_d, _cs);
+                IDataProvider dataProvider = DataConnection.GetDataProvider(provider, _cs);
+                _db = new DataConnection(
+                    new DataOptions()
+                        .UseConnection(dataProvider, _ownedConn, false)
+                        .UseCombinedCommands(true));
                 _db.AddMappingSchema(_schema);
             }
 

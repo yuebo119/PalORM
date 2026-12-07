@@ -51,7 +51,8 @@ public sealed class DialectRandomDiffTests
     {
         if (!NightlyGate.Enabled)
         {
-            Console.WriteLine($"NIGHTLY-DIALECT-SKIPPED random-diff/{name}（{NightlyGate.EnvVar}≠1）");
+            // 如实 skip：静默 return 在 CI 报告里表现为"通过"，掩盖了实际未执行
+            Skip.Test($"NIGHTLY-DIALECT-SKIPPED random-diff/{name}（{NightlyGate.EnvVar}≠1）");
             return;
         }
 
@@ -147,7 +148,7 @@ public sealed class DialectRandomDiffTests
     {
         if (!NightlyGate.Enabled)
         {
-            Console.WriteLine($"NIGHTLY-DIALECT-SKIPPED pairwise/{name}（{NightlyGate.EnvVar}≠1）");
+            Skip.Test($"NIGHTLY-DIALECT-SKIPPED pairwise/{name}（{NightlyGate.EnvVar}≠1）");
             return;
         }
 

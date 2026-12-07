@@ -1,6 +1,7 @@
 using PalORM.Integration.Tests.Conformance;
 using PalORM.MySql;
 using PalORM.PostgreSql;
+using PalORM.Testing;
 
 namespace PalORM.Integration.Tests;
 
@@ -74,6 +75,31 @@ public sealed class StoredProcIntegrationTests
         await proc.ExecuteAsync();
     }
 
+    /// <summary>A1：存储过程<b>成功返回结果集</b>的公共入口（MySQL 过程可返回行集；
+    /// PG 的 CALL 不返回行集故不适用）。锁定行工厂解析、列序校验与读取物化路径。</summary>
+    [Test]
+    public async Task MySql_QueryAsync_ReturnsProcedureResultSet()
+    {
+        await using var db = await DataSession<MySqlProvider>.CreateAsync(new DbOptions
+        {
+            ConnectionString = TestEnvironment.ResolveMySqlConnectionString(),
+        });
+        await db.ExecuteAsync($"DROP PROCEDURE IF EXISTS sp_probe_select");
+        await db.ExecuteAsync($"CREATE PROCEDURE sp_probe_select() SELECT 7 AS id, 'seven' AS name");
+        try
+        {
+            List<SpSelectRow> rows = await db.StoredProc("sp_probe_select").QueryAsync<SpSelectRow>();
+
+            await Assert.That(rows.Count).IsEqualTo(1);
+            await Assert.That(rows[0].Id).IsEqualTo(7L);
+            await Assert.That(rows[0].Name).IsEqualTo("seven");
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP PROCEDURE IF EXISTS sp_probe_select");
+        }
+    }
+
     [Test]
     public async Task PostgreSql_SingleUseAndTransactionAndUnregisteredType()
     {
@@ -99,4 +125,12 @@ public sealed class StoredProcIntegrationTests
     }
 
     private sealed class UnregisteredSpEntity;
+}
+
+/// <summary>存储过程返回行集的映射实体（列序与过程 SELECT 一致）。</summary>
+[Table("sp_probe_select_result")]
+internal sealed partial class SpSelectRow
+{
+    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
+    [Column("name")] public string Name { get; set; } = "";
 }

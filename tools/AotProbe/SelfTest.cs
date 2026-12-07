@@ -13,6 +13,7 @@ internal static class SelfTest
         int failures = 0;
         failures += await CaseBadObservationAsync().ConfigureAwait(false);
         failures += CaseGradingRules();
+        failures += CaseManifestFreshness();
         Console.WriteLine(failures == 0 ? "SELFTEST PASSED" : $"SELFTEST FAILED ({failures} case(s))");
         return failures == 0 ? 0 : 1;
     }
@@ -22,7 +23,7 @@ internal static class SelfTest
         Console.WriteLine("== selftest case 1: bad observation must FAIL ==");
         string repoRoot = MatrixRunner.FindRepoRoot();
         var fake = new AotProbeManifest.Library("selftest-bad", AotProbeManifest.Tier.Watch,
-            [new AotProbeManifest.PkgRef("Microsoft.Data.Sqlite", "10.0.14")], AdapterReady: true,
+            [new AotProbeManifest.PkgRef("Microsoft.Data.Sqlite", "11.0.0")], AdapterReady: true,
             OfficialAotPath: "selftest-only", VerifiedMaintained: "-",
             Note: "变异注入用例，不在清单（包引用仅为 RawChannel 的编译依赖）");
 
@@ -81,6 +82,17 @@ internal static class SelfTest
         var rootRescue = new GradeInput(true, true, true, new LayerStat(0, 8), new LayerStat(8, 8), new LayerStat(6, 6), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), 0);
         bad += Check(GradingRules.Evaluate(rootRescue), Grade.Partial, "R5c");
 
+        // v2.4 关键回归（2026-12-07 实测缺陷）：无 JIT 臂时不得"自己比自己"算成 100%——
+        // 只跑 AOT 臂的批次按 AOT 绝对通过率判定（freesql 2/8 曾被误判 R8 全过）
+        var noJitPartial = new GradeInput(true, true, true, new LayerStat(2, 8), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), 0);
+        bad += Check(GradingRules.Evaluate(noJitPartial), Grade.Partial, "R5");
+
+        var noJitDead = new GradeInput(true, true, true, new LayerStat(0, 8), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), 0);
+        bad += Check(GradingRules.Evaluate(noJitDead), Grade.Unsupported, "R4");
+
+        var jitAllFail = new GradeInput(true, true, true, new LayerStat(6, 8), new LayerStat(0, 8), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), 0);
+        bad += Check(GradingRules.Evaluate(jitAllFail), Grade.Unsupported, "R3b");
+
         bad += CheckAttr(new ArmInput(null, null, null, null, null, null), Attribution.Unknown);
         bad += CheckAttr(new ArmInput(false, null, null, null, null, null), Attribution.EnvironmentFault);
         bad += CheckAttr(new ArmInput(true, false, null, null, null, null), Attribution.Unknown);
@@ -91,7 +103,7 @@ internal static class SelfTest
         bad += CheckAttr(new ArmInput(true, true, null, null, false, true), Attribution.NeedsRoot);
         bad += CheckAttr(new ArmInput(true, true, null, null, false, false), Attribution.MechanismEdge);
 
-        Console.WriteLine(bad == 0 ? "PASS: 9 grade rules (v2.5) + 9 attribution branches" : $"FAIL: {bad} rule mismatches");
+        Console.WriteLine(bad == 0 ? "PASS: 12 grade rules (v2.4) + 9 attribution branches" : $"FAIL: {bad} rule mismatches");
         return bad;
     }
 
@@ -110,5 +122,38 @@ internal static class SelfTest
         if (!ok)
             Console.WriteLine($"  attribution mismatch: expected {expected}, got {actual}");
         return ok ? 0 : 1;
+    }
+
+    /// <summary>新鲜度门禁可证伪：同版本必须通过、跨版本必须失败，且真实仓库当前必须通过
+    /// （manifest 与 Directory.Build.props 一致——不一致时 selftest 本身应当红）。</summary>
+    private static int CaseManifestFreshness()
+    {
+        Console.WriteLine("== selftest case 3: manifest freshness gate ==");
+        int bad = 0;
+
+        (bool sameOk, _) = ManifestFreshness.Check("7.2.0", "7.2.0");
+        (bool staleFails, _) = ManifestFreshness.Check("7.2.0", "6.8.0");
+        if (!sameOk)
+        {
+            Console.WriteLine("  FAIL: identical versions rejected");
+            bad++;
+        }
+        if (staleFails)
+        {
+            Console.WriteLine("  FAIL: stale manifest accepted");
+            bad++;
+        }
+
+        string? repoStale = ManifestFreshness.Ensure(MatrixRunner.FindRepoRoot());
+        if (repoStale is not null)
+        {
+            Console.WriteLine($"  FAIL: repo manifest is stale — {repoStale}");
+            bad++;
+        }
+
+        Console.WriteLine(bad == 0
+            ? "PASS: freshness gate rejects stale manifest and accepts current repo"
+            : $"FAIL: {bad} freshness assertion(s)");
+        return bad;
     }
 }

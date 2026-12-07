@@ -34,7 +34,22 @@ var agg = new Dictionary<(string D, string Arm, string Op, int Rows), (double Me
 using (JsonDocument doc = JsonDocument.Parse(File.ReadAllText(batchPath)))
 {
     var sums = new Dictionary<(string, string, string, int), (double Med, double Alloc, int N)>();
-    foreach (JsonElement m in doc.RootElement.EnumerateArray())
+    // 批次两种形态（2026-12-07 起）：新信封 { "meta":.., "measurements":[..] } 与旧裸数组
+    JsonElement batchItems;
+    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+    {
+        batchItems = doc.RootElement;
+    }
+    else if (doc.RootElement.TryGetProperty("measurements", out JsonElement inner))
+    {
+        batchItems = inner;
+    }
+    else
+    {
+        batchItems = default;
+    }
+
+    foreach (JsonElement m in batchItems.EnumerateArray())
     {
         var key = (
             m.GetProperty("Dialect").GetString() ?? "",

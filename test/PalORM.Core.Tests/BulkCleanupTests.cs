@@ -31,22 +31,6 @@ public sealed class BulkCleanupTests
             .IsSameReferenceAs(failures.TransactionCleanup);
     }
 
-    [Test]
-    [Arguments("sqlite")]
-    [Arguments("mysql")]
-    public async Task BulkInsert_ProbeCleanupWithoutPrimary_ThrowsCleanupException(
-        string provider)
-    {
-        // v4.3：probe 被 InsertBinderValidated 跳过，ProbeCleanup 场景不再触发
-        // 改为验证 probe 跳过后正常执行（不抛异常）
-        var failures = new BulkFailureSet();
-        await using var connection = new BulkFailureConnection(
-            BulkFailureScenario.ProbeCleanup,
-            failures);
-
-        long result = await BulkInsertAsync(provider, connection);
-        await Assert.That(result).IsEqualTo(1L);
-    }
 
     [Test]
     [Arguments("sqlite")]
@@ -164,7 +148,6 @@ public sealed class BulkCleanupTests
 internal enum BulkFailureScenario
 {
     MainAndTransactionCleanup,
-    ProbeCleanup,
     RowAndMainCleanup,
     // ITM-660：成功路径事务释放失败——DisposeAsync 抛 TransactionCleanup，执行/回滚均成功
     TransactionCleanupOnSuccess
@@ -173,9 +156,7 @@ internal enum BulkFailureScenario
 internal sealed class BulkFailureSet
 {
     internal InvalidOperationException Execution { get; } = new("execute failed");
-    internal InvalidOperationException ProbeCleanup { get; } = new("probe cleanup failed");
     internal InvalidOperationException RowOperation { get; } = new("row operation failed");
-    internal InvalidOperationException RowCleanup { get; } = new("row cleanup failed");
     internal InvalidOperationException MainCleanup { get; } = new("main cleanup failed");
     internal InvalidOperationException Rollback { get; } = new("rollback failed");
     internal InvalidOperationException TransactionCleanup { get; } = new("transaction cleanup failed");

@@ -1,7 +1,7 @@
-# 五臂交叉基准（CrossBench）——手动触发全量 + 工件上传
+# 8+1 组交叉基准（CrossBench）——手动触发全量 + 工件上传
 # 定位：可复现性固化（bench/crossbench/README.md）。不在 PR/push 路径上（全批 ~20 min，
 # 2026-10-26 实测；PalORM 例行回归走 PerfHub，本工具事件驱动）；
-# workflow_dispatch 手动触发；产物（批 JSON + 报告）以 artifact 留档。
+# workflow_dispatch 手动触发；产物（批 JSON + PerfGate 生成的报告）以 artifact 留档。
 # 基线纪律（B100）：三个完整批 → 三批窗口中位 → 提交 results/；例行 = 单批对冻结基线。
 name: CrossBench
 
@@ -13,7 +13,7 @@ on:
                 required: false
                 default: 'sqlite,mysql,pg'
             arms:
-                description: '臂子集（默认全部；断点复核可 ado,palorm；臂名 ado/dapper/freesql/repodb/palorm）'
+                description: '臂子集（默认全部 8 库 + ADO 基准；臂名 ado/dapper/dapper-aot/linq2db/efcore/sqlsugar/freesql/repodb/palorm）'
                 required: false
                 default: ''
 
@@ -23,7 +23,7 @@ env:
 
 jobs:
     crossbench:
-        name: Five-arm cross benchmark
+        name: 8+1 arm cross benchmark
         runs-on: ubuntu-24.04
         timeout-minutes: 60
         services:
@@ -61,7 +61,9 @@ jobs:
                   global-json-file: global.json
 
             - name: Build
-              run: dotnet build bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj -c Release
+              run: |
+                  dotnet build bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj -c Release
+                  dotnet build tools/PalORM.PerfGate/PalORM.PerfGate.csproj -c Release
 
             - name: Run benchmark
               run: >-
@@ -69,11 +71,13 @@ jobs:
                   --dialects ${{ github.event.inputs.dialects }} 2000 20000
                   ${{ github.event.inputs.arms != '' && format('--arms {0}', github.event.inputs.arms) || '' }}
 
+            # 报告由 PerfGate tables 生成（2026-12-07 统一：旧 scripts/crossbench-report.cs 五臂模板
+            # 已退役——代码内部注释即如此声明，但 CI 仍指向旧脚本；两条路径读同一批数据且模板不一致）。
+            # --results 传 bench/results：TableGen 按约定推导同级 bench/crossbench/results。
             - name: Generate report
               run: >-
-                  dotnet run --file scripts/crossbench-report.cs --
-                  "$(ls -t bench/crossbench/results/crossbench-*.json | head -1)"
-                  --out bench/crossbench/results/ci-report.md
+                  dotnet run --project tools/PalORM.PerfGate -c Release --no-build --
+                  tables --results bench/results --out bench/crossbench/results/ci-report.md
 
             - name: Upload artifacts
               uses: actions/upload-artifact@v4

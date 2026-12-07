@@ -46,8 +46,8 @@ dotnet run --project bench/crossbench/PalormProtocol -c Release -- --dialects sq
 
 # 横评报告（表一~表八，数据源 = 最近完整批，2026-11-02 起）
 dotnet run --project tools/PalORM.PerfGate -c Release -- tables --results bench/results --out report.md
-# 基线对比（旧冻结模板仍保留，供历史批次对照）
-dotnet run --file scripts/crossbench-report.cs -- --baseline <b1.json,b2.json,b3.json> --out baseline.md
+# 多批基线对比：旧五臂模板（scripts/crossbench-report.cs --baseline）已于 2026-12-07 随脚本退役删除；
+# 当前基线纪律见下方「基线纪律」——单批对冻结基线，历史基线产物见 results/baseline-*.md
 ```
 
 结果 JSON 落 `bench/crossbench/results/crossbench-*.json`（入库）；环境变量与 PerfHub
@@ -98,11 +98,15 @@ dotnet run --project bench/crossbench/PalormProtocol -c Release -- --sql-audit -
 - **B100**：升格基线需 ≥3 个完整批（全臂全预算，三批窗口中位数）；基准批间散布 >20% 的格标 ⚠。
 - **例行 = 单批对冻结基线**（不重跑三批窗口）：断点或横评主张时跑一个全批，与冻结基线
   逐格噪声带（±8pp）比对；臂子集批与 `--fast` 批**不进基线**。
-- **报告模板已冻结**（2026-10-25 用户指令）：所有性能数据一律经 `scripts/crossbench-report.cs` 输出；
+- **报告生成器唯一化**（2026-12-07 清理）：报告一律经 `tools/PalORM.PerfGate -- tables` 输出（表一~表八）；
   模板内每个倍数、计数与"最快/最差"标签由当批 JSON 推导，总览与说明禁止硬编码数字（说明列只写定性机制）。
-  调整展示先改模板脚本再重生成，不手改生成物。
+  调整展示先改 `TableGen.cs` 再重生成，不手改生成物。旧五臂模板脚本已随退役删除，历史产物（`results/baseline-*.md`、`fivearm-*.md`）仅作存档对照。
 - 已知形态断点：2026-10-25（SQLite 批插/批删/批 upsert 四臂同批切换 + Dapper TxBulkInsert
   单格 d759346），断点前批的对应格不并入窗口（选批时剔除对应 JSON）。
+- **已知差异台账**（`baselines/crossbench-known-deltas.json`，2026-12-08）：已归因、不再重复排查的
+  异常倍数项（库固有 / 形态差 / 基准语义三类），表七按 (impl, dialect, op) 匹配并附机制注记；
+  `evidence` 必填，台账缺失或缺证据时 `tables` 直接失败（fail-closed）。新增条目必须先在
+  报告异常节人工过目并留下证据落锚，禁止把未归因的异常登记成"已知"。
 - 探针工具：`UpsertProbe`（A+B 每行成本）、`DeleteProbe`（json_each 每键成本）、
   `EnumProbe`（事务内逐行写会话机械分解）——均为对应 ADR 的证据件。
 
@@ -112,5 +116,5 @@ dotnet run --project bench/crossbench/PalormProtocol -c Release -- --sql-audit -
 |---|---|
 | `PalormProtocol/` | Runner + RepoDB/FreeSql 臂（链接 PerfHub 引擎与三臂） |
 | `UpsertProbe/` / `DeleteProbe/` / `EnumProbe/` | 形态每行成本与会话机械探针（独立小工程） |
-| `results/` | 批 JSON 与基线报告（入库） |
-| `scripts/crossbench-report.cs`（仓根） | 单批报告 / 多批基线生成 |
+| `results/` | 批 JSON 与基线报告（入库）；`baseline-*.md` / `fivearm-*.md` 为旧模板存档 |
+| `tools/PalORM.PerfGate`（仓根） | 横评表生成（`tables`，表一~表八） |

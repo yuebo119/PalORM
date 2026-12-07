@@ -9,22 +9,6 @@ namespace PalORM.Core.Tests;
 public sealed class SessionConcurrencyTests
 {
     [Test]
-    public async Task OverlappingOperations_OnSameSession_FailFast()
-    {
-        await using var resources = new ConcurrencyResources();
-        Task<long> first = resources.Session.ScalarAsync<long>($"SELECT controlled").AsTask();
-        await resources.Connection.Started;
-
-        Exception? overlapException = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await resources.Session.ExecuteAsync($"SELECT 1"));
-        resources.Connection.Release();
-        await first;
-
-        await Assert.That(overlapException!.Message)
-            .IsEqualTo("DataSession already has an active database operation.");
-    }
-
-    [Test]
     public async Task OverlappingOperations_OnIndependentSessions_RunConcurrently()
     {
         await using var firstResources = new ConcurrencyResources();

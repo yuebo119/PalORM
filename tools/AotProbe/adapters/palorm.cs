@@ -55,6 +55,10 @@ internal static class LibAdapter
                 ProbeId.P0QueryAll => await QueryAllAsync(db, dbPath),
                 ProbeId.P0Aggregate => await AggregateAsync(db, dbPath),
                 ProbeId.P0Transaction => await TransactionAsync(db),
+                ProbeId.P1BulkInsert => await BulkInsertProbeAsync(db, dbPath),
+                ProbeId.P1StreamQuery => await StreamQueryProbeAsync(db, dbPath),
+                ProbeId.P1CompiledQuery => await CompiledQueryProbeAsync(db, dbPath),
+                ProbeId.P1CommandInterceptor => await CommandInterceptorProbeAsync(dbPath),
                 _ => throw new ArgumentOutOfRangeException(nameof(probe), probe, null),
             };
         }
@@ -277,6 +281,132 @@ internal static class LibAdapter
 #endif
     }
 
+    // ===== P1（v7.x API 面；仅 PalORM 适配器实现，B 组不适用）=====
+
+    /// <summary>批量插入：一次 BulkInsertAsync 写 3 行，回读核对行数与内容顺序。</summary>
+    private static async Task<ProbeObservation> BulkInsertProbeAsync(DataSession<SqliteProvider> db, string dbPath)
+    {
+#if AOTPROBE_B
+        throw new NotSupportedException("P1BulkInsert is A-group only");
+#else
+        await db.MigrateAsync();
+        long affected = await db.BulkInsertAsync(new List<OrderRow>
+        {
+            new() { Name = Name1, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat1 },
+            new() { Name = Name2, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat1 },
+            new() { Name = Name3, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat2 },
+        });
+        long total = await db.CountAsync<OrderRow>();
+        List<OrderRow> rows = await db.From<OrderRow>().OrderBy(x => x.Id).ToListAsync();
+        return Ok(ProbeId.P1BulkInsert,
+            F("bulk.affected", affected),
+            F("count.total", total),
+            F("names.byid", string.Join("|", rows.Select(r => r.Name))));
+#endif
+    }
+
+    /// <summary>流式查询：QueryAsyncEnumerable 逐行消费（机制探针——路径钉死 IAsyncEnumerable）。</summary>
+    private static async Task<ProbeObservation> StreamQueryProbeAsync(DataSession<SqliteProvider> db, string dbPath)
+    {
+#if AOTPROBE_B
+        throw new NotSupportedException("P1StreamQuery is A-group only");
+#else
+        await db.MigrateAsync();
+        await db.InsertAsync(new OrderRow
+        {
+            Name = Name1, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat1,
+        });
+        await db.InsertAsync(new OrderRow
+        {
+            Name = Name2, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat1,
+        });
+        await db.InsertAsync(new OrderRow
+        {
+            Name = Name3, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat2,
+        });
+
+        int count = 0;
+        var names = new List<string>();
+        Type? itemType = null;
+        await foreach (OrderRow row in db.QueryAsyncEnumerable<OrderRow>(
+            $"SELECT * FROM ap_order ORDER BY Id"))
+        {
+            count++;
+            names.Add(row.Name);
+            itemType ??= row.GetType();
+        }
+        return Ok(ProbeId.P1StreamQuery,
+            F("stream.count", count),
+            F("names.byid", string.Join("|", names)),
+            FT("item.type", itemType));
+#endif
+    }
+
+    /// <summary>编译查询：Compile 一次 + ExecuteAsync 复用（机制探针——预编译命令路径）。</summary>
+    private static async Task<ProbeObservation> CompiledQueryProbeAsync(DataSession<SqliteProvider> db, string dbPath)
+    {
+#if AOTPROBE_B
+        throw new NotSupportedException("P1CompiledQuery is A-group only");
+#else
+        await db.MigrateAsync();
+        await db.InsertAsync(new OrderRow
+        {
+            Name = Name1, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat1,
+        });
+        await db.InsertAsync(new OrderRow
+        {
+            Name = Name2, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat1,
+        });
+        await db.InsertAsync(new OrderRow
+        {
+            Name = Name3, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat2,
+        });
+
+        using CompiledQuery<OrderRow, SqliteProvider> query = db.Compile<OrderRow>(
+            "SELECT * FROM ap_order WHERE Id = @p0", "@p0");
+        List<OrderRow> rows = await query.ExecuteAsync(1L);
+        return Ok(ProbeId.P1CompiledQuery,
+            F("compiled.count", rows.Count),
+            F("compiled.name", rows.Count > 0 ? rows[0].Name : ""),
+            FT("item.type", rows.Count > 0 ? rows[0].GetType() : null));
+#endif
+    }
+
+    /// <summary>命令拦截器：经 DbOptions.CommandInterceptors 安装，观测一次插入的钩子计数。
+    /// <para>迁移 DDL 与会话 setup 默认不进拦截器（DbOptions.InterceptInternalCommands 关闭），
+    /// 故 executing/executed 各恰为 1。</para></summary>
+    private static async Task<ProbeObservation> CommandInterceptorProbeAsync(string dbPath)
+    {
+#if AOTPROBE_B
+        throw new NotSupportedException("P1CommandInterceptor is A-group only");
+#else
+        var interceptor = new CountingCommandInterceptor();
+        var options = new DbOptions
+        {
+            ConnectionString = $"Data Source={dbPath}",
+            CommandInterceptors = [interceptor],
+        };
+        DataSession<SqliteProvider> db = await DataSession<SqliteProvider>.CreateAsync(options);
+        try
+        {
+            await db.MigrateAsync();
+            await db.InsertAsync(new OrderRow
+            {
+                Name = Name1, Amount = decimal.Parse(AmountText, CultureInfo.InvariantCulture), Category = Cat1,
+            });
+            return Ok(ProbeId.P1CommandInterceptor,
+                F("interceptor.executing", interceptor.Executing),
+                F("interceptor.executed", interceptor.Executed),
+                F("interceptor.failed", interceptor.Failed));
+        }
+        finally
+        {
+            await db.DisposeAsync();
+            SqliteConnection.ClearAllPools();
+        }
+#endif
+    }
+
     private static ProbeObservation Ok(ProbeId probe, params ObsField[] fields)
         => new(probe.ToString(), ProbeStatus.Ok, null, null, fields);
 
@@ -317,4 +447,20 @@ internal static class LibAdapter
         string s = await RawScalarStringAsync(dbPath, sql, args);
         return long.Parse(s, CultureInfo.InvariantCulture);
     }
+}
+
+/// <summary>P1 命令拦截器计数夹具：只观测钩子触发次数，不做任何判定/改写。</summary>
+internal sealed class CountingCommandInterceptor : ICommandInterceptor
+{
+    public int Executing { get; private set; }
+
+    public int Executed { get; private set; }
+
+    public int Failed { get; private set; }
+
+    public void OnExecuting(in CommandContext context) => Executing++;
+
+    public void OnExecuted(in CommandContext context, in CommandResult result) => Executed++;
+
+    public void OnFailed(in CommandContext context, Exception exception) => Failed++;
 }

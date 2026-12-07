@@ -55,19 +55,6 @@ internal sealed class CircuitBreaker
     /// 记录终结结果（ResilienceExecutor.RecordDirectFailure）。</summary>
     internal long CurrentGeneration => Volatile.Read(ref _generation);
 
-    /// <summary>当前开闸截止时刻（墙钟显示，仅供诊断；判定一律用单调 tick）。</summary>
-    internal DateTime OpenUntil
-    {
-        get
-        {
-            lock (_lock)
-            {
-                long remaining = _openUntilTick - PalORMClock.Now;
-                return remaining > 0 ? DateTime.UtcNow.AddMilliseconds(remaining) : default;
-            }
-        }
-    }
-
     /// <summary>尝试进入电路——Open 态非探针请求抛 CircuitBreakerOpenException。
     /// 返回 (isHalfOpenProbe, generation, probeToken) 记录，供后续 RecordSuccess/
     /// RecordFailure/ReleaseCancelledProbe 判定（token 为槽位归属标识，ITM-895）。

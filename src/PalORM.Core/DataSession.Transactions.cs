@@ -244,7 +244,7 @@ public sealed partial class DataSession<TProvider>
     /// <c>PalORM.InfrastructureTimeout</c> 标记）时数据可能已提交，按文档承诺重放回填
     ///（丢弃会让已插入行的内存 ID 缺失，上层重试即重复插入）；其余失败形态丢弃
     ///（事务必回滚，回填必错）。两处事务收口（WithTransaction / RunInTransactionScopeAsync）共用。</summary>
-    private static bool ShouldReplayPostCommitActions(
+    internal static bool ShouldReplayPostCommitActions(
         bool commitAttempted, bool commitSucceeded, Exception exception)
         => commitSucceeded
             || (commitAttempted

@@ -1967,6 +1967,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// <summary>B06 测试观测点：直查/流式查询命令复用槽是否已晋升（同 SQL 第三次调用后为 true）。</summary>
     internal bool QuerySlotPromotedForTests => _querySlot?.Command is not null;
 
+    /// <summary>操作状态只读入口（测试用：手工注册提交后回填以覆盖 F22 聚合分支）。</summary>
+    internal SessionOperationState OperationStateForTests => _operationState;
+
     /// <summary>测试观测点：会话级连接态脏标记（P1-3 回归用）。</summary>
     internal bool ConnectionStateMayBeDirtyForTests
         => Volatile.Read(ref _connectionStateMayBeDirty) != 0;

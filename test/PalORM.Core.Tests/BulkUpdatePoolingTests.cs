@@ -268,14 +268,6 @@ internal sealed partial class PoolBasic
     [Column("label")] public string Label { get; set; } = "";
 }
 
-[Table("pool_alloc")]
-internal sealed partial class PoolAlloc
-{
-    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
-    [Column("qty")] public long Qty { get; set; }
-    [Column("label")] public string Label { get; set; } = "";
-}
-
 [Table("pool_versioned")]
 internal sealed partial class PoolVersioned
 {

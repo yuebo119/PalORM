@@ -21,7 +21,7 @@ env:
     DOTNET_NOLOGO: true
 
 jobs:
-    # 独立审计 M0-1：发布前跑完整 PR 验证（security/gates/4×AOT/包契约）——此前 release
+    # 独立审计 M0-1：发布前跑完整 PR 验证（security/gates/5 平台 AOT 矩阵 + PG/MySQL 容器臂/包契约）——此前 release
     # 只 build+test+pack，AOT 与密钥扫描只在 PR 流水线存在，NuGet 用户拿到的是从未在
     # 发布路径上被证明可 Native AOT 编译运行的包。与 ci.yml 调用同一 verify.yml（单一真源）。
     verify:
