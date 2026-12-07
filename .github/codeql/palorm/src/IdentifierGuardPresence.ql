@@ -27,8 +27,8 @@ where
     ns.getFullName() = "PalORM.Sqlite"
   ) and
   not exists(MethodCall call |
-    call.getTarget().getName() = "ThrowIfUnsafe" and
-    call.getEnclosingCallable() = m
+    call.getTarget().getUnboundDeclaration().getName() = "ThrowIfUnsafe" and
+    call.getEnclosingCallable().getUnboundDeclaration() = m.getUnboundDeclaration()
   )
 select m,
   "运行时 QuoteIdentifier 未调用 IdentifierSafety.ThrowIfUnsafe——控制字符防线失效（ITM-584/593）。"
