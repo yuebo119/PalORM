@@ -26,7 +26,11 @@ if (!versionMatch.Success)
 var version = versionMatch.Groups[1].Value;
 Console.WriteLine($"INFO 检测到版本 {version}");
 
-var tmp = Path.Combine(Path.GetTempPath(), "pk-contract-" + Guid.NewGuid().ToString("N")[..8]);
+// 临时目录解析到物理路径再使用：macOS 的 /var 是指向 /private/var 的符号链接，
+// SourceGen 用完整路径精确比较 ProjectDir 与 AdditionalFiles，两侧取到不同形态时
+// [SqlFile] 报 "SQL file not found"（2026-12-08 osx-x64 CI 实测）。放在仓库内会继承
+// 仓库 .editorconfig 使临时项目被 CA1515/IDE0161 判错，故仍在系统临时目录，只做路径解析。
+var tmp = ResolvePhysicalPath(Path.Combine(Path.GetTempPath(), "pk-contract-" + Guid.NewGuid().ToString("N")[..8]));
 try
 {
     var packages = Path.Combine(tmp, "packages");
@@ -207,6 +211,31 @@ static string FindRepoRoot()
     Console.Error.WriteLine("::error::未找到仓库根（PalORM.slnx）——请在仓库内运行");
     Environment.Exit(2);
     return "";
+}
+
+/// <summary>逐段解析路径中的符号链接，返回物理路径。macOS 的 /var → /private/var 会让
+/// MSBuild 的 ProjectDir 与 AdditionalFiles 取到不同形态，SourceGen 的完整路径比较因此失败。
+/// netstandard2.0 的生成器无法调用 File.ResolveLinkTarget，故在测试脚本侧规避；非 macOS 原样返回。</summary>
+static string ResolvePhysicalPath(string path)
+{
+    string full = Path.GetFullPath(path);
+    if (!OperatingSystem.IsMacOS())
+    {
+        return full;
+    }
+    string current = full.StartsWith('/') ? "/" : "";
+    foreach (string part in full.Split('/', StringSplitOptions.RemoveEmptyEntries))
+    {
+        current = current == "/" ? "/" + part : Path.Combine(current, part);
+        string? target = new DirectoryInfo(current).LinkTarget;
+        if (target is not null)
+        {
+            current = target.StartsWith('/')
+                ? target
+                : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(current)!, target));
+        }
+    }
+    return current;
 }
 
 static int RunDotnet(string arguments, bool inheritStdout, bool inheritStderr)
