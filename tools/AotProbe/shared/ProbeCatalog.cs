@@ -24,6 +24,12 @@ internal enum ProbeId
     P0QueryAll,
     P0Aggregate,
     P0Transaction,
+    // P1：v7.x 新增/扩展 API 面（2026-12-07 增补）。仅 PalORM 适配器实现——
+    // 其他库的对应机制未接入同实验面，不适用登记见 IsApplicable（不假装横比）。
+    P1BulkInsert,
+    P1StreamQuery,
+    P1CompiledQuery,
+    P1CommandInterceptor,
 }
 
 internal sealed record ProbeDef(ProbeId Id, ProbeLayer Layer, ProbeKind Kind, string Name, string Risk, bool GroupBEligible);
@@ -50,6 +56,16 @@ internal static class ProbeCatalog
         new(ProbeId.P0QueryAll, ProbeLayer.P0, ProbeKind.Outcome, "全表查询（列表物化）", "批量物化", GroupBEligible: true),
         new(ProbeId.P0Aggregate, ProbeLayer.P0, ProbeKind.Outcome, "聚合查询（Count + 分组）", "聚合与投影物化", GroupBEligible: true),
         new(ProbeId.P0Transaction, ProbeLayer.P0, ProbeKind.Outcome, "事务（提交/回滚）", "连接状态机", GroupBEligible: false),
+        // P1（机制探针）：路径钉死——批量必须走 BulkInsertAsync，流式必须 IAsyncEnumerable，
+        // 编译查询必须 Compile+ExecuteAsync，拦截器必须经 CommandInterceptors 管线触发
+        new(ProbeId.P1BulkInsert, ProbeLayer.P1, ProbeKind.Outcome, "批量插入（BulkInsertAsync）",
+            "批量写路径与行数口径", GroupBEligible: false),
+        new(ProbeId.P1StreamQuery, ProbeLayer.P1, ProbeKind.Mechanism, "流式查询（QueryAsyncEnumerable）",
+            "真异步流式枚举（IAsyncEnumerable）", GroupBEligible: false),
+        new(ProbeId.P1CompiledQuery, ProbeLayer.P1, ProbeKind.Mechanism, "编译查询（Compile + ExecuteAsync）",
+            "预编译命令复用", GroupBEligible: false),
+        new(ProbeId.P1CommandInterceptor, ProbeLayer.P1, ProbeKind.Mechanism, "命令拦截器（ICommandInterceptor）",
+            "命令管线钩子（OnExecuting/OnExecuted）", GroupBEligible: false),
     ];
 
     internal static IReadOnlyList<ProbeDef> All => all;
@@ -75,8 +91,14 @@ internal static class ProbeCatalog
         ("mapdatareader", ProbeId.P0Transaction, "feature-absent：纯映射器"),
     ];
 
-    internal static bool IsApplicable(ProbeId probe, string libraryId) =>
-        !NotApplicable.Any(n => n.Lib == libraryId && n.Probe == probe);
+    internal static bool IsApplicable(ProbeId probe, string libraryId)
+    {
+        // P1 只在 PalORM 适配器实现（v7.x 专属 API 面）；其他库未接入同实验面，
+        // 分母不含它们——避免"没测过"被读成"不通过"（B28 参照系偏置防线的同一纪律）
+        if (Def(probe).Layer == ProbeLayer.P1)
+            return libraryId == "palorm";
+        return !NotApplicable.Any(n => n.Lib == libraryId && n.Probe == probe);
+    }
 
     internal static string? NotApplicableReason(ProbeId probe, string libraryId) =>
         NotApplicable.FirstOrDefault(n => n.Lib == libraryId && n.Probe == probe).Reason;

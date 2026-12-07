@@ -18,7 +18,8 @@ internal static partial class MatrixRunner
     internal static int Run(string[] args) => RunAsync(args).GetAwaiter().GetResult();
 
     internal sealed record Options(
-        string? LibId, string? Rid, List<string> Forms, HashSet<string> Groups, bool Diagnose, string? PgConn);
+        string? LibId, string? Rid, List<string> Forms, HashSet<string> Groups, bool Diagnose, string? PgConn,
+        bool AllowStale);
 
     /// <summary>while 手动步进而非 for 内 ++i：S127 禁止在 for 循环体改循环变量。</summary>
     private static Options ParseArgs(string[] args)
@@ -27,6 +28,7 @@ internal static partial class MatrixRunner
         var forms = new List<string>(["jit", "aot"]);
         var groups = new HashSet<string>(["A", "B"]);
         bool diagnose = false;
+        bool allowStale = false;
         int i = 0;
         while (i < args.Length)
         {
@@ -37,11 +39,12 @@ internal static partial class MatrixRunner
                 case "--forms": forms = [.. args[i + 1].Split(',', StringSplitOptions.TrimEntries)]; i += 2; break;
                 case "--groups": groups = [.. args[i + 1].Split(',', StringSplitOptions.TrimEntries)]; i += 2; break;
                 case "--diagnose": diagnose = true; i++; break;
+                case "--allow-stale": allowStale = true; i++; break;
                 case "--pg": pgConn = args[i + 1]; i += 2; break;
                 default: throw new ArgumentException($"unknown arg: {args[i]}");
             }
         }
-        return new Options(libId, rid, forms, groups, diagnose, pgConn);
+        return new Options(libId, rid, forms, groups, diagnose, pgConn, allowStale);
     }
 
     private static async Task<int> RunAsync(string[] args)
@@ -57,7 +60,7 @@ internal static partial class MatrixRunner
             lib = null;
         if (lib is null && opt.LibId != "all")
         {
-            Console.WriteLine("usage: aotprobe run --lib <id|all> [--forms jit,aot] [--groups A,B] [--rid win-x64] [--diagnose]");
+            Console.WriteLine("usage: aotprobe run --lib <id|all> [--forms jit,aot] [--groups A,B] [--rid win-x64] [--diagnose] [--allow-stale]");
             Console.WriteLine("libraries: " + string.Join(", ", AotProbeManifest.Libraries.Select(l => l.Id + (l.AdapterReady ? "" : "(S1)"))));
             return 2;
         }
@@ -71,11 +74,25 @@ internal static partial class MatrixRunner
         }
 
         string rid = opt.Rid ?? (OperatingSystem.IsWindows() ? "win-x64" : "linux-x64");
-        // PG 通道（Marten 等 postgres 库）：CLI --pg > 环境变量 PALORM_AOTPROBE_PG > 默认本机 pg186 容器
+        // PG 通道（Marten 等 postgres 库）：CLI --pg > PALORM_AOTPROBE_PG > PALORM_PG_CONNECTION
+        // （测试环境变量，.env.test 同名）> 无密码本机默认
         string pgConn = opt.PgConn
             ?? Environment.GetEnvironmentVariable("PALORM_AOTPROBE_PG")
+            ?? Environment.GetEnvironmentVariable("PALORM_PG_CONNECTION")
             ?? "Host=127.0.0.1;Username=postgres;Database=postgres";
         string repoRoot = FindRepoRoot();
+
+        // 新鲜度门禁：manifest 的 PalORM 版本必须与仓库版本一致（库升级即重测的机械化载体）
+        string? stale = ManifestFreshness.Ensure(repoRoot);
+        if (stale is not null)
+        {
+            if (!opt.AllowStale)
+            {
+                await Console.Error.WriteLineAsync($"FATAL: {stale}").ConfigureAwait(false);
+                return 2;
+            }
+            await Console.Error.WriteLineAsync($"WARN: {stale}").ConfigureAwait(false);
+        }
 
         var runs = new List<ArmRun>();
         foreach (var target in libs)
@@ -123,7 +140,22 @@ internal static partial class MatrixRunner
         {
             int pass = arm.Probes.Count(IsPass);
             Console.WriteLine($"{arm.Library}/{arm.Group}-{arm.Form}: binary={arm.BinaryReady} pass={pass}/{arm.Probes.Count} ilcWarnings={arm.Warnings.Count}");
-            foreach (ProbeRunResult p in arm.Probes.Where(p => !IsPass(p)))
+            List<ProbeRunResult> failed = [.. arm.Probes.Where(p => !IsPass(p))];
+
+            // 环境级整臂失败（全部探针同一错误）只报一次：8 条 Npgsql 认证错误逐条刷屏
+            // 会把其余库的结果顶出视野（2026-12-07 PG 密码缺失实测）
+            if (failed.Count > 1 && failed.Count == arm.Probes.Count)
+            {
+                string common = Truncate(failed[0].ErrorMessage ?? "", 160);
+                if (failed.All(p => string.Equals(
+                    Truncate(p.ErrorMessage ?? "", 160), common, StringComparison.Ordinal)))
+                {
+                    Console.WriteLine($"  ✗ 整臂同因失败（{failed.Count} 探针）：{common}");
+                    continue;
+                }
+            }
+
+            foreach (ProbeRunResult p in failed)
                 Console.WriteLine($"  ✗ {p.Probe} status={p.Status} exit={p.ExitCode} {p.ErrorType}: {Truncate(p.ErrorMessage ?? "", 160)}");
         }
     }

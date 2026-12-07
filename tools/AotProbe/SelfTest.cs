@@ -13,6 +13,7 @@ internal static class SelfTest
         int failures = 0;
         failures += await CaseBadObservationAsync().ConfigureAwait(false);
         failures += CaseGradingRules();
+        failures += CaseManifestFreshness();
         Console.WriteLine(failures == 0 ? "SELFTEST PASSED" : $"SELFTEST FAILED ({failures} case(s))");
         return failures == 0 ? 0 : 1;
     }
@@ -22,7 +23,7 @@ internal static class SelfTest
         Console.WriteLine("== selftest case 1: bad observation must FAIL ==");
         string repoRoot = MatrixRunner.FindRepoRoot();
         var fake = new AotProbeManifest.Library("selftest-bad", AotProbeManifest.Tier.Watch,
-            [new AotProbeManifest.PkgRef("Microsoft.Data.Sqlite", "10.0.14")], AdapterReady: true,
+            [new AotProbeManifest.PkgRef("Microsoft.Data.Sqlite", "11.0.0")], AdapterReady: true,
             OfficialAotPath: "selftest-only", VerifiedMaintained: "-",
             Note: "变异注入用例，不在清单（包引用仅为 RawChannel 的编译依赖）");
 
@@ -110,5 +111,38 @@ internal static class SelfTest
         if (!ok)
             Console.WriteLine($"  attribution mismatch: expected {expected}, got {actual}");
         return ok ? 0 : 1;
+    }
+
+    /// <summary>新鲜度门禁可证伪：同版本必须通过、跨版本必须失败，且真实仓库当前必须通过
+    /// （manifest 与 Directory.Build.props 一致——不一致时 selftest 本身应当红）。</summary>
+    private static int CaseManifestFreshness()
+    {
+        Console.WriteLine("== selftest case 3: manifest freshness gate ==");
+        int bad = 0;
+
+        (bool sameOk, _) = ManifestFreshness.Check("7.2.0", "7.2.0");
+        (bool staleFails, _) = ManifestFreshness.Check("7.2.0", "6.8.0");
+        if (!sameOk)
+        {
+            Console.WriteLine("  FAIL: identical versions rejected");
+            bad++;
+        }
+        if (staleFails)
+        {
+            Console.WriteLine("  FAIL: stale manifest accepted");
+            bad++;
+        }
+
+        string? repoStale = ManifestFreshness.Ensure(MatrixRunner.FindRepoRoot());
+        if (repoStale is not null)
+        {
+            Console.WriteLine($"  FAIL: repo manifest is stale — {repoStale}");
+            bad++;
+        }
+
+        Console.WriteLine(bad == 0
+            ? "PASS: freshness gate rejects stale manifest and accepts current repo"
+            : $"FAIL: {bad} freshness assertion(s)");
+        return bad;
     }
 }
