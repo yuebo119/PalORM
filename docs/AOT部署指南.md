@@ -1,6 +1,6 @@
 # PalORM Native AOT 部署指南
 
-> 严格 Native AOT 验收要求发布后运行真实数据库路径。三方言与 NuGet 消费方四条路径均已在 CI 服务容器实测通过（2026-10-24 起，之后由每次 PR 的 AOT job 持续验证，含 2026-11-22 依赖 GA 线升级后）；ARM64 由 2026-12-07 起新增的冒烟 job 覆盖（JIT 测试 + SQLite AOT，runner 架构先断言后测）。任何 IL/AOT 警告均不得抑制。
+> 严格 Native AOT 验收要求发布后运行真实数据库路径。三方言与 NuGet 消费方四条路径均已在 CI 服务容器实测通过（2026-10-24 起，含 2026-11-22 依赖 GA 线升级后）；2026-12-08 起 SQLite 臂与 NuGet consumer 臂扩展为 5 平台矩阵（linux-x64 / linux-arm64 / win-x64 / osx-x64 / osx-arm64），每个宿主先断言架构再测。任何 IL/AOT 警告均不得抑制。
 
 ## 快速开始
 
@@ -169,12 +169,20 @@ AOT 部署前逐项确认：
 
 ## CI 集成
 
-仓库的 `.github/workflows/ci.yml` 调用 `.github/workflows/verify.yml`，其中包含五条独立原生验证路径：
+仓库的 `.github/workflows/ci.yml` 调用 `.github/workflows/verify.yml`，其中包含两类原生验证路径。
 
-- SQLite Native AOT 发布与原生运行（linux-x64）
-- PostgreSQL 18 服务容器中的 Native AOT 发布与原生运行（linux-x64）
-- MySQL 8.4 服务容器中的 Native AOT 发布与原生运行（linux-x64）
-- 本地打包 SourceGen analyzer 后的 NuGet consumer Native AOT 发布与原生运行（linux-x64）
-- ARM64 冒烟（`ubuntu-24.04-arm`，2026-12-07 增）：Core 测试的 JIT 路径 + SQLite Native AOT 发布与原生运行（linux-arm64）。首个断言是 `uname -m` 等于 `aarch64`，runner 池退回 x64 时直接失败，避免架构证据变成假绿
+**跨平台矩阵（`aot-matrix`，5 个宿主，每个宿主跑两条臂）**：
 
-前四条路径均已在 GitHub Actions 实测通过（dev 分支 run #40066346754，2026-10-24，含全部嵌套 AOT job；SQLite 臂另在 win-x64 本地复跑验证）。Windows ARM64 与 macOS ARM64 尚无 CI 证据，发布前须按本文「验证清单」在实机跑一次。
+| 宿主 runner | RID | 依据 |
+|---|---|---|
+| `ubuntu-22.04` | `linux-x64` | .NET 11 最低 Ubuntu；AOT 产物链接构建机 glibc，22.04 产物可在 22.04 及以后运行 |
+| `ubuntu-22.04-arm` | `linux-arm64` | arm64 runner 没有更老版本可选；该臂额外跑 Core 测试的 JIT 路径 |
+| `windows-2022` | `win-x64` | GitHub 可用的最老 Windows runner，比 Server 2025 保守 |
+| `macos-15-intel` | `osx-x64` | 显式钉 15，不受 `latest` 漂移到 macOS 26 抬高最低系统要求 |
+| `macos-15` | `osx-arm64` | 同上（Apple Silicon） |
+
+每个宿主依次执行：宿主架构断言（`uname -m` 必须等于矩阵声明值）→ SQLite 臂（`test/PalORM.AotTest`）发布与原生运行 → 源码打包 → 包契约校验 → NuGet consumer 臂（`test/PalORM.PackageConsumer.Aot`）发布与原生运行。冷启动耗时只在 `linux-x64` 臂采集（`date +%s%N` 是 GNU 扩展，BSD date 不支持）。runner 版本显式钉住而不用 `-latest`：AOT 产物与宿主 glibc、macOS SDK 绑定，隐式漂移会让验证过的二进制与用户实际部署的基线脱节。
+
+**Linux 专属服务容器臂（`aot-postgresql` / `aot-mysql`）**：PostgreSQL 18 与 MySQL 8.4 服务容器中的 Native AOT 发布与原生运行（linux-x64）。GitHub 只在 Linux runner 提供 `services`，Windows 与 macOS 无法复制这两个臂。
+
+矩阵中的 5 个 RID 组合在写成本文时未经 CI 实测（`aot-matrix` 于 2026-12-08 引入）；`linux-x64` 与 `linux-arm64` 的 SQLite 臂此前已有实测证据（2026-10-24 的四个 AOT job 与 2026-12-07 的 ARM64 冒烟）。Windows ARM64（`win-arm64`）不在矩阵内，仍无 CI 证据，发布到该平台前须按本文「验证清单」在实机跑一次。
