@@ -75,7 +75,9 @@ public sealed class RandomDiffTests
         string? seedText = Environment.GetEnvironmentVariable("PALORM_FUZZ_SEED");
         if (string.IsNullOrWhiteSpace(seedText) || !int.TryParse(seedText, out int seed))
         {
-            // 未启用探索：CI 的固定种子回归已覆盖"网格内"，网格外由夜间任务传环境变量触发
+            // 未启用探索：CI 的固定种子回归已覆盖"网格内"，网格外由夜间任务传环境变量触发。
+            // 如实 skip（不静默 return，避免默认执行被记成"通过"）。
+            Skip.Test("PALORM_FUZZ_SEED(_BASE) 未设置：探索模式未启用（夜间/手动触发）");
             return;
         }
         await RunExplorationAsync(seed, 1, casesPerSeed: 200);
