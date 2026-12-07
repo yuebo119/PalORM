@@ -23,7 +23,7 @@ env:
 
 jobs:
     crossbench:
-        name: Five-arm cross benchmark
+        name: 8+1 arm cross benchmark
         runs-on: ubuntu-24.04
         timeout-minutes: 60
         services:
