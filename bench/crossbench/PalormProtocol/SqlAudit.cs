@@ -357,25 +357,10 @@ internal static partial class Program
         bool Want(string token) =>
             armFilter.Length == 0 || armFilter.Contains(token, StringComparer.OrdinalIgnoreCase);
 
-        // EF Core 11 线在 MySQL 档无可用 provider：Oracle 官方 MySql.EntityFrameworkCore 最新稳定版
-        // 仍是 10.0.12（EF10 编译；跑在 EF11 上 MissingMethodException，2026-12-06 实测），
-        // Pomelo 最新稳定版仅到 EF9 线。MySQL 档 EfCore 臂据此不构造，覆盖账本记 N/A。
-        // 用局部函数而非 When(cond, new ...)——后者参数先求值，MySQL 档仍会构造 EfCoreImpl。
-        IEnumerable<IPerfImplementation> EfCoreArm()
-        {
-            if (!Want("efcore"))
-            {
-                return [];
-            }
-
-            if (info.Dialect == Dialect.MySql)
-            {
-                Console.WriteLine("[臂] EfCore 跳过：MySQL 无 EF Core 11 稳定版 provider（Oracle 停在 10.0.12）→ N/A");
-                return [];
-            }
-
-            return [new EfCoreImpl(info)];
-        }
+        // EF Core 11 线三方言全接入（2026-12-07）：MySQL 用 Oracle 官方
+        // MySql.EntityFrameworkCore 11.0.0-preview（稳定版停在 10.0.12，见 csproj 注记）。
+        // 保留局部函数形态（Want 过滤先于构造，与其它臂一致）。
+        IPerfImplementation[] EfCoreArm() => Want("efcore") ? [new EfCoreImpl(info)] : [];
 
         List<IPerfImplementation> all =
         [

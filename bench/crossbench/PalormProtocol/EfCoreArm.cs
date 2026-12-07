@@ -16,9 +16,9 @@ namespace PalORM.PerfHub;
 /// BulkDelete = ExecuteDeleteAsync（EF7+ 集合式，官方路径）。</item>
 /// <item><b>UpsertBatch</b>：EF Core 无 upsert API，用官方「查已有行 → 改属性/Add →
 /// SaveChanges」路径（2026-11-01 审计起，替换原 ExecuteSqlRaw 手写 SQL 通道）。</item>
-/// <item><b>MySQL provider</b>：无 EF11 稳定版——Oracle 官方 MySql.EntityFrameworkCore 停在 10.0.12
-/// （EF10 编译，EF11 上 MissingMethodException），Pomelo 停在 EF9 线。MySQL 档本臂不构造，
-/// 覆盖账本记 N/A（见 SqlAudit.BuildArms 的方言过滤）。</item>
+/// <item><b>MySQL provider</b>：Oracle 官方 MySql.EntityFrameworkCore 11.0.0-preview（2026-12-07 接入；
+/// 稳定版停在 10.0.12，预览版依赖 EF 11.0.0-preview.7，稳定运行时 11.0.0 满足其最低版本要求；
+/// Pomelo 停在 EF9 线）。三方言均完整参与，覆盖账本不再记 N/A。</item>
 /// <item><b>枚举列</b>：HasConversion&lt;string&gt; 官方形态；EnumInserts 为事务内
 /// AddRange + SaveChanges（EF 的批量写原生形态，单 SaveChanges 自动批处理）。</item>
 /// </list></para></summary>
@@ -39,10 +39,9 @@ internal sealed class EfCoreImpl(DialectInfo dialect) : IPerfImplementation
             // 连接池按需打开），连接性能参数用官方 DbConnectionInterceptor 在每次物理连接
             // 打开时对齐到与 ADO/PalORM 同款的 SQLite PRAGMA。
             Dialect.Sqlite => builder.UseSqlite(cs).AddInterceptors(new SqlitePragmaInterceptor()),
-            // MySQL 档本臂不参与（BuildArms 方言过滤）：Oracle provider 停在 EF10、Pomelo 停在 EF9，
-            // 均无 EF Core 11 稳定版。
-            Dialect.MySql => throw new NotSupportedException(
-                "MySql.EntityFrameworkCore 无 EF Core 11 稳定版（Oracle 停留在 10.0.12），MySQL 档 EfCore 臂不参与横评。"),
+            // 2026-12-07：Oracle 官方 provider 有 11.0.0-preview（依赖 EF 11.0.0-preview.7，
+            // 稳定运行时 11.0.0 满足其最低版本要求），与 SQLite/PG 一致用官方标准模式。
+            Dialect.MySql => builder.UseMySQL(cs),
             Dialect.PostgreSql => builder.UseNpgsql(cs),
             _ => throw new ArgumentOutOfRangeException(nameof(dialect), dialect.Dialect, null)
         };
