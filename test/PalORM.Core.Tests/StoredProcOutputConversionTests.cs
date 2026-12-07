@@ -153,9 +153,12 @@ public sealed class StoredProcOutputConversionTests
             syncIo: true,
             connectionFailureHandler: ex => seen = ex);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await builder.QueryAsync<SpSyncRow>());
+        Exception? thrown = await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await builder.QueryAsync<SpSyncRow>());
 
-        await Assert.That(seen).IsNotNull();
+        // 行为断言：回调收到同一异常实例（判死通知不得错传/包装），且消息来自驱动而非空占位
+        await Assert.That(ReferenceEquals(seen, thrown)).IsTrue();
+        await Assert.That(seen!.Message).IsNotEmpty();
     }
 }
 
