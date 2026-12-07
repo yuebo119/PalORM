@@ -142,12 +142,4 @@ public sealed class PostgreSqlIntegrationTests
 
 }
 
-#region Test Entities
-[Table("pg_test")]
-public partial class PgEntity
-{
-    [Key] public long Id { get; set; }
-    [Column("name")] public string Name { get; set; } = "";
-    [Column("value")] public int Value { get; set; }
-}
-#endregion
+

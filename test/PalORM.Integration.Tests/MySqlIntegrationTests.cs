@@ -140,6 +140,22 @@ public sealed class MySqlIntegrationTests
             LocalInfileTestGate.Gate.Release();
         }
     }
+    /// <summary>MySQL 迁移幂等：MySQL 不支持 CREATE TABLE IF NOT EXISTS 的可选形态，
+    /// DDL 靠 IsDuplicateSchemaObject 兜底逐条回退。连续两次全量迁移，第二次全部撞已存在
+    /// → 回退路径（批量批失败后逐条忽略重名）；迁移后关键表可查、漂移为空。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_MigrateTwice_FallsBackToPerStatementDdl_AndStaysIdempotent()
+    {
+        await using var db = await DataSession<MySqlProvider>.CreateAsync(Opts);
+
+        await db.MigrateAsync();
+        await db.MigrateAsync();
+
+        List<string> drift = await db.ValidateSchemaAsync<MySqlEntity>();
+        await Assert.That(drift.Count).IsEqualTo(0);
+    }
+
 }
 
 #region Test Entities

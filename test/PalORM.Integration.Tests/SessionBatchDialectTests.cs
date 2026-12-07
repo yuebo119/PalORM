@@ -84,6 +84,72 @@ internal sealed class SessionBatchDialectTests
             await session.ExecuteAsync($"DROP TABLE IF EXISTS batch_dialect_rows");
         }
     }
+    /// <summary>批量写 + 命令拦截器：真 DbBatch 路径下每个子命令各触发一次
+    /// OnExecuting/OnExecuted（DataSession.Commands 的 ForBatchCommand 分支），
+    /// 既有批量用例全不带拦截器，该分支从未在真驱动上执行。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    [NotInParallel("ExtBulkTable")]
+    public async Task PostgreSql_Batch_CommandInterceptors_FirePerItem()
+    {
+        var capture = new CommandSqlCapture();
+        await using var session = await DataSession<PostgreSqlProvider>.CreateAsync(new DbOptions
+        {
+            ConnectionString = TestEnvironment.ResolvePostgreSqlConnectionString(),
+            CommandInterceptors = new ICommandInterceptor[] { capture },
+        });
+        await session.ExecuteAsync($"DROP TABLE IF EXISTS batch_intercept_rows");
+        await session.ExecuteAsync(
+            $"CREATE TABLE batch_intercept_rows (id BIGINT PRIMARY KEY, v INTEGER NOT NULL)");
+        try
+        {
+            using SessionBatch<PostgreSqlProvider> batch = session.CreateBatch();
+            _ = batch.Append($"INSERT INTO batch_intercept_rows (id, v) VALUES ({1L}, {10})");
+            _ = batch.Append($"INSERT INTO batch_intercept_rows (id, v) VALUES ({2L}, {20})");
+            capture.Clear();
+
+            int affected = await batch.ExecuteNonQueryAsync();
+
+            await Assert.That(affected).IsEqualTo(2);
+            await Assert.That(capture.CountContaining("INSERT INTO batch_intercept_rows")).IsEqualTo(2);
+        }
+        finally
+        {
+            await session.ExecuteAsync($"DROP TABLE IF EXISTS batch_intercept_rows");
+        }
+    }
+
+    /// <summary>批量失败 + 命令拦截器：任一子命令失败时每个子命令各触发一次 OnFailed，
+    /// 原异常传播（拦截器 ForBatchCommand 的失败分支）。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    [NotInParallel("ExtBulkTable")]
+    public async Task PostgreSql_Batch_CommandInterceptors_FireOnFailed()
+    {
+        var capture = new CommandSqlCapture();
+        await using var session = await DataSession<PostgreSqlProvider>.CreateAsync(new DbOptions
+        {
+            ConnectionString = TestEnvironment.ResolvePostgreSqlConnectionString(),
+            CommandInterceptors = new ICommandInterceptor[] { capture },
+        });
+        await session.ExecuteAsync($"DROP TABLE IF EXISTS batch_fail_intercept_rows");
+        await session.ExecuteAsync(
+            $"CREATE TABLE batch_fail_intercept_rows (id BIGINT PRIMARY KEY, v INTEGER NOT NULL)");
+        try
+        {
+            using SessionBatch<PostgreSqlProvider> batch = session.CreateBatch();
+            _ = batch.Append($"INSERT INTO batch_fail_intercept_rows (id, v) VALUES ({1L}, {10})");
+            _ = batch.Append($"INSERT INTO missing_batch_table_xyz (id) VALUES ({2L})");
+
+            await Assert.ThrowsAsync<Npgsql.PostgresException>(async () => await batch.ExecuteNonQueryAsync());
+            await Assert.That(capture.FailedCount).IsEqualTo(2);
+        }
+        finally
+        {
+            await session.ExecuteAsync($"DROP TABLE IF EXISTS batch_fail_intercept_rows");
+        }
+    }
+
 }
 
 [Table("batch_dialect_rows")]

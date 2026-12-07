@@ -501,16 +501,6 @@ internal sealed partial class ReuseManual
     [Column("qty")] public long Qty { get; set; }
 }
 
-/// <summary>手工主键 + 可空列——整行 RETURNING 的连续物化探针。</summary>
-[Table("srr_ret")]
-internal sealed partial class ReuseFull
-{
-    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
-    [Column("name")] public string Name { get; set; } = "";
-    [Column("qty")] public long Qty { get; set; }
-    [Column("note")] public string? Note { get; set; }
-}
-
 /// <summary>手工主键 + [IgnoreOnInsert] DB 默认值列——PL-3 判否实体，
 /// 走整行 RETURNING + 物化路径（回归面⑤的载体）。</summary>
 [Table("srr_ret")]

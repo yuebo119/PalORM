@@ -332,6 +332,7 @@ public sealed class MySqlJsonTableKeySetTests
 internal sealed class CommandSqlCapture : ICommandInterceptor
 {
     private readonly List<string> _sqls = [];
+    private int _failedCount;
 
     public void Clear()
     {
@@ -353,9 +354,15 @@ internal sealed class CommandSqlCapture : ICommandInterceptor
         // 本夹具只关心执行前 SQL 文本
     }
 
+    /// <summary>失败事件计数（批量失败分支的拦截器断言用）。</summary>
+    public int FailedCount
+    {
+        get { lock (_sqls) return _failedCount; }
+    }
+
     public void OnFailed(in CommandContext context, Exception exception)
     {
-        // 失败路径不影响形态断言
+        lock (_sqls) _failedCount++;
     }
 }
 

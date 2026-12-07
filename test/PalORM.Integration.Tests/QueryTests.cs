@@ -262,8 +262,6 @@ public sealed class QueryTests
         await db.MigrateAsync();
         var items = Enumerable.Range(0, 1000).Select(i => new Order { Status = "T", Total = i * 10m, CreatedAt = 0 }).ToList();
         await db.BulkInsertAsync(items);
-        await db.From<Order>().ToListAsync();
-        await db.From<Order>().ToListAsync();
         var r = await db.From<Order>().ToListAsync();
         await Assert.That(r.Count).IsEqualTo(1000);
     }

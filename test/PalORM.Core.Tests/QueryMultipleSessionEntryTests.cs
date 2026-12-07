@@ -1,7 +1,5 @@
 using PalORM.Sqlite;
 
-// 旧宿主守卫测试需调用 Obsolete 的 builder 版 QueryMultipleAsync（预期 CS0618）。
-#pragma warning disable CS0618
 
 namespace PalORM.Core.Tests;
 
