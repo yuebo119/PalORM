@@ -1,0 +1,13 @@
+name: palorm/codeql
+version: 1.0.0
+groups: csharp
+library: false
+
+# 依赖用通配：bundle 内 codeql/csharp-all 版本随 codeql-action 升级而变，
+# 钉死版本会在 action 升级后 pack install 失败。
+dependencies:
+    codeql/csharp-all: "*"
+
+# MaD 模型随 pack 一起加载（CodeQL 在 analyze 时读取依赖闭包内所有 pack 的 dataExtensions）。
+dataExtensions:
+    - ext/*.model.json
