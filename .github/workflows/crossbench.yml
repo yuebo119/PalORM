@@ -61,7 +61,9 @@ jobs:
                   global-json-file: global.json
 
             - name: Build
-              run: dotnet build bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj -c Release
+              run: |
+                  dotnet build bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj -c Release
+                  dotnet build tools/PalORM.PerfGate/PalORM.PerfGate.csproj -c Release
 
             - name: Run benchmark
               run: >-
@@ -69,11 +71,13 @@ jobs:
                   --dialects ${{ github.event.inputs.dialects }} 2000 20000
                   ${{ github.event.inputs.arms != '' && format('--arms {0}', github.event.inputs.arms) || '' }}
 
+            # 报告由 PerfGate tables 生成（2026-12-07 统一：旧 scripts/crossbench-report.cs 五臂模板
+            # 已退役——代码内部注释即如此声明，但 CI 仍指向旧脚本；两条路径读同一批数据且模板不一致）。
+            # --results 传 bench/results：TableGen 按约定推导同级 bench/crossbench/results。
             - name: Generate report
               run: >-
-                  dotnet run --file scripts/crossbench-report.cs --
-                  "$(ls -t bench/crossbench/results/crossbench-*.json | head -1)"
-                  --out bench/crossbench/results/ci-report.md
+                  dotnet run --project tools/PalORM.PerfGate -c Release --no-build --
+                  tables --results bench/results --out bench/crossbench/results/ci-report.md
 
             - name: Upload artifacts
               uses: actions/upload-artifact@v4

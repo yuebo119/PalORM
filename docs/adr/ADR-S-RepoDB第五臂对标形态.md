@@ -1,7 +1,8 @@
 # ADR-S：CrossBench 第五臂（RepoDB 1.17.0）的对标形态与路径选择
 
 > 状态：**已采纳（2026-10-26 用户指令「增加 RepoDB 最新版的对比测试，符合 RepoDB 最佳实践，测试 ORM 不是测试 SQL」）** · 来源：RepoDB 1.17.0 源码审读（tag v1.17.0）+ 同批 A/B 实测
-> 关联：`bench/crossbench/PalormProtocol/RepoDbArm.cs` · `scripts/crossbench-report.cs`（五臂模板） · `tools/PalORM.PerfGate/TableGen.cs`（17 列四组表） · ADR-Q / ADR-R（批量形态断点）
+> 关联：`bench/crossbench/PalormProtocol/RepoDbArm.cs` · `tools/PalORM.PerfGate/TableGen.cs`（横评表） · ADR-Q / ADR-R（批量形态断点）
+> 后续变更（2026-12-07）：原五臂报告脚本 `scripts/crossbench-report.cs` 已随 FiveArm 模板退役删除，横评统一由 `PerfGate -- tables` 生成 8+1 组表。
 
 ## 背景
 
@@ -124,9 +125,9 @@ RepoDB 的全局缓存键里**不含 connection / provider**，假定"一进程�
 
 ## 后果
 
-- RepoDB 的数据进入三处产物：CrossBench 五臂报告（`scripts/crossbench-report.cs`）、PerfGate 四组表
-  17 列（`TableGen.cs`，含 P/RepoDb、分配 R 段、分配相对 ADO（R））、统一报告 CrossBench 节
-  （`PerfCli`）。完整批判据升为 30 三元组（五臂 × 三方言 × 两档）。
+- RepoDB 的数据进入两处产物（2026-12-07 起；原五臂报告脚本已退役）：PerfGate 横评表
+  （`TableGen.cs`，含 P/RepoDb、分配 R 段、分配相对 ADO（R））、统一报告 CrossBench 节
+  （`PerfCli`）。完整批判据为 9 组 × 三方言 × 两档。
 - 性能画像（PG 2000 档同批）：单行与读 0.93~1.17×（与 ADO/Dapper 同量级）；批量 DML 显著落后——
   BulkUpdate 7.65×、BulkDelete 5.44×、UpsertBatch 1.52×。这是 RepoDB 1.17.0 在"每 2000 行一批"
   形状下的真实表现，报告按实测呈现，不做形态美化。
