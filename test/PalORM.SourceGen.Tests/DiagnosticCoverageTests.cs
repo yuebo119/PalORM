@@ -28,7 +28,7 @@ internal static class DiagnosticCoverage
 
 public sealed class DiagnosticCoverageTests
 {
-    /// <summary>豁免表：ID → 理由。当前为空（46/46 已覆盖）。</summary>
+    /// <summary>豁免表：ID → 理由。当前为空（54/54 已覆盖）。</summary>
     private static readonly IReadOnlyDictionary<string, string> Exemptions =
         new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -40,10 +40,28 @@ public sealed class DiagnosticCoverageTests
         HashSet<string> testedIds = CollectTestedIds(root);
 
         List<string> uncovered = [.. DiagnosticCoverage.FindUncovered(diagnosticIds, testedIds, Exemptions)];
-        await Assert.That(diagnosticIds.Count).IsGreaterThanOrEqualTo(46)
-            .Because($"诊断 ID 地板 46，实际 {diagnosticIds.Count}——源码扫描可能失效");
+        await Assert.That(diagnosticIds.Count).IsGreaterThanOrEqualTo(54)
+            .Because($"诊断 ID 地板 54（49 分析器 + 5 生成器），实际 {diagnosticIds.Count}——源码扫描可能失效");
         await Assert.That(string.Join(",", uncovered)).IsEmpty()
             .Because("每个诊断 ID 必须有触发/不触发用例；新增诊断未配测试时本守卫报红");
+    }
+
+    [Test]
+    public async Task SupportedDiagnostics_EqualsAnalyzerSourceIds()
+    {
+        // 方案 §5.5/T8：SupportedDiagnostics 是手工数组，063 漏加时诊断不触发而覆盖测试
+        // 仍可能因测试源码引用了 ID 字面量而保持绿色（假绿）。集合断言锁定注册完整性。
+        string root = RepoRoot();
+        HashSet<string> analyzerSourceIds = CollectAnalyzerSourceIds(root);
+        HashSet<string> supported =
+            [.. new PalORMAnalyzer().SupportedDiagnostics.Select(static descriptor => descriptor.Id)];
+
+        await Assert.That(string.Join(",", analyzerSourceIds.Except(supported).OrderBy(static x => x)))
+            .IsEmpty().Because("源码定义但 SupportedDiagnostics 未注册——诊断永不触发");
+        await Assert.That(string.Join(",", supported.Except(analyzerSourceIds).OrderBy(static x => x)))
+            .IsEmpty().Because("SupportedDiagnostics 注册了源码中不存在的 ID");
+        await Assert.That(analyzerSourceIds.Contains("PALORM063")).IsTrue()
+            .Because("扫描面应包含 PalORMAnalyzer.cs 中的新规则");
     }
 
     [Test]
@@ -98,6 +116,22 @@ public sealed class DiagnosticCoverageTests
                 foreach (string id in ExtractIds(code))
                     ids.Add(id);
             }
+        }
+        return ids;
+    }
+
+    /// <summary>分析器侧 ID：只认 PalORMAnalyzer.cs 双引号字面量（描述符 id 的写法）。
+    /// 用于 SupportedDiagnostics 注册完整性断言（T8）。</summary>
+    private static HashSet<string> CollectAnalyzerSourceIds(string root)
+    {
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        string file = Path.Combine(root, "src", "PalORM.SourceGen", "PalORMAnalyzer.cs");
+        foreach (string line in File.ReadLines(file))
+        {
+            int comment = line.IndexOf("//", StringComparison.Ordinal);
+            string code = comment >= 0 ? line[..comment] : line;
+            foreach (string id in ExtractIds(code))
+                ids.Add(id);
         }
         return ids;
     }

@@ -792,6 +792,13 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>追加调用方负责安全性的窗口 SQL 片段。不得传入不可信内容。
     /// <para><b>ITM-886</b>：与 <see cref="Raw(string)"/> 同款控制字符防线（ITM-584 NUL 截断
     /// 向量）——"调用方负责"约定下仍拒绝驱动/服务端 C 层可截断/重定界的字符，三入口防线一致。</para></summary>
+    /// <remarks>
+    /// <para><b>本入口接受调用方提供的 SQL 片段，不转义、不参数化</b>。</para>
+    /// <para><b>调用方责任</b>：只传可信来源或白名单校验后的值；用户输入必须走参数化路径；
+    /// 控制字符已被拒绝，引号与关键字平衡不在防线内（见 <see cref="IdentifierSafety.IsControlChar"/>）。</para>
+    /// <para><b>安全替代</b>：只接受预定义常量（窗口函数名与 OVER 片段来自固定集合），
+    /// 排序列用枚举映射，值一律参数化。</para>
+    /// </remarks>
     [MustUseReturnValue]
     public QueryBuilder<T> UnsafeWindowOver(string func, string over)
     {
@@ -890,6 +897,12 @@ public struct QueryBuilder<T> where T : class, new()
     /// LIMIT 前——测试锁定的既定位置）；COUNT 构建中位于 Having 后（过滤段语义）。
     /// 组合 OrderBy+Raw 且 Raw 为 WHERE 补充形态（如 "AND deleted=0"）时页 SQL 会产
     /// 无效后缀——WHERE 补充请用 Where()，Raw 的位置语义是"尾部追加"。</para></summary>
+    /// <remarks>
+    /// <para><b>本入口接受调用方提供的 SQL 片段，不转义、不参数化</b>。</para>
+    /// <para><b>调用方责任</b>：只传可信来源或白名单校验后的值；用户输入必须走参数化路径；
+    /// 控制字符已被拒绝，引号与关键字平衡不在防线内（见 <see cref="IdentifierSafety.IsControlChar"/>）。</para>
+    /// <para><b>安全替代</b>：排序列用枚举映射到固定列名，表名用白名单字典校验，值一律参数化。</para>
+    /// </remarks>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3267:LoopsShouldBeSimplifiedWithLinq",
         Justification = "构建器热路径上的防线：LINQ Where+Any 分配委托+迭代器。手写循环零分配（同 SqlShapeCache.FindMatch 口径）。")]

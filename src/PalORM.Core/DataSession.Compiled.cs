@@ -11,6 +11,12 @@ public sealed partial class DataSession<TProvider>
     /// 多租户/软删场景请在 SQL 中自行携带条件。<paramref name="parameterNames"/> 按位置绑定，
     /// 名称须与 SQL 占位符一致且以 '@' 开头。计划是会话级对象（命令绑定主连接），
     /// 须在会话释放前 Dispose。</para></summary>
+    /// <remarks>
+    /// <para><b>本入口接受调用方提供的 SQL 文本，不转义、不参数化</b>：<paramref name="sql"/> 逐字进入驱动。</para>
+    /// <para><b>调用方责任</b>：只传可信来源或白名单校验后的值；用户输入必须走参数化路径
+    /// （<paramref name="parameterNames"/> 配合 `@pN` 占位符）；控制字符不在本入口的运行时防线内。</para>
+    /// <para><b>安全替代</b>：列名与排序方向用枚举映射，表名用白名单，值一律参数化。</para>
+    /// </remarks>
     public CompiledQuery<T, TProvider> Compile<T>(string sql, params string[] parameterNames)
         where T : class, new()
         => new(this, sql, parameterNames);

@@ -31,6 +31,12 @@
     <CompilerVisibleProperty Include="PalORMTargetDialects" />
   </ItemGroup>
 
+  <!-- 方案 §4.8（2026-12-07）：SQL 资产词法检查总开关 PalORMSqlChecks = off / lexical / full，
+       默认 lexical。未注入 CompilerVisibleProperty 时消费项目写了属性生成器也读不到。 -->
+  <ItemGroup>
+    <CompilerVisibleProperty Include="PalORMSqlChecks" />
+  </ItemGroup>
+
   <!-- 评审 2026-09-02：[SqlFile] 特性的 .sql 文件经 AdditionalFiles 进入源生成器增量管线——
        文件内容成为缓存键，仅编辑 .sql 也会触发重新生成（消除 ITM-585 陈旧缓存限制）。
        包消费侧零配置；不希望 .sql 进入编译器管线的项目可自行移除这些项。 -->

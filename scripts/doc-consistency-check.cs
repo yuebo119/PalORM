@@ -1,8 +1,9 @@
 // doc-consistency-check.cs（自 .ai/scripts/doc-consistency-check.sh 迁移，脚本全面 C# 化轮）
-// PalORM 文档一致性机械校验 D4/D10-D18。所有 checks 独立运行，单一事实来源原则。
+// PalORM 文档一致性机械校验 D4/D10-D20。所有 checks 独立运行，单一事实来源原则。
 // （2026-10-18 两轮审计后的有效编号：D4 过期计数、D10 [Test] 计数、D11 版本三方、
 //  D12 文档 API 存在性、D13 G 级级别对账、D14 T 级严重度对账；D1/D2/D5/D6/D7/D9 已删除，
-//  D3/D8 字样检查随 D13 取代。2026-10-26 README 精炼轮新增 D15 站内锚点可达、D16 性能倍数对账。）
+//  D3/D8 字样检查随 D13 取代。2026-10-26 README 精炼轮新增 D15 站内锚点可达、D16 性能倍数对账；
+//  2026-12-08 方案 §3.4 新增 D20 诊断表集合/修复列/分组对账。）
 // --fix：D10 三处计数自动同步（ITM-735 的 awk 精确重写语义保真——只替换含 [Test]+声明+计数的行）。
 // 契约：0=全过；1=有 FAIL；--fix 模式 0=同步完成；stdout 与 .sh 版对拍兼容（含 ANSI 色码）。
 using System.Globalization;
@@ -804,11 +805,203 @@ else
     else Fail($"D19 README 版本声明漂移：{string.Join("；", d19Bad)}（升级依赖时同一提交内同步 README）");
 }
 
+// ── D20: 诊断表可操作性（方案 §3.4，2026-12-08）──
+// 四项必选：ID 集合一致（含区间展开）、修复列可执行、分组覆盖、每 ID 单组；
+// 可选计数声明对账。四种坏输入必须报红：缺一个 ID、多一个 ID、空修复列、未分组 ID。
+// 解析范围限定在「### 编译时验证」到下一个 ### 标题之间，正文的历史提及不进入集合。
+var d20Problems = new List<string>();
+var d20Rows = new List<(string Id, string Fix, string Group)>();
+const string d20DocPath = "docs/API参考.md";
+string[] d20GroupNames = ["实体建模", "列映射", "查询调用", "SQL 资产", "生成器契约"];
+var d20SourceIds = new HashSet<string>(analyzerIds, StringComparer.Ordinal);
+d20SourceIds.UnionWith(generatorIds);
+if (!File.Exists(d20DocPath))
+{
+    d20Problems.Add($"{d20DocPath} 不存在");
+}
+else
+{
+    string d20Doc = File.ReadAllText(d20DocPath);
+    int d20Start = d20Doc.IndexOf("### 编译时验证", StringComparison.Ordinal);
+    if (d20Start < 0)
+    {
+        d20Problems.Add("未找到「### 编译时验证」诊断表节");
+    }
+    else
+    {
+        int d20End = d20Doc.IndexOf("\n### ", d20Start + 1, StringComparison.Ordinal);
+        string d20Section = d20End > 0 ? d20Doc[d20Start..d20End] : d20Doc[d20Start..];
+        string currentGroup = "";
+        foreach (string rawLine in d20Section.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (line.StartsWith("#### ", StringComparison.Ordinal))
+            {
+                currentGroup = line[5..].Trim();
+                int paren = currentGroup.IndexOf('（');
+                if (paren > 0) currentGroup = currentGroup[..paren].Trim();
+                continue;
+            }
+            if (!line.StartsWith("|", StringComparison.Ordinal)
+                || !line.Contains("PALORM", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string[] cells = [.. line.Split('|').Select(static cell => cell.Trim())];
+            // 行首 | 产生空首格：4 列表格 → 6 格。
+            if (cells.Length < 6)
+            {
+                d20Problems.Add($"诊断表行列数不足（应为规则/说明/层级/修复四列）: {line}");
+                continue;
+            }
+            string rule = cells[1].Replace("**", "", StringComparison.Ordinal);
+            string fix = cells[4];
+            if (!Regex.IsMatch(rule, @"^PALORM\d{3}(?:-\d{3})?$"))
+            {
+                d20Problems.Add($"诊断表规则列形态非法: '{rule}'");
+                continue;
+            }
+            foreach (string id in ExpandDiagnosticRange(rule))
+                d20Rows.Add((id, fix, currentGroup));
+        }
+
+        // 可选计数校验：标题与「诊断 N = A + G」声明。
+        var heading = Regex.Match(d20Section,
+            @"### 编译时验证[^\n]*?(\d+) 条 PALORM 诊断（(\d+) 条分析器 \+ (\d+) 条生成器");
+        if (!heading.Success)
+        {
+            d20Problems.Add("未解析到「N 条 PALORM 诊断（A 条分析器 + G 条生成器）」标题声明");
+        }
+        else
+        {
+            if (heading.Groups[1].Value != d20SourceIds.Count.ToString(CultureInfo.InvariantCulture))
+                d20Problems.Add($"标题总数 {heading.Groups[1].Value} ≠ 源码 {d20SourceIds.Count}");
+            if (heading.Groups[2].Value != analyzerIds.Count.ToString(CultureInfo.InvariantCulture))
+                d20Problems.Add($"标题分析器数 {heading.Groups[2].Value} ≠ 源码 {analyzerIds.Count}");
+            if (heading.Groups[3].Value != generatorIds.Count.ToString(CultureInfo.InvariantCulture))
+                d20Problems.Add($"标题生成器数 {heading.Groups[3].Value} ≠ 源码 {generatorIds.Count}");
+        }
+        foreach (Match countMatch in Regex.Matches(d20Doc, @"诊断\s+(\d+)\s+=\s+(\d+)\s+\+\s+(\d+)"))
+        {
+            if (countMatch.Groups[1].Value != d20SourceIds.Count.ToString(CultureInfo.InvariantCulture)
+                || countMatch.Groups[2].Value != analyzerIds.Count.ToString(CultureInfo.InvariantCulture)
+                || countMatch.Groups[3].Value != generatorIds.Count.ToString(CultureInfo.InvariantCulture))
+            {
+                d20Problems.Add(
+                    $"「诊断 {countMatch.Groups[1].Value} = {countMatch.Groups[2].Value} + {countMatch.Groups[3].Value}」"
+                    + $" ≠ 源码 {d20SourceIds.Count} = {analyzerIds.Count} + {generatorIds.Count}");
+            }
+        }
+    }
+
+    if (d20Rows.Count == 0)
+        d20Problems.Add("诊断表未解析到任何数据行——0 行核对等于门禁失效（先查章节边界与四列形态）");
+    d20Problems.AddRange(ValidateDiagnosticTable(
+        d20Rows, d20SourceIds, new HashSet<string>(d20GroupNames, StringComparer.Ordinal)));
+
+    // 判别力自检：四种坏输入必须报红，正例必须为绿。
+    string d20SelfCheck = D20SelfCheck(d20GroupNames);
+    if (d20SelfCheck.Length > 0)
+        d20Problems.Add($"D20 判别力自检失败: {d20SelfCheck}");
+}
+
+if (d20Problems.Count == 0)
+{
+    Pass($"D20 诊断表 {d20Rows.Count} 行与源码 {d20SourceIds.Count} 个 ID 一致（修复列/五分组/计数）");
+}
+else
+{
+    Fail($"D20 诊断表可操作性校验失败（{string.Join("；", d20Problems.Take(10))}）");
+}
+
 Console.WriteLine();
 Console.WriteLine($"通过: {passed}  失败: {failed}  跳过: {skipped}");
 return failed > 0 ? 1 : 0;
 
 // ── 辅助 ──
+
+/// <summary>D20 区间展开：PALORM008-010 → 008/009/010（闭区间）；单 ID 原样返回。</summary>
+static IEnumerable<string> ExpandDiagnosticRange(string rule)
+{
+    if (rule.Length == 9)
+        return [rule];
+    int start = int.Parse(rule.Substring(6, 3), CultureInfo.InvariantCulture);
+    int end = int.Parse(rule.Substring(10, 3), CultureInfo.InvariantCulture);
+    if (end < start) return [rule];
+    var ids = new List<string>(end - start + 1);
+    for (int value = start; value <= end; value++)
+        ids.Add($"PALORM{value:D3}");
+    return ids;
+}
+
+/// <summary>D20 四项必选校验：重复/未知分组/修复列不可执行/集合不一致。
+/// 纯函数，便于判别力自检（四种坏输入必须产生问题）。</summary>
+static List<string> ValidateDiagnosticTable(
+    IEnumerable<(string Id, string Fix, string Group)> rows,
+    IReadOnlySet<string> sourceIds,
+    IReadOnlySet<string> groupNames)
+{
+    var problems = new List<string>();
+    var seen = new Dictionary<string, string>(StringComparer.Ordinal);
+    string[] actionWords = ["补", "改", "移", "删", "替换", "拆", "加", "声明", "改用", "避免", "设置", "使用"];
+    foreach ((string id, string fix, string group) in rows)
+    {
+        if (seen.TryGetValue(id, out string? previousGroup))
+        {
+            problems.Add($"{id} 重复出现（{previousGroup} / {group}）");
+            continue;
+        }
+        seen[id] = group;
+        if (!groupNames.Contains(group))
+            problems.Add($"{id} 未进入任何已知分组（当前 '{group}'）");
+        if (string.IsNullOrWhiteSpace(fix)
+            || fix.Length < 15
+            || !actionWords.Any(word => fix.Contains(word, StringComparison.Ordinal)))
+        {
+            problems.Add($"{id} 修复列不可执行: '{fix}'");
+        }
+    }
+    foreach (string id in sourceIds.Except(seen.Keys).OrderBy(static x => x, StringComparer.Ordinal))
+        problems.Add($"文档缺 {id}");
+    foreach (string id in seen.Keys.Except(sourceIds).OrderBy(static x => x, StringComparer.Ordinal))
+        problems.Add($"文档多 {id}（源码不存在）");
+    return problems;
+}
+
+/// <summary>D20 判别力自检：缺 ID / 多 ID / 空修复列 / 未分组 四种坏输入必须报红，
+/// 正例必须为绿——守卫自身不是 no-op。</summary>
+static string D20SelfCheck(string[] groupNames)
+{
+    var groups = new HashSet<string>(groupNames, StringComparer.Ordinal);
+    var source = new HashSet<string>(["PALORM001", "PALORM002"], StringComparer.Ordinal);
+    (string Id, string Fix, string Group)[] good =
+    [
+        ("PALORM001", "补 `[Key]` 到实体上并确认主键唯一", "实体建模"),
+        ("PALORM002", "补 `[Column]` 显式声明列名", "列映射"),
+    ];
+
+    if (ValidateDiagnosticTable(good, source, groups).Count != 0)
+        return "正例被误报";
+    if (ValidateDiagnosticTable(good[..1], source, groups).Count == 0)
+        return "缺一个 ID 未报红";
+    if (ValidateDiagnosticTable([.. good, ("PALORM999", "补 `[Key]` 到实体上并确认主键唯一", "实体建模")],
+            source, groups).Count == 0)
+    {
+        return "多一个 ID 未报红";
+    }
+    if (ValidateDiagnosticTable(
+            [good[0], ("PALORM002", "", "列映射")], source, groups).Count == 0)
+    {
+        return "空修复列未报红";
+    }
+    if (ValidateDiagnosticTable(
+            [good[0], ("PALORM002", "补 `[Column]` 显式声明列名", "未分组")], source, groups).Count == 0)
+    {
+        return "未分组 ID 未报红";
+    }
+    return "";
+}
 
 static (string Group1, string Group2)? FirstMatch(string content, string pattern)
 {

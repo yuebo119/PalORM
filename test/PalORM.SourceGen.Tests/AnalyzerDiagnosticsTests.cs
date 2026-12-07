@@ -940,7 +940,9 @@ public sealed class AnalyzerDiagnosticsTests
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
         var references = trustedAssemblies
             .Select(static path => MetadataReference.CreateFromFile(path))
-            .Append(MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location));
+            .Append(MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location))
+            // PALORM063 夹具：Compile<T> 的 Provider 推断需要真实 SqliteProvider 程序集
+            .Append(MetadataReference.CreateFromFile(typeof(PalORM.Sqlite.SqliteProvider).Assembly.Location));
         var compilation = CSharpCompilation.Create(
             "AnalyzerDiagnosticsConsumer",
             [CSharpSyntaxTree.ParseText(source)],
