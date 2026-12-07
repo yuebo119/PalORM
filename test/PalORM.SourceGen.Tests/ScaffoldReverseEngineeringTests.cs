@@ -201,10 +201,30 @@ internal sealed class ScaffoldReverseEngineeringTests
         ]);
         string source = EntityGenerator.Generate(table, SchemaDialect.PostgreSql, "Scaffolded");
 
-        // 两列主键都要标 [Key]（此前只标第一列，第二列被当成普通列——生成物 INSERT/WHERE 语义错误）
+        // 两列主键都要标 [Key]（此前只标第一列，第二列被当成普通列——生成物 INSERT/WHERE 语义错误）；
+        // 同时必须写明 PalORM 不支持复合主键（PALORM019 编译期 error），避免"生成即不可用"无人知晓
         int keyAnnotations = source.Split("[Key(").Length - 1;
         await Assert.That(keyAnnotations).IsEqualTo(2);
         await Assert.That(source).Contains("[Key(AutoIncrement = false)]");
+        await Assert.That(source).Contains("PALORM019");
+        await Assert.That(source).Contains("复合主键");
+    }
+
+    [Test]
+    public async Task ScaffoldedKeylessTable_EmitsPalorm001Warning()
+    {
+        // 无主键表（真实库存在：bench_tenant_seed / perf_s1_seed / sp_probe_log）：
+        // 生成物必须自带 PALORM001 警告，不能静默产出不可用实体
+        SchemaTable table = new("seed_rows",
+        [
+            new SchemaColumn("id", "INTEGER", IsPrimaryKey: false, IsAutoIncrement: false, IsNullable: true),
+            new SchemaColumn("name", "TEXT", IsPrimaryKey: false, IsAutoIncrement: false, IsNullable: true),
+        ]);
+        string source = EntityGenerator.Generate(table, SchemaDialect.Sqlite, "Scaffolded");
+
+        await Assert.That(source).Contains("PALORM001");
+        await Assert.That(source).Contains("该表未声明主键");
+        await Assert.That(source).DoesNotContain("[Key(");
     }
 
     [Test]

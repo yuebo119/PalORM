@@ -54,6 +54,7 @@ namespace PalORM.Scaffold
             }
 
             WarnForeignSchemas(tables);
+            WarnUnusableTables(tables);
 
             if (!string.IsNullOrEmpty(options.OutputDir))
             {
@@ -159,6 +160,27 @@ namespace PalORM.Scaffold
             if (unmatched.Length > 0)
                 Console.Error.WriteLine($"警告：以下 --table 名称未匹配到任何表：{string.Join(", ", unmatched)}");
             return selected;
+        }
+
+        /// <summary>不可用形态汇总：无主键表（PALORM001）与复合主键表（PALORM019）在生成物里
+        /// 有注释，这里再集中报一次——大库批量生成时 stderr 一眼可见哪些表需要人工处理。</summary>
+        private static void WarnUnusableTables(IReadOnlyList<SchemaTable> tables)
+        {
+            string[] noKey =
+                [.. tables.Where(t => !t.Columns.Any(static c => c.IsPrimaryKey)).Select(t => t.Name)];
+            if (noKey.Length > 0)
+            {
+                Console.Error.WriteLine(
+                    $"警告：{noKey.Length} 张表无主键（PalORM 需要 [Key]，PALORM001）：{string.Join(", ", noKey)}");
+            }
+
+            string[] multiKey =
+                [.. tables.Where(t => t.Columns.Count(static c => c.IsPrimaryKey) > 1).Select(t => t.Name)];
+            if (multiKey.Length > 0)
+            {
+                Console.Error.WriteLine(
+                    $"警告：{multiKey.Length} 张表为复合主键（PalORM 只支持单主键，PALORM019）：{string.Join(", ", multiKey)}");
+            }
         }
 
         /// <summary>多 schema 告警：PalORM [Table] 注解不支持 schema 限定。</summary>

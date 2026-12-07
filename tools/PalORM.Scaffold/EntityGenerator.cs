@@ -25,10 +25,21 @@ internal static class EntityGenerator
     public static string Generate(SchemaTable table, SchemaDialect dialect, string targetNamespace)
     {
         string className = ClassName(table.Name);
+        int keyCount = table.Columns.Count(static column => column.IsPrimaryKey);
         var sb = new StringBuilder();
         // #nullable enable：可空注解驱动 PalORM 生成物的 IsDBNull 守卫（ITM-312）——
         // 缺省上下文里可空列读 NULL 会绕过守卫直接抛 SqlNullValueException
         sb.Append("#nullable enable\nusing PalORM;\n\nnamespace ").Append(targetNamespace).Append(";\n\n");
+        // 不可用形态必须在生成物里写明（PALORM001/PALORM019 是编译期 error，用户拿到即知）
+        if (keyCount == 0)
+        {
+            sb.Append("// 警告：该表未声明主键——PalORM 实体需要 [Key]（PALORM001），生成物需手工补主键\n");
+        }
+        else if (keyCount > 1)
+        {
+            sb.Append("// 警告：该表为复合主键（").Append(keyCount)
+                .Append(" 列）——PalORM 只支持单主键（PALORM019），生成物需手工改造（单代理键或拆分实体）\n");
+        }
         sb.Append("[Table(\"").Append(table.Name).Append("\")]\n");
         sb.Append("public partial class ").Append(className).Append("\n{\n");
 
