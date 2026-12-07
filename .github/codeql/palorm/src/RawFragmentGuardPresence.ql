@@ -26,7 +26,7 @@ where
     (m.getName() = "ThrowIfContainsControlChar" and guard = "IsControlChar")
   ) and
   not exists(MethodCall call |
-    call.getTarget().getName() = guard and
-    call.getEnclosingCallable() = m
+    call.getTarget().getUnboundDeclaration().getName() = guard and
+    call.getEnclosingCallable().getUnboundDeclaration() = m.getUnboundDeclaration()
   )
 select m, "SQL 片段入口未调用 " + guard + " 守卫——控制字符防线失效（ITM-584/593）。"
