@@ -79,7 +79,9 @@ cp .env.test.example .env.test
 2. 实现变更 + 测试
 3. 验证 `dotnet build -c Release --no-incremental -warnaserror` 通过
 4. 运行测试
-5. 检查 `.github/PULL_REQUEST_TEMPLATE.md` 清单
+5. 自查两条机械门禁覆盖不到的人工判断项：
+   - 新增/变更公开 API 时同步扩展 `test/PalORM.AotTest.Pg` / `test/PalORM.AotTest.MySql` 覆盖（AOT 兼容是运行时验证属性，未进 AotTest 的 API 均为未验证声明）
+   - 跨方言 API 已验证三方言（SQLite / PG / MySQL）行为一致，或明确标注差异
 6. 提交 PR
 
 ## 版本发布
