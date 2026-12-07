@@ -82,6 +82,17 @@ internal static class SelfTest
         var rootRescue = new GradeInput(true, true, true, new LayerStat(0, 8), new LayerStat(8, 8), new LayerStat(6, 6), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), 0);
         bad += Check(GradingRules.Evaluate(rootRescue), Grade.Partial, "R5c");
 
+        // v2.4 关键回归（2026-12-07 实测缺陷）：无 JIT 臂时不得"自己比自己"算成 100%——
+        // 只跑 AOT 臂的批次按 AOT 绝对通过率判定（freesql 2/8 曾被误判 R8 全过）
+        var noJitPartial = new GradeInput(true, true, true, new LayerStat(2, 8), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), 0);
+        bad += Check(GradingRules.Evaluate(noJitPartial), Grade.Partial, "R5");
+
+        var noJitDead = new GradeInput(true, true, true, new LayerStat(0, 8), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), 0);
+        bad += Check(GradingRules.Evaluate(noJitDead), Grade.Unsupported, "R4");
+
+        var jitAllFail = new GradeInput(true, true, true, new LayerStat(6, 8), new LayerStat(0, 8), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), new LayerStat(0, 0), 0);
+        bad += Check(GradingRules.Evaluate(jitAllFail), Grade.Unsupported, "R3b");
+
         bad += CheckAttr(new ArmInput(null, null, null, null, null, null), Attribution.Unknown);
         bad += CheckAttr(new ArmInput(false, null, null, null, null, null), Attribution.EnvironmentFault);
         bad += CheckAttr(new ArmInput(true, false, null, null, null, null), Attribution.Unknown);
@@ -92,7 +103,7 @@ internal static class SelfTest
         bad += CheckAttr(new ArmInput(true, true, null, null, false, true), Attribution.NeedsRoot);
         bad += CheckAttr(new ArmInput(true, true, null, null, false, false), Attribution.MechanismEdge);
 
-        Console.WriteLine(bad == 0 ? "PASS: 9 grade rules (v2.5) + 9 attribution branches" : $"FAIL: {bad} rule mismatches");
+        Console.WriteLine(bad == 0 ? "PASS: 12 grade rules (v2.4) + 9 attribution branches" : $"FAIL: {bad} rule mismatches");
         return bad;
     }
 

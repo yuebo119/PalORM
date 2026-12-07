@@ -184,7 +184,9 @@ internal static class ReportCommand
             .FirstOrDefault(l => l.Id == main.Library)?.SuppressedWarnings ?? 0;
         return new GradeInput(main.BuildOk, main.PublishOk, main.StartupOk,
             Stat(main, ProbeLayer.P0),
-            jitP0.Applicable > 0 ? jitP0 : Stat(main, ProbeLayer.P0), // 无 JIT 臂时退化为自身（保守）
+            // JIT 臂未跑时保持 0/0（不伪造自身当对照——v2.3 及以前把 P0Jit 填成自身，
+            // 2/8 被算成 100% 通过，2026-12-07 freesql 误判 R8 实测）；GradingRules 按 AOT 绝对率判定
+            jitP0,
             rootP0, // Root 臂未跑时 Applicable=0，不参与判定
             Stat(main, ProbeLayer.P1), Stat(main, ProbeLayer.P2), Stat(main, ProbeLayer.P3),
             main.Warnings.Count(w => w.Attribution == "lib") + suppressed);

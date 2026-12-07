@@ -182,12 +182,14 @@ internal static partial class MatrixRunner
         Console.WriteLine($"== {lib.Id}/{group}-{VariantBuilder.FormName(form)} ==");
         VariantBuilder.BuiltVariant variant = VariantBuilder.Create(repoRoot, lib, group, form, rid, $"{lib.Id}.cs");
 
-        VariantBuilder.BuiltVariant? prepared = await PrepareLibAsync(repoRoot, lib, group, form, rid, variant)
-            .ConfigureAwait(false);
-        if (prepared is null)
+        (VariantBuilder.BuiltVariant? Prepared, string? Error) prepared =
+            await PrepareLibAsync(repoRoot, lib, group, form, rid, variant).ConfigureAwait(false);
+        // 失败详情必须原样进 facts（原实现只写常量占位文本，真实的 tool restore/optimize
+        // 输出被丢弃——EF Core 11 编排失败时无法定位根因，2026-12-07 实测）
+        if (prepared.Prepared is null)
             return new ArmRun(lib.Id, group.ToString(), VariantBuilder.FormName(form),
-                BuildOk: false, EfCorePrepFailure, PublishOk: false, null, [], []);
-        variant = prepared;
+                BuildOk: false, prepared.Error ?? EfCorePrepFailure, PublishOk: false, null, [], []);
+        variant = prepared.Prepared;
 
         var sw = Stopwatch.StartNew();
         ProcResult build = await RunProcessAsync(
@@ -220,32 +222,48 @@ internal static partial class MatrixRunner
 
     private const string EfCorePrepFailure = "efcore 编译模型编排失败（详见 facts BuildError 字段）";
 
-    /// <summary>库特定预备段（efcore 编译模型两阶段编排）；返回 null 表示编排失败。</summary>
-    private static async Task<VariantBuilder.BuiltVariant?> PrepareLibAsync(
+    /// <summary>库特定预备段（efcore 编译模型两阶段编排）；Prepared 为 null 时 Error 携带失败详情。</summary>
+    private static async Task<(VariantBuilder.BuiltVariant? Prepared, string? Error)> PrepareLibAsync(
         string repoRoot, AotProbeManifest.Library lib, ProbeGroup group, ProbeForm form, string rid,
         VariantBuilder.BuiltVariant variant)
     {
         if (lib.Id != "efcore" || form is not (ProbeForm.Aot or ProbeForm.Root))
-            return variant;
+            return (variant, null);
         Console.WriteLine("  efcore: compiled-model orchestration");
-        string? prepError = await PrepareEfCoreCompiledAsync(variant).ConfigureAwait(false);
+        string efVersion = lib.Packages
+            .First(package => package.Name == "Microsoft.EntityFrameworkCore.Sqlite")
+            .Version;
+        string? prepError = await PrepareEfCoreCompiledAsync(variant, efVersion).ConfigureAwait(false);
         return prepError is null
-            ? VariantBuilder.Create(repoRoot, lib, group, form, rid, $"{lib.Id}.cs", "EF_COMPILED")
-            : null;
+            ? (VariantBuilder.Create(repoRoot, lib, group, form, rid, $"{lib.Id}.cs", "EF_COMPILED"), null)
+            : (null, prepError);
     }
 
     /// <summary>efcore 编译模型预备段：本地 dotnet-ef 工具 + dbcontext optimize。
-    /// 返回 null 表示成功（调用方随后注入 EF_COMPILED 重建 csproj），非 null 为失败说明。</summary>
-    private static async Task<string?> PrepareEfCoreCompiledAsync(VariantBuilder.BuiltVariant variant)
+    /// 返回 null 表示成功（调用方随后注入 EF_COMPILED 重建 csproj），非 null 为失败说明。
+    /// <para><b>dotnet-ef 版本必须与运行时包同版</b>：工具与 EF Core 包不匹配时
+    /// restore/optimize 失败（2026-12-07 实测：manifest 升 11.0.0 而工具仍钉 10.0.14，
+    /// 编排静默失败致 binary=False）。版本从 manifest 读取，保持单一真源。</para></summary>
+    private static async Task<string?> PrepareEfCoreCompiledAsync(
+        VariantBuilder.BuiltVariant variant, string efVersion)
     {
         Directory.CreateDirectory(Path.Combine(variant.Directory, ".config"));
         await File.WriteAllTextAsync(Path.Combine(variant.Directory, ".config", "dotnet-tools.json"),
-            "{\"version\":1,\"isRoot\":true,\"tools\":{\"dotnet-ef\":{\"version\":\"10.0.14\",\"commands\":[\"dotnet-ef\"]}}}\n").ConfigureAwait(false);
+            "{\"version\":1,\"isRoot\":true,\"tools\":{\"dotnet-ef\":{\"version\":\""
+            + efVersion
+            + "\",\"commands\":[\"dotnet-ef\"]}}}\n").ConfigureAwait(false);
 
         ProcResult toolRestore = await RunProcessAsync("dotnet", "tool restore", variant.Directory,
             TimeSpan.FromMinutes(5)).ConfigureAwait(false);
         if (toolRestore.ExitCode != 0)
             return "dotnet tool restore failed:\n" + Truncate(toolRestore.Output, 1500);
+
+        // EF 11 的 `dotnet ef` 不再隐式 restore 工程：缺 project.assets.json 时
+        // dbcontext optimize 直接 NETSDK1004（EF 10 时代由工具内部代劳，2026-12-07 实测差异）
+        ProcResult projectRestore = await RunProcessAsync("dotnet", $"restore \"{variant.ProjectPath}\"",
+            variant.Directory, TimeSpan.FromMinutes(5)).ConfigureAwait(false);
+        if (projectRestore.ExitCode != 0)
+            return "dotnet restore (efcore variant) failed:\n" + Truncate(projectRestore.Output, 1500);
 
         ProcResult optimize = await RunProcessAsync("dotnet",
             $"ef dbcontext optimize --project \"{variant.ProjectPath}\" --output-dir CompiledModels --namespace AotProbe.Variant.CompiledModels",

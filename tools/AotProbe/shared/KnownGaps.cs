@@ -17,8 +17,12 @@ internal static class KnownGaps
         new("servicestack-ormlite", "P0InsertAutoPk", "库固有：decimal 经 REAL 存储精度损坏（JIT 同败，非 AOT 特有）"),
         new("servicestack-ormlite", "P0UpdateDelete", "同 P0InsertAutoPk：decimal 精度损坏（库固有）"),
         new("efcore", "*",
-            "官方实验性路径现状：Compiled Model 生成并链接成功，但 EF 10.0.14 生成代码未预生成 ShadowValuesFactory，"
-            + "运行期回退被 NativeAOT 阻断（模型服务覆盖缺口，非编排问题）"),
+            "EF Core 11.0.0 实测（2026-12-07）：编译模型编排已通（dotnet-ef 11 + 先 restore），"
+            + "JIT+EF_COMPILED 形态探针全过；但 AOT 二进制运行时仍报 "
+            + "\"Model building is not supported when publishing with NativeAOT. Use a compiled model\"——"
+            + "生成的 ApDbContextModel 静态构造经 System.Threading.Thread(maxStackSize) 初始化模型实例，"
+            + "AOT 下该实例未就绪（Instance 为 null 时 UseModel 静默回退默认 ModelSource）。"
+            + "归因待查：Thread 静态构造在 ILC 下的行为或 EF 11 的 RuntimeModel 初始化契约变化"),
         new("dapper-aot", "*",
             "元组查询 Query&lt;(string,long)&gt; 回退不安全路径（DAP012，2026-10-28 手工审计实证；"
             + "本矩阵聚合探针走名映射 DTO 形态避开，故不体现为失败）"),
