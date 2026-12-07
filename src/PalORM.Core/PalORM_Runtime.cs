@@ -361,7 +361,6 @@ public static class PalORM_Runtime
             {
                 _rowFactories = Merge(current._rowFactories, fragment.RowFactories),
                 _tableNames = Merge(current._tableNames, fragment.TableNames),
-                _commandSqls = Merge(current._commandSqls, fragment.CommandSqls),
                 _commandSqlsByDialect = Merge(
                     current._commandSqlsByDialect, fragment.CommandSqlsByDialect),
                 _bindInsert = Merge(current._bindInsert, fragment.BindInsert),
@@ -378,7 +377,6 @@ public static class PalORM_Runtime
                     current._fillVersionArrays, fragment.FillVersionArrays),
                 _columnNames = columnNames.ToFrozenDictionary(),
                 _propertyToColumn = propertyMappings.ToFrozenDictionary(),
-                _createTableSql = Merge(current._createTableSql, fragment.CreateTableSql),
                 _createTableSqlByDialect = Merge(
                     current._createTableSqlByDialect, fragment.CreateTableSqlByDialect),
                 _createIndexSqlByDialect = createIndexSql.ToFrozenDictionary(),
@@ -497,7 +495,6 @@ public static class PalORM_Runtime
         // 字段名加 _ 前缀：避免与外部类 PalORM_Runtime 的同名 public 属性构成 Sonar S3218 遮蔽。
         internal FrozenDictionary<Type, object> _rowFactories { get; init; } = FrozenDictionary<Type, object>.Empty;
         internal FrozenDictionary<Type, string> _tableNames { get; init; } = FrozenDictionary<Type, string>.Empty;
-        internal FrozenDictionary<Type, CommandSqlSet> _commandSqls { get; init; } = FrozenDictionary<Type, CommandSqlSet>.Empty;
         internal FrozenDictionary<Type, CommandSqlByDialect> _commandSqlsByDialect { get; init; } = FrozenDictionary<Type, CommandSqlByDialect>.Empty;
         internal FrozenDictionary<Type, Action<DbCommand, object, int>> _bindInsert { get; init; } = FrozenDictionary<Type, Action<DbCommand, object, int>>.Empty;
         internal FrozenDictionary<Type, Action<DbCommand, object>> _bindUpdate { get; init; } = FrozenDictionary<Type, Action<DbCommand, object>>.Empty;
@@ -514,7 +511,6 @@ public static class PalORM_Runtime
             = FrozenDictionary<Type, Action<IReadOnlyList<object>, int, int, Array>>.Empty;
         internal FrozenDictionary<Type, IReadOnlyList<string>> _columnNames { get; init; } = FrozenDictionary<Type, IReadOnlyList<string>>.Empty;
         internal FrozenDictionary<Type, FrozenDictionary<string, string>> _propertyToColumn { get; init; } = FrozenDictionary<Type, FrozenDictionary<string, string>>.Empty;
-        internal FrozenDictionary<Type, string> _createTableSql { get; init; } = FrozenDictionary<Type, string>.Empty;
         internal FrozenDictionary<Type, CreateTableSqlSet> _createTableSqlByDialect { get; init; } = FrozenDictionary<Type, CreateTableSqlSet>.Empty;
         internal FrozenDictionary<Type, CreateIndexSqlSet> _createIndexSqlByDialect { get; init; } = FrozenDictionary<Type, CreateIndexSqlSet>.Empty;
         internal FrozenDictionary<Type, Action<object, long>> _setIdDelegates { get; init; } = FrozenDictionary<Type, Action<object, long>>.Empty;

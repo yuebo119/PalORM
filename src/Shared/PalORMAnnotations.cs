@@ -33,7 +33,6 @@ public enum DeleteAction
 /// 但通过 Compile Link 编译进来，保证两侧看到同一份名称表。</para></summary>
 internal static class PalORMAttributeNames
 {
-    internal const string Namespace = "PalORM";
     internal const string Table = "Table";
     internal const string Column = "Column";
     internal const string Key = "Key";
@@ -52,9 +51,5 @@ internal static class PalORMAttributeNames
     internal const string OwnedJson = "OwnedJson";
     internal const string Index = "Index";
     internal const string Unique = "Unique";
-    internal const string SqlFile = "SqlFile";
-    internal const string Schema = "Schema";
-    internal const string Database = "Database";
     internal const string Projection = "Projection";
-    internal const string SqlTemplate = "SqlTemplate";
 }
