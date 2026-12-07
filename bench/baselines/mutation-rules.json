@@ -397,7 +397,7 @@
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
       "original": "                    if (mergeMetadata.HasDefaultKey(entity))",
       "mutated": "                    if (!mergeMetadata.HasDefaultKey(entity))",
-      "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
+      "filter": "/*/*/BulkMergeDefaultKeyBatchTests/MixedDefaultAndExistingKeys_InsertsAndUpdatesBothApplied",
       "note": "BulkMerge 把已存在键当新增插入（主键冲突 / 不更新）",
       "expectedContracts": [
         "D-BULKMERGE-01"
@@ -636,7 +636,7 @@
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
       "original": "            idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);",
       "mutated": "            idsParameter.Value = BuildJsonKeyArrayText(keys, batchLen, start, convertKey, typeof(T).Name);",
-      "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
+      "filter": "/*/*/BulkDeleteJsonEachTests/*",
       "note": "JSON 键数组的起点与长度互换（删错键）",
       "expectedContracts": [
         "D-BULKDEL-01"

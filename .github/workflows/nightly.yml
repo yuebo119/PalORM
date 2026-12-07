@@ -32,6 +32,10 @@ jobs:
         with:
           global-json-file: global.json
       - name: Check CI health (last 7 days)
+        # gh CLI 在 Actions 中不自动继承令牌：必须显式注入 GH_TOKEN（2026-12-07 run 47809562147
+        # 实测「To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN」exit 4）
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: dotnet run --file scripts/ci-health-check.cs -- --days 7
 
   # ── COMPAT-1：MySQL 版本 lane ───────────────────────────────
