@@ -97,6 +97,44 @@ internal sealed class BulkDeleteFallbackCoverageTests
             Sql("SELECT COUNT(*) FROM bulk_in_soft WHERE deleted_at IS NOT NULL"))).IsEqualTo(2L);
         await Assert.That(await session.ScalarAsync<long>(Sql("SELECT COUNT(*) FROM bulk_in_soft"))).IsEqualTo(3L);
     }
+
+    /// <summary>typed 入口的引擎探测失败回退：主连接有效（外部 keeper）+ Options 连接串不可达
+    /// → json_each 能力探测失败 → 回退到持租约的 IN 形态（ExecuteInFormDeleteScopeAsync）。
+    /// 专用实体：能力位按 (TProvider, T) 分槽且 false 为进程内终态。</summary>
+    [Test]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000",
+        Justification = "keeper 由本方法释放；会话不拥有外部连接")]
+    public async Task Sqlite_TypedBulkDelete_ProbeFailure_FallsBackToScopedInForm()
+    {
+        await using var keeper = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        await keeper.OpenAsync();
+        await using (var ddl = keeper.CreateCommand())
+        {
+            ddl.CommandText = "CREATE TABLE bulk_probe_fail (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)";
+            await ddl.ExecuteNonQueryAsync();
+            ddl.CommandText = "INSERT INTO bulk_probe_fail (id, v) VALUES (1, 10), (2, 20), (3, 30)";
+            await ddl.ExecuteNonQueryAsync();
+        }
+        await using var session = new DataSession<SqliteProvider>(keeper, new DbOptions
+        {
+            // 探测用此连接串新建连接（目录不存在 → 打开失败 → 能力位落 false 并回退）
+            ConnectionString = "Data Source=C:/nonexistent_palorm_probe/x.db;Mode=ReadWrite",
+        }, [], null);
+
+        long deleted = await session.BulkDeleteAsync<BulkProbeFailRow, long>(new List<long> { 1, 2 });
+
+        await Assert.That(deleted).IsEqualTo(2L);
+        long remaining = await session.ScalarAsync<long>(FormattableStringFactory.Create(
+            "SELECT COUNT(*) FROM bulk_probe_fail"));
+        await Assert.That(remaining).IsEqualTo(1L);
+    }
+}
+
+[Table("bulk_probe_fail")]
+internal sealed partial class BulkProbeFailRow
+{
+    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
+    [Column("v")] public int V { get; set; }
 }
 
 [Table("bulk_int_key")]

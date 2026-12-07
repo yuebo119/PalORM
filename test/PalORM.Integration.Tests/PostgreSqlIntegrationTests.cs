@@ -96,6 +96,50 @@ public sealed class PostgreSqlIntegrationTests
         });
         await Assert.That(singleKeyAcquired).IsTrue();
     }
+    /// <summary>双 int key 的非阻塞 try 版本：事务内获取成功、另一事务同键失败，
+    /// 事务结束自动释放。既有用例只覆盖单键 try 与双键阻塞版。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PG_TryAdvisoryXactLock_DualKey_AcquiresAndReleases()
+    {
+        await using var owner = await DataSession<PostgreSqlProvider>.CreateAsync(Opts);
+        await using var contender = await DataSession<PostgreSqlProvider>.CreateAsync(Opts);
+
+        bool ownerAcquired = false;
+        bool contenderAcquired = true;
+        await owner.WithTransaction(async ct =>
+        {
+            ownerAcquired = await owner.TryAcquireXactLockAsync(4242, 2424, ct);
+            await contender.WithTransaction(async ct2 =>
+            {
+                contenderAcquired = await contender.TryAcquireXactLockAsync(4242, 2424, ct2);
+            }, ct: CancellationToken.None);   // 辅助连接不随外层取消
+        });
+
+        await Assert.That(ownerAcquired).IsTrue();
+        await Assert.That(contenderAcquired).IsFalse();
+
+        bool afterRelease = false;
+        await contender.WithTransaction(async ct =>
+        {
+            afterRelease = await contender.TryAcquireXactLockAsync(4242, 2424, ct);
+        });
+        await Assert.That(afterRelease).IsTrue();
+    }
+
+    /// <summary>事务外调用：事务级锁在隐式事务边界立即释放（静默 no-op），库内显式拒绝。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PG_AdvisoryXactLock_OutsideTransaction_Throws()
+    {
+        await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(Opts);
+
+        Exception? ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await db.TryAcquireXactLockAsync(4242, 2424));
+
+        await Assert.That(ex!.Message).Contains("requires an active transaction");
+    }
+
 }
 
 #region Test Entities
