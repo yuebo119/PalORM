@@ -77,18 +77,14 @@ internal static class ProbeCatalog
     internal static ProbeDef Def(ProbeId id) => all.Single(d => d.Id == id);
 
     /// <summary>item × lib 适用性（B28 参照系偏置防线）。N/A 条目逐库登记，
-    /// 分母与 B 组计划自动排除（Runner 已接 IsApplicable 过滤）。</summary>
+    /// 分母与 B 组计划自动排除（Runner 已接 IsApplicable 过滤）。
+    /// <para>2026-12-07 清理：mapdatareader 五条随该库适配器退役（adapters/_retired/）删除——
+    /// 库不在 manifest 时这些配置永不匹配，属死配置。</para></summary>
     private static readonly (string Lib, ProbeId Probe, string Reason)[] NotApplicable =
     [
         ("litedb", ProbeId.P0Ddl, "feature-absent：文档库无 DDL（集合隐式创建）"),
         ("litedb", ProbeId.P0Aggregate, "feature-absent：无数据库端分组聚合"),
         ("repodb", ProbeId.P0Ddl, "feature-absent：RepoDb 无 DDL API（CRUD 库），bootstrap 走 RawChannel"),
-        ("mapdatareader", ProbeId.P0Ddl, "feature-absent：纯映射器，无 DDL/写面"),
-        ("mapdatareader", ProbeId.P0InsertExplicitPk, "feature-absent：纯映射器"),
-        ("mapdatareader", ProbeId.P0InsertAutoPk, "feature-absent：纯映射器"),
-        ("mapdatareader", ProbeId.P0UpdateDelete, "feature-absent：纯映射器"),
-        ("mapdatareader", ProbeId.P0Aggregate, "feature-absent：纯映射器"),
-        ("mapdatareader", ProbeId.P0Transaction, "feature-absent：纯映射器"),
     ];
 
     internal static bool IsApplicable(ProbeId probe, string libraryId)

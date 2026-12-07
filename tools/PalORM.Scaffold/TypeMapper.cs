@@ -79,17 +79,7 @@ internal static class TypeMapper
 
         // bit(1) → bool（惯例），bit(n>1) → string（位串非布尔，避免数据丢失）
         if (baseType is "bit" or "varbit" or "bit varying")
-        {
-            // 从原始 dbType 提取长度：bit(1) → 1, bit(64) → 64
-            int lenStart = dbType.IndexOf('(');
-            if (lenStart >= 0)
-            {
-                string lenStr = dbType.AsSpan()[(lenStart + 1)..].SliceUntil(')').ToString().Trim();
-                if (int.TryParse(lenStr, out int bitLen) && bitLen > 1)
-                    return ("string", true, false);  // bit(n>1) 是位串，不是布尔
-            }
-            return ("bool", false, false);  // bit(1) 或无长度信息 → bool
-        }
+            return IsMultiBit(dbType) ? ("string", true, false) : ("bool", false, false);
 
         // MySQL unsigned 整数：提升为覆盖完整值域的有符号类型（PALORM016 不支持无符号族）
         if (isUnsigned && TryUnsigned(baseType) is { } unsigned)
@@ -124,6 +114,18 @@ internal static class TypeMapper
         }
         raw = raw.Replace(" unsigned", "", StringComparison.Ordinal).Trim();
         return (raw, isUnsigned);
+    }
+
+    /// <summary>bit(n) 的 n 是否大于 1（位串而非布尔）。从原始类型串提取括号内长度：
+    /// bit(1) → false、bit(64) → true、无长度信息 → false。</summary>
+    private static bool IsMultiBit(string dbType)
+    {
+        int lenStart = dbType.IndexOf('(');
+        if (lenStart < 0) return false;
+        ReadOnlySpan<char> lenSpan = dbType.AsSpan()[(lenStart + 1)..];
+        int lenEnd = lenSpan.IndexOf(')');
+        if (lenEnd >= 0) lenSpan = lenSpan[..lenEnd];
+        return int.TryParse(lenSpan, out int bitLen) && bitLen > 1;
     }
 
     // unsigned 整数提升：目标类型必须覆盖原值域且被 PALORM016 白名单接受
@@ -174,14 +176,4 @@ internal static class TypeMapper
         "json" or "jsonb" or "xml" or "inet" or "cidr" or "enum" or "set" => ("string", true),
         _ => null
     };
-}
-
-/// <summary>ReadOnlySpan 辅助——截取到指定字符前。</summary>
-internal static class SpanExtensions
-{
-    public static ReadOnlySpan<char> SliceUntil(this ReadOnlySpan<char> span, char delimiter)
-    {
-        int idx = span.IndexOf(delimiter);
-        return idx < 0 ? span : span[..idx];
-    }
 }

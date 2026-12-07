@@ -8,9 +8,10 @@ namespace PalORM.AotProbe;
 /// <para>版本策略（用户指令 2026-10-28）：默认钉接入日最新稳定版，预发布不入口径；库升级即触发重测。
 /// <b>机械化</b>：<see cref="ManifestFreshness"/> 在 run 前比对 PalORM 条目与仓库
 /// Directory.Build.props 的 Version，不一致直接失败——"库升级即重测"不再依赖人记。</para>
-/// <para><b>不在矩阵的适配器</b>：adapters/ 下 sqlite-net、servicestack-ormlite、mapdatareader、
-/// friflo-json-fliox 四个实验适配器不在本清单（2026-10-29 S1 裁决后缩减为 12 库），
-/// run --lib all 不会加载它们；保留源文件作为历史实验资产，KnownGaps 仍引用其中两条结论。</para></summary>
+/// <para><b>退役适配器</b>：adapters/_retired/ 下 sqlite-net、servicestack-ormlite、mapdatareader、
+/// friflo-json-fliox 四个实验适配器（2026-10-29 S1 裁决后缩减为 12 库；2026-12-07 移出活跃目录，
+/// 源文件保留作历史实验资产）。run --lib all 只遍历本清单，永不加载它们；KnownGaps 仍保留其中
+/// 两条库固有缺陷结论。</para></summary>
 internal static class AotProbeManifest
 {
     public const string ManifestVersion = "2026-12-07.1";

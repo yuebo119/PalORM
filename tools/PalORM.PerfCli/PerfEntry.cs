@@ -131,8 +131,8 @@ internal static class PerfEntry
 
         // 8+1 组横评（2026-11-02 单源重组）：表一~表七与回归节合并为同一份产物，数据源 =
         // 最近完整 CrossBench 批（9 组 × 三方言 × 两档，同批同轮），分母统一为同批 ADO 基准。
-        // 旧的 CrossBench 五臂节（scripts/crossbench-report.cs 冻结模板）不再追加：它只覆盖
-        // 5 组，与横评表重复且组数口径不一致。
+        // 旧的 CrossBench 五臂模板（2026-12-07 已随退役脚本删除）不追加：它只覆盖 5 组，
+        // 与横评表重复且组数口径不一致。
         VerifyReportSections(outPath);
         return 0;
     }
@@ -200,7 +200,7 @@ internal static class PerfEntry
             return code;
         }
 
-        Perf.Step("[2/2] 冻结模板单批报告（scripts/crossbench-report.cs）");
+        Perf.Step("[2/2] 8+1 组横评表（PerfGate tables，表一~表八）");
         t0 = DateTime.Now;
         code = CrossBenchReportLatest(root);
         if (ownSession)

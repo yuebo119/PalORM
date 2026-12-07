@@ -2,20 +2,18 @@ namespace PalORM.AotProbe;
 
 /// <summary>已知缺口登记册（只注记、不改档——裁决 2026-10-28，测量与沟通分离）。
 /// 报告据此把失败分为"已知缺口"与"新发现"；登记条目全部来自本矩阵或先行审计的实证，
-/// 升级重测时若缺口消失须同步删除条目。</summary>
+/// 升级重测时若缺口消失须同步删除条目。
+/// <para><b>退役库历史结论</b>（表外，仅存档）：sqlite-net 与 servicestack-ormlite 于 2026-10-29
+/// 退出矩阵、2026-12-07 适配器移入 adapters/_retired/。两者共同结论：SQLite 的 NUMERIC 亲和力
+/// （sqlite-net）/ REAL 存储（servicestack-ormlite）下 decimal 精度损坏，JIT 同败，属库固有而非 AOT 特有。</para></summary>
 internal static class KnownGaps
 {
     internal sealed record Gap(string Lib, string Probe, string Summary);
 
     internal static readonly Gap[] All =
     [
-        new("sqlite-net", "P0InsertAutoPk",
-            "库固有：SQLite NUMERIC 亲和力下 decimal 走 REAL 浮点存储，读回精度损坏（JIT 同败，非 AOT 特有）"),
-        new("sqlite-net", "P0UpdateDelete", "同 P0InsertAutoPk：decimal 精度损坏（库固有）"),
         new("sqlsugar", "P0InsertAutoPk", "库固有：decimal 经 double 存储精度损坏（JIT 同败，非 AOT 特有）"),
         new("sqlsugar", "P0UpdateDelete", "同 P0InsertAutoPk：decimal 精度损坏（库固有）"),
-        new("servicestack-ormlite", "P0InsertAutoPk", "库固有：decimal 经 REAL 存储精度损坏（JIT 同败，非 AOT 特有）"),
-        new("servicestack-ormlite", "P0UpdateDelete", "同 P0InsertAutoPk：decimal 精度损坏（库固有）"),
         new("efcore", "*",
             "EF Core 11.0.0 实测（2026-12-07）：编译模型编排已通（dotnet-ef 11 + 先 restore），"
             + "JIT+EF_COMPILED 形态探针全过；但 AOT 二进制运行时仍报 "
