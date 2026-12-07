@@ -211,6 +211,73 @@ public sealed class PostgreSqlIntegrationTests
         }
     }
 
+    /// <summary>A7：BulkMerge RETURNING 的<b>无效主键</b>守卫——负值序列被 ID 归一判为无效，
+    /// 必须拒绝回填而不是把无效 ID 写回实体。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task Pg_BulkMerge_NegativeSequence_RefusesBackfill()
+    {
+        await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(Opts);
+        await db.ExecuteAsync($"DROP TABLE IF EXISTS pg_bulkmerge_desc");
+        await db.ExecuteAsync($"DROP SEQUENCE IF EXISTS pg_bm_desc_seq");
+        await db.ExecuteAsync($"CREATE SEQUENCE pg_bm_desc_seq INCREMENT BY -1 START WITH -1");
+        await db.ExecuteAsync(
+            $"CREATE TABLE pg_bulkmerge_desc (id BIGINT PRIMARY KEY DEFAULT nextval('pg_bm_desc_seq'), name TEXT NOT NULL)");
+        try
+        {
+            var rows = new List<BulkMergeDescRow>
+            {
+                new() { Name = "d1" },
+                new() { Name = "d2" },
+            };
+
+            Exception? ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await db.BulkMergeAsync(rows));
+
+            await Assert.That(ex!.Message).Contains("NULL primary key");
+            await Assert.That(rows.All(static r => r.Id == 0L)).IsTrue();
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS pg_bulkmerge_desc");
+            await db.ExecuteAsync($"DROP SEQUENCE IF EXISTS pg_bm_desc_seq");
+        }
+    }
+
+    /// <summary>A7：BulkMerge RETURNING 的<b>严格递减</b>守卫——正数但递减的 ID 是「反向分配」
+    /// 的确证；排序后回填会把主键给错行，必须显式拒绝。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task Pg_BulkMerge_DescendingPositiveSequence_RefusesBackfill()
+    {
+        await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(Opts);
+        await db.ExecuteAsync($"DROP TABLE IF EXISTS pg_bulkmerge_desc_pos");
+        await db.ExecuteAsync($"DROP SEQUENCE IF EXISTS pg_bm_desc_pos_seq");
+        await db.ExecuteAsync($"CREATE SEQUENCE pg_bm_desc_pos_seq INCREMENT BY -1 START WITH 100 MAXVALUE 1000 MINVALUE 1");
+        await db.ExecuteAsync(
+            $"CREATE TABLE pg_bulkmerge_desc_pos (id BIGINT PRIMARY KEY DEFAULT nextval('pg_bm_desc_pos_seq'), name TEXT NOT NULL)");
+        try
+        {
+            var rows = new List<BulkMergeDescPosRow>
+            {
+                new() { Name = "p1" },
+                new() { Name = "p2" },
+                new() { Name = "p3" },
+            };
+
+            Exception? ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await db.BulkMergeAsync(rows));
+
+            await Assert.That(ex!.Message).Contains("strictly descending");
+            await Assert.That(rows.All(static r => r.Id == 0L)).IsTrue();
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS pg_bulkmerge_desc_pos");
+            await db.ExecuteAsync($"DROP SEQUENCE IF EXISTS pg_bm_desc_pos_seq");
+        }
+    }
+
     /// <summary>双 int key 的非阻塞 try 版本：事务内获取成功、另一事务同键失败，
     /// 事务结束自动释放。既有用例只覆盖单键 try 与双键阻塞版。</summary>
     [Test]
@@ -261,5 +328,19 @@ public sealed class PostgreSqlIntegrationTests
 internal sealed partial class BulkMergeIntRow
 {
     [Key] [Column("id")] public int Id { get; set; }
+    [Column("name")] public string Name { get; set; } = "";
+}
+
+[Table("pg_bulkmerge_desc")]
+internal sealed partial class BulkMergeDescRow
+{
+    [Key] [Column("id")] public long Id { get; set; }
+    [Column("name")] public string Name { get; set; } = "";
+}
+
+[Table("pg_bulkmerge_desc_pos")]
+internal sealed partial class BulkMergeDescPosRow
+{
+    [Key] [Column("id")] public long Id { get; set; }
     [Column("name")] public string Name { get; set; } = "";
 }
