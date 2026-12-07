@@ -37,8 +37,9 @@ internal interface ISeparateTableArm
 /// 列表重载）并保持该方言后续走回退路径。</item>
 /// <item><b>UpsertBatch</b>：db.Storageable + PageSize(2000)（SqlSugar 官方 upsert API；
 /// 分页是必需的，整表调用在 update 分支呈二次方分配，见该方法注释）。</item>
-/// <item><b>SQLite PRAGMA</b>：SqlSugar 自管连接无打开钩子——SetupAsync 一次性注入，
-/// 文件级 WAL 持久；逐连接 PRAGMA 差异在报告环境节注记。</item>
+/// <item><b>SQLite PRAGMA</b>（D9 裁决 2026-12-07）：IsAutoCloseConnection=false 让连接
+/// 常驻（测试场景形态，与 ADO/PalORM 共用连接对齐），SetupAsync 一次性注入与 ADO/PalORM
+/// 同款 PRAGMA；连接级参数不因按操作重开而丢。</item>
 /// </list></para></summary>
 internal sealed class SqlSugarImpl : IPerfImplementation, IDisposable, ISeparateTableArm, ISqlAuditArm
 {
@@ -70,7 +71,10 @@ internal sealed class SqlSugarImpl : IPerfImplementation, IDisposable, ISeparate
         {
             ConnectionString = cs,
             DbType = MapDbType(_d),
-            IsAutoCloseConnection = true,
+            // D9（2026-12-07 用户裁决）：测试场景用常驻连接（官方支持的模式）——
+            // IsAutoCloseConnection=true 会在每次操作后关连接，连接级 PRAGMA
+            // （cache_size/mmap_size/synchronous/temp_store）随重开丢失，只剩文件级 WAL 持久。
+            IsAutoCloseConnection = false,
             ConfigureExternalServices = new ConfigureExternalServices
             {
                 EntityNameService = (type, entity) =>
@@ -154,8 +158,8 @@ internal sealed class SqlSugarImpl : IPerfImplementation, IDisposable, ISeparate
 
     public async Task SetupAsync(DbConnection conn, int rows, CancellationToken ct)
     {
-        // SQLite：一次性注入与 ADO/PalORM 臂同款 PRAGMA（文件级 WAL 持久；
-        // 逐连接项在 SqlSugar 自管连接上的覆盖度见类注释与报告环境节）
+        // SQLite：常驻连接（IsAutoCloseConnection=false）上一次性注入与 ADO/PalORM 臂
+        // 同款 PRAGMA；连接级参数在 Setup 之后持续生效（D9，2026-12-07）
         if (_d == Dialect.Sqlite)
         {
             _ = await _db.Ado.ExecuteCommandAsync(Program.Pragma).ConfigureAwait(false);

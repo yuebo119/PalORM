@@ -65,14 +65,37 @@ internal static class CrossBenchBatch
         ];
     }
 
-    /// <summary>装载一批测量（原始两遍，未聚合）；半写/坏文件返回 null（调用方决定跳过或报错）。</summary>
+    /// <summary>装载一批测量（原始两遍，未聚合）；半写/坏文件返回 null（调用方决定跳过或报错）。
+    /// <para><b>两种批次形态</b>（2026-12-07 起）：新批为信封
+    /// <c>{ "meta": {...}, "measurements": [...] }</c>，旧批为裸测量数组——保持向后兼容，
+    /// 旧批次仍可被统一报告与冻结模板读取。</para></summary>
     public static List<CrossBenchMeasurement>? LoadOrNull(string path)
     {
         try
         {
             using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+            JsonElement measurements;
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                measurements = doc.RootElement;
+            }
+            else if (doc.RootElement.ValueKind == JsonValueKind.Object
+                     && doc.RootElement.TryGetProperty("measurements", out JsonElement inner))
+            {
+                measurements = inner;
+            }
+            else
+            {
+                measurements = default;
+            }
+
+            if (measurements.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
             var items = new List<CrossBenchMeasurement>();
-            foreach (JsonElement m in doc.RootElement.EnumerateArray())
+            foreach (JsonElement m in measurements.EnumerateArray())
             {
                 items.Add(new CrossBenchMeasurement(
                     Dialect: m.GetProperty("Dialect").GetString() ?? "",
@@ -107,8 +130,56 @@ internal static class CrossBenchBatch
         return triples.Count;
     }
 
+    /// <summary>批次元数据（仅新信封批有；旧裸数组批返回 null）。
+    /// <para><b>用途</b>：批次可追溯性与 README 版本声明的机械核对（D19）——
+    /// commit / SDK / runtime / 关键包版本随测量一起落盘，不再依赖文件名加人工记忆。</para></summary>
+    public static CrossBenchBatchMeta? LoadMeta(string path)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("meta", out JsonElement meta))
+            {
+                return null;
+            }
+
+            Dictionary<string, string>? packages = null;
+            if (meta.TryGetProperty("packages", out JsonElement p) && p.ValueKind == JsonValueKind.Object)
+            {
+                packages = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (JsonProperty prop in p.EnumerateObject())
+                {
+                    packages[prop.Name] = prop.Value.GetString() ?? "";
+                }
+            }
+
+            return new CrossBenchBatchMeta(
+                Str(meta, "generatedAt"), Str(meta, "commit"), Str(meta, "sdk"),
+                Str(meta, "runtime"), Str(meta, "os"), Str(meta, "configuration"), packages);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    private static string? Str(JsonElement obj, string name)
+        => obj.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString()
+            : null;
+
     /// <summary>单条交叉测量（单位已归一：MedianNs → MedianUs）。</summary>
     internal sealed record CrossBenchMeasurement(
         string Dialect, string Implementation, string Operation, int Rows,
         double MedianUs, double AllocBytes, double ErrorRatio);
+
+    /// <summary>批次元数据（字段与 crossbench 写信封的 meta 段一一对应）。</summary>
+    internal sealed record CrossBenchBatchMeta(
+        string? GeneratedAt, string? Commit, string? Sdk, string? Runtime,
+        string? Os, string? Configuration, IReadOnlyDictionary<string, string>? Packages);
 }

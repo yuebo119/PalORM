@@ -35,7 +35,10 @@ internal sealed class EfCoreImpl(DialectInfo dialect) : IPerfImplementation
         var builder = new DbContextOptionsBuilder<BenchDbContext>();
         _ = dialect.Dialect switch
         {
-            Dialect.Sqlite => builder.UseSqlite(cs),
+            // D9（2026-12-07 用户裁决）：EF 保持自己的标准连接模式（每操作一个 DbContext、
+            // 连接池按需打开），连接性能参数用官方 DbConnectionInterceptor 在每次物理连接
+            // 打开时对齐到与 ADO/PalORM 同款的 SQLite PRAGMA。
+            Dialect.Sqlite => builder.UseSqlite(cs).AddInterceptors(new SqlitePragmaInterceptor()),
             // MySQL 档本臂不参与（BuildArms 方言过滤）：Oracle provider 停在 EF10、Pomelo 停在 EF9，
             // 均无 EF Core 11 稳定版。
             Dialect.MySql => throw new NotSupportedException(
@@ -56,6 +59,27 @@ internal sealed class EfCoreImpl(DialectInfo dialect) : IPerfImplementation
         }
 
         return builder.Options;
+    }
+
+    /// <summary>SQLite 连接级 PRAGMA 注入（D9 裁决 2026-12-07）。EF 每次操作新建 DbContext，
+    /// 连接由 ADO.NET 池按需打开且无公开的逐连接配置入口——官方唯一可靠钩子是
+    /// <see cref="DbConnectionInterceptor"/>：物理连接每次打开时执行同款 PRAGMA，
+    /// 与 ADO/Dapper/PalORM 臂的连接参数对齐（文件级 WAL 之外的 cache_size / mmap_size /
+    /// synchronous / temp_store 都是连接级设置，不注入则 EF 臂按驱动默认值跑）。</summary>
+    private sealed class SqlitePragmaInterceptor : DbConnectionInterceptor
+    {
+        public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
+        {
+            Program.ApplySqlitePragma(connection);
+            base.ConnectionOpened(connection, eventData);
+        }
+
+        public override async Task ConnectionOpenedAsync(
+            DbConnection connection, ConnectionEndEventData eventData, CancellationToken cancellationToken = default)
+        {
+            await Program.ApplySqlitePragmaAsync(connection, cancellationToken).ConfigureAwait(false);
+            await base.ConnectionOpenedAsync(connection, eventData, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>从 EF 的 CommandExecuted 日志条目里取 SQL 文本。

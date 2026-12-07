@@ -1,5 +1,7 @@
 using System.Data.Common;
+using System.Diagnostics;
 using System.Text.Json;
+using System.Xml.Linq;
 using FreeSql;
 using PalORM.PerfHub;
 
@@ -15,6 +17,25 @@ internal static partial class Program
         "PRAGMA foreign_keys = ON; PRAGMA journal_mode=WAL; PRAGMA synchronous = NORMAL; "
         + "PRAGMA cache_size = -65536; PRAGMA temp_store = MEMORY; PRAGMA wal_autocheckpoint = 1000; "
         + "PRAGMA mmap_size = 268435456; PRAGMA analysis_limit = 400; PRAGMA optimize = 0x10002";
+
+    /// <summary>把与 ADO/PalORM 臂同款的 SQLite PRAGMA 应用到任一连接。
+    /// <para><b>D9 裁决（2026-12-07 用户定标）</b>：不追求逐项绝对公平，各库用自己最常用、
+    /// 最权威的标准连接模式，但连接性能参数按测试场景对齐到同一组 PRAGMA——
+    /// 目标从"逐项字节级一致"改为"相对公平"。同步版供非 async 钩子使用。</para></summary>
+    internal static void ApplySqlitePragma(DbConnection conn)
+    {
+        using DbCommand cmd = conn.CreateCommand();
+        cmd.CommandText = Pragma;
+        _ = cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>异步形态（EF Core 拦截器的 ConnectionOpenedAsync）。</summary>
+    internal static async Task ApplySqlitePragmaAsync(DbConnection conn, CancellationToken ct)
+    {
+        await using DbCommand cmd = conn.CreateCommand();
+        cmd.CommandText = Pragma;
+        _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
 
     /// <summary>仓库根定位（向上找 PalORM.slnx，与 PerfHub.Program.FindRepoRoot 同法）。</summary>
     internal static string FindRepoRoot()
@@ -82,6 +103,10 @@ internal static partial class Program
 
         SQLitePCL.Batteries_V2.Init();
 
+        // 批次元数据（2026-12-07）：commit / SDK / runtime / 关键包版本随批落盘，
+        // 把 README 版本核对与批次可追溯性从人工记忆变机械（D19 消费该段）。
+        BatchMeta meta = CaptureMeta();
+
         // 环境预检（2026-11-02）：三方言认证级连通 + 容器自愈 + MySQL local_infile。
         // 必须在任何测量之前——此前容器掉线时会在跑到最后一个方言才连接失败，整批 20 分钟作废。
         if (!args.Contains("--no-preflight"))
@@ -124,7 +149,7 @@ internal static partial class Program
                 return 1;
             }
 
-            List<Measurement>? prior = JsonSerializer.Deserialize<List<Measurement>>(
+            List<Measurement>? prior = ParseMeasurements(
                 await File.ReadAllTextAsync(resumePath).ConfigureAwait(false));
             if (prior is null)
             {
@@ -297,10 +322,12 @@ internal static partial class Program
 
             // 本方言全部测量写完，落一次断点（容器或进程在后续方言挂掉时不必从头再来）
             _ = completedDialects.Add(info.DisplayName);
-            await WriteProgressAsync(partialPath, donePath, results, info.DisplayName).ConfigureAwait(false);
+            await WriteProgressAsync(partialPath, donePath, meta, results, info.DisplayName).ConfigureAwait(false);
         }
 
-        await File.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(results, JsonOptions)).ConfigureAwait(false);
+        await File.WriteAllTextAsync(
+            outputPath,
+            JsonSerializer.Serialize(new BatchEnvelope(meta, results), JsonOptions)).ConfigureAwait(false);
         foreach (string stale in new[] { partialPath, donePath })
         {
             if (File.Exists(stale))
@@ -315,12 +342,158 @@ internal static partial class Program
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>批次信封（2026-12-07 起）：meta 段记录环境与版本，measurements 保持旧裸数组同构字段。
+    /// <para><b>兼容</b>：<see cref="CrossBenchBatch.LoadOrNull"/> 与 <see cref="ParseMeasurements"/>
+    /// 同时接受旧裸数组与新信封；旧批次继续可读。</para></summary>
+    internal sealed record BatchEnvelope(
+        [property: System.Text.Json.Serialization.JsonPropertyName("meta")] BatchMeta Meta,
+        [property: System.Text.Json.Serialization.JsonPropertyName("measurements")] List<Measurement> Measurements);
+
+    /// <summary>批次元数据——字段名与 <c>CrossBenchBatch.LoadMeta</c> 一一对应（camelCase）。</summary>
+    internal sealed record BatchMeta(
+        [property: System.Text.Json.Serialization.JsonPropertyName("schemaVersion")] int SchemaVersion,
+        [property: System.Text.Json.Serialization.JsonPropertyName("generatedAt")] string GeneratedAt,
+        [property: System.Text.Json.Serialization.JsonPropertyName("commit")] string Commit,
+        [property: System.Text.Json.Serialization.JsonPropertyName("sdk")] string Sdk,
+        [property: System.Text.Json.Serialization.JsonPropertyName("runtime")] string Runtime,
+        [property: System.Text.Json.Serialization.JsonPropertyName("os")] string Os,
+        [property: System.Text.Json.Serialization.JsonPropertyName("configuration")] string Configuration,
+        [property: System.Text.Json.Serialization.JsonPropertyName("packages")] Dictionary<string, string> Packages);
+
+    /// <summary>采集批次元数据。外部工具探测失败时降级为占位值，绝不阻断测量
+    /// （fail-visible：缺失本身在批次里可见，而不是静默伪造）。</summary>
+    private static BatchMeta CaptureMeta()
+    {
+        string root = FindRepoRoot();
+        return new BatchMeta(
+            SchemaVersion: 1,
+            GeneratedAt: DateTime.Now.ToString("yyyy-MM-ddTHH:mm:sszzz", System.Globalization.CultureInfo.InvariantCulture),
+            Commit: RunCapture("git", "rev-parse HEAD", root) ?? "unknown",
+            Sdk: RunCapture("dotnet", "--version", root) ?? Environment.Version.ToString(),
+            Runtime: System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+            Os: Environment.OSVersion.ToString(),
+            Configuration: BuildConfiguration(),
+            Packages: ReadPackageVersions(root));
+    }
+
+    /// <summary>当前进程的构建配置（Debug/Release）——由 csproj 的 DefineConstants 推断，
+    /// 与 dotnet run -c Release 的编排口径一致。</summary>
+    private static string BuildConfiguration()
+    {
+#if DEBUG
+        return "Debug";
+#else
+        return "Release";
+#endif
+    }
+
+    /// <summary>关键包版本：从本工程 csproj 的 PackageReference 直读（单一事实源），
+    /// 不在代码里硬编码版本号。</summary>
+    private static Dictionary<string, string> ReadPackageVersions(string root)
+    {
+        var versions = new Dictionary<string, string>(StringComparer.Ordinal);
+        string csproj = Path.Combine(root, "bench", "crossbench", "PalormProtocol", "PalORM.CrossBench.csproj");
+        if (!File.Exists(csproj))
+        {
+            return versions;
+        }
+
+        try
+        {
+            XDocument doc = XDocument.Load(csproj);
+            foreach (XElement reference in doc.Descendants("PackageReference"))
+            {
+                string? id = reference.Attribute("Include")?.Value;
+                string? version = reference.Attribute("Version")?.Value;
+                if (id is not null && version is not null)
+                {
+                    versions[id] = version;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or System.Xml.XmlException)
+        {
+            // 读不到版本不阻断测量——批次 meta 的 packages 段为空即"缺失可见"。
+            Console.WriteLine($"    [WARN] 包版本采集失败（该批 packages 段为空）：{ex.Message}");
+        }
+
+        return versions;
+    }
+
+    /// <summary>子进程取值：超时或非零退出返回 null（调用方降级为占位值）。</summary>
+    private static string? RunCapture(string fileName, string arguments, string workingDirectory)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(fileName, arguments)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = workingDirectory,
+            };
+            using Process? process = Process.Start(psi);
+            if (process is null)
+            {
+                return null;
+            }
+
+            string output = process.StandardOutput.ReadToEnd().Trim();
+            _ = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(10_000))
+            {
+                process.Kill(entireProcessTree: true);
+                return null;
+            }
+
+            return process.ExitCode == 0 && output.Length > 0 ? output : null;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>解析测量数组：接受旧裸数组与 <c>{"meta":..,"measurements":[..]}</c> 两种形态。</summary>
+    private static List<Measurement>? ParseMeasurements(string json)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            JsonElement measurements;
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                measurements = doc.RootElement;
+            }
+            else if (doc.RootElement.ValueKind == JsonValueKind.Object
+                     && doc.RootElement.TryGetProperty("measurements", out JsonElement inner))
+            {
+                measurements = inner;
+            }
+            else
+            {
+                measurements = default;
+            }
+
+            return measurements.ValueKind == JsonValueKind.Array
+                ? JsonSerializer.Deserialize<List<Measurement>>(measurements.GetRawText(), JsonOptions)
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>断点落盘：整批结果先写 .partial，再追加一行完成方言名。放在每个方言跑完之后，
     /// 所以进程中途被杀时 .partial 里只有已完成的方言，续跑不会混入半截数据。</summary>
     private static async Task WriteProgressAsync(
-        string partialPath, string donePath, List<Measurement> results, string dialect)
+        string partialPath, string donePath, BatchMeta meta, List<Measurement> results, string dialect)
     {
-        await File.WriteAllTextAsync(partialPath, JsonSerializer.Serialize(results, JsonOptions)).ConfigureAwait(false);
+        await File.WriteAllTextAsync(
+            partialPath,
+            JsonSerializer.Serialize(new BatchEnvelope(meta, results), JsonOptions)).ConfigureAwait(false);
         await File.AppendAllTextAsync(donePath, dialect + Environment.NewLine).ConfigureAwait(false);
         Console.WriteLine(
             $"PARTIAL {partialPath}（{results.Count} 条，已完成 {dialect}；中断后可用 --resume \"{partialPath}\" 续跑）");
