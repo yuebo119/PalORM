@@ -48,6 +48,8 @@ bench/BenchmarkDotNet/
 !.github/workflows/
 !.github/workflows/**
 !.github/PULL_REQUEST_TEMPLATE.md
+!.github/codeql/
+!.github/codeql/**
 .trellis/
 .zcode/
 .serena/

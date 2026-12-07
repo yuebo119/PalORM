@@ -1,0 +1,62 @@
+name: CodeQL
+
+# 静态安全扫描（github/codeql-action v4，CodeQL CLI 2.27.x）。
+# public 仓库免费；告警进 Security → Code scanning，PR 上默认只报新增（only new alerts），
+# 存量告警不阻塞合并，Copilot Autofix 对新增告警给修复建议。
+#
+# 构建方式 manual：global.json 钉 11.0.100 且 rollForward=disable，runner 上不一定有精确版本，
+# 必须显式 setup-dotnet；编译面锁定 PalORM.ci.slnf，避免 none 模式按启发式把 bench 下
+# 未纳管项目拉入编译导致提取失败。
+# 盲区：scripts/*.cs 是 file-based app（无 csproj），不在 ci.slnf，CodeQL 提取不到。
+#
+# 本 workflow 不设 paths 过滤：设 required check 后，paths 过滤会让文档类 PR 的
+# check 永远 pending。若后续改为 required，先确认去掉过滤。
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    schedule:
+        # 每周一 03:23 UTC 全量复扫，兜住依赖变化与长期未合并分支
+        - cron: '23 3 * * 1'
+    workflow_dispatch:
+
+concurrency:
+    group: codeql-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    security-events: write
+    contents: read
+    actions: read
+    packages: read
+
+jobs:
+    analyze:
+        name: Analyze (csharp)
+        runs-on: ubuntu-24.04
+        timeout-minutes: 40
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/setup-dotnet@v6
+              with:
+                  global-json-file: global.json
+
+            - name: Initialize CodeQL
+              uses: github/codeql-action/init@v4
+              with:
+                  languages: csharp
+                  build-mode: manual
+                  config-file: ./.github/codeql/codeql-config.yml
+
+            - name: Build (PalORM.ci.slnf)
+              # --no-incremental 是硬要求：CodeQL 的 C# 提取器只收集本次真实编译的源文件，
+              # 增量构建会跳过未变更项目，导致数据库缺文件甚至提取 0 个文件（本地复现踩过）。
+              run: dotnet build PalORM.ci.slnf -c Release --nologo --no-incremental
+
+            - name: Analyze
+              uses: github/codeql-action/analyze@v4
+              with:
+                  category: /language:csharp

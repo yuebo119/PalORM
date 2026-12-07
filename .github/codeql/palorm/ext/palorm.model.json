@@ -1,0 +1,31 @@
+{
+  "extensions": [
+    {
+      "addsTo": {
+        "pack": "codeql/csharp-all",
+        "extensible": "sinkModel"
+      },
+      "data": [
+        ["System.Data.Common", "DbBatchCommand", false, "set_CommandText", "(System.String)", "", "Argument[0]", "sql-injection", "manual"]
+      ]
+    },
+    {
+      "addsTo": {
+        "pack": "codeql/csharp-all",
+        "extensible": "barrierGuardModel"
+      },
+      "data": [
+        ["PalORM", "IdentifierSafety", false, "IsControlChar", "(System.Char)", "", "Argument[0]", "true", "sql-injection", "manual"]
+      ]
+    },
+    {
+      "addsTo": {
+        "pack": "codeql/csharp-all",
+        "extensible": "barrierModel"
+      },
+      "data": [
+        ["PalORM", "IdentifierSafety", false, "ThrowIfUnsafe", "(System.String)", "", "Argument[0]", "sql-injection", "manual"]
+      ]
+    }
+  ]
+}
