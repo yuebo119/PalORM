@@ -1,7 +1,10 @@
 // assert-test-counts.cs（自 assert-test-counts.sh 迁移，脚本 C# 化整改方案 T2-2；
 // 一并消除其内联 node -e 依赖）
 // CI"确实执行了"断言：① passed 必须**等于**地板（精确匹配，2026-11-03 由 >= 改，见
-// 《测试机制重设计方案》P2-c）；② skipped == 0（无跳过机制的套件出现跳过 = 静默降级）；
+// 《测试机制重设计方案》P2-c）；② skipped 必须逐条命中已登记的合法原因前缀
+// （NIGHTLY-DIALECT-SKIPPED / PALORM_FUZZ_SEED，2026-12-08 增：夜间/手动通道专用用例在
+// PR 通道按环境变量条件跳过属设计内行为；白名单外的跳过仍判静默降级，且 summary.skipped
+// 必须等于用例明细中的 skipped 条数，防 summary 与明细各自漂移）；
 // ③（仅 Integration）ExternalDatabase 通过数必须等于地板（真库面不许静默消失）。
 //
 // 为什么改成精确匹配：>= 形态下地板是手写常数，实测增长后地板相对变松（曾出现 286 对 574），
@@ -113,7 +116,7 @@ if (update)
     return 0;
 }
 
-List<string> failures = Evaluate(passed, skipped, external, floor);
+List<string> failures = Evaluate(passed, skipped, external, ReadSkipReasons(report), floor);
 string externalText = external is int count ? $" externalDb={count}" : "";
 Console.WriteLine($"{project}: passed={passed} skipped={skipped}{externalText}");
 
@@ -258,13 +261,17 @@ static int Judge(JsonNode report, JsonObject floor, string project)
 {
     var trust = ValidateReportTrust(report, project);
     (int passed, int skipped, int? external) = ReadCounts(report, floor);
-    var failures = Evaluate(passed, skipped, external, floor);
+    var failures = Evaluate(passed, skipped, external, ReadSkipReasons(report), floor);
     failures.AddRange(trust);
     return failures.Count == 0 ? 0 : 1;
 }
 
-static List<string> Evaluate(int passed, int skipped, int? external, JsonObject floor)
+static List<string> Evaluate(int passed, int skipped, int? external, IReadOnlyList<string> skipReasons, JsonObject floor)
 {
+    // 已登记的合法跳过前缀（2026-12-08）：按环境变量条件启用的夜间/手动用例，PR 通道必然跳过。
+    // 白名单外任何跳过仍按静默降级判红；新增条件跳过必须先在此登记，否则门禁红。
+    string[] allowedSkipPrefixes = ["NIGHTLY-DIALECT-SKIPPED", "PALORM_FUZZ_SEED"];
+
     List<string> failures = [];
     int floorPassed = floor["passed"]!.GetValue<int>();
     if (passed != floorPassed)
@@ -273,7 +280,18 @@ static List<string> Evaluate(int passed, int skipped, int? external, JsonObject 
     }
     if (skipped != 0)
     {
-        failures.Add($"skipped {skipped} ≠ 0（无跳过机制的套件出现跳过 = 静默降级）");
+        if (skipReasons.Count != skipped)
+        {
+            failures.Add($"skipped {skipped} ≠ 用例明细 {skipReasons.Count}（summary 与明细不一致）");
+        }
+        foreach (string reason in skipReasons)
+        {
+            bool allowed = allowedSkipPrefixes.Any(prefix => reason.StartsWith(prefix, StringComparison.Ordinal));
+            if (!allowed)
+            {
+                failures.Add($"未登记原因的跳过：{(reason.Length == 0 ? "(无 skipReason)" : reason)}（合法跳过须命中已知前缀）");
+            }
+        }
     }
     if (external is int externalPassed)
     {
@@ -284,6 +302,24 @@ static List<string> Evaluate(int passed, int skipped, int? external, JsonObject 
         }
     }
     return failures;
+}
+
+/// <summary>读取用例明细中每条 skipped 的 skipReason。summary.skipped 与条数一致性由
+/// Evaluate 校验；缺 skipReason 记空串，按未登记原因判红（fail-closed）。</summary>
+static List<string> ReadSkipReasons(JsonNode report)
+{
+    var reasons = new List<string>();
+    if (report["groups"] is not JsonArray groups) return reasons;
+    foreach (JsonNode? group in groups)
+    {
+        if (group?["tests"] is not JsonArray tests) continue;
+        foreach (JsonNode? test in tests)
+        {
+            if (test?["status"]?.GetValue<string>() != "skipped") continue;
+            reasons.Add(test["skipReason"]?.GetValue<string>() ?? "");
+        }
+    }
+    return reasons;
 }
 
 // 真库口径只在有真库地板的项目上计算（与正式路径逐字同义）
@@ -354,6 +390,14 @@ static JsonObject Fixture(string project, int passed, int skipped, int externalP
     };
 }
 
+/// <summary>向夹具的用例明细追加一条 skipped：summary.skipped 已由 Fixture 设置，
+/// 本函数补齐与 summary 对应的明细（跳过判定读明细里的 skipReason）。</summary>
+static void AddSkippedTest(JsonObject report, string reason)
+{
+    var tests = report["groups"]![0]!["tests"]!.AsArray();
+    tests.Add(new JsonObject { ["status"] = "skipped", ["skipReason"] = reason });
+}
+
 static int SelfCheck()
 {
     const string project = "PalORM.Core.Tests";
@@ -374,20 +418,31 @@ static int SelfCheck()
     badArithmetic["summary"]!["total"] = 99;
     JsonObject missingBucket = Fixture(project, 10, 0, 0);
     missingBucket["summary"]!.AsObject().Remove("timedOut");
+    JsonObject registeredSkip = Fixture(project, 10, 1, 0);
+    AddSkippedTest(registeredSkip, "NIGHTLY-DIALECT-SKIPPED random-diff/postgresql（PALORM_NIGHTLY_DIALECT≠1）");
+    JsonObject fuzzPrefixSkip = Fixture(project, 10, 1, 0);
+    AddSkippedTest(fuzzPrefixSkip, "PALORM_FUZZ_SEED(_BASE) 未设置：探索模式未启用（夜间/手动触发）");
+    JsonObject unregisteredSkip = Fixture(project, 10, 1, 0);
+    AddSkippedTest(unregisteredSkip, "某个未登记原因的跳过");
+    JsonObject skipCountMismatch = Fixture(project, 10, 2, 0);
+    AddSkippedTest(skipCountMismatch, "PALORM_FUZZ_SEED(_BASE) 未设置：探索模式未启用");
 
     var cases = new List<(string Name, int Expected, int Actual)>
     {
-        ("好夹具（passed=10 = 地板 10）", 0, Judge(Fixture(project, 10, 0, 0), plainFloor, project)),
+        ("好夹具①（passed=10 = 地板 10）", 0, Judge(Fixture(project, 10, 0, 0), plainFloor, project)),
+        ("好夹具②（skipped=1，原因命中 NIGHTLY 前缀）", 0, Judge(registeredSkip, plainFloor, project)),
+        ("好夹具③（skipped=1，原因命中 FUZZ 前缀）", 0, Judge(fuzzPrefixSkip, plainFloor, project)),
         ("坏夹具①（passed=9 ≠ 地板 10）", 1, Judge(Fixture(project, 9, 0, 0), plainFloor, project)),
-        ("坏夹具②（skipped=1）", 1, Judge(Fixture(project, 10, 1, 0), plainFloor, project)),
-        ("好夹具②（真库 2 = 地板 2）", 0, Judge(Fixture(project, 10, 0, 2), externalFloor, project)),
-        ("坏夹具③（真库 1 ≠ 地板 2）", 1, Judge(Fixture(project, 10, 0, 1), externalFloor, project)),
-        ("坏夹具④（assemblyName = 别的项目）", 1, Judge(wrongAssembly, plainFloor, project)),
-        ("坏夹具⑤（缺 assemblyName）", 1, Judge(noAssembly, plainFloor, project)),
-        ("坏夹具⑥（时间戳超过 24 小时）", 1, Judge(staleReport, plainFloor, project)),
-        ("坏夹具⑦（timestamp 无法解析）", 1, Judge(unparseableTimestamp, plainFloor, project)),
-        ("坏夹具⑧（total 算术不一致）", 1, Judge(badArithmetic, plainFloor, project)),
-        ("坏夹具⑨（summary 缺 timedOut 桶）", 1, Judge(missingBucket, plainFloor, project)),
+        ("坏夹具②（skipped=1，原因未登记）", 1, Judge(unregisteredSkip, plainFloor, project)),
+        ("坏夹具③（skipped=2 但明细仅 1 条）", 1, Judge(skipCountMismatch, plainFloor, project)),
+        ("好夹具④（真库 2 = 地板 2）", 0, Judge(Fixture(project, 10, 0, 2), externalFloor, project)),
+        ("坏夹具④（真库 1 ≠ 地板 2）", 1, Judge(Fixture(project, 10, 0, 1), externalFloor, project)),
+        ("坏夹具⑤（assemblyName = 别的项目）", 1, Judge(wrongAssembly, plainFloor, project)),
+        ("坏夹具⑥（缺 assemblyName）", 1, Judge(noAssembly, plainFloor, project)),
+        ("坏夹具⑦（时间戳超过 24 小时）", 1, Judge(staleReport, plainFloor, project)),
+        ("坏夹具⑧（timestamp 无法解析）", 1, Judge(unparseableTimestamp, plainFloor, project)),
+        ("坏夹具⑨（total 算术不一致）", 1, Judge(badArithmetic, plainFloor, project)),
+        ("坏夹具⑩（summary 缺 timedOut 桶）", 1, Judge(missingBucket, plainFloor, project)),
     };
 
     bool ok = true;
