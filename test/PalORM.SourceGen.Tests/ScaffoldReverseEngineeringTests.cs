@@ -150,6 +150,145 @@ internal sealed class ScaffoldReverseEngineeringTests
             .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)).IsEmpty();
     }
 
+    [Test]
+    public async Task TypeMapper_MySqlUnsigned_LiftsToSignedWideType()
+    {
+        // PALORM016 白名单不含 uint/ulong/ushort：无符号列必须提升为覆盖完整值域的有符号类型
+        await AssertMappedAsync("bigint(20) unsigned", SchemaDialect.MySql, "decimal");
+        await AssertMappedAsync("int(10) unsigned", SchemaDialect.MySql, "long");
+        await AssertMappedAsync("smallint(5) unsigned", SchemaDialect.MySql, "int");
+        await AssertMappedAsync("tinyint(3) unsigned", SchemaDialect.MySql, "short");
+        // 非 unsigned 不受影响
+        await AssertMappedAsync("bigint(20)", SchemaDialect.MySql, "long");
+        await AssertMappedAsync("varchar(255)", SchemaDialect.MySql, "string");
+    }
+
+    [Test]
+    public async Task TypeMapper_PostgresArrayAndUnknownType_MarkedAsFallback()
+    {
+        // 实体列不支持非 byte[] 数组（PALORM016）：回退 string 且必须标记，供生成器加人工确认注释
+        (string arrayType, bool _, bool arrayFallback) =
+            TypeMapper.MapDetailed("_int4", SchemaDialect.PostgreSql);
+        await Assert.That(arrayType).IsEqualTo("string");
+        await Assert.That(arrayFallback).IsTrue();
+
+        (string textArrayType, _, bool textArrayFallback) =
+            TypeMapper.MapDetailed("text[]", SchemaDialect.PostgreSql);
+        await Assert.That(textArrayType).IsEqualTo("string");
+        await Assert.That(textArrayFallback).IsTrue();
+
+        // PG domain / tsvector 等未识别类型同样标记
+        (string domainType, _, bool domainFallback) =
+            TypeMapper.MapDetailed("USER-DEFINED", SchemaDialect.PostgreSql);
+        await Assert.That(domainType).IsEqualTo("string");
+        await Assert.That(domainFallback).IsTrue();
+
+        // 已知类型不标记 fallback
+        (string jsonType, _, bool jsonFallback) =
+            TypeMapper.MapDetailed("jsonb", SchemaDialect.PostgreSql);
+        await Assert.That(jsonType).IsEqualTo("string");
+        await Assert.That(jsonFallback).IsFalse();
+    }
+
+    [Test]
+    public async Task ScaffoldedCompositePrimaryKey_MarksEveryKeyColumn()
+    {
+        SchemaTable table = new("order_items",
+        [
+            new SchemaColumn("order_id", "BIGINT", IsPrimaryKey: true, IsAutoIncrement: false, IsNullable: false),
+            new SchemaColumn("line_no", "BIGINT", IsPrimaryKey: true, IsAutoIncrement: false, IsNullable: false),
+            new SchemaColumn("qty", "INTEGER", IsPrimaryKey: false, IsAutoIncrement: false, IsNullable: false),
+        ]);
+        string source = EntityGenerator.Generate(table, SchemaDialect.PostgreSql, "Scaffolded");
+
+        // 两列主键都要标 [Key]（此前只标第一列，第二列被当成普通列——生成物 INSERT/WHERE 语义错误）
+        int keyAnnotations = source.Split("[Key(").Length - 1;
+        await Assert.That(keyAnnotations).IsEqualTo(2);
+        await Assert.That(source).Contains("[Key(AutoIncrement = false)]");
+    }
+
+    [Test]
+    public async Task ScaffoldedReservedKeywordAndLeadingDigitIdentifiers_EscapeAndCompile()
+    {
+        SchemaTable table = new("weird_names",
+        [
+            new SchemaColumn("id", "INTEGER", IsPrimaryKey: true, IsAutoIncrement: true, IsNullable: false),
+            // 列名 'class'：PascalCase 后是 Class（C# 大小写敏感，不冲突）；'1st_place' 数字开头需转义
+            new SchemaColumn("class", "TEXT", IsPrimaryKey: false, IsAutoIncrement: false, IsNullable: true),
+            new SchemaColumn("1st_place", "INTEGER", IsPrimaryKey: false, IsAutoIncrement: false, IsNullable: false),
+        ]);
+        string source = EntityGenerator.Generate(table, SchemaDialect.Sqlite, "Scaffolded");
+
+        await Assert.That(source).Contains("public string? Class { get; set; }");
+        await Assert.That(source).Contains("public long _1stPlace { get; set; }");
+        // 原名必须保留在列映射里
+        await Assert.That(source).Contains("[Column(\"class\")]");
+        await Assert.That(source).Contains("[Column(\"1st_place\")]");
+
+        CSharpCompilation compilation = GeneratorTestHost.CreateCompilation(source, "WeirdScaffoldConsumer");
+        await Assert.That(compilation.GetDiagnostics()
+            .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)).IsEmpty();
+    }
+
+    [Test]
+    public async Task ScaffoldedColumnNamedLikeTable_AvoidsCs0542()
+    {
+        // 表 user + 列 user：属性名与类名相同会触发 CS0542（member names cannot be the same
+        // as their enclosing type）——生成物必须自动改名并保留 [Column] 映射。
+        SchemaTable table = new("user",
+        [
+            new SchemaColumn("id", "INTEGER", IsPrimaryKey: true, IsAutoIncrement: true, IsNullable: false),
+            new SchemaColumn("user", "TEXT", IsPrimaryKey: false, IsAutoIncrement: false, IsNullable: false),
+        ]);
+        string source = EntityGenerator.Generate(table, SchemaDialect.Sqlite, "Scaffolded");
+
+        await Assert.That(source).Contains("public partial class User");
+        await Assert.That(source).Contains("public string UserValue { get; set; }");
+        await Assert.That(source).Contains("[Column(\"user\")]");
+
+        CSharpCompilation compilation = GeneratorTestHost.CreateCompilation(source, "UserTableConsumer");
+        await Assert.That(compilation.GetDiagnostics()
+            .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)).IsEmpty();
+    }
+
+    [Test]
+    public async Task ScaffoldedSqliteAutoincrement_EmitsPreventIdReuse()
+    {
+        // AUTOINCREMENT 语义 = ROWID 永不复用；生成物应带 PreventIdReuse（否则重建 DDL 丢语义）
+        SchemaTable table = new("seq_rows",
+        [
+            new SchemaColumn("id", "INTEGER", IsPrimaryKey: true, IsAutoIncrement: true,
+                IsNullable: false, PreventIdReuse: true),
+            new SchemaColumn("name", "TEXT", IsPrimaryKey: false, IsAutoIncrement: false, IsNullable: false),
+        ]);
+        string source = EntityGenerator.Generate(table, SchemaDialect.Sqlite, "Scaffolded");
+
+        await Assert.That(source).Contains("[Key(AutoIncrement = true, PreventIdReuse = true)]");
+        GeneratorTestHost.GeneratorResult result = GeneratorTestHost.RunGenerator(source);
+        await Assert.That(GeneratorTestHost.FormatErrors(result.OutputCompilation)).IsEmpty();
+    }
+
+    [Test]
+    public async Task ScaffoldedFallbackColumn_EmitsManualConfirmationComment()
+    {
+        SchemaTable table = new("docs",
+        [
+            new SchemaColumn("id", "INTEGER", IsPrimaryKey: true, IsAutoIncrement: true, IsNullable: false),
+            new SchemaColumn("search_vector", "tsvector", IsPrimaryKey: false, IsAutoIncrement: false, IsNullable: true),
+        ]);
+        string source = EntityGenerator.Generate(table, SchemaDialect.PostgreSql, "Scaffolded");
+
+        await Assert.That(source).Contains("待人工确认");
+        await Assert.That(source).Contains("tsvector");
+        await Assert.That(source).Contains("public string? SearchVector { get; set; }");
+    }
+
+    private static async Task AssertMappedAsync(string dbType, SchemaDialect dialect, string expected)
+    {
+        (string csharpType, bool _) = TypeMapper.Map(dbType, dialect);
+        await Assert.That(csharpType).IsEqualTo(expected);
+    }
+
     private static async Task AssertBinaryAsync(string dbType, SchemaDialect dialect)
     {
         (string csharpType, bool isReferenceType) = TypeMapper.Map(dbType, dialect);
