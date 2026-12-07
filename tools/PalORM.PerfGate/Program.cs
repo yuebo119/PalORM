@@ -44,6 +44,11 @@ internal static class Program
             PrintUsage();
             return 1;
         }
+        if (args[0] is "-h" or "--help" or "help")
+        {
+            PrintUsage();
+            return 0;
+        }
 
         try
         {
@@ -57,10 +62,7 @@ internal static class Program
                 "check-index" => CheckIndex(CommandLine.Parse(args[1..])),
                 "record-l0" => RecordL0(CommandLine.Parse(args[1..])),
                 "check-l0" => CheckL0(CommandLine.Parse(args[1..])),
-                "tables" => TableGen.Run(
-                    CommandLine.Parse(args[1..]).Optional("results")
-                        ?? Path.Combine(RepoRoot(), "bench", "results"),
-                    CommandLine.Parse(args[1..]).Optional("out")),
+                "tables" => Tables(CommandLine.Parse(args[1..])),
                 _ => Fail($"未知子命令: {args[0]}"),
             };
         }
@@ -68,6 +70,16 @@ internal static class Program
         {
             return Fail(exception.Message);
         }
+    }
+
+    /// <summary>横评表生成（表一~表八）。CommandLine 只解析一次——原实现同一参数解析两次，
+    /// 两处读同一字典却各自构造，属无意义重复。</summary>
+    private static int Tables(CommandLine line)
+    {
+        string resultsDir = line.Optional("results") is { Length: > 0 } dir
+            ? dir
+            : Path.Combine(RepoRoot(), "bench", "results");
+        return TableGen.Run(resultsDir, line.Optional("out"));
     }
 
     private static void PrintUsage()

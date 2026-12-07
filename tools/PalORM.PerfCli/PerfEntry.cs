@@ -312,6 +312,12 @@ internal static class PerfEntry
         // B135（2026-10-04 实录）：full 是 20 分钟级的昂贵动作，曾把 `full --help` 的 --help
         // 当未知参数静默忽略直接开跑全量。未知参数一律响亮拒绝（含 -h/--help 输出用法），
         // 防拼错参数名（如 --with-dappersuit）被静默降级成默认全量。
+        // 2026-12-07 复核实测：--help 在 known 列表里，RejectUnknownOptions 放行后仍会开跑——
+        // help 必须显式短路（与"未知参数拒绝"是两个分支）。
+        if (IsHelpRequest(options))
+        {
+            return Usage();
+        }
         if (RejectUnknownOptions(options))
         {
             return Usage();
@@ -597,6 +603,10 @@ internal static class PerfEntry
 
     /// <summary>full 的参数白名单校验（B135）：未知参数或 -h/--help 一律打印用法并拒绝执行。
     /// 返回 true 表示"不要开跑"。</summary>
+    /// <summary>help 请求判定（含与其他参数混用：`full --help --with-crossbench` 也只看用法）。</summary>
+    private static bool IsHelpRequest(string[]? options)
+        => options is not null && Array.Exists(options, o => o is "-h" or "--help" or "help");
+
     private static bool RejectUnknownOptions(string[] options)
     {
         string[] known = ["--with-dappersuite", "--with-crossbench", "-h", "--help"];
