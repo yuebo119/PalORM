@@ -128,6 +128,41 @@ internal sealed class TypedKeyBatchBoundaryTests
         await Assert.That(await session.ScalarAsync<long>(Sql("SELECT COUNT(*) FROM batch_byte"))).IsEqualTo(3L);
     }
 
+    /// <summary>typed json_each 的 sbyte/ushort/uint 键：TKey 与实体主键类型不同但同为整数族，
+    /// 走 <c>AppendOtherTypedJsonKey</c> 的三条归一分支（此前只有 short/byte 有实体用例）。</summary>
+    [Test]
+    public async Task Sqlite_TypedBulkDelete_SByteUShortUIntKeys_DeleteRows()
+    {
+        await using DataSession<SqliteProvider> session = await CreateAsync();
+        await session.ExecuteAsync(Sql("CREATE TABLE batch_key_wide (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)"));
+        await session.ExecuteAsync(Sql("INSERT INTO batch_key_wide (id, v) VALUES (1,1),(2,2),(3,3),(4,4),(5,5),(6,6)"));
+
+        await Assert.That(await session.BulkDeleteAsync<BatchKeyWideRow, sbyte>(new List<sbyte> { 1, 2 }))
+            .IsEqualTo(2L);
+        await Assert.That(await session.BulkDeleteAsync<BatchKeyWideRow, ushort>(new List<ushort> { 3, 4 }))
+            .IsEqualTo(2L);
+        await Assert.That(await session.BulkDeleteAsync<BatchKeyWideRow, uint>(new List<uint> { 5, 6 }))
+            .IsEqualTo(2L);
+        await Assert.That(await session.ScalarAsync<long>(Sql("SELECT COUNT(*) FROM batch_key_wide"))).IsEqualTo(0L);
+    }
+
+    /// <summary>对象路径（装箱）的 sbyte/ushort/uint 键：<c>AppendJsonKeyValue</c> 的三个整数 case。</summary>
+    [Test]
+    public async Task Sqlite_ObjectPathBulkDelete_SByteUShortUIntKeys_DeleteRows()
+    {
+        await using DataSession<SqliteProvider> session = await CreateAsync();
+        await session.ExecuteAsync(Sql("CREATE TABLE batch_obj_key_wide (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)"));
+        await session.ExecuteAsync(Sql("INSERT INTO batch_obj_key_wide (id, v) VALUES (1,1),(2,2),(3,3),(4,4),(5,5),(6,6)"));
+
+        await Assert.That(await session.BulkDeleteAsync<BatchObjKeyWideRow>(
+            new List<object> { (sbyte)1, (sbyte)2 })).IsEqualTo(2L);
+        await Assert.That(await session.BulkDeleteAsync<BatchObjKeyWideRow>(
+            new List<object> { (ushort)3, (ushort)4 })).IsEqualTo(2L);
+        await Assert.That(await session.BulkDeleteAsync<BatchObjKeyWideRow>(
+            new List<object> { 5u, 6u })).IsEqualTo(2L);
+        await Assert.That(await session.ScalarAsync<long>(Sql("SELECT COUNT(*) FROM batch_obj_key_wide"))).IsEqualTo(0L);
+    }
+
     /// <summary>对象路径（装箱）的整数类型族：<c>AppendJsonKeyValue</c> 的 short/byte 分支。
     /// <c>IReadOnlyList&lt;object&gt;</c> 直接以装箱整数为键。</summary>
     [Test]
@@ -263,6 +298,20 @@ internal sealed partial class BatchNullKeyRow
 internal sealed partial class BatchObjNullKeyRow
 {
     [Key(AutoIncrement = false)] [Column("id")] public string Id { get; set; } = "";
+    [Column("v")] public int V { get; set; }
+}
+
+[Table("batch_key_wide")]
+internal sealed partial class BatchKeyWideRow
+{
+    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
+    [Column("v")] public int V { get; set; }
+}
+
+[Table("batch_obj_key_wide")]
+internal sealed partial class BatchObjKeyWideRow
+{
+    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
     [Column("v")] public int V { get; set; }
 }
 
