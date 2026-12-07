@@ -28,6 +28,8 @@ Thumbs.db
 ## Build artifacts
 BenchmarkDotNet.Artifacts/
 nupkgs/
+## BDN 生成的本地工程目录（CsProjBuilder.ProjectLocalFolderName = ".bdn"），跑测残留
+**/.bdn/
 
 ## 基准跑测日志（dappersuite-run.sh 输出，本地产物）
 bench/PalORM.DapperSuite/results/
