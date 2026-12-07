@@ -103,6 +103,10 @@ dotnet run --project bench/crossbench/PalormProtocol -c Release -- --sql-audit -
   调整展示先改 `TableGen.cs` 再重生成，不手改生成物。旧五臂模板脚本已随退役删除，历史产物（`results/baseline-*.md`、`fivearm-*.md`）仅作存档对照。
 - 已知形态断点：2026-10-25（SQLite 批插/批删/批 upsert 四臂同批切换 + Dapper TxBulkInsert
   单格 d759346），断点前批的对应格不并入窗口（选批时剔除对应 JSON）。
+- **已知差异台账**（`baselines/crossbench-known-deltas.json`，2026-12-08）：已归因、不再重复排查的
+  异常倍数项（库固有 / 形态差 / 基准语义三类），表七按 (impl, dialect, op) 匹配并附机制注记；
+  `evidence` 必填，台账缺失或缺证据时 `tables` 直接失败（fail-closed）。新增条目必须先在
+  报告异常节人工过目并留下证据落锚，禁止把未归因的异常登记成"已知"。
 - 探针工具：`UpsertProbe`（A+B 每行成本）、`DeleteProbe`（json_each 每键成本）、
   `EnumProbe`（事务内逐行写会话机械分解）——均为对应 ADR 的证据件。
 

@@ -62,6 +62,15 @@ internal static class TableGen
             return 1;
         }
 
+        // 已知差异台账（fail-closed）：已归因的异常倍数项在表七附注机制；台账缺失/缺证据即拒绝出表，
+        // 否则"已知"会退化成掩盖新发现的通道（与 PerfGate 门禁同口径：无证据不判定）。
+        List<KnownDelta>? knownDeltas = LoadKnownDeltas(resultsDir, out string? knownError);
+        if (knownDeltas is null)
+        {
+            Console.Error.WriteLine($"[PerfGate] tables: {knownError}");
+            return 1;
+        }
+
         var ix = new Dictionary<(string D, string O, int T, string A), CrossBenchBatch.CrossBenchMeasurement>();
         foreach (CrossBenchBatch.CrossBenchMeasurement m in items)
         {
@@ -80,7 +89,7 @@ internal static class TableGen
         AppendCrossDialectTable(md, ix, twoTiers);
         AppendLatencyTable(md, ix, "**五、补充读**（每格：时延 / 时延百分比 / 内存 / 内存百分比；精确倍数见表四）", ExtraReadOps, twoTiers);
         AppendCoverageLedger(md, ix);
-        AppendOutliers(md, ix, tiers);
+        AppendOutliers(md, ix, tiers, knownDeltas);
 
         md.AppendLine();
         md.AppendLine("**图例**");
@@ -574,10 +583,112 @@ internal static class TableGen
 
     /// <summary>异常判读（当批推导）：P/ADO ≥ 3× 或 ≤ 0.5× 的格。两侧都列：远优同样要过目
     /// （基准健全性待核）。不写归因，归因属人判读，报告只负责把格找出来。</summary>
+    /// <summary>已知差异台账条目（bench/baselines/crossbench-known-deltas.json）。
+    /// 已归因的异常倍数项；dialect/op 为 * 时通配。</summary>
+    internal sealed record KnownDelta(string Impl, string Dialect, string Op, string Category, string Mechanism);
+
+    /// <summary>加载台账（fail-closed）：文件缺失、schema 不符、条目缺必填字段或 evidence 一律返回
+    /// null 加错误。evidence 必填是"已归因"与"掩盖新发现"的分界：无据条目不准入。</summary>
+    private static List<KnownDelta>? LoadKnownDeltas(string resultsDir, out string? error)
+    {
+        string path = Path.GetFullPath(Path.Combine(resultsDir, "..", "baselines", "crossbench-known-deltas.json"));
+        if (!File.Exists(path))
+        {
+            error = $"已知差异台账缺失：{path}（缺解释项时报告会把已知形态差当新发现）";
+            return null;
+        }
+
+        try
+        {
+            using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            int schema = doc.RootElement.GetProperty("schema").GetInt32();
+            if (schema != 1)
+            {
+                error = $"已知差异台账 schema={schema} 与本工具要求的 1 不符";
+                return null;
+            }
+
+            var entries = new List<KnownDelta>();
+            foreach (System.Text.Json.JsonElement item in doc.RootElement.GetProperty("entries").EnumerateArray())
+            {
+                string impl = item.GetProperty("impl").GetString() ?? "";
+                string dialect = item.GetProperty("dialect").GetString() ?? "";
+                string op = item.GetProperty("op").GetString() ?? "";
+                string category = item.GetProperty("category").GetString() ?? "";
+                string mechanism = item.GetProperty("mechanism").GetString() ?? "";
+                string evidence = item.TryGetProperty("evidence", out System.Text.Json.JsonElement ev)
+                    ? ev.GetString() ?? "" : "";
+                if (impl.Length == 0 || dialect.Length == 0 || op.Length == 0
+                    || category.Length == 0 || mechanism.Length == 0)
+                {
+                    error = $"已知差异台账条目缺必填字段（impl/dialect/op/category/mechanism）：{impl}/{dialect}/{op}";
+                    return null;
+                }
+                if (evidence.Length == 0)
+                {
+                    error = $"已知差异台账条目缺 evidence（已归因必须有据）：{impl}/{dialect}/{op}";
+                    return null;
+                }
+                entries.Add(new KnownDelta(impl, dialect, op, category, mechanism));
+            }
+
+            error = null;
+            return entries;
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException
+            or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            error = $"已知差异台账解析失败：{ex.Message}";
+            return null;
+        }
+    }
+
+    /// <summary>按 (impl, dialect, op) 匹配台账：具体条目优先于通配（EF Core 的 PG 快项必须命中
+    /// "基准语义"条目，而不是被通用 "库固有" 通配条目吞掉）。</summary>
+    private static KnownDelta? MatchKnown(List<KnownDelta> known, string arm, string dialect, string op)
+    {
+        KnownDelta? partial = null, wildcard = null;
+        foreach (KnownDelta k in known)
+        {
+            if (!IsKnownMatch(k, arm, dialect, op))
+            {
+                continue;
+            }
+            if (k.Dialect != "*" && k.Op != "*")
+            {
+                return k;
+            }
+            if (k.Dialect != "*" || k.Op != "*")
+            {
+                partial ??= k;
+            }
+            else
+            {
+                wildcard ??= k;
+            }
+        }
+        return partial ?? wildcard;
+    }
+
+    /// <summary>单条台账命中判定：impl 归一化比较，dialect/op 忽略大小写（PostgreSql 与 PostgreSQL 同义），
+    /// 支持 *。</summary>
+    private static bool IsKnownMatch(KnownDelta k, string arm, string dialect, string op)
+        => SameArm(k.Impl, arm)
+            && (k.Dialect == "*" || string.Equals(k.Dialect, dialect, StringComparison.OrdinalIgnoreCase))
+            && (k.Op == "*" || string.Equals(k.Op, op, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>臂名归一化比较：台账用代码侧名（EfCore/DapperAot），表七用显示名（EF Core/Dapper.AOT）。</summary>
+    private static bool SameArm(string a, string b)
+        => string.Equals(
+            a.Replace(" ", "", StringComparison.Ordinal).Replace(".", "", StringComparison.Ordinal),
+            b.Replace(" ", "", StringComparison.Ordinal).Replace(".", "", StringComparison.Ordinal),
+            StringComparison.OrdinalIgnoreCase);
+
     private static void AppendOutliers(
         StringBuilder md,
         Dictionary<(string, string, int, string), CrossBenchBatch.CrossBenchMeasurement> ix,
-        int[] tiers)
+        int[] tiers,
+        List<KnownDelta> knownDeltas)
     {
         var slow = new List<(string Arm, string Dialect, string Op, int Tier, double Ratio)>();
         var fast = new List<(string Arm, string Dialect, string Op, int Tier, double Ratio)>();
@@ -621,19 +732,43 @@ internal static class TableGen
             return;
         }
 
+        AppendSlowOutliers(md, slow, knownDeltas);
+        AppendFastOutliers(md, fast, knownDeltas);
+        md.AppendLine();
+    }
+
+    private static void AppendSlowOutliers(
+        StringBuilder md,
+        List<(string Arm, string Dialect, string Op, int Tier, double Ratio)> slow,
+        List<KnownDelta> knownDeltas)
+    {
         foreach ((string arm, string dialect, string op, int tier, double ratio) in slow.OrderByDescending(o => o.Ratio).Take(15))
         {
-            md.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"- 🟥 {arm} {dialect} {op}@{tier:N0}：{ratio:F1}× ADO（显著慢，见对应表）"));
+            KnownDelta? known = MatchKnown(knownDeltas, arm, dialect, op);
+            string line = known is null
+                ? string.Create(CultureInfo.InvariantCulture,
+                    $"- 🟥 {arm} {dialect} {op}@{tier:N0}：{ratio:F1}× ADO（显著慢，见对应表）")
+                : string.Create(CultureInfo.InvariantCulture,
+                    $"- 🟥 {arm} {dialect} {op}@{tier:N0}：{ratio:F1}× ADO（已知：{known.Category} · {known.Mechanism}）");
+            md.AppendLine(line);
         }
+    }
 
+    private static void AppendFastOutliers(
+        StringBuilder md,
+        List<(string Arm, string Dialect, string Op, int Tier, double Ratio)> fast,
+        List<KnownDelta> knownDeltas)
+    {
         foreach ((string arm, string dialect, string op, int tier, double ratio) in fast.OrderBy(o => o.Ratio).Take(15))
         {
-            md.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"- 🟢 {arm} {dialect} {op}@{tier:N0}：{ratio:F2}× ADO（显著快，基准健全性待核）"));
+            KnownDelta? known = MatchKnown(knownDeltas, arm, dialect, op);
+            string line = known is null
+                ? string.Create(CultureInfo.InvariantCulture,
+                    $"- 🟢 {arm} {dialect} {op}@{tier:N0}：{ratio:F2}× ADO（显著快，基准健全性待核）")
+                : string.Create(CultureInfo.InvariantCulture,
+                    $"- 🟢 {arm} {dialect} {op}@{tier:N0}：{ratio:F2}× ADO（已知：{known.Category} · {known.Mechanism}）");
+            md.AppendLine(line);
         }
-
-        md.AppendLine();
     }
 
     private static double? CrossRatioArm(

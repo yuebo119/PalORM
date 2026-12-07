@@ -1,0 +1,204 @@
+{
+  "schema": 1,
+  "comment": "CrossBench 已知差异台账：已归因、不再重复排查的异常倍数项。报告生成时按 (impl, dialect, op) 匹配——dialect/op 为 * 表示通配。evidence 必填（代码落锚或探针日期），缺证据的条目不得准入：'已知'是已归因的同义词，不是掩盖新发现的通道。口径说明：横评测的是 ORM（各库惯用/官方写法）性能，不是同一 SQL 形态下的驱动对比；因此'形态差'类条目的修正方向是注记解释，而非把方言知识塞进库臂。",
+  "entries": [
+    {
+      "impl": "SqlSugar",
+      "dialect": "*",
+      "op": "UpsertBatch",
+      "category": "库固有",
+      "mechanism": "Storageable 官方 upsert 的 update 分支成本：整表调用分配随行数二次方增长（8000 行 3.44GB），PageSize(2000) 分页缓解后仍逐行更新",
+      "evidence": "SqlSugarArm.cs UpsertBatchAsync 注释与 2026-11-01 探针",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "SqlSugar",
+      "dialect": "*",
+      "op": "Count",
+      "category": "库固有",
+      "mechanism": "Queryable.CountAsync 每次走完整查询管线与表达式解析（ADO 为单条 COUNT 语句）",
+      "evidence": "SqlSugarArm.cs CountAsync",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "SqlSugar",
+      "dialect": "*",
+      "op": "TxRollback",
+      "category": "库固有",
+      "mechanism": "事务包裹下的 SqlSugar 查询管线与表达式解析固定开销",
+      "evidence": "SqlSugarArm.cs 事务路径",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "SqlSugar",
+      "dialect": "*",
+      "op": "TxHundredInserts",
+      "category": "库固有",
+      "mechanism": "事务内逐行 Insert 走 SqlSugar 查询管线与表达式解析（ADO 为直接 ExecuteNonQuery）",
+      "evidence": "SqlSugarArm.cs 事务路径",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "SqlSugar",
+      "dialect": "*",
+      "op": "TxSingleInsert",
+      "category": "库固有",
+      "mechanism": "单行 Insert 走 SqlSugar 查询管线与表达式解析，事务 begin/commit 开销另计",
+      "evidence": "SqlSugarArm.cs 事务路径",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "SqlSugar",
+      "dialect": "*",
+      "op": "EnumInserts",
+      "category": "库固有",
+      "mechanism": "SqlSugar 枚举转换经查询管线处理，逐行写入成本高于裸驱动",
+      "evidence": "SqlSugarArm.cs EnumInserts",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "EfCore",
+      "dialect": "*",
+      "op": "*",
+      "category": "库固有",
+      "mechanism": "每操作一个 DbContext（D9 裁决的标准模式）：model 解析、查询管线与 change tracking 固定开销；GetByKey/Update/Count 等的 8-18× 由此而来",
+      "evidence": "EfCoreArm.cs BuildOptions 与 D9 裁决（2026-12-07）",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "EfCore",
+      "dialect": "PostgreSql",
+      "op": "TxHundredInserts",
+      "category": "基准语义",
+      "mechanism": "EF SaveChanges 把 100 行合并为批处理，ADO 基准按逐行执行（基准语义而非其最优写法）——EF 快于基准属预期，不是 ADO 缺陷",
+      "evidence": "AdoNetImpl Tx 路径逐行；EF SaveChanges 自动批处理",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "EfCore",
+      "dialect": "PostgreSql",
+      "op": "TxRollback",
+      "category": "基准语义",
+      "mechanism": "事务内 SaveChanges 批处理回滚路径，ADO 基准按逐行执行并回滚",
+      "evidence": "AdoNetImpl Tx 路径逐行",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "EfCore",
+      "dialect": "PostgreSql",
+      "op": "EnumInserts",
+      "category": "基准语义",
+      "mechanism": "EnumInserts 走批处理 SaveChanges，ADO 基准逐行写入",
+      "evidence": "AdoNetImpl Tx 路径逐行",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "EfCore",
+      "dialect": "PostgreSql",
+      "op": "UpsertBatch",
+      "category": "基准语义",
+      "mechanism": "同一批处理语义（EF 查已有行 + SaveChanges），ADO 基准逐行 UPSERT",
+      "evidence": "AdoNetImpl UpsertBatch PG 路径",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "EfCore",
+      "dialect": "MySQL",
+      "op": "TxHundredInserts",
+      "category": "基准语义",
+      "mechanism": "EF SaveChanges 把 100 行合并为批处理，ADO 基准按逐行执行（基准语义而非其最优写法）",
+      "evidence": "AdoNetImpl Tx 路径逐行",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "EfCore",
+      "dialect": "MySQL",
+      "op": "EnumInserts",
+      "category": "基准语义",
+      "mechanism": "EnumInserts 走批处理 SaveChanges，ADO 基准逐行写入",
+      "evidence": "AdoNetImpl Tx 路径逐行",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "EF Core",
+      "dialect": "*",
+      "op": "BulkInsert",
+      "category": "库固有",
+      "mechanism": "EF 无原生 bulk：AddRange + SaveChanges 官方路径，按批往返",
+      "evidence": "EfCoreArm.cs BulkInsert 文档注释",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "Dapper",
+      "dialect": "SQLite",
+      "op": "BulkDelete",
+      "category": "形态差",
+      "mechanism": "IN 数组展开受 SQLite 999 参数上限约束（199 行/批，2000 行拆 11 条语句）；ADO 基准用 json_each 单参数单语句。属 Dapper 惯用写法在 SQLite 上的必然成本，非缺陷",
+      "evidence": "Dataset.cs EffectiveBatchRows（SQLite=199）与 DapperAotArm BulkDeleteAsync",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "DapperAot",
+      "dialect": "SQLite",
+      "op": "BulkDelete",
+      "category": "形态差",
+      "mechanism": "199 行/批 IN 展开拆 11 条语句（999 参数上限），vs ADO json_each 单参数单语句",
+      "evidence": "DapperAotArm.cs BulkDeleteAsync 与 Dataset.cs",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "Dapper",
+      "dialect": "SQLite",
+      "op": "UpsertBatch",
+      "category": "形态差",
+      "mechanism": "199 行/批多值 UPSERT 拆 11 条大 SQL，每次解析；ADO 基准用行预编译复用单条语句。两形态各属其惯用写法",
+      "evidence": "DapperAotArm.cs UpsertBatchAsync；AdoNetImpl RowPreparedUpsertAsync",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "DapperAot",
+      "dialect": "SQLite",
+      "op": "UpsertBatch",
+      "category": "形态差",
+      "mechanism": "199 行/批多值 UPSERT 拆 11 条大 SQL 每次解析，vs ADO 行预编译复用单条语句",
+      "evidence": "DapperAotArm.cs UpsertBatchAsync",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "RepoDb",
+      "dialect": "SQLite",
+      "op": "BulkDelete",
+      "category": "形态差",
+      "mechanism": "DeleteAllAsync 主键 IN 分批（同一 999 参数上限），vs ADO json_each",
+      "evidence": "RepoDbArm.cs BulkDeleteAsync",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "Dapper",
+      "dialect": "PostgreSql",
+      "op": "BulkInsert",
+      "category": "形态差",
+      "mechanism": "多值 INSERT 大 SQL vs ADO COPY 协议（PG 方言最优形态）；Dapper 无 COPY 封装",
+      "evidence": "DapperAotArm.cs BulkInsertAsync；AdoNetImpl PG COPY 路径",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "DapperAot",
+      "dialect": "PostgreSql",
+      "op": "BulkInsert",
+      "category": "形态差",
+      "mechanism": "多值 INSERT 大 SQL，vs ADO COPY 协议（PG 方言最优形态）",
+      "evidence": "DapperAotArm.cs BulkInsertAsync",
+      "since": "2026-12-07"
+    },
+    {
+      "impl": "RepoDb",
+      "dialect": "PostgreSql",
+      "op": "BulkUpdate",
+      "category": "形态差",
+      "mechanism": "RepoDb 批量更新走逐批 UPDATE，ADO 基准用 VALUES 连接单语句",
+      "evidence": "RepoDbArm.cs UpsertBatchAsync 与 AdoNetImpl BulkUpdate",
+      "since": "2026-12-07"
+    }
+  ]
+}
