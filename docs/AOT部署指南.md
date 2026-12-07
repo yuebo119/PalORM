@@ -1,6 +1,6 @@
 # PalORM Native AOT 部署指南
 
-> 严格 Native AOT 验收要求发布后运行真实数据库路径。三方言与 NuGet 消费方四条路径均已在 CI 服务容器实测通过（2026-10-24 起，之后由每次 PR 的 AOT job 持续验证，含 2026-11-22 依赖 GA 线升级后）。任何 IL/AOT 警告均不得抑制。
+> 严格 Native AOT 验收要求发布后运行真实数据库路径。三方言与 NuGet 消费方四条路径均已在 CI 服务容器实测通过（2026-10-24 起，之后由每次 PR 的 AOT job 持续验证，含 2026-11-22 依赖 GA 线升级后）；ARM64 由 2026-12-07 起新增的冒烟 job 覆盖（JIT 测试 + SQLite AOT，runner 架构先断言后测）。任何 IL/AOT 警告均不得抑制。
 
 ## 快速开始
 
@@ -18,6 +18,25 @@ dotnet publish test/PalORM.AotTest -c Release -r win-x64 \
 1. 本仓库使用 `global.json` 固定的 **.NET 11 GA SDK**（`11.0.100`）；消费者使用与目标 `net11.0` 兼容的 SDK
 2. 项目文件中 `IsAotCompatible=true`
 3. 实体类是顶级非泛型 `partial class`；可使用 `public` 或 `internal` 可见性
+
+## 支持架构（RID）
+
+PalORM 是纯托管库：`src/` 内零 `DllImport`/`LibraryImport`、零 `RuntimeInformation`/`OperatingSystem.Is*` 平台分支、零 SIMD/硬件内建项特化。架构差异由 .NET 运行时承担（JIT 在目标架构重新编译同一份 IL，Native AOT 由 ILC 按 RID 交叉编译），库层不按 CPU 或操作系统分叉，也不做架构专属性能优化。
+
+唯一按 RID 分发原生资产的是 SQLite Provider 的 `SQLite3MC.PCLRaw.bundle 2.7.1`，包内自带 30 个 RID 的预编译库：
+
+| 平台 | x86 | x64 | arm | arm64 |
+|------|-----|-----|-----|-------|
+| Windows | `win-x86` | `win-x64` | — | `win-arm64` |
+| Linux（glibc） | `linux-x86` | `linux-x64` | `linux-arm` | `linux-arm64` |
+| Linux（musl） | — | `linux-musl-x64` | `linux-musl-arm` | `linux-musl-arm64` |
+| macOS | — | `osx-x64` | — | `osx-arm64` |
+| Android | `android-x86` | `android-x64` | `android-arm` | `android-arm64` |
+| iOS | — | — | `ios-arm` | `ios-arm64` |
+
+包内另有 `linux-armel`、`linux-mips64`、`linux-ppc64le`、`linux-riscv64`、`linux-s390x`、`linux-musl-riscv64`、`linux-musl-s390x`、`maccatalyst-*`、`iossimulator-*` 等 RID。PostgreSQL（Npgsql）与 MySQL（MySqlConnector）为纯托管实现，不限架构。
+
+发布时 `-r <rid>` 选择目标架构，Bundle 自动带入对应原生库。性能数据以目标架构实机批次为准，不跨架构比较绝对值（判读纪律见 AGENTS.md 性能测试结果输出规范）。
 
 ## 三 Provider AOT 状态
 
@@ -150,11 +169,12 @@ AOT 部署前逐项确认：
 
 ## CI 集成
 
-仓库的 `.github/workflows/ci.yml` 包含四条独立原生验证路径：
+仓库的 `.github/workflows/ci.yml` 调用 `.github/workflows/verify.yml`，其中包含五条独立原生验证路径：
 
-- SQLite Native AOT 发布与原生运行
-- PostgreSQL 18 服务容器中的 Native AOT 发布与原生运行
-- MySQL 8.4 服务容器中的 Native AOT 发布与原生运行
-- 本地打包 SourceGen analyzer 后的 NuGet consumer Native AOT 发布与原生运行
+- SQLite Native AOT 发布与原生运行（linux-x64）
+- PostgreSQL 18 服务容器中的 Native AOT 发布与原生运行（linux-x64）
+- MySQL 8.4 服务容器中的 Native AOT 发布与原生运行（linux-x64）
+- 本地打包 SourceGen analyzer 后的 NuGet consumer Native AOT 发布与原生运行（linux-x64）
+- ARM64 冒烟（`ubuntu-24.04-arm`，2026-12-07 增）：Core 测试的 JIT 路径 + SQLite Native AOT 发布与原生运行（linux-arm64）。首个断言是 `uname -m` 等于 `aarch64`，runner 池退回 x64 时直接失败，避免架构证据变成假绿
 
-四条路径均已在 GitHub Actions 实测通过（dev 分支 run #40066346754，2026-10-24，含全部嵌套 AOT job；SQLite 臂另在 win-x64 本地复跑验证）。
+前四条路径均已在 GitHub Actions 实测通过（dev 分支 run #40066346754，2026-10-24，含全部嵌套 AOT job；SQLite 臂另在 win-x64 本地复跑验证）。Windows ARM64 与 macOS ARM64 尚无 CI 证据，发布前须按本文「验证清单」在实机跑一次。

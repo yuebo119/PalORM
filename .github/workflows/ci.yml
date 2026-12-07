@@ -22,5 +22,5 @@ concurrency:
 
 jobs:
     verify:
-        name: Verify (security + build + tests + gates + 4×AOT)
+        name: Verify (security + build + tests + gates + 4×AOT + ARM64)
         uses: ./.github/workflows/verify.yml

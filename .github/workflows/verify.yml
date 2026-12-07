@@ -652,3 +652,48 @@ jobs:
 
             - name: Run native binary
               run: ./artifacts/aot/mysql/PalORM.AotTest.MySql
+
+    # ARM64 冒烟（2026-12-07 增）：架构中立性验证，不是架构特化优化。
+    # 本库零 SIMD、零平台条件编译、零 P/Invoke（唯一原生依赖 SQLite3MC 已带 linux-arm64 资产），
+    # 性能按 perf-ledger「SIMD / GPU 后端深度优化」勿重开条目不做架构分支。但"不特化"的前提
+    # 是同一份 IL 在 ARM64 上两个代码生成形态都能跑通，而此前 10 个 job 全在 x64 上，
+    # ARM64 兼容性没有实测证据。本 job 覆盖 JIT（Core 测试）与 Native AOT（SQLite 臂）。
+    # 不 needs: build——AOT 产物按 RID 编译，x64 job 的 bin/obj 不可复用；独立并行不拉长关键路径。
+    arm64-smoke:
+        name: ARM64 Smoke (JIT + SQLite AOT)
+        runs-on: ubuntu-24.04-arm
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-dotnet@v6
+              with:
+                  global-json-file: global.json
+
+            - name: Confirm runner architecture
+              # runner 标签失效退回 x64 池时，后面的测试照样全绿，但证据变成假绿。
+              # 先钉住架构，让"跑在 ARM64 上"本身成为断言。
+              run: |
+                  uname -m
+                  test "$(uname -m)" = "aarch64"
+
+            - name: Install Native AOT prerequisites
+              # arm64 镜像的预装软件与 x64 镜像不同，minimal 镜像可能缺 clang/链接器；
+              # 幂等安装，已存在则跳过。
+              run: |
+                  if ! command -v clang >/dev/null 2>&1; then
+                      sudo apt-get update
+                      sudo apt-get install -y clang
+                  fi
+                  clang --version | head -1
+
+            - name: Core tests (JIT path)
+              run: dotnet run --project test/PalORM.Core.Tests -c Release
+
+            - name: Publish SQLite Native AOT (linux-arm64)
+              run: >-
+                  dotnet publish test/PalORM.AotTest -c Release -r linux-arm64
+                  --self-contained true -p:PublishAot=true -p:PublishTrimmed=true
+                  -p:JsonSerializerIsReflectionEnabledByDefault=false -o artifacts/aot/sqlite-arm64
+
+            - name: Run native binary
+              run: ./artifacts/aot/sqlite-arm64/PalORM.AotTest
