@@ -15,8 +15,12 @@ namespace PalORM.Bench.Shared;
 /// 用 JsonDocument 手工取值而非反射反序列化——AOT 全链路纪律（P0 #3）。</para></summary>
 internal static class CrossBenchBatch
 {
-    /// <summary>完整批最低三元组数（9 组 × 三方言 × 两档 = 54；批内每三元组含多操作）。</summary>
-    private const int FullBatchMinTriples = 54;
+    /// <summary>每个 (方言, 档) 对的最低实现数（9 组中的已知 N/A 允许缺 1 组）。
+    /// <para>2026-12-07 修复：原判据"三元组数 ≥ 54"硬编码完整面，未扣除已知 N/A——
+    /// EF Core 11 无 MySQL 稳定 provider（SqlAudit.BuildArms 跳过并记 N/A）使新批恒为 52，
+    /// 于是 CI 新批永不被采纳、报告回落到旧批（CrossBench 首跑实测）。改为结构判据：
+    /// 三方言 × 两档齐全且每对至少 8 个实现（完整时 9 个，EF Core/MySQL 缺时为 8 个）。</para></summary>
+    private const int MinImplementationsPerDialectTier = 8;
 
     /// <summary>最近的完整 CrossBench 批文件路径；目录缺失或无完整批返回 null。</summary>
     public static string? LatestFullBatchPath(string crossBenchResultsDir)
@@ -30,7 +34,7 @@ internal static class CrossBenchBatch
                      .OrderDescending(StringComparer.Ordinal))
         {
             List<CrossBenchMeasurement>? items = LoadOrNull(file);
-            if (items is not null && CountTriples(items) >= FullBatchMinTriples)
+            if (items is not null && IsFullBatch(items))
             {
                 return file;
             }
@@ -119,15 +123,35 @@ internal static class CrossBenchBatch
         }
     }
 
-    private static int CountTriples(List<CrossBenchMeasurement> items)
+    /// <summary>完整批判别：三方言与两档齐全，且每个 (方言, 档) 对至少 8 个实现。
+    /// 子集批（--arms/--dialects/--fast）会在方言、档或每对实现数上掉出该判据。</summary>
+    private static bool IsFullBatch(List<CrossBenchMeasurement> items)
     {
-        var triples = new HashSet<string>();
-        foreach (CrossBenchMeasurement m in items)
+        HashSet<string> dialects = [.. items.Select(static m => m.Dialect)];
+        HashSet<int> tiers = [.. items.Select(static m => m.Rows)];
+        if (dialects.Count < 3 || tiers.Count < 2)
         {
-            triples.Add($"{m.Dialect}|{m.Rows}|{m.Implementation}");
+            return false;
         }
 
-        return triples.Count;
+        foreach (string dialect in dialects)
+        {
+            foreach (int tier in tiers)
+            {
+                // 每个 (方言,档,实现) 三元组含多操作，故按实现去重计数
+                int distinct = items
+                    .Where(m => string.Equals(m.Dialect, dialect, StringComparison.Ordinal) && m.Rows == tier)
+                    .Select(static m => m.Implementation)
+                    .Distinct(StringComparer.Ordinal)
+                    .Count();
+                if (distinct < MinImplementationsPerDialectTier)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /// <summary>批次元数据（仅新信封批有；旧裸数组批返回 null）。
