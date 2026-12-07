@@ -1,0 +1,26 @@
+name: "PalORM CodeQL 配置"
+
+# 查询套件：security-extended 在默认套件之上增加低精度高覆盖的 CWE 规则；
+# 不用 security-and-quality——可维护性规则与 SonarAnalyzer 19 条 error 规则、
+# PALORM001-063 编译期诊断大面积重叠，噪声大于收益。
+#
+# 自定义 pack（.github/codeql/palorm）承载两类内容：
+#   1) MaD 模型：DbBatchCommand.CommandText sink 补盲（标准 CommandTextAssignmentSqlExpr
+#      只覆盖 IDbCommand，DbBatchCommand 不实现该接口）；IdentifierSafety 守卫建模。
+#   2) 项目不变量查询：运行时 QuoteIdentifier 必须调用 ThrowIfUnsafe。
+#
+# paths-ignore 只影响告警上报，不影响提取；bench/BenchmarkDotNet 是 vendored 第三方子树，
+# 扫描噪声大且不随发布物交付。
+queries:
+    - uses: security-extended
+    - uses: ./.github/codeql/palorm
+
+packs:
+    - ./.github/codeql/palorm
+
+paths-ignore:
+    - bench/BenchmarkDotNet/**
+    - bench/bdn-overlay/**
+    - "**/obj/**"
+    - "**/bin/**"
+    - "**/*.g.cs"
