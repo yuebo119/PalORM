@@ -300,6 +300,11 @@ jobs:
         run: dotnet run --project test/PalORM.Core.Tests -c Debug --no-build
       - name: SourceGen tests
         run: dotnet run --project test/PalORM.SourceGen.Tests -c Debug --no-build
+      # AotProbe 仪器自检（2026-12-07 增）：manifest 与 Directory.Build.props 版本一致性
+      # （防 2026-11 的 40 天漂移复发）、判定模型 12 规则、坏适配器必须被拒。
+      # 纯快速检查（<1 分钟，Build 步骤已构建本工具），版本升级漏更新 manifest 会在夜间暴露。
+      - name: AotProbe selftest (manifest freshness + grading rules)
+        run: dotnet run --project tools/AotProbe -c Debug --no-build -- selftest
       # CFG-3（2026-11-04）：上传 Windows 报告供平台差异脚本消费（与 Linux verify.yml 报告比对）
       - name: Upload Windows test report
         uses: actions/upload-artifact@v7
