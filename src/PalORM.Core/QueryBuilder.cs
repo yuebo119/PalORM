@@ -1958,7 +1958,8 @@ public struct QueryBuilder<T> where T : class, new()
     /// 结构性失明。QueryMultipleAsync 逐字执行提供的 SQL，这些修饰符会被静默忽略；同族守卫
     /// 在 BuildUpdateSql 已单独拒绝 Take/Skip（r8-D1），此处补齐查询入口的一致性。
     /// <para>ITM-757(r21)：Take/Skip 用值判定（与 BuildUpdateSql 的 r8-D1 口径一致）——
-    /// Take(0)/Skip(0) 是明确 no-op，存在性判定会误拒合法形态。</para></summary>
+    /// Skip(0) 是明确 no-op，存在性判定会误拒合法形态；Take(0) 在入口即抛
+    /// （<c>ThrowIfNegativeOrZero</c>），不会以 0 进入本判定。</para></summary>
     internal bool HasIgnoredExecutionModifiers => _take > 0 || _skip > 0
         || _selectColumns is not null || _splitQuery || _cacheKey is not null;
 

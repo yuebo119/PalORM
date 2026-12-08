@@ -47,10 +47,14 @@ Roslyn 不把源生成器诊断纳入 `.editorconfig` 严重度配置。不要�
 ## 5. 已知限制（不作为缺陷修复）
 
 1. MySQL `NO_BACKSLASH_ESCAPES` 模式下 `\'` 不转义，词法器按默认模式判，登记为已知漏检。
-2. `.sql` 含 U+2028/U+2029 等 Unicode 行分隔符时，行号按 `\n` 计，可能与 IDE 差一行。
-3. `PalORMSqlChecks=full` 当前等价 `lexical`，L10 插值提示未实现。
-4. `[SqlFile]` 指向空文件或纯空白文件不报 061，空串没有结构错误可判。
-5. 生成器诊断与 `.editorconfig` 的通道差异是 Roslyn 行为，不是本次代码可修项。
+2. MySQL `ANSI_QUOTES` 模式下 `"..."` 是标识符、反斜杠不是转义，词法器按默认字符串模式判，
+   该模式下的引号配对可能漏报或误报。
+3. PG `standard_conforming_strings=off`（旧版兼容设置）下普通 `'...'` 支持反斜杠转义，
+   词法器只认 `E'...'` 前缀，该设置下可能误报未闭合。
+4. `.sql` 含 U+2028/U+2029 等 Unicode 行分隔符时，行号按 `\n` 计，可能与 IDE 差一行。
+5. `PalORMSqlChecks=full` 当前等价 `lexical`，L10 插值提示未实现。
+6. `[SqlFile]` 指向空文件或纯空白文件不报 061，空串没有结构错误可判。
+7. 生成器诊断与 `.editorconfig` 的通道差异是 Roslyn 行为，不是本次代码可修项。
 
 ## 6. 真实 MSBuild 复现
 

@@ -833,6 +833,7 @@ else
         int d20End = d20Doc.IndexOf("\n### ", d20Start + 1, StringComparison.Ordinal);
         string d20Section = d20End > 0 ? d20Doc[d20Start..d20End] : d20Doc[d20Start..];
         string currentGroup = "";
+        var seenGroupHeadings = new HashSet<string>(StringComparer.Ordinal);
         foreach (string rawLine in d20Section.Split('\n'))
         {
             string line = rawLine.Trim();
@@ -852,6 +853,8 @@ else
                     int paren = currentGroup.IndexOf('（');
                     if (paren > 0) currentGroup = currentGroup[..paren].Trim();
                 }
+                if (!seenGroupHeadings.Add(currentGroup))
+                    d20Problems.Add($"分组标题重复: 「{currentGroup}」");
                 continue;
             }
             if (!line.StartsWith("|", StringComparison.Ordinal)
@@ -1080,6 +1083,13 @@ static string D20SelfCheck(string[] groupNames)
     string[] escapedRow = [.. SplitMarkdownRow("| a | b \\| c | d |")];
     if (escapedRow.Length != 5 || escapedRow[2].Trim() != "b | c")
         return "Markdown 行切分未处理转义竖线";
+
+    string[] range = [.. ExpandDiagnosticRange("PALORM008-010")];
+    if (range.Length != 3 || range[0] != "PALORM008" || range[2] != "PALORM010")
+        return "区间展开错误";
+    string[] single = [.. ExpandDiagnosticRange("PALORM061")];
+    if (single.Length != 1 || single[0] != "PALORM061")
+        return "单 ID 展开错误";
     return "";
 }
 

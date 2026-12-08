@@ -124,7 +124,9 @@ internal static class SqlLexicalValidator
         bool largeFileMode = false)
         => ValidateSafely(() => ValidateCore(sql, provider, lineMap, largeFileMode));
 
-    private static EquatableArray<SqlIssue> ValidateCore(
+    /// <summary>扫描内核。internal 供 fuzz 测试直接打异常路径（<see cref="Validate"/> 的
+    /// fail-open 包装会吞掉异常，无法观察崩溃）。生产调用仍走 <see cref="Validate"/>。</summary>
+    internal static EquatableArray<SqlIssue> ValidateCore(
         string sql,
         string? provider,
         int[]? lineMap,
