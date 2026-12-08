@@ -23,16 +23,27 @@ internal static class DiagnosticCoverage
         return uncovered;
     }
 
-    /// <summary>剥离行注释与块注释，保留字符串字面量（诊断 ID 的合法载体）。
-    /// 块注释跨行跟踪：注释掉的描述符不得计入源码 ID 集合，否则"54 个 ID"可被注释凑数。</summary>
+    /// <summary>剥离行注释、块注释与 #pragma warning 抑制行，保留字符串字面量（诊断 ID 的合法载体）。
+    /// 块注释跨行跟踪：注释掉的描述符不得计入源码 ID 集合，否则"54 个 ID"可被注释凑数；
+    /// 压制 pragma 是"关闭某诊断"而非"测试某诊断"，计入会让覆盖门禁假绿。</summary>
     public static string StripComments(string text)
     {
         var builder = new System.Text.StringBuilder(text.Length);
         bool inBlock = false;
         foreach (string line in text.Split('\n'))
+        {
+            if (IsSuppressionPragma(line))
+            {
+                builder.Append('\n');
+                continue;
+            }
             builder.Append(StripLine(line, ref inBlock)).Append('\n');
+        }
         return builder.ToString();
     }
+
+    private static bool IsSuppressionPragma(string line)
+        => line.TrimStart().StartsWith("#pragma warning", StringComparison.Ordinal);
 
     private static string StripLine(string line, ref bool inBlock)
     {
@@ -150,12 +161,14 @@ public sealed class DiagnosticCoverageTests
     {
         // 与 D17/D20 同口径：注释掉的描述符不得计入 ID 集合，否则"54 个 ID"可被注释凑数。
         const string source = "a /* \"PALORM999\" */ b // \"PALORM998\"\n"
-            + "/* 跨行\n\"PALORM997\" */ c \"PALORM001\"";
+            + "/* 跨行\n\"PALORM997\" */ c \"PALORM001\"\n"
+            + "#pragma warning disable PALORM996 \"PALORM995\"";
         string stripped = DiagnosticCoverage.StripComments(source);
 
         await Assert.That(stripped.Contains("PALORM999", StringComparison.Ordinal)).IsFalse();
         await Assert.That(stripped.Contains("PALORM998", StringComparison.Ordinal)).IsFalse();
         await Assert.That(stripped.Contains("PALORM997", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(stripped.Contains("PALORM996", StringComparison.Ordinal)).IsFalse();
         await Assert.That(stripped.Contains("PALORM001", StringComparison.Ordinal)).IsTrue();
     }
 
