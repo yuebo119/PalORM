@@ -40,7 +40,7 @@
 3. 涉及诊断通道（分析器/生成器/编译器）时，必须有一个真实工具链探针，不能只用单元宿主。
 4. 涉及门禁或文档时，必须有一个变异探针证明旧实现会漏。
 5. 无法测试的部分写进已知限制，注明为何不可测与替代证据。
-6. 诊断规则至少一条触发用例加一条"合法形状不误报"用例；同一 ID 由单一测试方法同时承担两向不算覆盖，`AllDiagnosticIds_HaveAtLeastTwoTestMethods` 会报红。
+6. 诊断规则至少一条触发用例加一条"合法形状不误报"用例；同一 ID 由单一测试方法同时承担两向不算覆盖，`AllDiagnosticIds_HaveAtLeastTwoTestMethods` 会报红。负向断言须与 ID 同行（`AllDiagnosticIds_HaveNegativeAssertionMethod`）；负向夹具同时断言零编译错误，否则编译失败会让负向断言恒真。
 
 ## 5. 确定性要求
 
