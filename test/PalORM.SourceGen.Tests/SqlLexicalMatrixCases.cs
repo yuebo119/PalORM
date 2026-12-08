@@ -139,6 +139,7 @@ internal static class SqlLexicalMatrixCases
         Invalid("invalid.L7.1", "ansi", "control-char", "SELECT\v 1", "L7", 0, 6),
         Invalid("invalid.L7.2", "ansi", "control-char", "SELECT 1\u0001", "L7", 0, 8),
         Invalid("invalid.L7.3", "ansi", "control-char", "SELECT\u0085", "L7", 0, 6),
+        Invalid("invalid.L7.4", "ansi", "control-char", "SELECT\u007F", "L7", 0, 6),
         Invalid("invalid.L8.1", "ansi", "placeholder", "SELECT @1", "L8", 0, 7),
         Invalid("invalid.L8.2", "ansi", "placeholder", "SELECT @", "L8", 0, 7),
         Invalid("invalid.L8.3", "ansi", "placeholder", "SELECT @$x", "L8", 0, 7),

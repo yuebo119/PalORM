@@ -2,27 +2,12 @@ namespace PalORM.SourceGen.Tests;
 
 // P1-D（方案 §6.7 / CONTRACT-2）：诊断逐码守卫。
 // 从 SourceGen 源码里的 PALORMxxx 字面量枚举全部诊断 ID（分析器描述符 + 生成器侧描述符），
-// 映射到测试引用；缺失即失败。豁免必须写理由（当前为空）。
-// 判别力自检：FindUncovered 对合成输入能报出缺失 ID——守卫自身不是 no-op。
+// 映射到测试引用；缺失即失败。豁免表为空且已删除——当前 54/54 有真实用例，
+// 留空的豁免机制只会成为未来的静默通道（2026-12-08 清理）。
+// 判别力自检：ThinCoverage 对合成输入能报出缺失 ID——守卫自身不是 no-op。
 
 internal static class DiagnosticCoverage
 {
-    /// <summary>返回既未在测试中引用、也未被豁免的诊断 ID。</summary>
-    public static IReadOnlyList<string> FindUncovered(
-        IEnumerable<string> diagnosticIds,
-        IReadOnlySet<string> testedIds,
-        IReadOnlyDictionary<string, string> exemptions)
-    {
-        List<string> uncovered = [];
-        foreach (string id in diagnosticIds.Distinct(StringComparer.Ordinal).OrderBy(static x => x, StringComparer.Ordinal))
-        {
-            if (testedIds.Contains(id)) continue;
-            if (exemptions.ContainsKey(id)) continue;
-            uncovered.Add(id);
-        }
-        return uncovered;
-    }
-
     /// <summary>剥离行注释、块注释与 #pragma warning 抑制行，保留字符串字面量（诊断 ID 的合法载体）。
     /// 块注释跨行跟踪：注释掉的描述符不得计入源码 ID 集合，否则"54 个 ID"可被注释凑数；
     /// 压制 pragma 是"关闭某诊断"而非"测试某诊断"，计入会让覆盖门禁假绿。</summary>
@@ -86,24 +71,6 @@ internal static class DiagnosticCoverage
 
 public sealed class DiagnosticCoverageTests
 {
-    /// <summary>豁免表：ID → 理由。当前为空（54/54 已覆盖）。</summary>
-    private static readonly IReadOnlyDictionary<string, string> Exemptions =
-        new Dictionary<string, string>(StringComparer.Ordinal);
-
-    [Test]
-    public async Task AllDiagnosticIds_HaveTestReference()
-    {
-        string root = TestRepo.Root();
-        HashSet<string> diagnosticIds = CollectDiagnosticIds(root);
-        HashSet<string> testedIds = CollectTestedIds(root);
-
-        List<string> uncovered = [.. DiagnosticCoverage.FindUncovered(diagnosticIds, testedIds, Exemptions)];
-        await Assert.That(diagnosticIds.Count).IsGreaterThanOrEqualTo(54)
-            .Because($"诊断 ID 地板 54（49 分析器 + 5 生成器），实际 {diagnosticIds.Count}——源码扫描可能失效");
-        await Assert.That(string.Join(",", uncovered)).IsEmpty()
-            .Because("每个诊断 ID 必须有触发/不触发用例；新增诊断未配测试时本守卫报红");
-    }
-
     [Test]
     public async Task SupportedDiagnostics_EqualsAnalyzerSourceIds()
     {
@@ -149,14 +116,6 @@ public sealed class DiagnosticCoverageTests
     }
 
     [Test]
-    public async Task Exemptions_HaveReasons()
-    {
-        List<string> problems = [.. Exemptions.Where(static pair => string.IsNullOrWhiteSpace(pair.Value))
-            .Select(static pair => pair.Key)];
-        await Assert.That(string.Join(",", problems)).IsEmpty();
-    }
-
-    [Test]
     public async Task Guard_IgnoresBlockAndLineCommentedIds()
     {
         // 与 D17/D20 同口径：注释掉的描述符不得计入 ID 集合，否则"54 个 ID"可被注释凑数。
@@ -170,16 +129,6 @@ public sealed class DiagnosticCoverageTests
         await Assert.That(stripped.Contains("PALORM997", StringComparison.Ordinal)).IsFalse();
         await Assert.That(stripped.Contains("PALORM996", StringComparison.Ordinal)).IsFalse();
         await Assert.That(stripped.Contains("PALORM001", StringComparison.Ordinal)).IsTrue();
-    }
-
-    [Test]
-    public async Task Guard_ReportsSyntheticMissingId()
-    {
-        // 判别力自检：合成"有 46 个 ID、测试缺一个新 ID"的输入，守卫必须报出它
-        HashSet<string> ids = [.. Enumerable.Range(1, 46).Select(i => $"PALORM{i:D3}")];
-        HashSet<string> tested = [.. ids.Where(static id => id != "PALORM046")];
-        List<string> uncovered = [.. DiagnosticCoverage.FindUncovered(ids, tested, Exemptions)];
-        await Assert.That(string.Join(",", uncovered)).IsEqualTo("PALORM046");
     }
 
     private static List<string> FindThinCoverage(
@@ -279,29 +228,6 @@ public sealed class DiagnosticCoverageTests
         {
             foreach (string id in ExtractIds(line))
                 ids.Add(id);
-        }
-        return ids;
-    }
-
-    /// <summary>测试侧引用：剥离注释后，出现 PALORMxxx 即视为有测试引用。</summary>
-    private static HashSet<string> CollectTestedIds(string root)
-    {
-        HashSet<string> ids = new(StringComparer.Ordinal);
-        foreach (string project in (string[])["PalORM.SourceGen.Tests", "PalORM.Core.Tests"])
-        {
-            string dir = Path.Combine(root, "test", project);
-            if (!Directory.Exists(dir)) continue;
-            foreach (string file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
-            {
-                if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    || file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-                string text = StripComments(File.ReadAllText(file));
-                foreach (string id in ExtractIds(text))
-                    ids.Add(id);
-            }
         }
         return ids;
     }

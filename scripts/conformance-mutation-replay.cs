@@ -363,6 +363,7 @@ return failed == 0 ? 0 : 1;
 static int VerifyAnchors(string repoRoot, Rule[] rules)
 {
     var missing = new List<string>();
+    var multiple = new List<string>();
     foreach (Rule rule in rules)
     {
         string absolute = Path.Combine(repoRoot, rule.File);
@@ -372,9 +373,16 @@ static int VerifyAnchors(string repoRoot, Rule[] rules)
             continue;
         }
         string original = File.ReadAllText(absolute);
-        if (!original.Contains(AdaptLineEndings(rule.Original, original), StringComparison.Ordinal))
+        int occurrences = CountOccurrences(original, AdaptLineEndings(rule.Original, original));
+        if (occurrences == 0)
         {
             missing.Add($"{rule.Id}: 原片段未找到 {rule.File}");
+        }
+        else if (occurrences > 1)
+        {
+            // 注入用 string.Replace 替换全部匹配：多处是同一语义的副本时变异更强，
+            // 但维护者必须知道注入面不止一处（改其中一处后 count 会变化）。
+            multiple.Add($"{rule.Id}: 片段出现 {occurrences} 次 {rule.File}（注入将替换全部）");
         }
     }
 
@@ -382,12 +390,26 @@ static int VerifyAnchors(string repoRoot, Rule[] rules)
     Console.WriteLine($"变异规则锚点自查：{rules.Length} 条（R- 族 {rFamily} 条 + 历史 {rules.Length - rFamily} 条）");
     if (missing.Count == 0)
     {
-        Console.WriteLine($"锚点就绪 {rules.Length}/{rules.Length}");
+        Console.WriteLine($"锚点就绪 {rules.Length}/{rules.Length}；多重锚点 {multiple.Count} 条（全部同义已核，注入全部替换）");
+        foreach (string item in multiple) Console.WriteLine($"   WARN {item}");
         return 0;
     }
     foreach (string item in missing) Console.Error.WriteLine($"::error::{item}");
     Console.Error.WriteLine($"锚点失配 {missing.Count}/{rules.Length}——按上面的文件与规则 ID 重锚 Original 片段");
     return 1;
+}
+
+static int CountOccurrences(string text, string fragment)
+{
+    if (fragment.Length == 0) return 0;
+    int count = 0;
+    int index = 0;
+    while ((index = text.IndexOf(fragment, index, StringComparison.Ordinal)) >= 0)
+    {
+        count++;
+        index += fragment.Length;
+    }
+    return count;
 }
 
 static string AdaptLineEndings(string text, string sample)

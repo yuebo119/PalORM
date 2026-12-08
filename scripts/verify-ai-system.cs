@@ -465,7 +465,7 @@ var v26Cn = new Dictionary<string, int>(StringComparer.Ordinal)
 {
     ["一"] = 1, ["二"] = 2, ["三"] = 3, ["四"] = 4, ["五"] = 5,
     ["六"] = 6, ["七"] = 7, ["八"] = 8, ["九"] = 9, ["十"] = 10,
-    ["十一"] = 11, ["十二"] = 12
+    ["十一"] = 11, ["十二"] = 12, ["十三"] = 13
 };
 int CnNum(string s) => v26Cn.TryGetValue(s, out var n) ? n : -1;
 var v26Agents = Regex.Match(File.ReadAllText("AGENTS.md"), @"提交前([一二三四五六七八九十]+)段");

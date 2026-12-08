@@ -118,4 +118,11 @@ dotnet run --file "$(git rev-parse --show-toplevel)/scripts/assert-conformance-c
 # "生成代码依赖了未登记的契约类型"（SemVer 与快照分片都会漏判）。纯文本扫描，约 1 秒。
 dotnet run --file "$(git rev-parse --show-toplevel)/scripts/internal-contract-scan.cs" -- --check || exit 1
 
+# 变异规则锚点自查（2026-12-08 增，第十三段）：bench/baselines/mutation-rules.json 的 68 条
+# 手写规则靠 Original 片段定位注入点，源码重构会让片段失配；失配规则在夜间回放里只记
+# SKIP，脚本自身注释自述 D4/D5 曾静默失效数月。本段秒级核对全部锚点，改产品代码的提交
+# 立即暴露失配；多重锚点（同一语义多处副本）只告警不阻断——注入全部替换是更强的变异。
+echo "── pre-commit: 变异规则锚点 ──"
+dotnet run --file "$(git rev-parse --show-toplevel)/scripts/conformance-mutation-replay.cs" -- --verify-anchors || exit 1
+
 exit 0

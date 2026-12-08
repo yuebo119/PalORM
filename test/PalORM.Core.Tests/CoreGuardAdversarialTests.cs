@@ -60,7 +60,7 @@ public sealed class CoreGuardAdversarialTests
     }
 
     [Test]
-    public async Task IgnoreFilters_IsTheOnlyEscapeHatch_ForBulkSetBased()
+    public async Task IgnoreFilters_AllowsExplicitRevival_ForBulkSetBased()
     {
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
         await SeedSoftDeletedRowAsync(session);

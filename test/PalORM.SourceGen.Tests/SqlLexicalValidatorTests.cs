@@ -26,46 +26,6 @@ public sealed class SqlLexicalValidatorTests
     }
 
     [Test]
-    [Arguments("SELECT 1 /* open", null, "L1", 0, 9)]
-    [Arguments("/* a\nb", "pg", "L1", 0, 0)]
-    [Arguments("SELECT /* open", "mysql", "L1", 0, 7)]
-    [Arguments("SELECT 'open", null, "L2", 0, 7)]
-    [Arguments("SELECT 'a\nb", null, "L2", 0, 7)]
-    [Arguments("SELECT E'open", "pg", "L2", 0, 8)]
-    [Arguments("SELECT \"open", null, "L3", 0, 7)]
-    [Arguments("SELECT \"a\nb", null, "L3", 0, 7)]
-    [Arguments("SELECT \"a\"\"b", null, "L3", 0, 7)]
-    [Arguments("SELECT `open", "mysql", "L4", 0, 7)]
-    [Arguments("SELECT `a\nb", "sqlite", "L4", 0, 7)]
-    [Arguments("SELECT `a``b", "mysql", "L4", 0, 7)]
-    [Arguments("SELECT (1", null, "L5", 0, 7)]
-    [Arguments("SELECT 1)", null, "L5", 0, 8)]
-    [Arguments("SELECT ((1)", null, "L5", 0, 7)]
-    [Arguments("SELECT $$open", "pg", "L6", 0, 7)]
-    [Arguments("SELECT $tag$open", "pg", "L6", 0, 7)]
-    [Arguments("SELECT $a$x$b$", "pg", "L6", 0, 7)]
-    [Arguments("SELECT\v 1", null, "L7", 0, 6)]
-    [Arguments("SELECT 1\u0001", null, "L7", 0, 8)]
-    [Arguments("SELECT\u007F", null, "L7", 0, 6)]
-    [Arguments("SELECT\u0085", null, "L7", 0, 6)]
-    [Arguments("SELECT @1", null, "L8", 0, 7)]
-    [Arguments("SELECT @", null, "L8", 0, 7)]
-    [Arguments("SELECT @$x", null, "L8", 0, 7)]
-    public async Task InvalidCorpus_ReportsExpectedCodeAtLineAndColumn(
-        string sql, string? provider, string code, int expectedLine, int expectedColumn)
-    {
-        var matches = SqlLexicalValidator.Validate(sql, provider, lineMap: null)
-            .ToArray()
-            .Where(issue => issue.Code == code)
-            .ToArray();
-
-        await Assert.That(matches.Length).IsGreaterThan(0)
-            .Because($"应命中 {code}；实际：{SqlLexicalValidator.Validate(sql, provider, lineMap: null).ToArray().Describe()}");
-        await Assert.That(matches[0].SourceLine).IsEqualTo(expectedLine);
-        await Assert.That(matches[0].SourceColumn).IsEqualTo(expectedColumn);
-    }
-
-    [Test]
     public async Task NestedBlockComments_OnlyReportedOnPostgres()
     {
         const string sql = "/* a /* b */";
