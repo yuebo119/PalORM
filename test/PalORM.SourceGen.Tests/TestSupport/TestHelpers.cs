@@ -9,21 +9,31 @@ namespace PalORM.SourceGen.Tests;
 /// Normalize，口径随文件漂移；统一到本类，新增测试只引用这里的实现。</summary>
 internal static class TestRepo
 {
-    /// <summary>定位仓库根：优先 PALORM_REPO_ROOT，其次从调用文件向上找 PalORM.slnx。
-    /// 调用方不传参数，CallerFilePath 自动取调用点文件路径。</summary>
+    /// <summary>定位仓库根：优先 PALORM_REPO_ROOT，其次从调用文件向上找 PalORM.slnx，
+    /// 最后从 BaseDirectory 上溯（变异测试/复制重编译时编译期路径失效，与 Core 侧
+    /// RepoPaths 同口径）。三处都失败时响亮报错，不静默扫 0 个文件。</summary>
     internal static string Root([CallerFilePath] string callerPath = "")
     {
         string? explicitRoot = Environment.GetEnvironmentVariable("PALORM_REPO_ROOT");
         if (!string.IsNullOrEmpty(explicitRoot) && File.Exists(Path.Combine(explicitRoot, "PalORM.slnx")))
             return explicitRoot;
 
-        string dir = Path.GetDirectoryName(callerPath) ?? AppContext.BaseDirectory;
+        string dir = Path.GetDirectoryName(callerPath) ?? string.Empty;
         for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
         {
             if (File.Exists(Path.Combine(dir, "PalORM.slnx"))) return dir;
             dir = Path.GetDirectoryName(dir) ?? string.Empty;
         }
-        throw new InvalidOperationException($"无法定位仓库根（起点 {callerPath}）");
+
+        dir = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        for (int i = 0; i < 10 && !string.IsNullOrEmpty(dir); i++)
+        {
+            if (File.Exists(Path.Combine(dir, "PalORM.slnx"))) return dir;
+            dir = Path.GetDirectoryName(dir) ?? string.Empty;
+        }
+
+        throw new InvalidOperationException(
+            $"无法定位仓库根（起点 {callerPath}、BaseDirectory {AppContext.BaseDirectory}）");
     }
 }
 

@@ -39,8 +39,10 @@ public sealed class SqlLexicalFuzzTests
         await Assert.That(string.Join(" | ", failures.Take(20))).IsEmpty();
     }
 
+    /// <summary>Render 的范围不变量：不抛异常、输出头合法、Issue 落在原始内容范围内。
+    /// 字节级的段映射语义由 SqlDiagnosticsAdversarialTests 的逐点用例锁定，本 fuzz 不重复声称。</summary>
     [Test]
-    public async Task Render_NeverThrowsAndMapsIssuesIntoOriginalContent()
+    public async Task Render_NeverThrowsAndKeepsIssuesWithinOriginalContent()
     {
         var random = new Random(20261209);
         string projectDir = Path.Combine(Path.GetTempPath(), "palorm-sqlfile-fuzz");
