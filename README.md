@@ -95,7 +95,7 @@ AOT 选型的核心变量是各库对运行时反射的替代策略：**编译�
 
 ## 📊 性能
 
-> **测试环境**：AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 11 GA · SQLite 临时文件库（WAL + 2 MB cache + mmap，7.2.0 起默认）· PostgreSQL 18.6 / MySQL 8.4.11 本机容器。
+> **测试环境**：AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 11 GA（历史批次采集环境；`net10.0` 分支未重录性能数据，跨运行时绝对值不可比）· SQLite 临时文件库（WAL + 2 MB cache + mmap，7.2.0 起默认）· PostgreSQL 18.6 / MySQL 8.4.11 本机容器。
 >
 > **数据来源**：9 组同批同轮采集，2026-12-06，批次 `crossbench-20261206-152602.json`（783/783 测量点，缺 0）；PalORM 列代码基线 7.2.0（7.3.0 未改热路径，未重跑）。9 组为 PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb 与 ADO.NET 手写 SQL（基准），各用生态惯用写法。完整报告见 [性能全量报告-2026-12-06.md](docs/性能全量报告-2026-12-06.md)，图表见 [横评图表-20261206.html](docs/perf/横评图表-20261206.html)。
 

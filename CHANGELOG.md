@@ -12,10 +12,11 @@
 
 - **目标框架**：`net10.0` 单目标；移除 `runtime-async=on`（.NET 11 编译器专属，net10.0 下 SYSLIB5007/CA2252 报错）。
 - **依赖版本**：`Microsoft.Data.Sqlite.Core` 11.0.0、`Npgsql` 11.0.0、`MySqlConnector` 3.0.0、`SQLite3MC.PCLRaw.bundle` 2.7.1（nuget 依赖组均声明 `net10.0` 或 netstandard2.0，net10.0 目标直接消费）；横评对照臂 EF Core 11 → 10 线（EF Core 11 包只声明 net11.0，net10.0 无法引用；Sqlite 10.0.15 / Npgsql provider 10.0.4 / MySql 10.0.12）；`System.*` 与其余 `Microsoft.Extensions.*` 统一钉 10.0.15（与 net10 共享框架程序集版本同轨）；`Microsoft.Extensions.Logging.Abstractions` 钉 11.0.0（与 Npgsql 传递依赖同轨，net10.0 资产实测可用）；`Microsoft.CodeAnalysis` 5.9.0（与 .NET 10 SDK 自带 Roslyn 同版，5.12 会触发 CS9057）。
-- **Core 显式依赖 `Microsoft.Extensions.Logging.Abstractions` 10.0.15**（net10.0 不由共享框架提供；版本与 Npgsql 10.0.4 的传递依赖同轨）。
+- **Core 显式依赖 `Microsoft.Extensions.Logging.Abstractions` 11.0.0**（net10.0 不由共享框架提供；版本与 Npgsql 11.0.0 的传递依赖同轨，net10.0 资产实测可用）。
 - **.NET 11 专属 API 适配**：`Type.GetNullableUnderlyingType()` → `Nullable.GetUnderlyingType()`（stored proc 与聚合标量两处）；`StartsWith`/`EndsWith(char, StringComparison)` 与三参数 `IndexOf(char, startIndex, StringComparison)` → char 重载（char 搜索天然序数）。`Contains`/`IndexOf(char, StringComparison)` 两参数形态在 net10.0 已存在，保持不变。
 - **脚本与工具 TFM 同步**：AotProbe 变体工程、`public-api-snapshot`、`doc-consistency-check`、`verify-diagnostic-channels` 的 `net11.0` 硬编码改为 `net10.0`。
-- 验证（SDK 10.0.404，本轮实测）：`PalORM.ci.slnf` Debug 0 警告 0 错误；Core 1126/1126 · SourceGen 452/452 · Integration 786 通过 + 5 跳过 + 0 失败；verify 25/25 · gate 32/32 · doc-consistency 15/15 · 公开 API 快照 5 程序集零变更。
+- **基准工程依赖面**：`bench/PalORM.DapperSuite` 退出 CPM（BDN fork 要求 `Microsoft.CodeAnalysis.CSharp >= 5.12.0` 与 `Microsoft.Bcl.AsyncInterfaces >= 11.0.0`，与 net10 线钉版 5.9.0 / 10.0.15 冲突触发 NU1109），四个包显式版本与 CPM 同值；`bench/PalORM.Benchmarks` 沿用同一裁决。
+- 验证（SDK 10.0.404，2026-12-09 复测）：`PalORM.ci.slnf` Debug `--no-incremental` 0 警告 0 错误；`PalORM.slnx` 全绿（含 Benchmarks/DapperSuite）；Core 1126/1126 · SourceGen 452/452 · Integration 786 通过 + 5 跳过 + 0 失败；51 个 file-based 脚本编译全部通过；Native AOT（win-x64 + SQLite）publish 后运行 PASSED；verify 25/25 · gate 32/32 · doc-consistency 15/15 · 公开 API 快照 5 程序集零变更。
 
 ## [7.3.0] - 2026-12-08
 

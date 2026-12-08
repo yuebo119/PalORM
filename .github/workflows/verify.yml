@@ -82,6 +82,95 @@ jobs:
                   dotnet build PalORM.ci.slnf -c Release --no-restore --no-incremental
                   -warnaserror
 
+    net11-consumer-smoke:
+        name: net11 Consumer Smoke (net10 package on net11 runtime)
+        needs: build
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        # net10 单目标战略的机械保障：net10.0 包必须能被 net11.0 项目还原、编译，并在
+        # .NET 11 运行时加载并建会话（NuGet TFM 向下兼容）。依赖升级若破坏该组合，这里红。
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Setup .NET 10 (repo SDK)
+              uses: actions/setup-dotnet@v6
+              with:
+                  global-json-file: global.json
+
+            - name: Pack local net10 packages
+              run: |
+                  dotnet pack src/PalORM.Core -c Release -o artifacts/packages --nologo
+                  dotnet pack src/PalORM.Sqlite -c Release -o artifacts/packages --nologo
+
+            - name: Setup .NET 11 (consumer SDK)
+              uses: actions/setup-dotnet@v6
+              with:
+                  dotnet-version: 11.0.x
+
+            - name: Restore, build and run net11 consumer
+              working-directory: ${{ runner.temp }}
+              run: |
+                  set -euo pipefail
+                  VERSION=$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' "$GITHUB_WORKSPACE/Directory.Build.props" | head -1)
+                  rm -rf net11-consumer
+                  mkdir net11-consumer
+                  cd net11-consumer
+                  cat > consumer.csproj <<EOF
+                  <Project Sdk="Microsoft.NET.Sdk">
+                    <PropertyGroup>
+                      <TargetFramework>net11.0</TargetFramework>
+                      <OutputType>Exe</OutputType>
+                      <Nullable>enable</Nullable>
+                      <ImplicitUsings>enable</ImplicitUsings>
+                      <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+                    </PropertyGroup>
+                    <ItemGroup>
+                      <PackageReference Include="PalORM.Core" Version="$VERSION" />
+                      <PackageReference Include="PalORM.Sqlite" Version="$VERSION" />
+                    </ItemGroup>
+                  </Project>
+                  EOF
+                  cat > Program.cs <<'EOF'
+                  using System.Runtime.Versioning;
+
+                  var tfm = typeof(PalORM.TableAttribute).Assembly
+                      .GetCustomAttributes(typeof(TargetFrameworkAttribute), false)
+                      .Cast<TargetFrameworkAttribute>()
+                      .Single()
+                      .FrameworkName;
+                  Console.WriteLine($"PalORM.Core asset TFM: {tfm}");
+                  Console.WriteLine($"runtime: {Environment.Version}");
+                  if (tfm != ".NETCoreApp,Version=v10.0")
+                  {
+                      Console.Error.WriteLine($"FAIL: expected the net10.0 asset, got {tfm}");
+                      return 1;
+                  }
+
+                  await using var db = await PalORM.DataSession<PalORM.Sqlite.SqliteProvider>.CreateAsync(
+                      new PalORM.DbOptions { ConnectionString = "Data Source=:memory:" });
+                  Console.WriteLine("net11 consumer smoke: PASSED");
+                  return 0;
+                  EOF
+                  cat > NuGet.config <<EOF
+                  <?xml version="1.0" encoding="utf-8"?>
+                  <configuration>
+                    <config>
+                      <add key="globalPackagesFolder" value="$RUNNER_TEMP/net11-consumer/pkgs" />
+                    </config>
+                    <packageSources>
+                      <clear />
+                      <add key="local" value="$GITHUB_WORKSPACE/artifacts/packages" />
+                      <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+                    </packageSources>
+                    <packageSourceMapping>
+                      <packageSource key="local"><package pattern="PalORM.*" /></packageSource>
+                      <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+                    </packageSourceMapping>
+                  </configuration>
+                  EOF
+                  dotnet restore --configfile NuGet.config --nologo
+                  dotnet run -c Release --no-restore
+
     unit:
         name: Unit Tests
         runs-on: ubuntu-24.04

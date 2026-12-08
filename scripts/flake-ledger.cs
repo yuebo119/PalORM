@@ -79,7 +79,7 @@ void RunProject(string project, int runs)
     }
 }
 
-// TUnit 报告落在 bin/<config>/net11.0/TestResults/*.tunit-report.json（或 bin 根），取最新一份
+// TUnit 报告落在 bin/<config>/net10.0/TestResults/*.tunit-report.json（或 bin 根），取最新一份
 (int passed, int failed, int skipped)? ReadLatestReport(string project)
 {
     string bin = Path.Combine(repoRoot, "test", project, "bin", configuration);

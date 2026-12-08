@@ -121,7 +121,9 @@
     <!-- 2026-11-09：10.0.13→10.0.14。BDN 上游要求 >= 10.0.14，CPM 钉 10.0.13 致 perf-gate
          Restore NU1109（package downgrade）连续红。补丁版；本仓单目标 net10.0 不用该包 API
          （IAsyncEnumerable/IAsyncDisposable 为 BCL 内置），属纯传递依赖固定。
-         2026-12-06：→11.0.0（满足 BDN 下界）。 -->
+         net10 分支：主线 11.0.0（满足 BDN fork 下界）与 net10 共享框架版本线冲突，回退
+         10.0.15。依赖此包 >= 11.0.0 的基准工程（PalORM.DapperSuite）退出 CPM 自行声明，
+         不走本钉版（同理 PalORM.Benchmarks）。 -->
     <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Configuration" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.15" />
