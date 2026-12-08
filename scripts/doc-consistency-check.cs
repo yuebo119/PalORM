@@ -680,13 +680,19 @@ if (Directory.Exists("src/PalORM.SourceGen"))
     {
         var rel = file.Replace('\\', '/');
         if (rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal)) continue;
-        foreach (Match m in Regex.Matches(File.ReadAllText(file), @"""PALORM(\d{3})"""))
+        foreach (var id in ExtractSourceDiagnosticIds(File.ReadAllText(file)))
         {
-            var id = $"PALORM{m.Groups[1].Value}";
             if (Path.GetFileName(file) == "PalORMAnalyzer.cs") analyzerIds.Add(id);
             else generatorIds.Add(id);
         }
     }
+}
+// 判别力自检：注释里的 ID 不计入（与 DiagnosticCoverageTests 同口径）。
+var d17Probe = new HashSet<string>(
+    ExtractSourceDiagnosticIds("// \"PALORM999\"\nnew(\"PALORM001\")"), StringComparer.Ordinal);
+if (d17Probe.Count != 1 || !d17Probe.Contains("PALORM001"))
+{
+    Fail("D17 自检失败：注释中的诊断 ID 被计入源码集合（应只认代码里的字符串字面量）");
 }
 var diagnosticTotal = analyzerIds.Count + generatorIds.Count;
 var d17Bad = new List<string>();
@@ -936,6 +942,19 @@ Console.WriteLine($"通过: {passed}  失败: {failed}  跳过: {skipped}");
 return failed > 0 ? 1 : 0;
 
 // ── 辅助 ──
+
+/// <summary>源码诊断 ID 提取：剥离 // 行注释后只认双引号字面量里的 PALORMxxx。
+/// 注释中的 ID（如临时注释掉的描述符）不得进入 D17/D20 集合，否则计数与文档断言被污染。</summary>
+static IEnumerable<string> ExtractSourceDiagnosticIds(string text)
+{
+    foreach (string line in text.Split('\n'))
+    {
+        int comment = line.IndexOf("//", StringComparison.Ordinal);
+        string code = comment >= 0 ? line[..comment] : line;
+        foreach (Match match in Regex.Matches(code, @"""PALORM(\d{3})"""))
+            yield return $"PALORM{match.Groups[1].Value}";
+    }
+}
 
 /// <summary>D20 区间展开：PALORM008-010 → 008/009/010（闭区间）；单 ID 原样返回。</summary>
 static IEnumerable<string> ExpandDiagnosticRange(string rule)
