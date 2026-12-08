@@ -3,6 +3,26 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/) 规范。
 
 
+## [7.3.0] - 2026-12-08
+
+SQL 资产编译期校验落地：新增词法检查与三条诊断，SQL 错误在编译期直接定位到 `.sql` 原始行列。
+
+### 💔 破坏性/行为变更
+
+- **`[SqlFile]` 词法错误编译期报错（PALORM061）**：`.sql` 含未闭合字符串或注释、非法转义、非法标识符等词法错误时构建失败。升级动作：先以 `PalORMSqlChecks=off`（MSBuild 属性）或 `<NoWarn>PALORM061</NoWarn>` 过渡，修正 SQL 后移除。`NoWarn` 同时抑制大文件降级产生的同 ID Info 级提示。
+- **`Skip(0)` 改为 no-op**：此前单次 `Skip(0)` 会输出 `OFFSET 0`，并禁用 SQLite `First`/`Single` 的 `LIMIT` 快路径。`.Skip(5).Skip(0)` 仍跳过 5 行（不清除链上已有 Skip）。
+
+### 变更要点
+
+- **三条编译期诊断**：PALORM061（Error，词法 L1-L7）、PALORM062（Warning，L8 占位符与参数形态）、PALORM063（Warning，`Compile<T>` 字面量 SQL）。诊断定位到 `.sql` 原始行列（CRLF 文件偏移正确回算）；同一文件被多个 `[SqlFile]` 引用时按位置去重，跨 Provider 的不同问题保留。
+- **三方言词法语义**：SQLite / PostgreSQL / MySQL 各自处理引号与占位符规则——MySQL 引号用户变量（`@'x'`/`@"x"`/`` @`x` ``）、PG `@` 前缀运算符（`@5`/`@(-5)`/`@"col"`）、MySQL 默认模式双引号反斜杠转义均不误报。
+- **总开关与降级**：`PalORMSqlChecks=off|lexical|full`（默认 `lexical`；`full` 当前等价 `lexical`）。超 256KB 的 SQL 只跑 L1/L2/L7 并出一 Info 级 `SqlChecksDegraded` 提示。检查器异常 fail-open，不阻断构建。
+- **软删护栏覆盖补齐**：`BulkUpdateSetBasedAsync`、`BulkMergeAsync`、fluent `ExecuteUpdateAsync`/`ExecuteDeleteAsync` 与单行同口径排除已软删行；批量 UPSERT 的 PG/SQLite `WHERE` 与 MySQL 逐赋值项 `IF(...)` 形态经三方言真库用例锁定，`IgnoreFilters()` 仍为唯一逃生口。
+- **测试与对抗资产**〔内部〕：新增 84 合法/26 非法词法矩阵、固定种子 fuzz（确定性、lineMap、大文件模式不变量）、分析器/生成器崩溃防线（AD0001/CS8785 不再被负向用例读成"未误报"）、每诊断 ID 双方法引用与同行负向断言两类门禁；实测 SourceGen 452 / Core 1126 / Integration 786 全绿（5 项 nightly 跳过），`[Test]` 声明 2219。
+- **真实通道探针**〔内部〕：`scripts/verify-diagnostic-channels.cs` 用 6 个临时 MSBuild 项目锁定 061/062/063 的开关通道——生成器诊断只认 `<NoWarn>` 与总开关（`.editorconfig` 不生效），063 作为分析器诊断走 `.editorconfig`。
+- **变异锚点门禁**〔内部〕：68 条手写变异规则的 `Original` 片段纳入 pre-commit 第 13 段（`--verify-anchors`），并设 `minimumRules: 68` 防删规则；夜间回放此前会静默 SKIP 失配规则。
+- **文档与门禁**〔内部〕：API 参考诊断表扩为 54 行单 ID 四列（五分组、修复动作列）；D17/D20 改为逐行剥离 `//` 与 `/* */` 注释后计数，D20 新增分组条数对账与 `\|` 转义解析；`docs/测试体系规范.md` 增补对抗测试分层标准。
+
 ## [7.2.0] - 2026-12-06
 
 处置 52 条审查缺陷并完成两轮 API 审计：删除九项旧名与遗留类型，新增命令拦截器与三条编译期诊断。
