@@ -466,11 +466,16 @@ public struct QueryBuilder<T> where T : class, new()
         return this;
     }
 
-    /// <summary>跳过前 n 行（OFFSET）。n 不能为负；裸 OFFSET 的方言差异（SQLite/MySQL）由构建器自动处理。</summary>
+    /// <summary>跳过前 n 行（OFFSET）。n 不能为负；裸 OFFSET 的方言差异（SQLite/MySQL）由构建器自动处理。
+    /// <para>Skip(0) 是明确 no-op：不写 OFFSET 0，也不清除链上已有的 Skip（否则 .Skip(5).Skip(0)
+    /// 会意外取消分页）。此前 setter 存入 0，而构建器按 <c>HasValue</c> 判定，实际会输出
+    /// OFFSET 0 并禁用 SQLite 字面量 LIMIT 快路径；2026-12-08 Core 对抗轮修正。</para></summary>
     [MustUseReturnValue]
     public QueryBuilder<T> Skip(int n)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(n);
+        if (n == 0)
+            return this;
         _skip = n;
         return this;
     }
@@ -792,6 +797,13 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>追加调用方负责安全性的窗口 SQL 片段。不得传入不可信内容。
     /// <para><b>ITM-886</b>：与 <see cref="Raw(string)"/> 同款控制字符防线（ITM-584 NUL 截断
     /// 向量）——"调用方负责"约定下仍拒绝驱动/服务端 C 层可截断/重定界的字符，三入口防线一致。</para></summary>
+    /// <remarks>
+    /// <para><b>本入口接受调用方提供的 SQL 片段，不转义、不参数化</b>。</para>
+    /// <para><b>调用方责任</b>：只传可信来源或白名单校验后的值；用户输入必须走参数化路径；
+    /// 控制字符已被拒绝，引号与关键字平衡不在防线内（见 <see cref="IdentifierSafety.IsControlChar"/>）。</para>
+    /// <para><b>安全替代</b>：只接受预定义常量（窗口函数名与 OVER 片段来自固定集合），
+    /// 排序列用枚举映射，值一律参数化。</para>
+    /// </remarks>
     [MustUseReturnValue]
     public QueryBuilder<T> UnsafeWindowOver(string func, string over)
     {
@@ -890,6 +902,12 @@ public struct QueryBuilder<T> where T : class, new()
     /// LIMIT 前——测试锁定的既定位置）；COUNT 构建中位于 Having 后（过滤段语义）。
     /// 组合 OrderBy+Raw 且 Raw 为 WHERE 补充形态（如 "AND deleted=0"）时页 SQL 会产
     /// 无效后缀——WHERE 补充请用 Where()，Raw 的位置语义是"尾部追加"。</para></summary>
+    /// <remarks>
+    /// <para><b>本入口接受调用方提供的 SQL 片段，不转义、不参数化</b>。</para>
+    /// <para><b>调用方责任</b>：只传可信来源或白名单校验后的值；用户输入必须走参数化路径；
+    /// 控制字符已被拒绝，引号与关键字平衡不在防线内（见 <see cref="IdentifierSafety.IsControlChar"/>）。</para>
+    /// <para><b>安全替代</b>：排序列用枚举映射到固定列名，表名用白名单字典校验，值一律参数化。</para>
+    /// </remarks>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3267:LoopsShouldBeSimplifiedWithLinq",
         Justification = "构建器热路径上的防线：LINQ Where+Any 分配委托+迭代器。手写循环零分配（同 SqlShapeCache.FindMatch 口径）。")]
@@ -1632,7 +1650,7 @@ public struct QueryBuilder<T> where T : class, new()
         if (_cteName is not null) shapeHash = System.HashCode.Combine(shapeHash, _cteName);
         if (_splitQuery) shapeHash = System.HashCode.Combine(shapeHash, true);
         if (_take.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
-        if (_skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
+        if (!_take.HasValue && _skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
         if (literalTake != 0) shapeHash = System.HashCode.Combine(shapeHash, literalTake);
         if (_parameterCount != 0) shapeHash = System.HashCode.Combine(shapeHash, _parameterCount);
         return System.HashCode.Combine(shapeHash, _dialect);
@@ -1659,8 +1677,8 @@ public struct QueryBuilder<T> where T : class, new()
         // H14（2026-12-03）：_parameterCount 纳入形状键与哈希，避免带 LIMIT/OFFSET 占位符编号
         // （从 _parameterCount 起排）的查询因参数数不同而撞同一缓存 SQL。
         var shapeFields = new SqlShapeCache.ShapeFields(
-            _dialect, _splitQuery, _take.HasValue, _skip.HasValue, _tableName, _cteName, literalTake,
-            typeof(T), _parameterCount);
+            _dialect, _splitQuery, _take.HasValue, !_take.HasValue && _skip.HasValue,
+            _tableName, _cteName, literalTake, typeof(T), _parameterCount);
         int shapeHash = ComputeShapeHash(literalTake);
         if (_selectColumns is null)
         {
@@ -1945,7 +1963,8 @@ public struct QueryBuilder<T> where T : class, new()
     /// 结构性失明。QueryMultipleAsync 逐字执行提供的 SQL，这些修饰符会被静默忽略；同族守卫
     /// 在 BuildUpdateSql 已单独拒绝 Take/Skip（r8-D1），此处补齐查询入口的一致性。
     /// <para>ITM-757(r21)：Take/Skip 用值判定（与 BuildUpdateSql 的 r8-D1 口径一致）——
-    /// Take(0)/Skip(0) 是明确 no-op，存在性判定会误拒合法形态。</para></summary>
+    /// Skip(0) 是明确 no-op，存在性判定会误拒合法形态；Take(0) 在入口即抛
+    /// （<c>ThrowIfNegativeOrZero</c>），不会以 0 进入本判定。</para></summary>
     internal bool HasIgnoredExecutionModifiers => _take > 0 || _skip > 0
         || _selectColumns is not null || _splitQuery || _cacheKey is not null;
 

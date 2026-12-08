@@ -17,6 +17,52 @@ namespace PalORM.SourceGen;
 /// <para>安全: 拒绝绝对路径和 .. 遍历, 解析后前缀校验防越界。</para></summary>
 internal static class SqlFileEmitter
 {
+    /// <summary>PALORM061（2026-12-07 方案 §4/§6.1）：SqlFile 结构不完整——块注释/引号/括号/
+    /// 美元引号未闭合与控制字符。Error：命中即运行期必然失败（未闭合引号或括号在数据库侧
+    /// 必报语法错），不属于 058/060 的"存量无害命中"面。关闭通道：`PalORMSqlChecks=off`
+    /// （整体）或 `<NoWarn>PALORM061</NoWarn>`（逐条）。生成器诊断不参与 .editorconfig
+    /// 严重度配置（2026-12-08 真实 MSBuild 探针确认）。</summary>
+    internal static readonly DiagnosticDescriptor InvalidSqlStructure = new(
+        id: "PALORM061",
+        title: "SqlFile SQL structure is invalid",
+        messageFormat: "SqlFile SQL structure problem: {0}",
+        category: "PalORM",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    /// <summary>PALORM062（方案 §4.2 L8）：占位符形态非法（'@' 后不是字母/下划线，且不是
+    /// PG 运算符 @&gt; / @? / @@ 或 MySQL 用户变量形态）。Warning：形态建议，存在运算符
+    /// 误报面（方案 §6.3）。</summary>
+    internal static readonly DiagnosticDescriptor MalformedSqlPlaceholder = new(
+        id: "PALORM062",
+        title: "SqlFile SQL placeholder is malformed",
+        messageFormat: "SqlFile SQL placeholder problem: {0}",
+        category: "PalORM",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    /// <summary>PALORM061 的降级提示（同 ID，Info 级）：超过 256KB 的文件只做 L1/L2/L7，
+    /// 让"检查被裁剪"本身可见（方案 §4.6）。Roslyn 的 Diagnostic.WithSeverity 不可访问
+    /// （internal），故以同 ID 的 Info 描述符承载；生成器诊断不参与 .editorconfig，
+    /// `<NoWarn>PALORM061</NoWarn>` 会同时抑制结构错误与降级提示（用户明确静默 061，可接受）。</summary>
+    internal static readonly DiagnosticDescriptor SqlChecksDegraded = new(
+        id: "PALORM061",
+        title: "SqlFile SQL checks were degraded",
+        messageFormat: "SqlFile SQL checks were degraded: {0}",
+        category: "PalORM",
+        defaultSeverity: DiagnosticSeverity.Info,
+        isEnabledByDefault: true);
+
+    /// <summary>渲染结果（方案 §4.4）：Source 为生成物原文（含失败占位），Issues 为词法检查结果
+    /// （原始文件偏移），SqlFilePath 为 AdditionalText 绝对路径（诊断跳转用；GenerateError 路径为 null）。
+    /// Issues 用 <see cref="EquatableArray{T}"/> 承载值相等（ImmutableArray 是引用相等，会让
+    /// 增量缓存键永不命中）。ChecksDegraded 表示超过 256KB 已降级为 L1/L2/L7。</summary>
+    internal readonly record struct SqlFileRenderResult(
+        string? Source,
+        EquatableArray<SqlLexicalValidator.SqlIssue> Issues,
+        string? SqlFilePath,
+        bool ChecksDegraded);
+
     /// <summary>[SqlFile] 方法的编译期模型——路径校验与内容查找在 <see cref="Render"/>
     /// 阶段（RegisterSourceOutput）执行；本模型只含缓存键友好（纯字符串）成员。</summary>
     internal sealed record SqlFileMethodModel(
@@ -28,14 +74,20 @@ internal static class SqlFileEmitter
         string? TargetProvider,
         bool IsRecord = false);
 
-    /// <summary>AdditionalText 的内容快照——值相等进入增量缓存键（内容变更即管线失效）。</summary>
-    internal readonly record struct SqlFileContent(string Path, string Content)
+    /// <summary>AdditionalText 的内容快照——值相等进入增量缓存键（内容变更即管线失效）。
+    /// <para>Content 为换行归一的文本（解析与嵌入用，保证跨平台生成物逐字节一致）；
+    /// OriginalContent 保留原始行尾（诊断 Location 的 TextSpan 必须按原文件偏移计算——
+    /// CRLF 文件里归一后偏移会比真实文件少 N 个字节，IDE 高亮会错位）。两者都进缓存键。</para></summary>
+    internal readonly record struct SqlFileContent(string Path, string Content, string OriginalContent)
     {
         public static SqlFileContent FromAdditionalText(AdditionalText text, CancellationToken ct)
+        {
+            string original = text.GetText(ct)?.ToString() ?? "";
             // S01（2026-12-04，P2-30）：换行归一——SQL 文件内容原样进生成物，Windows（CRLF）
             // 与 Linux（LF）检出产出的 .g.cs 逐字节不同（跨平台构建的可复现性缺口）。
             // 归一为 LF 后两侧生成物一致；SQL 语义不受换行符影响。
-            => new(text.Path, NormalizeNewlines(text.GetText(ct)?.ToString() ?? ""));
+            return new(text.Path, NormalizeNewlines(original), original);
+        }
 
         /// <summary>S01：CRLF/CR → LF（无 CR 时原样返回，零分配）。</summary>
         private static string NormalizeNewlines(string content)
@@ -101,20 +153,23 @@ internal static class SqlFileEmitter
     }
 
     /// <summary>渲染阶段（RegisterSourceOutput）：路径安全校验 + AdditionalFiles 内容查找 +
-    /// Provider 段解析。找不到内容时发射 Obsolete(error) 错误占位（调用点 CS0619 指向原方法）。</summary>
-    internal static string? Render(
+    /// Provider 段解析 + 词法检查。找不到内容时发射 Obsolete(error) 错误占位（调用点 CS0619
+    /// 指向原方法）。词法 Error 不替换生成物（方案 §4.5）——同一根因只报一处，避免
+    /// GenerateError 的 Obsolete 占位与 PALORM061 双错并存。</summary>
+    internal static SqlFileRenderResult Render(
         SqlFileMethodModel model,
         ImmutableArray<SqlFileContent> sqlFiles,
-        string? projectDir)
+        string? projectDir,
+        bool sqlChecksEnabled)
     {
         if (string.IsNullOrEmpty(model.RelativePath))
-            return GenerateError(model, "SqlFile 路径不能为空。");
+            return Failed(GenerateError(model, "SqlFile 路径不能为空。"));
 
         // 安全: 拒绝绝对路径和路径遍历
         // ITM-584: '..' 按路径段判定——子串判定误拒 `my..queries.sql` 等合法文件名；
         // 真正的遍历（`../x` / `a/../b`）仍被拒绝，且 ITM-545 的解析后前缀校验仍在下游兜底。
         if (Path.IsPathRooted(model.RelativePath) || HasTraversalSegment(model.RelativePath))
-            return GenerateError(model, $"SqlFile 路径必须为相对路径，不允许 '..' 或绝对路径: {model.RelativePath}");
+            return Failed(GenerateError(model, $"SqlFile 路径必须为相对路径，不允许 '..' 或绝对路径: {model.RelativePath}"));
 
         // 无 ProjectDir（非 MSBuild 宿主）时无法解析相对路径——跳过（与原实现同口径）。
         // 模式判空而非 IsNullOrEmpty：netstandard2.0 引用程序集无 [NotNullWhen] 注解，
@@ -123,9 +178,9 @@ internal static class SqlFileEmitter
         // 报 CS8795（缺实现），可定位性差于设计的 CS0619 占位（Obsolete error）。改为发
         // 可检索错误占位，与 not-found 同型。
         if (projectDir is null || projectDir.Length == 0)
-            return GenerateError(model,
+            return Failed(GenerateError(model,
                 $"SqlFile 需要 MSBuild 属性 build_property.ProjectDir（经 PalORM.SourceGen targets " +
-                "或 CompilerVisibleProperty 注入）。自定义 Roslyn 宿主请注入该属性后重试。");
+                "或 CompilerVisibleProperty 注入）。自定义 Roslyn 宿主请注入该属性后重试。"));
 
         // M14（2026-12-03）：归一化 projectDir（处理含 ".." 或相对段），避免误判合法路径越界
         string normalizedRoot = Path.GetFullPath(projectDir);
@@ -134,49 +189,115 @@ internal static class SqlFileEmitter
         string rootWithSep = normalizedRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
             ? normalizedRoot : normalizedRoot + Path.DirectorySeparatorChar;
         if (!fullPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
-            return GenerateError(model, $"SqlFile 路径越界: {model.RelativePath}");
+            return Failed(GenerateError(model, $"SqlFile 路径越界: {model.RelativePath}"));
 
-        string? sqlContent = FindContent(sqlFiles, fullPath);
-        if (sqlContent is null)
-            return GenerateError(model,
+        SqlFileContent? sqlFile = FindContent(sqlFiles, fullPath);
+        if (sqlFile is not { } file)
+            return Failed(GenerateError(model,
                 $"SQL file not found: {fullPath}. Ensure the file exists and is supplied to the compiler as "
                 + "AdditionalFiles (automatic via the PalORM.SourceGen targets; otherwise add "
-                + "<AdditionalFiles Include=\"**\\*.sql\" /> to your project).");
+                + "<AdditionalFiles Include=\"**\\*.sql\" /> to your project)."));
+        // 解析用 LF 归一文本（跨平台生成物一致）；诊断偏移按原始行尾回算（CRLF 文件不错位）。
+        string normalizedSql = file.Content;
+        string sourceText = file.OriginalContent;
 
         // ── Provider 条件分支解析 ──
         // ITM-564：段全不匹配时此前静默回退整份原文（含全部异方言语句），运行期才炸；
         // 未识别的 provider 别名（如 "postgres"）也静默落入同路径——两者都转为编译期明确失败。
-        SqlSectionResolution resolution = ResolveProviderSections(sqlContent, model.TargetProvider);
+        SqlSectionResolution resolution = ResolveProviderSections(normalizedSql, model.TargetProvider);
         if (resolution.UnrecognizedProvider is not null)
-            return GenerateError(model,
+            return Failed(GenerateError(model,
                 $"SqlFile Provider '{resolution.UnrecognizedProvider}' 不是有效的 provider 名；" +
-                "支持: postgresql/pg, mysql/my, sqlite/sq");
+                "支持: postgresql/pg, mysql/my, sqlite/sq"));
         if (resolution.HasDirectives && string.IsNullOrWhiteSpace(resolution.Resolved))
             // ITM-790(r21)：补"-- @ 即指令"提示——普通注释（如 `-- @author x`）会被当作
             // provider 指令切段，用户无从知道为什么"没有段匹配"。
-            return GenerateError(model,
+            return Failed(GenerateError(model,
                 $"SqlFile '{model.RelativePath}' 声明了 provider 段但没有任何段匹配 " +
                 $"'{model.TargetProvider ?? "(未指定)"}'（也无 @all 段）；" +
                 "注意：以 '-- @' 开头的行都会被解析为 provider 指令（如 -- @author 会被切段），" +
-                "普通注释请勿以 '-- @' 开头。嵌入整份原文会在运行期执行异方言 SQL，已拒绝");
-        sqlContent = resolution.Resolved;
+                "普通注释请勿以 '-- @' 开头。嵌入整份原文会在运行期执行异方言 SQL，已拒绝"));
+
+        string sqlContent = resolution.Resolved;
+        bool degraded = sqlChecksEnabled && sqlContent.Length > SqlLexicalValidator.LargeFileThreshold;
+        EquatableArray<SqlLexicalValidator.SqlIssue> issues = default;
+        if (sqlChecksEnabled && sqlContent.Length > 0)
+        {
+            issues = SqlLexicalValidator.Validate(
+                sqlContent,
+                SqlLexicalValidator.NormalizeProvider(model.TargetProvider),
+                resolution.ResolvedLineToSourceLine,
+                degraded);
+            issues = MapIssuesToSource(issues, sourceText);
+        }
 
         // E24（2026-10-12 确定性修复）：来源标注用特性里声明的相对路径，不用解析后的绝对
         // 路径——绝对路径含开发机盘符/目录，同一源码在不同机器产出不同 .g.cs，破坏可复现
         // 构建与增量缓存（与 AutoTaggingEmitter ITM-697 只留文件名的政策同向）。
-        return GenerateMethod(model, sqlContent, model.RelativePath);
+        return new SqlFileRenderResult(
+            GenerateMethod(model, sqlContent, model.RelativePath),
+            issues,
+            file.Path,
+            degraded);
     }
 
-    /// <summary>在 AdditionalFiles 内容快照中按解析后的绝对路径查找 .sql 内容。
+    /// <summary>失败面统一包装：GenerateError 占位 + 空 Issues（没有词法检查对象）。</summary>
+    private static SqlFileRenderResult Failed(string source)
+        => new(source, default, null, false);
+
+    /// <summary>把词法 Issue 的列位置回算为原始 .sql 内容的绝对偏移（方案 §4.4 行映射）。
+    /// SourceLine/SourceColumn 已由词法器按 ResolvedLineToSourceLine 映射为原始行列；
+    /// 这里只需原始行起点 + 列。列在原文件保持不变（段重组只删整行，不改行内字符）。</summary>
+    private static EquatableArray<SqlLexicalValidator.SqlIssue> MapIssuesToSource(
+        EquatableArray<SqlLexicalValidator.SqlIssue> issues,
+        string originalSql)
+    {
+        if (issues.AsSpan().Length == 0)
+            return issues;
+
+        int[] lineStarts = ComputeLineStarts(originalSql);
+        var mapped = new List<SqlLexicalValidator.SqlIssue>(issues.AsSpan().Length);
+        foreach (SqlLexicalValidator.SqlIssue issue in issues)
+        {
+            int start = issue.SourceLine < lineStarts.Length
+                ? lineStarts[issue.SourceLine] + issue.SourceColumn
+                : originalSql.Length;
+            start = Math.Min(Math.Max(0, start), originalSql.Length);
+            mapped.Add(issue with { Offset = start });
+        }
+        return new EquatableArray<SqlLexicalValidator.SqlIssue>(mapped.ToArray());
+    }
+
+    private static int[] ComputeLineStarts(string text)
+    {
+        var starts = new List<int> { 0 };
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\r')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\n')
+                    i++;
+                starts.Add(i + 1);
+            }
+            else if (text[i] == '\n')
+            {
+                starts.Add(i + 1);
+            }
+        }
+        return starts.ToArray();
+    }
+
+    /// <summary>在 AdditionalFiles 内容快照中按解析后的绝对路径查找 .sql 内容（返回完整快照，
+    /// Path 供诊断跳转——方案 §4.4：IDE 要能跳到 .sql 而不是 C# 调用点）。
     /// 归一化分隔符后不区分大小写比较（MSBuild 传入路径的分隔符/大小写可能与
     /// GetFullPath 产物不同；Linux 大小写接受面见 Render 注释 ITM-632）。</summary>
-    private static string? FindContent(ImmutableArray<SqlFileContent> sqlFiles, string fullPath)
+    private static SqlFileContent? FindContent(ImmutableArray<SqlFileContent> sqlFiles, string fullPath)
     {
         string normalizedTarget = NormalizeSeparators(fullPath);
         foreach (SqlFileContent file in sqlFiles)
         {
             if (string.Equals(NormalizeSeparators(file.Path), normalizedTarget, StringComparison.OrdinalIgnoreCase))
-                return file.Content;
+                return file;
         }
         return null;
     }
@@ -249,7 +370,10 @@ internal static class SqlFileEmitter
     }
 
     private readonly record struct SqlSectionResolution(
-        string Resolved, bool HasDirectives, string? UnrecognizedProvider);
+        string Resolved,
+        bool HasDirectives,
+        string? UnrecognizedProvider,
+        int[] ResolvedLineToSourceLine);
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -257,24 +381,32 @@ internal static class SqlFileEmitter
             + "未识别 Provider 与「段全不匹配」两类诊断需独立分支。拆分会破坏单遍扫描语义。")]
     private static SqlSectionResolution ResolveProviderSections(string sql, string? targetProvider)
     {
-        // 将 provider 名标准化为短前缀；不在白名单的显式 Provider 视为拼写错误（ITM-564）
+        // 将 provider 名标准化为短前缀；不在白名单的显式 Provider 视为拼写错误（ITM-564）。
+        // Trim 与 SqlLexicalValidator.NormalizeProvider 同口径：属性值两侧空白不应变成
+        // "未识别 Provider"，空白/空串按未指定处理（与特性默认值 null 等价）。
+        string? trimmedProvider = targetProvider?.Trim();
         string? unrecognized = null;
-        string? target = targetProvider?.ToLowerInvariant() switch
+        string? target = null;
+        if (trimmedProvider is { Length: > 0 })
         {
-            null => null,
-            "postgresql" or "pg" => "pg",
-            "mysql" or "my" => "mysql",
-            "sqlite" or "sq" => "sqlite",
-            var other => Unrecognized(other, ref unrecognized)
-        };
+            target = trimmedProvider.ToLowerInvariant() switch
+            {
+                "postgresql" or "pg" => "pg",
+                "mysql" or "my" => "mysql",
+                "sqlite" or "sq" => "sqlite",
+                var other => Unrecognized(other, ref unrecognized)
+            };
+        }
 
         var lines = sql.Split('\n');
         var result = new StringBuilder(sql.Length);
+        var includedLines = new List<int>(lines.Length);
         bool inSection = true; // 默认包含 @all 段
         bool hasDirectives = false;
 
-        foreach (var rawLine in lines)
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
         {
+            string rawLine = lines[lineIndex];
             string line = rawLine.TrimEnd('\r');
 
             // 检测 -- @provider 指令
@@ -298,22 +430,55 @@ internal static class SqlFileEmitter
             }
 
             if (inSection && (result.Length > 0 || !string.IsNullOrWhiteSpace(line)))
+            {
                 // E25（2026-10-12 确定性修复）：显式 '\n' 重组，不用 AppendLine——后者随宿主
                 // OS 变化（Windows \r\n / Linux \n），同一 .sql 在不同 OS 产出不同的嵌入常量字节。
                 result.Append(line).Append('\n');
+                includedLines.Add(lineIndex);
+            }
         }
 
         string resolved = result.ToString().TrimEnd('\r', '\n');
         // 无任何指令的普通文件：原样返回（ITM-564 只拦"有段但全不匹配"）
         if (!hasDirectives)
-            return new SqlSectionResolution(sql, false, unrecognized);
-        return new SqlSectionResolution(resolved, true, unrecognized);
+            return new SqlSectionResolution(sql, false, unrecognized, IdentityLineMap(lines.Length));
+
+        // 方案 §4.4：Resolved 行 → 原始文件行（0 基）。TrimEnd 会丢掉尾部空白行，
+        // 行映射按 Resolved 实际行数截断（多出的条目对应的文本已被裁掉）。
+        int resolvedLineCount = resolved.Length == 0 ? 0 : 1 + CountNewlines(resolved);
+        var lineMap = new int[resolvedLineCount];
+        for (int k = 0; k < resolvedLineCount; k++)
+        {
+            lineMap[k] = k < includedLines.Count
+                ? includedLines[k]
+                : (includedLines.Count > 0 ? includedLines[includedLines.Count - 1] : 0);
+        }
+        return new SqlSectionResolution(resolved, true, unrecognized, lineMap);
 
         static string? Unrecognized(string value, ref string? slot)
         {
             slot = value;
             return value;
         }
+    }
+
+    private static int[] IdentityLineMap(int lineCount)
+    {
+        var map = new int[lineCount];
+        for (int k = 0; k < lineCount; k++)
+            map[k] = k;
+        return map;
+    }
+
+    private static int CountNewlines(string text)
+    {
+        int count = 0;
+        foreach (char ch in text)
+        {
+            if (ch == '\n')
+                count++;
+        }
+        return count;
     }
 
     /// <summary>XML doc 注释内容转义（ITM-584）：&amp;/&lt;/&gt; 实体化防 CS1570。</summary>

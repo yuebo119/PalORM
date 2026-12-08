@@ -465,7 +465,7 @@ var v26Cn = new Dictionary<string, int>(StringComparer.Ordinal)
 {
     ["一"] = 1, ["二"] = 2, ["三"] = 3, ["四"] = 4, ["五"] = 5,
     ["六"] = 6, ["七"] = 7, ["八"] = 8, ["九"] = 9, ["十"] = 10,
-    ["十一"] = 11, ["十二"] = 12
+    ["十一"] = 11, ["十二"] = 12, ["十三"] = 13
 };
 int CnNum(string s) => v26Cn.TryGetValue(s, out var n) ? n : -1;
 var v26Agents = Regex.Match(File.ReadAllText("AGENTS.md"), @"提交前([一二三四五六七八九十]+)段");
@@ -1045,8 +1045,10 @@ void CheckV10()
 
 void CheckV12()
 {
+    // 2026-12-08：计数口径放宽到 internal——为保持公开 API 快照零变化，新增规则可声明
+    // internal（PALORM063）；描述符仍经 SupportedDiagnostics 注册，ID 与消息照常公开。
     var analyzerCount = Regex.Matches(File.ReadAllText("src/PalORM.SourceGen/PalORMAnalyzer.cs"),
-        @"public static readonly DiagnosticDescriptor", RegexOptions.Multiline).Count;
+        @"(?:public|internal) static readonly DiagnosticDescriptor", RegexOptions.Multiline).Count;
     var declM = Regex.Match(File.ReadAllText("docs/API参考.md"),
         @"^### 编译时验证 — ([0-9]+) 条 PALORM 诊断（([0-9]+) 条分析器 \+ ([0-9]+) 条生成器", RegexOptions.Multiline);
     var declTotal = declM.Groups[1].Value; var declAnalyzer = declM.Groups[2].Value; var declGen = declM.Groups[3].Value;

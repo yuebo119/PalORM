@@ -32,7 +32,7 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 ## ✨ Features
 
 - **Compile-time generation**: A Roslyn source generator emits RowFactory, CommandFactory, and three-dialect Migration DDL for every `[Table]` entity, plus materializers for `[Projection]` DTOs, with zero runtime reflection and zero IL Emit.
-- **Compile-time safety net**: 51 Roslyn diagnostics cover missing keys, nullable tenant columns bypassing isolation, zero-value optimistic-lock baselines, and loop N+1 queries. Missing keys and nullable tenant columns are `Error` and block by default; N+1 and the optimistic-lock baseline are `Warning` (this project turns on `TreatWarningsAsErrors`, so they block here too). All but one (the generator-skip case) jump to the declaration site.
+- **Compile-time safety net**: 54 Roslyn diagnostics cover missing keys, nullable tenant columns bypassing isolation, zero-value optimistic-lock baselines, loop N+1 queries, and structurally invalid SQL in `[SqlFile]`/`Compile` literals. Missing keys and nullable tenant columns are `Error` and block by default; N+1 and the optimistic-lock baseline are `Warning` (this project turns on `TreatWarningsAsErrors`, so they block here too). All but two (the generator-skip case and the degraded-checks info) jump to the declaration site or to the offending `.sql` line (PALORM061/062).
 - **Full-pipeline Native AOT**: Publish verification and native execution pass on SQLite, PostgreSQL, and MySQL, and consumers need no TrimmerRootAssembly.
 - **Floor-level performance**: Single-row CRUD matches hand-written ADO.NET, bulk writes automatically take the fastest per-dialect path (PG Binary COPY, MySQL LOAD DATA, SQLite row-prepared batches and json_each bulk delete), and a session pool is built in for request-per-session web services.
 - **Enterprise cross-cutting**: Multi-tenant column isolation, optimistic locking, soft delete, audit interception, read/write splitting, advisory locks, resilient retry, and circuit breaking work out of the box.
@@ -64,6 +64,22 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 | **Change tracking / UoW** | ❌ stateless design (zero tracking overhead) | ❌ | ✓ ChangeTracker | ❌ |
 | **Streaming** | ✓ `QueryAsyncEnumerable` / `ForEachAsync` (O(1) memory) | △ hand-written CommandBehavior | ✓ `AsAsyncEnumerable` | ❌ |
 | **Breadth & dependencies** | three dialects deeply tuned; zero third-party runtime deps in the core; single target `net11.0`; Apache-2.0 | any ADO.NET; multi-target (netstandard2.0 / net8.0 / net10.0 / net461); Apache-2.0 | provider matrix; many packages, heavy deps; `net10.0`; MIT | 22 provider packages; core multi-target; Apache-2.0 |
+
+### Raw-string entry points and safe usage
+
+Three entry points accept caller-provided SQL text (`Compile<T>(string sql)`, `Raw(string)`,
+`UnsafeWindowOver(string func, string over)`). They do not escape or parameterize it; `Raw` and
+`UnsafeWindowOver` only reject control characters. Quote and keyword balance is outside that defense.
+
+| Scenario | Unsafe | Safe |
+|----------|--------|------|
+| Sort column | concatenate a user-supplied string | map an enum to a fixed column name |
+| Table name | concatenate a string | validate against a whitelist dictionary |
+| Window function | concatenate `func` and `over` | accept predefined constants only |
+| Filter values | interpolate into SQL text | parameterize with `@p0` (`Where` / `FormattableString`) |
+
+Structural mistakes in `Compile<T>` and `[SqlFile]` are reported at build time by PALORM061/063
+(unclosed quotes, parentheses, malformed placeholders); set `PalORMSqlChecks=off` to disable those checks.
 
 ### AOT implementation approaches (PalORM / Dapper.AOT / RepoDb / EF Core / FreeSql)
 

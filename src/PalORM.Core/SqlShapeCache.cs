@@ -39,6 +39,9 @@ internal static class SqlShapeCache
     /// <para><b>HasTake/HasSkip 是形态而非值</b>（SHAPE-010 参数化根解）：LIMIT/OFFSET 值经
     /// @pN 占位绑定，值不影响 SQL 文本；但 take-only / skip-only / take+skip 产出**不同文本形态**
     /// （如 SQLite skip-only 是 <c>LIMIT -1 OFFSET @pN</c>），缺形态标记会让不同形态互相复用条目。</para>
+    /// <para><b>HasSkip 只在 take 缺席时参与</b>：take 在场时 LIMIT/OFFSET 恒为两个占位符
+    /// （skip 缺省绑 0），take-only 与 take+skip 的文本相同，把 skip 是否设置放进键会为同一
+    /// 文本产出两条缓存条目（2026-12-08 Core 对抗轮：Skip(0) 归一为 no-op 后暴露）。</para>
     /// <para><b>TakeLiteral 是值</b>：First/Single 族的 SQLite 字面量形态把 take 写进 SQL 文本
     /// （<c>LIMIT 1</c>），值不同文本就不同，故必须进键。取值有界（该族的 take 恒为 1 或 2），
     /// 0 表示不是字面量形态。</para></summary>

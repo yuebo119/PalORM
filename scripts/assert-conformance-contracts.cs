@@ -176,6 +176,10 @@ static int SelfCheck()
             {
                 await Assert.That(2).IsEqualTo(2);
             }),
+            new("C-TEST-03", "description", () =>
+            {
+                Assert.Throws<InvalidOperationException>(() => throw new InvalidOperationException());
+            }),
         };
         """;
     const string emptyAssertSource = """
@@ -187,7 +191,9 @@ static int SelfCheck()
 
     var goodIds = ExtractIds(goodSource, "C-");
     int goodCount = goodIds.Count;
-    bool goodExtracted = goodCount == 2 && goodIds[0] == "C-TEST-01" && goodIds[1] == "C-TEST-02";
+    // 第三条是同步 Assert.Throws 形态：断言计数必须覆盖无 await 前缀的写法
+    bool goodExtracted = goodCount == 3 && goodIds[0] == "C-TEST-01"
+        && goodIds[1] == "C-TEST-02" && goodIds[2] == "C-TEST-03";
 
     var goodAssertions = CountAssertions(goodSource, "C-").ToList();
     bool goodAssertionsOk = goodAssertions.All(a => a.Assertions >= 1);
@@ -195,8 +201,8 @@ static int SelfCheck()
     var emptyAssertions = CountAssertions(emptyAssertSource, "C-").ToList();
     bool emptyCaught = emptyAssertions.Any(a => a.Assertions < 1);
 
-    Console.WriteLine($"  {(goodExtracted ? "PASS" : "FAIL")} 好源提取 2 条 ID（C-TEST-01/02）");
-    Console.WriteLine($"  {(goodAssertionsOk ? "PASS" : "FAIL")} 好源每条断言数 ≥1");
+    Console.WriteLine($"  {(goodExtracted ? "PASS" : "FAIL")} 好源提取 3 条 ID（C-TEST-01/02/03）");
+    Console.WriteLine($"  {(goodAssertionsOk ? "PASS" : "FAIL")} 好源每条断言数 ≥1（含同步 Assert.Throws 形态）");
     Console.WriteLine($"  {(emptyCaught ? "PASS" : "FAIL")} 空断言条目被捕获（坏夹具）");
     if (goodExtracted && goodAssertionsOk && emptyCaught)
     {
@@ -231,7 +237,7 @@ static IEnumerable<(string Id, int Assertions)> CountAssertions(string source, s
             end = listEnd.Success ? start + listEnd.Index : source.Length;
         }
         string block = source[start..end];
-        int assertions = Regex.Matches(block, "await Assert\\.").Count;
+        int assertions = Regex.Matches(block, "(?:await\\s+)?Assert\\.").Count;
         yield return (matches[i].Groups[1].Value, assertions);
     }
 }

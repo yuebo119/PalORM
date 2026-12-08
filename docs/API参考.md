@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2105 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2219 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -20,7 +20,7 @@
 | M4 | `[Unique]` / `[Index]` | `Annotations.cs` | 三方言索引 DDL（ADR-B） |
 | M5 | `[Index(name,cols,unique)]` | `Annotations.cs` | 复合索引 |
 
-### 编译时验证 — 51 条 PALORM 诊断（48 条分析器 + 3 条生成器：PALORM041/045/046）
+### 编译时验证 — 54 条 PALORM 诊断（49 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
 > P3-18 边界说明：`PalORM.SourceGen` 的公开 `DiagnosticDescriptor` 构成公开面（规则 ID 与
 > 描述文本供测试、抑制配置与 IDE 引用），但生成器/分析器类型本身不承诺 API 兼容；诊断 ID 永不复用。
 > PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）；
@@ -42,53 +42,94 @@
 > 评审批次（2026-09-10，r21）：新增 PALORM041（[SqlTemplate] 同命名空间重名）与 PALORM046
 > （[SqlTemplate] 声明形状/生成类名冲突）；PALORM031 由 Error 降为 Warning——SQLite 方言回退
 > 逐条路径使其在该方言合法可用，而分析器无 Provider 信息（ITM-752）。
+> v7.3 扩充（2026-12-08）：PALORM061（SqlFile 结构不完整）、PALORM062（SqlFile 占位符形态）
+> 与 PALORM063（Compile 字面量结构）——061/062 由生成器报告并定位到 .sql 文件，063 由分析器
+> 报告并定位到 Compile 调用的字面量实参。关闭方式按通道区分：063 可用
+> `dotnet_diagnostic.PALORM063.severity = none`；061/062 是生成器诊断，Roslyn 不把生成器诊断
+> 纳入 .editorconfig 严重度配置（2026-12-08 真实 MSBuild 探针确认），逐条关闭用
+> `<NoWarn>$(NoWarn);PALORM061</NoWarn>`，整体关闭用 `<PalORMSqlChecks>off</PalORMSqlChecks>`。
 > 价值分层：P0 防崩溃（throw）/ P1 防静默错误（不 throw 但数据错/安全绕过）/ P2 风格。
+> 下表按五组展示（实体建模 / 列映射 / 查询调用 / SQL 资产 / 生成器契约），组内按编号升序；
+> 修复列给出可直接执行的下一步，由文档门禁 D20 机械校验 ID 集合、区间展开、动作词与分组覆盖。
 
-| 规则 | 说明 | 层级 |
-|------|------|------|
-| PALORM001 | [Table] 实体必须有 [Key] | P0 |
-| PALORM002 | 属性无 [Column] 建议添加 | P2 |
-| PALORM003 | [ForeignKey] 引用表不存在（默认 Warning——多程序集场景可误报，ADR-D 已裁决 D3） | P1 |
-| PALORM004 | [ForeignKey] 缺 OnDelete | P2 |
-| PALORM005 | N+1 查询检测（循环内 From/Insert/Bulk/Save 等） | P0 |
-| PALORM008-010 | OwnedJson 上下文验证 | P0 |
-| PALORM012-013 | 并发令牌类型约束 | P0 |
-| PALORM014 | [SoftDelete] 必须有 deleted_at 列 | P0 |
-| PALORM015 | 拒绝无法生成的实体形状 | P0 |
-| PALORM016 | 拒绝未知类型/无效映射 | P0 |
-| PALORM017 | 注解声明但不参与 DDL 告警 | P2 |
-| PALORM018 | [TenantAware] 必须有 tenant_id 列 | P0 |
-| PALORM019-022 | 复合主键/索引/列名冲突/Key 合法性 | P0 |
-| **PALORM023** | **实体无可插入列**（运行期必崩） | **P0** |
-| **PALORM024** | **实体无可更新列**（运行期必崩） | **P0** |
-| **PALORM025** | **[Timestamp] 标在非时间类型** | **P0** |
-| **PALORM026** | **[NotMapped] 与映射特性互斥** | **P0** |
-| **PALORM027** | **[Converter] 与 [OwnedJson] 互斥** | **P0** |
-| **PALORM031** | **BulkUpdateSetBasedAsync 对 [ConcurrencyCheck] 实体调用**（PG/MySQL 路径必抛；SQLite 回退逐条故 Warning） | **P1** |
-| **PALORM032** | **Include/Join 引用未注册实体** | **P0** |
-| **PALORM033** | **Select(projection).ToListAsync()**（必崩） | **P0** |
-| **PALORM034** | **[Key] 非默认初值让 SaveAsync 永远走 Update** | **P1** |
-| **PALORM035** | **[ConcurrencyCheck]+[IgnoreOnInsert] 乐观锁基线为 0** | **P1** |
-| **PALORM036** | **#nullable disable 下引用类型不生成 IsDBNull 守卫** | **P1** |
-| **PALORM037** | **[Required] + 可空注解矛盾** | **P1** |
-| **PALORM040** | **[TenantAware] 租户列可空（跨租户数据可见）** | **P1** |
-| **PALORM042** | **[Timestamp]+[Computed] 同标（GENERATED 列不得带 DEFAULT）** | **P0** |
-| **PALORM043** | **SQL 标识符含控制字符或为空（表/列/索引/FK 名）** | **P0** |
-| **PALORM044** | **[Computed] 表达式 NUL 或括号不平衡（实体曾被静默跳过）** | **P1** |
-| **PALORM045** | **生成器兜底：实体被跳过且无对应分析器诊断时的编译期提示（分析器被抑制场景的最后线索）** | **P1** |
-| **PALORM041** | **[SqlTemplate] 同命名空间内模板名重复** | **P1** |
-| **PALORM046** | **[SqlTemplate] 声明形状非法或生成类名冲突（关键字名/带参/泛型/record 宿主/既有非 partial SqlTemplates）** | **P1** |
-| **PALORM047** | **[DefaultValue] 与 [Computed]/[Timestamp]/自增 [Key] 互斥（v6.0 R2；[Key(AutoIncrement=false)] 与 Guid 主键不受限）** | **P0** |
-| **PALORM048** | **[DefaultValue] 表达式 NUL 或括号不平衡（v6.0 R2，与 PALORM044 同型判定）** | **P1** |
-| **PALORM049** | **[Projection] 与 [Table] 同标（v6.0 R1——物化注册与实体注册语义冲突）** | **P0** |
-| **PALORM050** | **[Projection] 属性带 [OwnedJson]（v6.0 R1——对象 OwnedJson 依赖实体 CommandFactory 的 JsonTypeInfo，投影不生成；字符串属性接收原始 JSON 是替代）** | **P0** |
-| **PALORM051** | **[Column] 架构参数值域（v6.0 R3——负 Length/Precision/Scale、Scale>Precision、空白或含控制字符的 TypeName 拦截；0 视为未设置）** | **P0** |
-| **PALORM052** | **索引名超最严方言上限（v6.0.1，ITM-874——PG 63 / MySQL 64，超限则迁移期 CREATE INDEX 失败；Warning 提示改短名，不自动截断防撞名）** | **P2** |
-| **PALORM054** | **SaveAsync 对 `[ConcurrencyCheck]` 实体（D5，2026-10-29——UPSERT 无条件覆盖、无法遵守乐观锁，产品在所有方言上显式抛 `NotSupportedException`；改用 InsertAsync 或 UpdateAsync；Error）** | **P1** |
-| **PALORM053** | **[Column(StoreAs)] 适用面三态（v6.1，ITM-553——非枚举属性 / ×[Converter] 双通道 / AsInt32 对底层宽于 int 的枚举（uint/long/ulong 值截断即静默错数据）；Error）** | **P1** |
-| **PALORM055** | **[Key(PreventIdReuse = true)] 与 AutoIncrement = false 并存（P1-2，2026-11-26——应用侧赋值主键不经 ROWID 分配，AUTOINCREMENT 无从生效，配置静默无效；Error）** | **P1** |
-| **PALORM056** | **MySQL 索引键超 3072 字节（G-06——`[Column(Length=n)]` 的字符串列被 [Index]/[Unique] 引用且 4×n>3072 时迁移期 CREATE INDEX 报 1071；仅目标方言含 MySQL 时报告；Error）** | **P0** |
-| **PALORM057** | **[Computed] 与自增 [Key] 同标（G-07——GENERATED ALWAYS AS 列不能同时是 AUTO_INCREMENT/IDENTITY 列，三方言均拒绝该 DDL；Error）** | **P0** |
+#### 实体建模（29 条）
+
+| 规则 | 说明 | 层级 | 修复 |
+|------|------|------|------|
+| PALORM001 | [Table] 实体必须有 [Key] | P0 | 在实体上补 `[Key]`；主键须唯一且 setter 非 init |
+| PALORM003 | [ForeignKey] 引用表不存在（默认 Warning——多程序集场景可误报，ADR-D 已裁决 D3） | P1 | 补被引用实体的 `[Table]` 与列映射；跨程序集误报可按项目降级 |
+| PALORM004 | [ForeignKey] 缺 OnDelete | P2 | 在 `[ForeignKey]` 上补 `OnDelete = DeleteAction.NO ACTION` 或明确的级联策略 |
+| PALORM008 | Object OwnedJson 需要源生成的 JSON 上下文 | P0 | 补 `[JsonSerializable(typeof(T))]` 的 partial `JsonSerializerContext` 并传入 `[OwnedJson(typeof(Ctx))]` |
+| PALORM009 | OwnedJson 上下文与属性类型不匹配 | P0 | 改用覆盖该属性类型的上下文，或在上下文类上补 `[JsonSerializable]` 声明 |
+| PALORM010 | OwnedJson 声明不受源生成支持 | P0 | 改用顶层具名上下文类型；泛型或嵌套上下文改为非泛型顶层 partial 类 |
+| PALORM012 | 并发令牌类型不支持 | P0 | 把令牌属性改为非可空 `int`/`long`，且 setter 可写、非 init |
+| PALORM013 | 多个并发令牌 | P0 | 只保留一个 `[ConcurrencyCheck]` 属性，其余删除该特性 |
+| PALORM014 | [SoftDelete] 必须有 deleted_at 列 | P0 | 补 `[Column("deleted_at")]` 属性，或删除 `[SoftDelete]` |
+| PALORM015 | 实体形状不受源生成支持 | P0 | 改为非泛型、非抽象、非静态、有公共无参构造的 class/struct |
+| PALORM016 | 属性值映射不支持 | P0 | 改为白名单类型，或补 `[Converter]` 显式转换 |
+| PALORM018 | [TenantAware] 必须有 tenant_id 列 | P0 | 补 `[Column("tenant_id")]` 属性，或删除 `[TenantAware]` |
+| PALORM019 | 复合主键不支持 | P0 | 只保留一个 `[Key]`；其余主键列改普通列并补唯一索引 |
+| PALORM022 | 主键声明不受源生成支持 | P0 | 主键改为非可空单属性、setter 非 init，并使用白名单键类型 |
+| PALORM023 | 实体无可插入列 | P0 | 移除全部列的 `[IgnoreOnInsert]`，或补至少一个可写列 |
+| PALORM024 | 实体无可更新列 | P0 | 移除全部列的 `[IgnoreOnUpdate]`/`[Computed]`，或补至少一个可写非主键列 |
+| PALORM025 | [Timestamp] 标在非时间类型 | P0 | 把属性改为 `DateTime`/`DateTimeOffset` 等受支持时间类型 |
+| PALORM026 | [NotMapped] 与映射特性互斥 | P0 | 删除 `[NotMapped]`，或删除同属性上的 `[Column]`/`[OwnedJson]` 等映射特性 |
+| PALORM027 | [Converter] 与 [OwnedJson] 互斥 | P0 | 二选一：保留 `[Converter]` 或 `[OwnedJson]`，删除另一个 |
+| PALORM034 | [Key] 非默认初值让 SaveAsync 永远走 Update | P1 | 去掉主键属性初始化器（`= ...`），改由插入或自增赋值 |
+| PALORM035 | [ConcurrencyCheck]+[IgnoreOnInsert] 乐观锁基线为 0 | P1 | 删除 `[IgnoreOnInsert]`，让插入写入初始令牌值 |
+| PALORM037 | [Required] + 可空注解矛盾 | P1 | 去掉属性类型的 `?`，或改用可空类型并移除 `[Required]` |
+| PALORM040 | [TenantAware] 租户列可空（跨租户数据可见） | P1 | 把 tenant_id 属性改为非可空类型并补 NOT NULL |
+| PALORM042 | [Timestamp]+[Computed] 同标（GENERATED 列不得带 DEFAULT） | P0 | 二选一：删除 `[Computed]`，或删除 `[Timestamp]` |
+| PALORM049 | [Projection] 与 [Table] 同标 | P0 | 删除其中一个特性：实体用 `[Table]`，只读投影用 `[Projection]` |
+| PALORM050 | [Projection] 属性带 [OwnedJson] | P0 | 投影属性改为 `string` 接收原始 JSON，或移除 `[OwnedJson]` |
+| PALORM054 | SaveAsync 对 [ConcurrencyCheck] 实体必抛（UPSERT 无法遵守乐观锁） | P1 | 改用 `InsertAsync` 或 `UpdateAsync` |
+| PALORM055 | [Key(PreventIdReuse = true)] 与 AutoIncrement = false 并存 | P1 | 删除 `PreventIdReuse = true`，或把 `AutoIncrement` 改为 true |
+| PALORM057 | [Computed] 与自增 [Key] 同标 | P0 | 删除 `[Computed]`，或把主键改为 `AutoIncrement = false` |
+
+#### 列映射（12 条）
+
+| 规则 | 说明 | 层级 | 修复 |
+|------|------|------|------|
+| PALORM002 | 属性无 [Column] 建议添加 | P2 | 补 `[Column("column_name")]` 显式声明列名 |
+| PALORM020 | 索引声明非法或冲突 | P0 | 修正 `[Index]` 的名称/列集合/唯一性；同名索引合并为一条声明 |
+| PALORM021 | 多属性映射同一列名 | P0 | 改其中一个属性的 `[Column]` 名称，或删除重复映射 |
+| PALORM043 | SQL 标识符含控制字符或为空（表/列/索引/FK 名） | P0 | 把标识符改为非空且不含 C0/C1/DEL 的字面量 |
+| PALORM044 | [Computed] 表达式 NUL 或括号不平衡 | P1 | 修正表达式中的 NUL 或括号不平衡，或改为普通列 |
+| PALORM047 | [DefaultValue] 与 [Computed]/[Timestamp]/自增 [Key] 互斥 | P0 | 删除 `[DefaultValue]`，或删除冲突的 `[Computed]`/`[Timestamp]`/自增配置 |
+| PALORM048 | [DefaultValue] 表达式 NUL 或括号不平衡 | P1 | 修正表达式中的 NUL 或括号不平衡，或改用常量默认值 |
+| PALORM051 | [Column] 架构参数值域非法 | P0 | 把 Length/Precision/Scale 改为非负且 Scale≤Precision；TypeName 去空白与控制字符 |
+| PALORM052 | 索引名超最严方言上限 | P2 | 把索引名改短到 63 字符以内（PG NAMEDATALEN-1） |
+| PALORM053 | [Column(StoreAs)] 适用面非法 | P1 | 只在枚举属性上用 StoreAs；移除与 `[Converter]` 的重复通道；宽枚举改用 AsInt64 |
+| PALORM056 | MySQL 索引键超 3072 字节 | P0 | 降低 `[Column(Length)]` 使 4×Length≤3072，或把列移出索引 |
+| PALORM058 | MySQL 索引字符串列未显式声明 Length（回退 VARCHAR(255)） | P1 | 补 `[Column(Length = n)]` 显式声明，或把列移出索引与主键 |
+
+#### 查询调用（8 条）
+
+| 规则 | 说明 | 层级 | 修复 |
+|------|------|------|------|
+| PALORM005 | N+1 查询检测（循环内 From/Insert/Bulk/Save 等） | P0 | 把查询移出循环；批量场景改用 `WhereIn` 或 `BulkInsertAsync` 等批量 API |
+| PALORM031 | BulkUpdateSetBasedAsync 对 [ConcurrencyCheck] 实体调用 | P1 | 改用 `BulkUpdateBatchAsync` 或逐行 `UpdateAsync` |
+| PALORM032 | Join/Include 引用未注册实体 | P0 | 给被引用类型补 `[Table]` 并确保参与生成 |
+| PALORM033 | Select(projection) 后接终端调用必崩 | P0 | 改用 `QueryAsync<T>`/`QueryStructsAsync<T>` 物化投影 |
+| PALORM036 | #nullable disable 下引用类型不生成 IsDBNull 守卫 | P1 | 把文件或项目改为 `#nullable enable`，或显式标注可空性 |
+| PALORM059 | QueryBuilder 链式返回值被丢弃（临时接收者上无效果） | P1 | 把结果赋值给变量或继续链式调用，避免丢弃返回值 |
+| PALORM060 | Select 仅影响 ToSql/AsDryRun 预览 | P2 | 预览用 `ToSql`/`AsDryRun`；物化投影改用 `QueryStructsAsync<T>` 配 `[Projection]` |
+| PALORM063 | Compile 字面量 SQL 结构不完整 | P1 | 按诊断给出的 SQL 行列补全注释/引号/括号，或修正 `@` 占位符形态 |
+
+#### SQL 资产（3 条）
+
+| 规则 | 说明 | 层级 | 修复 |
+|------|------|------|------|
+| PALORM041 | [SqlTemplate] 同命名空间内模板名重复 | P1 | 把模板名改为命名空间内唯一，或合并为一个模板 |
+| PALORM061 | SqlFile 结构不完整（注释、引号、括号、美元引号、控制字符） | P0 | 按诊断给出的 .sql 行列补全定界符，或删除控制字符 |
+| PALORM062 | SqlFile 占位符形态非法 | P2 | 把 `@` 后的参数名改为字母或下划线开头的 `@pN` |
+
+#### 生成器契约（2 条）
+
+| 规则 | 说明 | 层级 | 修复 |
+|------|------|------|------|
+| PALORM045 | 生成器兜底：实体被跳过且无对应分析器诊断时的编译期提示 | P1 | 补同实体上其他 PALORM 诊断指出的声明；规则被抑制时恢复对应规则 |
+| PALORM046 | [SqlTemplate] 声明形状非法或生成类名冲突 | P1 | 改为 public/static/无参/非泛型方法，宿主类改 partial，名字避开关键字 |
 
 ### 基础注解 (21 个)
 
@@ -522,7 +563,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 注入 `DbOptions.QueryCache` | 全局可变状态（ADR-C）；且静态入口读共享单桶，与 `WithCache` 的连接分桶**不共享存储** |
 | `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
 | `ScopedQueryCache`（public 形态） | 默认实例由 internal `ScopedQueryCache.Default` 持有；外部注入用 `QueryCache` | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
-| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 51 = 48 + 3） |
+| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 54 = 49 + 5） |
 | `PalORM_Runtime.CommandSqls` / `CreateTableSql`（公共只读视图） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` | API-26：运行时内部字段保留，旧生成物注册兼容不受影响 |
 | `CrudMetadata.Sqls` 与 legacy 6 参构造（内部契约） | 方言 SQL（`CommandSqlsByDialect`） | 契约协议版本升至 2；旧模型程序集与新 Core 混用由版本握手拦为可读异常 |
 

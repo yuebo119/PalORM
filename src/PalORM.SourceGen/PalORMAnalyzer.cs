@@ -358,6 +358,20 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         + "NotSupportedException. Use QueryStructsAsync<T> with a [Projection] struct for projections.",
         "PalORM", DiagnosticSeverity.Info, true);
 
+    // PALORM063（2026-12-07 方案 §5.5，T5a）：Compile<T> 字面量实参的 SQL 形态检查。
+    // 用 SemanticModel.GetConstantValue 取常量（普通/逐字/原始字符串、const 字段与简单常量
+    // 表达式一并覆盖；插值串与运行期变量不追）。与 [SqlFile] 共用 SQL 词法器 L1-L8。
+    // Warning 级：Compile 的 SQL 可能来自跨方言共享常量，形态建议不应默认阻断构建
+    // （方案 §6.1）。Provider 从 DataSession<TProvider> 的类型实参推断，自定义
+    // IDbProvider 或无法解析时跳过（fail-open）。
+    // PALORM063 → internal：方案 §7 要求公开 API 快照零变化，本描述符只供
+    // SupportedDiagnostics 内部注册（规则 ID 与消息仍经编译器/IDE 公开）。其余历史描述符
+    // 保持 public 是既有事实，不因新增一条而改动它们。
+    internal static readonly DiagnosticDescriptor CompileSqlLiteralInvalid = new(
+        "PALORM063", "Compile SQL literal is structurally invalid",
+        "The SQL literal passed to Compile contains a structural error: {0}",
+        "PalORM", DiagnosticSeverity.Warning, true);
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
         [MissingPrimaryKey, ColumnNameMismatch, UnknownTable, MissingForeignKey,
          NPlusOneDetected, MissingOwnedJsonContext,
@@ -378,7 +392,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
          InvalidColumnSchemaArgs,
          IndexNameTooLong, StoreAsMisuse, KeyPreventIdReuseWithoutAutoIncrement,
          MySqlIndexColumnTooLong, ComputedAutoIncrementConflict, MySqlIndexColumnMissingLength,
-         ChainedResultDiscarded, SelectPreviewOnly];
+         ChainedResultDiscarded, SelectPreviewOnly, CompileSqlLiteralInvalid];
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -446,8 +460,32 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         context.RegisterSyntaxNodeAction(ctx =>
         {
             var invocation = (InvocationExpressionSyntax)ctx.Node;
-            if (invocation.Expression is not MemberAccessExpressionSyntax ma) return;
-            string methodName = ma.Name.Identifier.Text;
+            MemberAccessExpressionSyntax? ma;
+            string methodName;
+            if (invocation.Expression is MemberAccessExpressionSyntax access)
+            {
+                ma = access;
+                methodName = access.Name.Identifier.Text;
+            }
+            else if (invocation.Expression is MemberBindingExpressionSyntax binding)
+            {
+                // 条件访问 session?.Compile<T>(...) 的表达式是 MemberBinding，不是 MemberAccess。
+                // 此前整条回调直接返回，063 漏检；这里只补 Compile 的检查，其余诊断的既有
+                // 条件访问漏报不在本次范围（避免把 null 接收者传进需要 ma 的检查方法）。
+                ma = null;
+                methodName = binding.Name.Identifier.Text;
+            }
+            else
+            {
+                return;
+            }
+
+            if (ma is null)
+            {
+                if (methodName == "Compile")
+                    CheckCompileSqlLiteral(ctx, invocation);
+                return;
+            }
 
             // PALORM005: N+1 检测 — 循环中 From<T>() / ORM 调用
             // ITM-574：语义模型确认接收者/方法归属 PalORM 后才报（语法名匹配会误报
@@ -481,6 +519,9 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                     break;
                 case "Select":
                     CheckSelectProjection(ctx, ma, invocation);
+                    break;
+                case "Compile":
+                    CheckCompileSqlLiteral(ctx, invocation);
                     break;
             }
         }, SyntaxKind.InvocationExpression);
@@ -743,6 +784,76 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             }
         }
     }
+
+    /// <summary>PALORM063（方案 §5.5）：Compile&lt;T&gt; 第一个实参的常量 SQL 形态检查。
+    /// 只认 PalORM.Core 的 DataSession&lt;TProvider&gt;.Compile&lt;T&gt;——扩展方法/同名方法
+    /// 由 ContainingAssembly 与参数名双重限定。Provider 从类型实参推断；自定义 IDbProvider
+    /// 或无法解析时跳过（fail-open），不对未知方言做判定。</summary>
+    private static void CheckCompileSqlLiteral(
+        SyntaxNodeAnalysisContext ctx, InvocationExpressionSyntax invocation)
+    {
+        if (invocation.ArgumentList.Arguments.Count == 0) return;
+        if (!IsSqlChecksEnabled(ctx)) return;
+
+        if (ctx.SemanticModel.GetSymbolInfo(invocation, ctx.CancellationToken).Symbol
+            is not IMethodSymbol method
+            || method.Name != "Compile"
+            || method.Arity != 1
+            || method.ContainingAssembly?.Name != "PalORM.Core"
+            || method.ContainingType is not { Name: "DataSession", Arity: 1 } containing
+            || containing.TypeArguments.Length != 1
+            || method.Parameters.Length == 0
+            || method.Parameters[0].Name != "sql")
+            return;
+
+        string? provider = containing.TypeArguments[0] switch
+        {
+            { Name: "SqliteProvider", ContainingNamespace: { } ns } when ns.ToDisplayString() == "PalORM.Sqlite" => "sqlite",
+            { Name: "MySqlProvider", ContainingNamespace: { } ns } when ns.ToDisplayString() == "PalORM.MySql" => "mysql",
+            { Name: "PostgreSqlProvider", ContainingNamespace: { } ns } when ns.ToDisplayString() == "PalORM.PostgreSql" => "pg",
+            _ => null,
+        };
+        if (provider is null) return;
+
+        // 命名实参（sql: "..."）时按参数名定位；否则取第一个位置实参。
+        ArgumentSyntax? sqlArgument = null;
+        foreach (ArgumentSyntax argument in invocation.ArgumentList.Arguments)
+        {
+            if (argument.NameColon is { } nameColon)
+            {
+                if (nameColon.Name.Identifier.Text == "sql")
+                    sqlArgument = argument;
+            }
+            else
+            {
+                sqlArgument ??= argument;
+            }
+        }
+        if (sqlArgument is null) return;
+
+        Microsoft.CodeAnalysis.Optional<object?> constant =
+            ctx.SemanticModel.GetConstantValue(sqlArgument.Expression, ctx.CancellationToken);
+        if (!constant.HasValue || constant.Value is not string sql || sql.Length == 0)
+            return;  // 插值串/运行期变量/空串：编译期不可知或 Core 运行期自会拒绝
+
+        foreach (SqlLexicalValidator.SqlIssue issue in
+            SqlLexicalValidator.Validate(sql, provider, lineMap: null))
+        {
+            string detail = "line " + (issue.SourceLine + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ", column " + (issue.SourceColumn + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ": " + issue.Message;
+            ctx.ReportDiagnostic(Diagnostic.Create(
+                CompileSqlLiteralInvalid, sqlArgument.Expression.GetLocation(), detail));
+        }
+    }
+
+    /// <summary>方案 §4.8：build_property.PalORMSqlChecks = off 时分析器侧同样关闭词法检查；
+    /// 未声明或未知值按开启处理（拼错开关名不应静默关闭检查）。</summary>
+    private static bool IsSqlChecksEnabled(SyntaxNodeAnalysisContext ctx)
+        => !ctx.Options.AnalyzerConfigOptionsProvider.GlobalOptions
+                .TryGetValue("build_property.PalORMSqlChecks", out string? value)
+            || value is null
+            || !string.Equals(value, "off", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>判断方法名是否为 PalORM N+1 检测目标的查询方法。
     /// F1 修复：原清单遗漏 Bulk/Save/Get——循环内 BulkInsertAsync/SaveAsync/GetAsync 是典型 N+1。

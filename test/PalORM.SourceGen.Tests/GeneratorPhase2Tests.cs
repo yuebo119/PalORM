@@ -1291,14 +1291,15 @@ internal sealed class GeneratorPhase2Tests
 
     private static GeneratorResult RunGenerator(CSharpCompilation compilation)
     {
-        var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.Single().Options;
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            [new PalORMGenerator().AsSourceGenerator()],
-            parseOptions: parseOptions);
+        GeneratorDriver driver = GeneratorTestHost.CreateDriver(
+            compilation,
+            additionalTexts: null,
+            TestConfigOptionsProvider.Create(new Dictionary<string, string>()));
         driver = driver.RunGeneratorsAndUpdateCompilation(
             compilation,
             out Compilation outputCompilation,
             out _);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
 
         var generatedSources = driver.GetRunResult().Results
             .SelectMany(static result => result.GeneratedSources)
