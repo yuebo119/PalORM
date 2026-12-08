@@ -466,11 +466,16 @@ public struct QueryBuilder<T> where T : class, new()
         return this;
     }
 
-    /// <summary>跳过前 n 行（OFFSET）。n 不能为负；裸 OFFSET 的方言差异（SQLite/MySQL）由构建器自动处理。</summary>
+    /// <summary>跳过前 n 行（OFFSET）。n 不能为负；裸 OFFSET 的方言差异（SQLite/MySQL）由构建器自动处理。
+    /// <para>Skip(0) 是明确 no-op：不写 OFFSET 0，也不清除链上已有的 Skip（否则 .Skip(5).Skip(0)
+    /// 会意外取消分页）。此前 setter 存入 0，而构建器按 <c>HasValue</c> 判定，实际会输出
+    /// OFFSET 0 并禁用 SQLite 字面量 LIMIT 快路径；2026-12-08 Core 对抗轮修正。</para></summary>
     [MustUseReturnValue]
     public QueryBuilder<T> Skip(int n)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(n);
+        if (n == 0)
+            return this;
         _skip = n;
         return this;
     }
@@ -1645,7 +1650,7 @@ public struct QueryBuilder<T> where T : class, new()
         if (_cteName is not null) shapeHash = System.HashCode.Combine(shapeHash, _cteName);
         if (_splitQuery) shapeHash = System.HashCode.Combine(shapeHash, true);
         if (_take.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
-        if (_skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
+        if (!_take.HasValue && _skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
         if (literalTake != 0) shapeHash = System.HashCode.Combine(shapeHash, literalTake);
         if (_parameterCount != 0) shapeHash = System.HashCode.Combine(shapeHash, _parameterCount);
         return System.HashCode.Combine(shapeHash, _dialect);
@@ -1672,8 +1677,8 @@ public struct QueryBuilder<T> where T : class, new()
         // H14（2026-12-03）：_parameterCount 纳入形状键与哈希，避免带 LIMIT/OFFSET 占位符编号
         // （从 _parameterCount 起排）的查询因参数数不同而撞同一缓存 SQL。
         var shapeFields = new SqlShapeCache.ShapeFields(
-            _dialect, _splitQuery, _take.HasValue, _skip.HasValue, _tableName, _cteName, literalTake,
-            typeof(T), _parameterCount);
+            _dialect, _splitQuery, _take.HasValue, !_take.HasValue && _skip.HasValue,
+            _tableName, _cteName, literalTake, typeof(T), _parameterCount);
         int shapeHash = ComputeShapeHash(literalTake);
         if (_selectColumns is null)
         {

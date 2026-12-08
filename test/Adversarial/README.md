@@ -26,7 +26,7 @@
 |---|---|---|---|
 | SQL 词法/诊断 | L1-L8、方言矩阵、060/061/062/063、段映射、CRLF、缓存、开关 | `test/PalORM.SourceGen.Tests/Adversarial/README.md`、`SqlLexicalMatrixTests`、`SqlDiagnosticsAdversarialTests`、`CompileLiteralAdversarialTests`、`SqlLexicalFuzzTests` | 已标准化 |
 | 分析器诊断 | 54 条诊断的触发/不触发、实体形状、继承、别名、nullable、调用形态 | `AnalyzerDiagnosticsTests`、`DiagnosticCoverageTests` | 主回归齐备，按新规则追加 |
-| Core 运行时 | 空集合、批大小、分页、超时、缓存 TTL、租户/软删护栏、乐观锁、池化 | `test/PalORM.Core.Tests` 各边界/并发/故障注入套件 | 分散覆盖，新增改动按本流程补 |
+| Core 运行时 | 空集合、批大小、分页、超时、缓存 TTL、租户/软删护栏、乐观锁、池化 | `test/PalORM.Core.Tests` 各边界/并发/故障注入套件 + `CoreBoundaryAdversarialTests`（空集合/零参数/入口守卫） | 主回归齐备，新增改动按本流程补 |
 | 真库集成 | 方言差异、随机差分、边界契约、批量原子性、迁移漂移 | `test/PalORM.Integration.Tests`（Conformance/BoundaryContract 等） | 主回归齐备 |
 | 门禁脚本 | D4-D20、V1-V27、G1-G33 的判别力与盲区 | 脚本内联自检、变异探针、`test/PalORM.SourceGen.Tests/Adversarial/README.md` §1 | 按门禁逐个补 |
 | 打包/AOT | 包内容、分析器加载、AOT 发布与运行 | `scripts/test-package-contract.cs`、`PalORM.AotTest.*` | CI 矩阵覆盖 |
