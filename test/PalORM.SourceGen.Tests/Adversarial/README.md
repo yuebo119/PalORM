@@ -11,7 +11,7 @@
 | 矩阵单元 | `SqlLexicalMatrixTests` + `SqlLexicalMatrixCases` | 合法用例零误报；非法用例只命中声明码且行列正确；每个必填 (方言, 特性) 格至少 3 条合法；每个 L1-L8 至少 3 条非法；目录与必填清单双向登记（孤儿用例、重复格、未登记码均报红） |
 | 行为对抗 | `SqlDiagnosticsAdversarialTests` | 生成器诊断定位、重复运行诊断不丢失（不断言缓存命中）、开关切换、段映射空白行、CRLF、重复引用去重、`.editorconfig` 通道语义 |
 | 调用形态 | `CompileLiteralAdversarialTests` | 条件访问、Provider 别名、命名实参乱序、原始字符串/常量折叠、泛型 Provider fail-open、severity 配置 |
-| 真实 MSBuild | 仓库外临时探针（复现命令见 §6） | 061 默认阻断、`NoWarn` 关闭、`PalORMSqlChecks=off`、063 的 `.editorconfig` |
+| 真实 MSBuild | `scripts/verify-diagnostic-channels.cs`（6 场景自动探针） | 061 默认阻断、`NoWarn` 关闭、`PalORMSqlChecks=off`、063 的 `.editorconfig` |
 | 门禁变异 | `doc-consistency-check --fix` 前的临时改动 | D20 四种坏输入 + 分组标题计数 + 转义竖线，必须报红后还原 |
 
 ## 2. 用例 schema
@@ -62,18 +62,23 @@ Roslyn 不把源生成器诊断纳入 `.editorconfig` 严重度配置。不要�
 
 ## 6. 真实 MSBuild 复现
 
-在仓库外建临时项目（`C:\ai\tmp-palorm-sqlcheck` 曾用于本轮验证），指向
-`src/PalORM.Core` 与 `src/PalORM.SourceGen`（后者 `OutputItemType="Analyzer"`），加
-`AdditionalFiles Include="**/*.sql"` 与 `CompilerVisibleProperty`（`ProjectDir`、
-`PalORMSqlChecks`），然后：
+用脚本自动跑六个通道场景（每个场景独立临时项目，互不共享 bin/obj）：
 
 ```bash
-dotnet build probe.csproj -c Debug -v:m
+dotnet run --file scripts/verify-diagnostic-channels.cs
+# 保留临时项目现场排查：
+dotnet run --file scripts/verify-diagnostic-channels.cs -- --keep
 ```
 
-用 `.editorconfig` 的 `dotnet_diagnostic.PALORM061.severity = none`、`<NoWarn>` 与
-`PalORMSqlChecks=off` 分别验证三条关闭通道。临时项目不要放进仓库，避免继承仓库
-`.editorconfig` 与分析器设置。
+场景：061 默认 Error、`<NoWarn>` 关闭、`PalORMSqlChecks=off`、063 默认 Warning + `TreatWarningsAsErrors`、
+063 的 `.editorconfig` none、061 的 `.editorconfig` none（预期仍失败，锁定 Roslyn 行为）。
+脚本退出码 0 表示 6/6 符合预期；不符时打印实际输出。
+
+手工复现方式（脚本不可用时）：在仓库外建临时项目，指向 `src/PalORM.Core`、`src/PalORM.Sqlite`
+与 `src/PalORM.SourceGen`（后者 `OutputItemType="Analyzer"`），加
+`AdditionalFiles Include="**/*.sql"` 与 `CompilerVisibleProperty`（`ProjectDir`、
+`PalORMSqlChecks`），再用 `dotnet build` 分别验证三条关闭通道。临时项目不要放进仓库，
+避免继承仓库 `.editorconfig` 与分析器设置。
 
 ## 7. 新增用例的检查清单
 

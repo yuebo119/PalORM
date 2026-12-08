@@ -297,13 +297,17 @@ public sealed class SqlDiagnosticsAdversarialTests
         string sql,
         string? sqlChecks = null,
         IReadOnlyDictionary<string, string>? fileConfig = null,
-        string extraMethod = "")
+        string extraMethod = "",
+        string? provider = null)
     {
+        string sqlFileAttribute = provider is null
+            ? """[SqlFile("Queries/get.sql")]"""
+            : $$"""[SqlFile("Queries/get.sql", Provider = "{{provider}}")]""";
         string source = $$"""
             using PalORM;
             public static partial class Queries
             {
-                [SqlFile("Queries/get.sql")]
+                {{sqlFileAttribute}}
                 public static partial string Get();
                 {{extraMethod}}
             }
@@ -335,6 +339,33 @@ public sealed class SqlDiagnosticsAdversarialTests
                 .SelectMany(static r => r.GeneratedSources)
                 .ToDictionary(static g => g.HintName, static g => g.SourceText.ToString(), StringComparer.Ordinal),
             runResult.Diagnostics);
+    }
+
+    [Test]
+    public async Task ProviderWithSurroundingWhitespace_IsNormalized()
+    {
+        // 属性值两侧空白不应被当成未识别 Provider；与 NormalizeProvider 的 Trim 同口径。
+        GeneratorTestHost.GeneratorResult result = RunWithSql("SELECT 1;", provider: " pg ");
+
+        string source = result.GeneratedSources[
+            result.GeneratedSources.Keys.Single(k => k.StartsWith("SqlFile", StringComparison.Ordinal))];
+        await Assert.That(source).DoesNotContain("Obsolete(");
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM061")).IsFalse();
+    }
+
+    [Test]
+    public async Task BlankProvider_BehavesAsUnspecified()
+    {
+        // 空白 Provider 等价于未指定：只取 @all 段，不把空串当成非法 Provider。
+        GeneratorTestHost.GeneratorResult result = RunWithSql(
+            "-- @all\nSELECT 1;\n-- @pg\nSELECT 2;",
+            provider: "   ");
+
+        string source = result.GeneratedSources[
+            result.GeneratedSources.Keys.Single(k => k.StartsWith("SqlFile", StringComparison.Ordinal))];
+        await Assert.That(source).DoesNotContain("Obsolete(");
+        await Assert.That(source).Contains("SELECT 1;");
+        await Assert.That(source).DoesNotContain("SELECT 2;");
     }
 
     [Test]

@@ -30,6 +30,7 @@
 | Core 运行时 | 空集合、批大小、分页、超时、缓存 TTL、租户/软删护栏、乐观锁、池化 | `test/PalORM.Core.Tests` 各边界/并发/故障注入套件 + `CoreBoundaryAdversarialTests`（空集合/零参数）+ `CoreGuardAdversarialTests`（软删在批量 UPSERT/集合更新/fluent UPDATE 的组合） | 主回归齐备，新增改动按本流程补 |
 | 真库集成 | 方言差异、随机差分、边界契约、批量原子性、迁移漂移、软删/UPSERT 护栏三方言 | `test/PalORM.Integration.Tests`（Conformance/BoundaryContract、`BulkMergeSoftDeleteGuardTests` 等） | 主回归齐备 |
 | 门禁脚本 | D4-D20、V1-V27、G1-G33 的判别力与盲区 | 脚本内联自检、变异探针、`test/PalORM.SourceGen.Tests/Adversarial/README.md` §1 | 按门禁逐个补 |
+| 诊断通道 | 061/062/063 在真实 MSBuild 下的默认阻断与关闭通道 | `scripts/verify-diagnostic-channels.cs`（6 场景，临时项目隔离） | 已机械化，按需运行 |
 | 打包/AOT | 包内容、分析器加载、AOT 发布与运行 | `scripts/test-package-contract.cs`、`PalORM.AotTest.*` | CI 矩阵覆盖 |
 
 ## 4. 新增改动的检查清单

@@ -212,11 +212,13 @@ public sealed class SqlLexicalValidatorTests
     [Test]
     [Arguments("postgresql", "pg")]
     [Arguments("pg", "pg")]
+    [Arguments(" pg ", "pg")]
     [Arguments("MySQL", "mysql")]
     [Arguments("my", "mysql")]
     [Arguments("sqlite", "sqlite")]
     [Arguments("sq", "sqlite")]
     [Arguments("postgres", null)]
+    [Arguments("   ", null)]
     [Arguments(null, null)]
     public async Task NormalizeProvider_FollowsSectionWhitelist(string? input, string? expected)
     {

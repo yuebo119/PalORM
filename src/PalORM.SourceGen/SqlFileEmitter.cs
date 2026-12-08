@@ -381,16 +381,22 @@ internal static class SqlFileEmitter
             + "未识别 Provider 与「段全不匹配」两类诊断需独立分支。拆分会破坏单遍扫描语义。")]
     private static SqlSectionResolution ResolveProviderSections(string sql, string? targetProvider)
     {
-        // 将 provider 名标准化为短前缀；不在白名单的显式 Provider 视为拼写错误（ITM-564）
+        // 将 provider 名标准化为短前缀；不在白名单的显式 Provider 视为拼写错误（ITM-564）。
+        // Trim 与 SqlLexicalValidator.NormalizeProvider 同口径：属性值两侧空白不应变成
+        // "未识别 Provider"，空白/空串按未指定处理（与特性默认值 null 等价）。
+        string? trimmedProvider = targetProvider?.Trim();
         string? unrecognized = null;
-        string? target = targetProvider?.ToLowerInvariant() switch
+        string? target = null;
+        if (trimmedProvider is { Length: > 0 })
         {
-            null => null,
-            "postgresql" or "pg" => "pg",
-            "mysql" or "my" => "mysql",
-            "sqlite" or "sq" => "sqlite",
-            var other => Unrecognized(other, ref unrecognized)
-        };
+            target = trimmedProvider.ToLowerInvariant() switch
+            {
+                "postgresql" or "pg" => "pg",
+                "mysql" or "my" => "mysql",
+                "sqlite" or "sq" => "sqlite",
+                var other => Unrecognized(other, ref unrecognized)
+            };
+        }
 
         var lines = sql.Split('\n');
         var result = new StringBuilder(sql.Length);
