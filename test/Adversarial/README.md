@@ -26,7 +26,7 @@
 | 域 | 攻击面 | 现有载体 | 状态 |
 |---|---|---|---|
 | SQL 词法/诊断 | L1-L8、方言矩阵、060/061/062/063、段映射、CRLF、缓存、开关 | `test/PalORM.SourceGen.Tests/Adversarial/README.md`、`SqlLexicalMatrixTests`、`SqlDiagnosticsAdversarialTests`、`CompileLiteralAdversarialTests`、`SqlLexicalFuzzTests` | 已标准化 |
-| 分析器诊断 | 54 条诊断的触发/不触发、实体形状、继承、别名、nullable、调用形态 | `AnalyzerDiagnosticsTests`、`DiagnosticCoverageTests` | 主回归齐备，按新规则追加 |
+| 分析器诊断 | 54 条诊断的触发/不触发、实体形状、继承、别名、nullable、调用形态 | `AnalyzerDiagnosticsTests`、`AnalyzerNegativeCoverageTests`、`DiagnosticCoverageTests` | 主回归齐备；每 ID 至少两个独立 `[Test]` 方法由覆盖门禁机械校验 |
 | Core 运行时 | 空集合、批大小、分页、超时、缓存 TTL、租户/软删护栏、乐观锁、池化 | `test/PalORM.Core.Tests` 各边界/并发/故障注入套件 + `CoreBoundaryAdversarialTests`（空集合/零参数）+ `CoreGuardAdversarialTests`（软删在批量 UPSERT/集合更新/fluent UPDATE 的组合） | 主回归齐备，新增改动按本流程补 |
 | 真库集成 | 方言差异、随机差分、边界契约、批量原子性、迁移漂移、软删/UPSERT 护栏三方言 | `test/PalORM.Integration.Tests`（Conformance/BoundaryContract、`BulkMergeSoftDeleteGuardTests` 等） | 主回归齐备 |
 | 门禁脚本 | D4-D20、V1-V27、G1-G33 的判别力与盲区 | 脚本内联自检、变异探针、`test/PalORM.SourceGen.Tests/Adversarial/README.md` §1 | 按门禁逐个补 |
@@ -40,6 +40,7 @@
 3. 涉及诊断通道（分析器/生成器/编译器）时，必须有一个真实工具链探针，不能只用单元宿主。
 4. 涉及门禁或文档时，必须有一个变异探针证明旧实现会漏。
 5. 无法测试的部分写进已知限制，注明为何不可测与替代证据。
+6. 诊断规则至少一条触发用例加一条"合法形状不误报"用例；同一 ID 由单一测试方法同时承担两向不算覆盖，`AllDiagnosticIds_HaveAtLeastTwoTestMethods` 会报红。
 
 ## 5. 确定性要求
 

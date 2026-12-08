@@ -63,6 +63,32 @@ public sealed class DiagnosticCoverageTests
     }
 
     [Test]
+    public async Task AllDiagnosticIds_HaveAtLeastTwoTestMethods()
+    {
+        // 覆盖假绿防线（2026-12-08 测试系统审计）：只要求 ID"在任何测试里出现过"，
+        // 一个单方法引用无法同时证明触发与不触发。要求每个 ID 至少两个独立 [Test] 方法引用。
+        string root = TestRepo.Root();
+        HashSet<string> diagnosticIds = CollectDiagnosticIds(root);
+        Dictionary<string, HashSet<string>> references = CollectTestMethodsById(root);
+
+        List<string> thin = FindThinCoverage(diagnosticIds, references, minimum: 2);
+        await Assert.That(string.Join(",", thin)).IsEmpty()
+            .Because("每个诊断 ID 至少由两个独立 [Test] 方法引用；单方法覆盖不足以同时证明触发与不触发");
+    }
+
+    [Test]
+    public async Task Guard_ReportsSyntheticThinCoverage()
+    {
+        var references = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
+        {
+            ["PALORM001"] = ["a.cs#1"],
+            ["PALORM002"] = ["a.cs#1", "a.cs#2"],
+        };
+        List<string> thin = FindThinCoverage(["PALORM001", "PALORM002"], references, minimum: 2);
+        await Assert.That(string.Join(",", thin)).IsEqualTo("PALORM001:1");
+    }
+
+    [Test]
     public async Task Exemptions_HaveReasons()
     {
         List<string> problems = [.. Exemptions.Where(static pair => string.IsNullOrWhiteSpace(pair.Value))
@@ -78,6 +104,71 @@ public sealed class DiagnosticCoverageTests
         HashSet<string> tested = [.. ids.Where(static id => id != "PALORM046")];
         List<string> uncovered = [.. DiagnosticCoverage.FindUncovered(ids, tested, Exemptions)];
         await Assert.That(string.Join(",", uncovered)).IsEqualTo("PALORM046");
+    }
+
+    private static List<string> FindThinCoverage(
+        IEnumerable<string> diagnosticIds,
+        Dictionary<string, HashSet<string>> references,
+        int minimum)
+    {
+        var thin = new List<string>();
+        foreach (string id in diagnosticIds.OrderBy(static x => x, StringComparer.Ordinal))
+        {
+            int count = references.TryGetValue(id, out HashSet<string>? methods) ? methods.Count : 0;
+            if (count < minimum) thin.Add($"{id}:{count}");
+        }
+        return thin;
+    }
+
+    /// <summary>每个 ID → 引用它的独立 [Test] 方法集合。方法以行首 [Test] 切分，
+    /// 注释剥离后只认方法体内的 ID 字面量；不再把"任何位置出现一次"当成覆盖。</summary>
+    private static Dictionary<string, HashSet<string>> CollectTestMethodsById(string root)
+    {
+        var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (string project in (string[])["PalORM.SourceGen.Tests", "PalORM.Core.Tests"])
+        {
+            string dir = Path.Combine(root, "test", project);
+            if (!Directory.Exists(dir)) continue;
+            foreach (string file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
+            {
+                if (IsBuildArtifact(file)) continue;
+                CollectMethodReferences(File.ReadAllText(file), file, map);
+            }
+        }
+        return map;
+    }
+
+    private static bool IsBuildArtifact(string file)
+        => file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+        || file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
+
+    private static void CollectMethodReferences(
+        string text, string file, Dictionary<string, HashSet<string>> map)
+    {
+        string[] lines = StripComments(text).Split('\n');
+        int methodIndex = -1;
+        foreach (string line in lines)
+        {
+            if (line.TrimStart().StartsWith("[Test]", StringComparison.Ordinal))
+            {
+                methodIndex++;
+                continue;
+            }
+            if (methodIndex < 0) continue;
+            foreach (string id in ExtractIds(line))
+                AddReference(map, id, $"{file}#{methodIndex}");
+        }
+    }
+
+    private static void AddReference(
+        Dictionary<string, HashSet<string>> map, string id, string methodKey)
+    {
+        if (!map.TryGetValue(id, out HashSet<string>? methods))
+        {
+            methods = new HashSet<string>(StringComparer.Ordinal);
+            map[id] = methods;
+        }
+        methods.Add(methodKey);
     }
 
     /// <summary>源码侧 ID：只认双引号字符串字面量里的 PALORMxxx（描述符 id 的写法）。
