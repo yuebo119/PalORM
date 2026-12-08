@@ -22,6 +22,55 @@ internal static class DiagnosticCoverage
         }
         return uncovered;
     }
+
+    /// <summary>剥离行注释与块注释，保留字符串字面量（诊断 ID 的合法载体）。
+    /// 块注释跨行跟踪：注释掉的描述符不得计入源码 ID 集合，否则"54 个 ID"可被注释凑数。</summary>
+    public static string StripComments(string text)
+    {
+        var builder = new System.Text.StringBuilder(text.Length);
+        bool inBlock = false;
+        foreach (string line in text.Split('\n'))
+            builder.Append(StripLine(line, ref inBlock)).Append('\n');
+        return builder.ToString();
+    }
+
+    private static string StripLine(string line, ref bool inBlock)
+    {
+        var builder = new System.Text.StringBuilder(line.Length);
+        int index = 0;
+        while (index < line.Length)
+        {
+            if (inBlock)
+            {
+                int end = line.IndexOf("*/", index, StringComparison.Ordinal);
+                if (end < 0) break;
+                inBlock = false;
+                index = end + 2;
+                continue;
+            }
+
+            (int start, bool block) = FindNextComment(line, index);
+            if (start < 0)
+            {
+                builder.Append(line, index, line.Length - index);
+                break;
+            }
+            builder.Append(line, index, start - index);
+            if (!block) break; // 行注释吞掉余下内容
+            inBlock = true;
+            index = start + 2;
+        }
+        return builder.ToString();
+    }
+
+    private static (int Start, bool Block) FindNextComment(string line, int from)
+    {
+        int lineComment = line.IndexOf("//", from, StringComparison.Ordinal);
+        int blockComment = line.IndexOf("/*", from, StringComparison.Ordinal);
+        if (lineComment < 0 && blockComment < 0) return (-1, false);
+        if (blockComment < 0 || (lineComment >= 0 && lineComment < blockComment)) return (lineComment, false);
+        return (blockComment, true);
+    }
 }
 
 public sealed class DiagnosticCoverageTests
@@ -94,6 +143,20 @@ public sealed class DiagnosticCoverageTests
         List<string> problems = [.. Exemptions.Where(static pair => string.IsNullOrWhiteSpace(pair.Value))
             .Select(static pair => pair.Key)];
         await Assert.That(string.Join(",", problems)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Guard_IgnoresBlockAndLineCommentedIds()
+    {
+        // 与 D17/D20 同口径：注释掉的描述符不得计入 ID 集合，否则"54 个 ID"可被注释凑数。
+        const string source = "a /* \"PALORM999\" */ b // \"PALORM998\"\n"
+            + "/* 跨行\n\"PALORM997\" */ c \"PALORM001\"";
+        string stripped = DiagnosticCoverage.StripComments(source);
+
+        await Assert.That(stripped.Contains("PALORM999", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(stripped.Contains("PALORM998", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(stripped.Contains("PALORM997", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(stripped.Contains("PALORM001", StringComparison.Ordinal)).IsTrue();
     }
 
     [Test]
@@ -184,11 +247,9 @@ public sealed class DiagnosticCoverageTests
             {
                 continue;
             }
-            foreach (string line in File.ReadLines(file))
+            foreach (string line in StripComments(File.ReadAllText(file)).Split('\n'))
             {
-                int comment = line.IndexOf("//", StringComparison.Ordinal);
-                string code = comment >= 0 ? line[..comment] : line;
-                foreach (string id in ExtractIds(code))
+                foreach (string id in ExtractIds(line))
                     ids.Add(id);
             }
         }
@@ -201,11 +262,9 @@ public sealed class DiagnosticCoverageTests
     {
         HashSet<string> ids = new(StringComparer.Ordinal);
         string file = Path.Combine(root, "src", "PalORM.SourceGen", "PalORMAnalyzer.cs");
-        foreach (string line in File.ReadLines(file))
+        foreach (string line in StripComments(File.ReadAllText(file)).Split('\n'))
         {
-            int comment = line.IndexOf("//", StringComparison.Ordinal);
-            string code = comment >= 0 ? line[..comment] : line;
-            foreach (string id in ExtractIds(code))
+            foreach (string id in ExtractIds(line))
                 ids.Add(id);
         }
         return ids;
@@ -246,14 +305,5 @@ public sealed class DiagnosticCoverageTests
         }
     }
 
-    private static string StripComments(string text)
-    {
-        var builder = new System.Text.StringBuilder(text.Length);
-        foreach (string line in text.Split('\n'))
-        {
-            int comment = line.IndexOf("//", StringComparison.Ordinal);
-            builder.Append(comment >= 0 ? line[..comment] : line).Append('\n');
-        }
-        return builder.ToString();
-    }
+    private static string StripComments(string text) => DiagnosticCoverage.StripComments(text);
 }
