@@ -705,6 +705,17 @@ if (!readmeZh.Contains($"{analyzerIds.Count} 分析器 + {generatorIds.Count} �
     d17Bad.Add($"README.md 未声明 {analyzerIds.Count} 分析器 + {generatorIds.Count} 生成器");
 if (!readmeEn.Contains($"{diagnosticTotal} Roslyn diagnostics", StringComparison.Ordinal))
     d17Bad.Add($"README.en.md 未声明 {diagnosticTotal} Roslyn diagnostics");
+// 2026-12-08 扩面：badge 与英文对比表是同一事实的另两处副本，此前不在检查范围，
+// 曾实测出现 badge 写 49、英文表写 52（49+3）而同文件正文已是 54（49+5）。
+var badgeCount = new Regex(@"diagnostics-(\d+)_rules");
+foreach (var (docName, docText) in new[] { ("README.md", readmeZh), ("README.en.md", readmeEn) })
+{
+    var badgeMatch = badgeCount.Match(docText);
+    if (badgeMatch.Success && badgeMatch.Groups[1].Value != diagnosticTotal.ToString(CultureInfo.InvariantCulture))
+        d17Bad.Add($"{docName} badge 写 {badgeMatch.Groups[1].Value} rules，实际 {diagnosticTotal}");
+}
+if (!readmeEn.Contains($"{diagnosticTotal} rules ({analyzerIds.Count} analyzers + {generatorIds.Count} generators)", StringComparison.Ordinal))
+    d17Bad.Add($"README.en.md 对比表未声明 {diagnosticTotal} rules ({analyzerIds.Count} analyzers + {generatorIds.Count} generators)");
 if (d17Bad.Count == 0)
 {
     Pass($"D17 诊断计数声明一致（{diagnosticTotal} = {analyzerIds.Count} 分析器 + {generatorIds.Count} 生成器）");
