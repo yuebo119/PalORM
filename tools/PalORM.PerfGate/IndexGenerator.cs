@@ -223,13 +223,16 @@ internal static class IndexGenerator
 
     private static void AppendAllRuns(StringBuilder md, List<PerfResultEnvelope> runs)
     {
-        md.AppendLine("## 全部批次（倒序）");
+        // 2026-11-02 用户反馈报告过长：默认只列最近 20 批（含失败批的规律在最近窗口内可见），
+        // 完整列表留在结果库目录；需要全量时用 `PerfCli index` 单独生成。
+        const int MaxBatchRows = 20;
+        md.AppendLine("## 最近批次（倒序，最多 20 条）");
         md.AppendLine();
-        md.AppendLine("> `失败登记` 列让**跨批次反复出现的失败**可见（上一节只展开最近一批）。");
+        md.AppendLine("> `失败登记` 列让**跨批次反复出现的失败**可见（上一节只展开最近一批）；完整批次列表见 `bench/results/`。");
         md.AppendLine();
         md.AppendLine("| 夹具 | 时间 | 提交 | 版本 | 标签 | 健康度 | 健康度依据(StdDev/Mean) | 项数 | 失败登记 | 耗时 s |");
         md.AppendLine("|---|---|---|---|---|---|---:|---:|---:|---:|");
-        foreach (PerfResultEnvelope r in runs)
+        foreach (PerfResultEnvelope r in runs.Take(MaxBatchRows))
         {
             int failures = FailureSections(r).Count;
             md.AppendLine(CultureInfo.InvariantCulture,
@@ -241,7 +244,7 @@ internal static class IndexGenerator
         md.AppendLine();
     }
 
-    /// <summary>关键项速览：只列 PalORM 臂、且同批内有地板的项（比值可比）。
+    /// <summary>关键项速览：只列 PalORM 臂、且同批内有基准的项（比值可比）。
     /// 项名跨夹具不一致（GetByKey / FirstOrDefault&lt;T&gt; / ADO_NET_QueryAll 等），
     /// 故按夹具分组列出，不做跨夹具对齐——对齐是人的判断，不是脚本的。</summary>
     private static void AppendKeyItems(StringBuilder md, List<PerfResultEnvelope> runs)
@@ -265,7 +268,7 @@ internal static class IndexGenerator
                 $"### {r.Harness}（{r.Timestamp} · `{r.Commit}` · 健康度 {Health(r)}）");
             md.AppendLine();
             // 中位 µs 是比值基数（2026-10-02），必须与比值同列呈现；均值保留供判读计时离群。
-            md.AppendLine("| 项 | 方言 | 档位 | 中位 µs | 均值 µs | 比值(对地板) | 分配 B/op | 往返/op | prepared 复用 |");
+            md.AppendLine("| 项 | 方言 | 档位 | 中位 µs | 均值 µs | 比值(对基准) | 分配 B/op | 往返/op | prepared 复用 |");
             md.AppendLine("|---|---|---:|---:|---:|---:|---:|---:|---:|");
             foreach (PerfResultItem i in palorm
                 .OrderBy(static i => i.Dialect, StringComparer.Ordinal)

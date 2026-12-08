@@ -3,8 +3,10 @@ using System.Diagnostics.Metrics;
 
 namespace PalORM;
 
-/// <summary>查询缓存抽象（ADR-C）。经 <see cref="DbOptions.QueryCache"/> 注入到会话，
-/// 替代进程级静态状态；未注入时各会话使用进程级共享的 <see cref="BoundedQueryCache"/> 默认实例。</summary>
+/// <summary>查询缓存抽象（ADR-C）。经 <see cref="DbOptions.QueryCache"/> 注入到会话；
+/// 未注入时的默认实例由 <see cref="ScopedQueryCache.Default"/> 内部持有（<c>ScopedQueryCache</c>，
+/// 按连接指纹与方言分桶）——不是 <see cref="BoundedQueryCache"/> 单实例（P2-5/T28 订正：
+/// 原摘要称"默认 BoundedQueryCache"，与分桶实现不符）。</summary>
 public interface IQueryCache
 {
     /// <summary>尝试获取缓存值。实现应在读取时清理过期条目。</summary>
@@ -120,7 +122,7 @@ public sealed class BoundedQueryCache : IQueryCache
             // S1066: 内层 if 不能与外层合并——TryRemove 必须在"条目存在但过期/类型不符"时执行，
             // 合并到外层条件会跳过 TryRemove。
 #pragma warning disable S1066
-            if (!entry.IsExpired())
+            if (!entry.IsExpired(PalORMClock.Now))
             {
                 // ITM-558：两个实体类型误用同一 WithCache key 时，硬强转会抛不含 key 的
                 // InvalidCastException。类型不匹配按 miss 处理并移除旧条目——后写者胜，
@@ -159,12 +161,9 @@ public sealed class BoundedQueryCache : IQueryCache
         // 与否递减），语义为近似值且无单向漂移累积。
         // 满员时只拒新键：既有键的更新必须放行（原语义——读路径依赖"后写者胜"，且
         // ContainsKey 是 O(1) 查表，比原实现每次付的 Count 全分段锁扫描便宜得多）。
-        if (Volatile.Read(ref _approximateCount) >= _maxEntries && !_cache.ContainsKey(key))
-        {
-            EvictExpired();
-            if (Volatile.Read(ref _approximateCount) >= _maxEntries) return;
-        }
-        var entry = new CacheEntry(value, ttl ?? TimeSpan.FromMinutes(5));
+        if (!TryEnsureCapacityForNewKey(key))
+            return;
+        var entry = new CacheEntry(value, ComputeExpiresAtTicks(ttl ?? TimeSpan.FromMinutes(5)));
         // 计数只在"新键成功入表"时自增。不能用 TryAdd 失败后直接索引器覆盖：
         // 失败与覆盖之间若另一线程移除该键（过期/类型不符），索引器会重新插入但不经过
         // TryAdd 分支，计数漏一次 Increment 且单向向下漂移（2026-10-22 审计 C4）。
@@ -190,50 +189,126 @@ public sealed class BoundedQueryCache : IQueryCache
         Volatile.Write(ref _approximateCount, 0);
     }
 
+    private bool TryEnsureCapacityForNewKey(string key)
+    {
+        if (Volatile.Read(ref _approximateCount) < _maxEntries || _cache.ContainsKey(key))
+            return true;
+        EvictExpired();
+        if (Volatile.Read(ref _approximateCount) < _maxEntries)
+            return true;
+        int exact = _cache.Count;
+        Volatile.Write(ref _approximateCount, exact);
+        return exact < _maxEntries;
+    }
+
+    private static long ComputeExpiresAtTicks(TimeSpan effectiveTtl)
+    {
+        long now = PalORMClock.Now;
+        if (effectiveTtl <= TimeSpan.Zero)
+            return now;
+        long maxDelta = long.MaxValue - now;
+        if (effectiveTtl.TotalMilliseconds >= maxDelta)
+            return long.MaxValue;
+        return now + (long)effectiveTtl.TotalMilliseconds;
+    }
+
     private void EvictExpired()
     {
-        // 物化到 List 后再 TryRemove——避免迭代中修改 ConcurrentDictionary 引发枚举器失效。
-        var expired = _cache.Where(static p => p.Value.IsExpired()).ToList();
-        if (expired.Count > 0)
+        // H5 + OPT-13（2026-12-03）：ConcurrentDictionary 支持遍历期间安全 TryRemove，
+        // 原地淘汰零 LINQ/List 分配，且按实际移除数上报 _evictions（避免多线程重复计数）。
+        long now = PalORMClock.Now;
+        int removed = 0;
+        foreach (KeyValuePair<string, CacheEntry> pair in _cache)
         {
-            _evictions.Add(expired.Count);
-            int removed = 0;
-            foreach (var pair in expired)
-                removed += _cache.TryRemove(pair) ? 1 : 0;
-            if (removed > 0)
-                Interlocked.Add(ref _approximateCount, -removed);
+            if (!pair.Value.IsExpired(now))
+                continue;
+            if (_cache.TryRemove(pair))
+                removed++;
+        }
+        if (removed > 0)
+        {
+            _evictions.Add(removed);
+            Interlocked.Add(ref _approximateCount, -removed);
         }
     }
 
-    private sealed class CacheEntry(object value, TimeSpan ttl)
+    private sealed class CacheEntry(object value, long expiresAtTicks)
     {
         public object Value { get; } = value;
         // A5（2026-10-01 全 API 逐项轮）：TTL 改单调时钟 Environment.TickCount64——原注释
         // "需处理 49.7 天回绕"只对 int TickCount 成立；TickCount64 为 64 位毫秒、不回绕，
         // 且消除 NTP 回拨下条目超期存活（墙钟回退时旧实现 IsExpired 读到更小 Now）。
-        // 命中路径同时省一次墙钟读取。ttl 为负时到期时刻落在过去、立即过期——与
-        // UtcNow.Add(负) 旧行为一致；TimeSpan.MaxValue 量级（约 9.2e14 ms）不溢出 long。
-        private long ExpiresAtTicks { get; } = Environment.TickCount64 + (long)ttl.TotalMilliseconds;
-        public bool IsExpired() => Environment.TickCount64 > ExpiresAtTicks;
+        // 2026-10-31：时钟经 PalORMClock 注入，测试可推进时间而不真实等待。
+        private long ExpiresAtTicks { get; } = expiresAtTicks;
+        public bool IsExpired(long now) => now >= ExpiresAtTicks;
     }
 }
 
-/// <summary>进程级静态缓存外观——兼容既有 <c>CacheStore.Clear()</c> 调用方。
-/// 内部委托给默认 <see cref="BoundedQueryCache"/> 实例；新代码请使用
-/// <see cref="DbOptions.QueryCache"/> 注入会话级缓存（ADR-C）。</summary>
-public static class CacheStore
+/// <summary>按连接指纹与方言分桶的查询缓存（F02，2026-12-04，P0-02）。
+/// <para><b>为什么需要分桶</b>：进程级默认缓存（<see cref="ScopedQueryCache.Default"/>）原为单一
+/// <see cref="BoundedQueryCache"/> 实例——多库部署（同进程连多个数据库/多个连接串）下，
+/// 两个库上的同名表 + 同 key 查询会互相命中对方的结果集（静默串库数据）。分桶后
+/// 跨连接结构性不命中。</para>
+/// <para><b>桶键</b>：连接串指纹（<see cref="ConnectionStringFingerprint"/>，不含明文）异或方言。
+/// 指纹碰撞仅表现为两个连接共享桶（回退到现状语义，不会错误命中——桶内键仍含形状哈希与
+/// 租户作用域；形状哈希含方言）。</para>
+/// <para><b>容量纪律</b>：每桶继承 <see cref="BoundedQueryCache"/> 的 1024 上限；
+/// 桶总数上限 <see cref="MaxBuckets"/>，超限的新连接回退到共享桶（退化为现状，不会更差）。
+/// 桶表本身以 <see cref="ConcurrentDictionary{TKey,TValue}"/> 承载，稳态命中零锁。</para>
+/// <para><b>7.2.0 收敛（P2-6/T28）</b>：本版起改为 internal——公共形态误导外部注入
+///（接口方法只读写共享桶，<c>Resolve</c> 是 internal，外部 <c>new ScopedQueryCache()</c>
+/// 永远拿不到分桶能力）。默认实例由 <see cref="Default"/> 内部持有，用户无需创建。</para></summary>
+internal sealed class ScopedQueryCache : IQueryCache
 {
-    /// <summary>未注入 QueryCache 的会话共享的默认实例（容量 1024）。</summary>
-    internal static BoundedQueryCache Default { get; } = new();
+    /// <summary>未注入 QueryCache 的会话共享的默认实例（按连接指纹与方言分桶）。
+    /// 每个连接桶容量 1024；桶总数上限见 <see cref="MaxBuckets"/>。</summary>
+    internal static ScopedQueryCache Default { get; } = new();
 
-    /// <summary>尝试获取缓存值。过期条目在读取时移除，避免无界驻留。</summary>
-    public static bool TryGet<T>(string key, out T? value) where T : class
-        => Default.TryGet(key, out value);
+    /// <summary>解析默认缓存的连接桶——QueryBuilder 构造时按主连接串指纹 + 方言调用。</summary>
+    internal static IQueryCache ResolveDefaultBucket(ulong scopeKey) => Default.Resolve(scopeKey);
 
-    /// <summary>设置缓存值。</summary>
-    public static void Set<T>(string key, T value, TimeSpan? ttl = null) where T : class
-        => Default.Set(key, value, ttl);
+    /// <summary>桶总数上限——超限的新连接回退共享桶。</summary>
+    internal const int MaxBuckets = 32;
 
-    /// <summary>清除所有缓存。</summary>
-    public static void Clear() => Default.Clear();
+    private readonly ConcurrentDictionary<ulong, BoundedQueryCache> _buckets = new();
+    private readonly BoundedQueryCache _shared = new();
+    private readonly Lock _bucketGate = new();
+
+    /// <summary>解析（或创建）连接指纹对应的桶。稳态路径零锁。</summary>
+    internal IQueryCache Resolve(ulong scopeKey)
+    {
+        if (_buckets.TryGetValue(scopeKey, out BoundedQueryCache? existing))
+            return existing;
+        lock (_bucketGate)
+        {
+            if (_buckets.TryGetValue(scopeKey, out existing))
+                return existing;
+            if (_buckets.Count >= MaxBuckets)
+                return _shared;
+            var created = new BoundedQueryCache();
+            _buckets[scopeKey] = created;
+            return created;
+        }
+    }
+
+    /// <summary>当前桶数（诊断与测试观测）。</summary>
+    internal int BucketCount => _buckets.Count;
+
+    /// <inheritdoc />
+    public bool TryGet<T>(string key, out T? value) where T : class
+        => _shared.TryGet(key, out value);
+
+    /// <inheritdoc />
+    public void Set<T>(string key, T value, TimeSpan? ttl = null) where T : class
+        => _shared.Set(key, value, ttl);
+
+    /// <inheritdoc />
+    public void Clear()
+    {
+        _shared.Clear();
+        foreach (BoundedQueryCache bucket in _buckets.Values)
+            bucket.Clear();
+        _buckets.Clear();
+    }
 }
+

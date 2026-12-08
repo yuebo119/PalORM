@@ -17,7 +17,12 @@ internal static class MemberResolver
         Justification = "可变静态字段是惰性缓存的语义本体；写入只在注册表查找成功后发生一次。")]
     private static class ColumnMapPer<TEntity>
     {
-        internal static IReadOnlyDictionary<string, string>? Map;
+        // DIG-A1（2026-11-24）：与 EntityInfoCache.Per<T> 同型——值与代际必须原子可见。
+        // 旧实现用两个独立静态字段，写先 Map 后代际、读先 Map 后代际，注册代际切换的并发窗口
+        // 内可读到「旧映射配新代际」，过期列名被当当前版本用。合并成单个 volatile 不可变引用。
+        internal static volatile ColumnMapEntry? Current;
+
+        internal sealed record ColumnMapEntry(IReadOnlyDictionary<string, string> Map, int Generation);
     }
 
     /// <summary>从表达式提取属性名（MemberExpression 或 UnaryExpression 包装的 MemberExpression）。
@@ -26,7 +31,14 @@ internal static class MemberResolver
     internal static string GetMemberName<TEntity, TKey>(Expression<Func<TEntity, TKey>> member)
     {
         if (member.Body is MemberExpression { Expression: ParameterExpression } memberExpression) return memberExpression.Member.Name;
-        if (member.Body is UnaryExpression { Operand: MemberExpression { Expression: ParameterExpression } unaryExpression }) return unaryExpression.Member.Name;
+        if (member.Body is UnaryExpression
+            {
+                NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked,
+                Operand: MemberExpression { Expression: ParameterExpression } unaryExpression,
+            })
+        {
+            return unaryExpression.Member.Name;
+        }
         throw new InvalidOperationException(
             $"Cannot resolve a direct member of '{typeof(TEntity).Name}' from {member.Body}. " +
             "Nested member expressions (x => x.Nav.Prop) are not supported; reference a direct property.");
@@ -38,14 +50,28 @@ internal static class MemberResolver
     /// 列名时该形态永不自查得出。调用面（QueryBuilder 的 GetColumnName/GetQualifiedColumnName）
     /// 恒以已注册实体 T 为约束（From&lt;T&gt; 入口已校验注册）。</summary>
     internal static string GetColumnName<TEntity, TKey>(Expression<Func<TEntity, TKey>> member)
+        => GetColumnName<TEntity>(GetMemberName(member));
+
+    /// <summary>属性名形态的列名解析（字符串重载共用真源）——与表达式形态同一映射与错误消息。
+    /// 属性名由调用方以编译期字面量给出，省略表达式树分配；解析失败在构建期响亮失败。</summary>
+    internal static string GetColumnName<TEntity>(string propertyName)
     {
-        string propertyName = GetMemberName(member);
-        IReadOnlyDictionary<string, string>? mapping = ColumnMapPer<TEntity>.Map;
-        if (mapping is null
-            && PalORM_Runtime.PropertyToColumn.TryGetValue(typeof(TEntity), out var loaded))
+        ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);
+        IReadOnlyDictionary<string, string>? mapping;
+        if (!EntityInfoCache.TryGetPropertyToColumn<TEntity>(out mapping))
         {
-            mapping = loaded;
-            ColumnMapPer<TEntity>.Map = loaded;
+            ColumnMapPer<TEntity>.ColumnMapEntry? entry = ColumnMapPer<TEntity>.Current;
+            mapping = entry is not null
+                && entry.Generation == PalORM_Runtime.RegistryGeneration
+                    ? entry.Map
+                    : null;
+            if (mapping is null
+                && PalORM_Runtime.PropertyToColumn.TryGetValue(typeof(TEntity), out var loaded))
+            {
+                mapping = loaded;
+                ColumnMapPer<TEntity>.Current =
+                    new ColumnMapPer<TEntity>.ColumnMapEntry(loaded, PalORM_Runtime.RegistryGeneration);
+            }
         }
         if (mapping is null || !mapping.TryGetValue(propertyName, out string? columnName))
         {

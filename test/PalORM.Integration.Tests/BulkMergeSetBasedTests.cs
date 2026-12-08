@@ -8,7 +8,8 @@ namespace PalORM.Integration.Tests;
 /// <summary>BulkMergeAsync 集合化的行为验证——v5.6.0 起非默认键行由「N 行 N 次往返」
 /// 改为「多行 UPSERT 分批」。本用例锁定的语义契约：
 /// <para>① 既有键更新 + 新键插入（UPSERT 本义）；② 混合默认/非默认键分区
-/// （默认键走逐条 INSERT 并回填 ID）；③ 返回值 = 处理行数（不依赖 affectedRows）；
+/// （默认键走逐条 INSERT 并回填 ID）；③ 返回值 = 数据库受影响行数（S-04，2026-12-04：
+/// 驱动 ExecuteNonQuery 口径，租户守卫跳过的行不计；MySQL ODKU 更新行计 2）；
 /// ④ 重复执行幂等（upsert）；⑤ [ConcurrencyCheck] 实体保持逐条路径的显式拒绝（ITM-503）。</para>
 /// <para>跨批路径的正确性由 BulkBatchLimitTests 覆盖（SQLite 批大小 = min(999, 5000)，
 /// 2500 键至少 3 批；32766 大值经 2026-09-26 A/B 实测证伪后维持 999 上限），
@@ -168,7 +169,9 @@ internal sealed class BulkMergeSetBasedTests
                 new MergeEntity { Id = 1, Name = "my-a-up", Qty = 11 },
                 new MergeEntity { Id = 3, Name = "my-c", Qty = 3 },
             ]);
-            await Assert.That(second).IsEqualTo(2);
+            // S-04 口径：1 行 ODKU 更新 + 1 行插入。MySQL Connector/NET 默认
+            // UseAffectedRows=false（found-rows 语义）下更新行计 2、插入行计 1 → 3。
+            await Assert.That(second).IsEqualTo(3);
 
             var rows = (await db.GetAllAsync<MergeEntity>()).OrderBy(static r => r.Id).ToList();
             await Assert.That(rows.Count).IsEqualTo(3);

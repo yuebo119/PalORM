@@ -26,30 +26,36 @@ internal static class ResultListReader
     /// <see cref="DbOptions.UseSynchronousRowRead"/> + Provider 能力同时成立时启用。实测 MySQL
     /// 全表物化同步读约 998 ns/行 vs 异步 1846~2043 ns/行（5 轮 × 20 次中位），代价是流式行
     /// 未缓冲时会阻塞线程；PostgreSQL 两者持平，不启用。</param>
-    internal static async ValueTask<List<T>> ReadAllAsync<T>(
+    internal static ValueTask<List<T>> ReadAllAsync<T>(
         DbDataReader reader, Func<DbDataReader, T> factory, int initialCapacity,
         CancellationToken ct, Action<DbDataReader>? onFirstRow = null, bool syncRead = false)
-    {
-        // 局部函数而非逐行分支复制：同步路径每次调用只多一次局部调用与分支（~3 ns/行），
-        // 远小于 async 路径在本机 MySQL 上的每行开销；两路径的物化/扩容逻辑保持单一真源。
-        ValueTask<bool> ReadNextAsync()
-            => syncRead
-                ? new ValueTask<bool>(ReadSync(reader, ct))
-                : new ValueTask<bool>(reader.ReadAsync(ct));
+        => syncRead
+            ? new ValueTask<List<T>>(ReadAllSync(reader, factory, initialCapacity, onFirstRow, ct))
+            : ReadAllAsyncCore(reader, factory, initialCapacity, onFirstRow, ct);
 
+    /// <summary>OPT-4（2026-12-03）：纯同步读取内核——syncRead == true 时直接返回结果，
+    /// 彻底消除异步状态机与每行局部函数 ValueTask&lt;bool&gt; 包装开销。</summary>
+    private static List<T> ReadAllSync<T>(
+        DbDataReader reader, Func<DbDataReader, T> factory, int initialCapacity,
+        Action<DbDataReader>? onFirstRow, CancellationToken ct)
+    {
         initialCapacity = Math.Max(1, initialCapacity);
         var list = new List<T>(initialCapacity);
+        ct.ThrowIfCancellationRequested();
+        if (!reader.Read())
+            return list;
+        onFirstRow?.Invoke(reader);
+        list.Add(factory(reader));
         while (list.Count < initialCapacity)
         {
-            if (!await ReadNextAsync().ConfigureAwait(false))
+            ct.ThrowIfCancellationRequested();
+            if (!reader.Read())
                 return list;
-            if (list.Count == 0)
-                onFirstRow?.Invoke(reader);
             list.Add(factory(reader));
         }
 
-        // List 恰好装满：先探下一行，没有更多行则原样返回（容量已精确，不租缓冲）
-        if (!await ReadNextAsync().ConfigureAwait(false))
+        ct.ThrowIfCancellationRequested();
+        if (!reader.Read())
             return list;
 
         T[] buffer = ArrayPool<T>.Shared.Rent(Math.Max(initialCapacity * 4, MinOverflowBufferLength));
@@ -59,39 +65,90 @@ internal static class ResultListReader
             list.CopyTo(buffer);
             count = list.Count;
             buffer[count++] = factory(reader);
-            while (await ReadNextAsync().ConfigureAwait(false))
+            while (true)
             {
+                ct.ThrowIfCancellationRequested();
+                if (!reader.Read())
+                    break;
                 if (count == buffer.Length)
-                {
-                    T[] larger = ArrayPool<T>.Shared.Rent(buffer.Length * 2);
-                    Array.Copy(buffer, larger, count);
-                    if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-                        Array.Clear(buffer, 0, count);
-                    ArrayPool<T>.Shared.Return(buffer);
-                    buffer = larger;
-                }
+                    buffer = GrowOverflowBuffer(buffer, count);
                 buffer[count++] = factory(reader);
             }
 
-            list.Clear();
-            list.Capacity = count;
-            CollectionsMarshal.SetCount(list, count);
-            buffer.AsSpan(0, count).CopyTo(CollectionsMarshal.AsSpan(list));
+            CopyOverflowIntoList(list, buffer, count);
             return list;
         }
         finally
         {
-            // 只清已写区间：池里的数组不得继续持有实体引用（尾部本就为 null）
-            if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-                Array.Clear(buffer, 0, count);
-            ArrayPool<T>.Shared.Return(buffer);
+            ReturnOverflowBuffer(buffer, count);
         }
     }
 
-    /// <summary>同步逐行读叶子（仅在 UseSynchronousRowRead 的显式快路径下调用）。</summary>
-    private static bool ReadSync(DbDataReader reader, CancellationToken ct)
+    private static async ValueTask<List<T>> ReadAllAsyncCore<T>(
+        DbDataReader reader, Func<DbDataReader, T> factory, int initialCapacity,
+        Action<DbDataReader>? onFirstRow, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        return reader.Read();
+        initialCapacity = Math.Max(1, initialCapacity);
+        var list = new List<T>(initialCapacity);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            return list;
+        onFirstRow?.Invoke(reader);
+        list.Add(factory(reader));
+        while (list.Count < initialCapacity)
+        {
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                return list;
+            list.Add(factory(reader));
+        }
+
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            return list;
+
+        T[] buffer = ArrayPool<T>.Shared.Rent(Math.Max(initialCapacity * 4, MinOverflowBufferLength));
+        int count = 0;
+        try
+        {
+            list.CopyTo(buffer);
+            count = list.Count;
+            buffer[count++] = factory(reader);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (count == buffer.Length)
+                    buffer = GrowOverflowBuffer(buffer, count);
+                buffer[count++] = factory(reader);
+            }
+
+            CopyOverflowIntoList(list, buffer, count);
+            return list;
+        }
+        finally
+        {
+            ReturnOverflowBuffer(buffer, count);
+        }
+    }
+
+    private static T[] GrowOverflowBuffer<T>(T[] buffer, int count)
+    {
+        T[] larger = ArrayPool<T>.Shared.Rent(buffer.Length * 2);
+        Array.Copy(buffer, larger, count);
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+            Array.Clear(buffer, 0, count);
+        ArrayPool<T>.Shared.Return(buffer);
+        return larger;
+    }
+
+    private static void CopyOverflowIntoList<T>(List<T> list, T[] buffer, int count)
+    {
+        list.Clear();
+        list.Capacity = count;
+        CollectionsMarshal.SetCount(list, count);
+        buffer.AsSpan(0, count).CopyTo(CollectionsMarshal.AsSpan(list));
+    }
+
+    private static void ReturnOverflowBuffer<T>(T[] buffer, int count)
+    {
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+            Array.Clear(buffer, 0, count);
+        ArrayPool<T>.Shared.Return(buffer);
     }
 }

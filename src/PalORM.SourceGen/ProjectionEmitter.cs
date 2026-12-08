@@ -35,6 +35,8 @@ internal static class ProjectionEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        global::PalORM.PalORM_Runtime.Register(new global::PalORM.RegistryFragment");
         sb.AppendLine("        {");
+        // P1-8/D9：投影注册片段同写协议版本（与实体注册同一握手点）。
+        sb.AppendLine($"            ApiVersion = {GeneratorContract.ApiVersion},");
         sb.AppendLine("            RowFactories = new global::System.Collections.Generic.Dictionary<global::System.Type, object>");
         sb.AppendLine("            {");
         // EntityTypeName 排序——保证注册文件字节级确定（Collect 顺序在增量编译间可变，

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 namespace PalORM.Core.Tests;
 
@@ -20,6 +21,10 @@ public sealed class PoolResetCompletenessTests
     [
         "_ignoreFilters", "_tenantId", "_tenantScopeEntry", "_isolationLevel",
         "_options", "_resilience", "_commandTimeoutSeconds",
+        "_lastMigrationResult", "_rentDirtyMask", "_reusableCommandPromotions",
+        // P2-8（2026-12-06）：两个 Last* 统一语义——都是「本会话最近一次迁移操作的产物」，
+        // 归还时一起复位（原实现只清 Result，跳过清单跨租期残留）。
+        "_lastMigrationSkippedIndexes",
     ];
 
     /// <summary>跨租期保留的字段（含理由）：
@@ -30,12 +35,13 @@ public sealed class PoolResetCompletenessTests
     /// _readConnection（会话级读连接，AcquireReadConnectionAsync 自带死连接重建）；
     /// _readConnProvider/_readConnReturner（W1 惰性读路由委托：绑定 this 的方法组，
     /// 幂等无状态，保留使第二租期起 From&lt;T&gt; 免重建）；
-    /// _lastMigrationSkippedIndexes（DDL 幂等跳过缓存：类型级事实，与租期无关——守卫测试
-    /// 首跑即抓到该遗漏，登记实证）；_connectionStateMayBeDirty（原生 SQL 脏标记：租期内置位，
+    /// _connectionStateMayBeDirty（原生 SQL 脏标记：租期内置位，
     /// 跨租期存活以触发下一次租出复位，PrepareForRentAsync 复位成功后清零）；
     /// _lastReturnedTimestamp（空闲探活时刻：归还时写 TickCount64，跨租期保留以判定空闲时长）；
     /// _pool/_poolBaseOptions/_poolBaseResilience（池标记与
-    /// 复位基准，永不复位）；ResilienceGeneration（单调代际，仅用于 builder 的弹性配置
+    /// 复位基准，永不复位）；_poolBaseCommandInterceptors（S2 命令拦截器池基准，同上——
+    /// 租期加项在 dirty 位置位时释放并复位回本基准）；
+    /// ResilienceGeneration（单调代际，仅用于 builder 的弹性配置
     /// 快照判定；builder 不跨租期存活，代际无需随池基准复位）。</summary>
     private static readonly HashSet<string> KeptAcrossRentals =
     [
@@ -45,12 +51,21 @@ public sealed class PoolResetCompletenessTests
         "_insertWriteOps", "_updateWriteOps", "_getByKeyReadOps", "_deleteWriteOps",
         "_upsertWriteOps", "_softDeleteWriteOps",
         "_parallelReadConnections", "_idleParallelReadConnections",
-        "_materializedCapacity", "_readConnection",
+        "_readConnection",
         "_readConnProvider", "_readConnReturner",
-        "_lastMigrationSkippedIndexes",
         "_connectionStateMayBeDirty",
+        // 连接判死标记（FLT-4，2026-11-04）：命中 IsConnectionFailure 后置位，
+        // 下次建命令前重建连接后清零；跨租期存活是刻意的——物理连接跨租期复用，
+        // 判死标记必须活到下一次建命令才能触发重建
+        "_connectionPoisoned",
+        // _conn（FLT-4，2026-11-04 起非 readonly）：连接判死后整体替换，
+        // 新连接跨租期保留；旧连接在替换时释放；_ownsConnection 随重建接管新连接所有权（C7）
+        "_conn", "_ownsConnection", "_rebuildingAsync",
         "_lastReturnedTimestamp",
-        "_pool", "_poolBaseOptions", "_poolBaseResilience",
+        // F10（2026-12-04）：异步重建单飞完成信号——只在重建进行中非 null，重建 finally
+        // 即置 null；Park 前置校验保证归还时无活动操作（重建是操作内行为），故恒 null。
+        "_rebuildCompletion",
+        "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseCommandInterceptors", "_poolBaseResilience",
         "ResilienceGeneration",
     ];
 
@@ -70,19 +85,22 @@ public sealed class PoolResetCompletenessTests
     private static readonly HashSet<string> OperationStateClassified =
     [
         // Park 收口复位
-        "_transaction", "_transactionOperationOwner", "_externalTransaction", "_state",
+        "_transaction", "_transactionOperationOwner", "_externalTransaction",
         // Exit/事务流退出归零（Park 前置校验兜底）
-        "_isActive", "_activeOperation", "_activeOperationOwner", "_activeTransaction",
+        "_activeOperation", "_activeOperationOwner", "_activeTransaction",
         "_transactionOwner", "_transactionResources", "_transactionCompleting",
-        "_parallelReadScopes", "_activeReadLeases", "_readLeasesDrained",
+        "_readLeasesDrained",
         // 归还复位（ReturnToPoolAsync）
         "DefersPostCommitActions", "_postCommitBackfills",
-        // 无锁门禁镜像（Park/Unpark/Exit 收口）
-        "_fastState", "_disposing", "_prewarmed",
+        // C6/OPT-2 单字原子门禁状态机与预热标志（Park/Unpark/Exit 收口）
+        "_packedState", "_prewarmed",
         // 生命周期终态
-        "_disposeTask",
+        "_disposeTask", "_fastDisposeRunning", "_fastDisposeReady",
         // 跨租期保留
         "CompletedOps", "DisposeWaitTimeout",
+        // 跨租期保留（M4.6：物化容量启发是"上次行数"近似量，不随租期复位；
+        // 2026-11-01 惰性晋升的内联单槽与字典同源，保留理由相同且行数有 4096 上界）
+        "_materializedCapacity", "_materializedType", "_materializedCount",
     ];
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S3011",
@@ -129,15 +147,56 @@ public sealed class PoolResetCompletenessTests
     {
         // 对账第二面：ResetOnReturn 表里的每个字段，ReturnToPoolAsync 源码里必须有对应复位语句
         // （防"表里登记了、实现忘写"的假绿）。读源码文件做文本级核对——比反射拿方法体可靠。
+        // 2026-11-03 修复：原实现在**整个 DataSession.cs 全文**里找 `${name} = `，
+        // 而 ResetOnReturn 的 8 个字段在别处也有赋值（_tenantId 在 WithTenant、_options 在
+        // 构造函数与 UpdateResilience 等），把 ReturnToPoolAsync 里的复位语句删掉仍绿。
+        // 现在先截出 ReturnToPoolAsync 的方法体，只在方法体内核对。
         string sourcePath = FindSourceFile("DataSession.cs");
         string source = await File.ReadAllTextAsync(sourcePath).ConfigureAwait(false);
 
+        string methodBody = ExtractMethodBody(source, "ReturnToPoolAsync");
+        await Assert.That(methodBody.Length)
+            .IsGreaterThan(0)
+            .Because("未截出 ReturnToPoolAsync 方法体——方法名或文件结构已变，本对账需要重锚");
+
         string[] missing = [.. ResetOnReturn
-            .Where(name => !source.Contains($"Volatile.Write(ref {name}", StringComparison.Ordinal)
-                && !source.Contains($"{name} = ", StringComparison.Ordinal))];
+            .Where(name => !methodBody.Contains($"Volatile.Write(ref {name}", StringComparison.Ordinal)
+                && !methodBody.Contains($"{name} = ", StringComparison.Ordinal))];
         await Assert.That(string.Join(", ", missing))
             .IsEmpty()
             .Because("ResetOnReturn 表中的字段在 ReturnToPoolAsync 里没有复位语句——表与实现漂移。");
+    }
+
+    /// <summary>从源码文本截出指定方法的方法体（按大括号配平）。
+    /// <para>方法签名可能跨行（async ValueTask&lt;bool&gt; ReturnToPoolAsync(\n DataSession&lt;TProvider&gt; session, ...)），
+    /// 因此先定位签名所在行，再从其后第一个 <c>{</c> 开始配平到对应 <c>}</c>。</para>
+    /// <para><b>不能用 <c>IndexOf(methodName)</c> 定位</b>：方法名在注释里也会出现
+    /// （DataSession.cs:758 的注释就提到 ReturnToPoolAsync），从注释位置起截会把注释后面的
+    /// 任意代码块当方法体，导致全部字段误判缺失（2026-11-03 实测踩到）。
+    /// 改为匹配"访问修饰符 + ... + 方法名 + 左括号"的签名形态。</para></summary>
+    private static string ExtractMethodBody(string source, string methodName)
+    {
+        // 签名形态：private/internal/public/protected ... ReturnToPoolAsync(
+        Match signature = Regex.Match(
+            source,
+            $@"(?:private|internal|public|protected)[^\n]*\b{Regex.Escape(methodName)}\s*\(",
+            RegexOptions.CultureInvariant);
+        if (!signature.Success) return string.Empty;
+
+        int openBrace = source.IndexOf('{', signature.Index);
+        if (openBrace < 0) return string.Empty;
+
+        int depth = 0;
+        for (int i = openBrace; i < source.Length; i++)
+        {
+            if (source[i] == '{') depth++;
+            else if (source[i] == '}')
+            {
+                depth--;
+                if (depth == 0) return source[openBrace..(i + 1)];
+            }
+        }
+        return string.Empty;
     }
 
     private static string FindSourceFile(string fileName)

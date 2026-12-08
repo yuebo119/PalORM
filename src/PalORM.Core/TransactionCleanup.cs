@@ -32,16 +32,6 @@ internal static class TransactionCleanup
         return true;
     }
 
-    /// <summary>只按异常形态裁决、不带方言的变体——供多方言共享骨架（<see cref="MultiValueBulkInsert"/>）
-    /// 使用：传输类失败一律回滚，服务端错误类一律跳过。</summary>
-    internal static bool TrySkipRollbackAfterCommitFailureForException(Exception primaryException)
-    {
-        if (!LooksLikeServerSideCommitError(primaryException)) return false;
-        primaryException.Data[RollbackSkippedDataKey] =
-            "Rollback skipped: CommitAsync failed; the server already terminated the transaction.";
-        return true;
-    }
-
     /// <summary>判定 COMMIT 失败是否"服务端已收到并处理了提交请求"——只有这种形态才敢跳过回滚。
     /// 连接断裂与取消（含超时）下服务端状态未知，必须尝试回滚。判定保守偏向回滚：
     /// 多回滚一次的代价是一次失败往返挂 Data，少回滚的代价是服务端事务悬置。</summary>
@@ -82,8 +72,33 @@ internal static class TransactionCleanup
     internal static async ValueTask RollbackPreservingAsync(
         DbTransaction transaction, Exception primaryException,
         int rollbackTimeoutSeconds = DefaultRollbackTimeoutSeconds,
+        bool preferSynchronousIo = false,
         CancellationToken ct = default)
     {
+        // M4.5（2026-10-31 极致性能轮）：进程内引擎（SQLite）的回滚是同步执行，CTS 定时器
+        // 无法中断阻塞中的调用，属纯固定成本——同步分支只保留调用方取消检查，异常分类
+        // 与异步分支逐位一致。网络 Provider 保持异步 + 有界超时。
+        if (preferSynchronousIo)
+        {
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                RollbackSynchronously(transaction);
+            }
+            catch (OperationCanceledException cancelledException) when (ct.IsCancellationRequested)
+            {
+                primaryException.Data["PalORM.RollbackCancelledException"] = new OperationCanceledException(
+                    "Rollback was interrupted by the caller's cancellation token; " +
+                    "the server-side transaction may still be open.",
+                    cancelledException, ct);
+            }
+            catch (Exception rollbackException)
+            {
+                primaryException.Data["PalORM.RollbackException"] = rollbackException;
+            }
+            return;
+        }
+
         CancellationTokenSource? timeoutCts = null;
         bool linked = false;
         CancellationToken effectiveCt = ct;
@@ -95,11 +110,13 @@ internal static class TransactionCleanup
             timeoutCts = linked
                 ? CancellationTokenSource.CreateLinkedTokenSource(ct)
                 : PooledCts.Rent();
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(rollbackTimeoutSeconds));
             effectiveCt = timeoutCts.Token;
         }
         try
         {
+            // L-10（2026-12-05）：CancelAfter 移入 try——它在 try 外抛异常时 finally 不执行，
+            // CTS 既不归还也不释放（每事务一个泄漏）。
+            timeoutCts?.CancelAfter(TimeSpan.FromSeconds(rollbackTimeoutSeconds));
             await transaction.RollbackAsync(effectiveCt).ConfigureAwait(false);
         }
         catch (OperationCanceledException cancelledException) when (ct.IsCancellationRequested)
@@ -143,8 +160,18 @@ internal static class TransactionCleanup
     /// 原样上抛（OCE）；仅本方法引入的超时包装为带 <c>PalORM.InfrastructureTimeout</c> 标记的
     /// <see cref="TimeoutException"/>——调用方据此判定"服务端状态未知"并照常尝试回滚。</para></summary>
     internal static async ValueTask CommitWithTimeoutAsync(
-        DbTransaction transaction, int commandTimeoutSeconds, CancellationToken ct)
+        DbTransaction transaction, int commandTimeoutSeconds,
+        bool preferSynchronousIo = false, CancellationToken ct = default)
     {
+        // M4.5（2026-10-31 极致性能轮）：进程内引擎（SQLite）的提交是同步执行，CTS 定时器
+        // 无法中断，属纯固定成本——同步分支只保留调用方取消检查；网络 Provider 保持异步 +
+        // 有界超时（PalORM.InfrastructureTimeout 标记语义不变）。
+        if (preferSynchronousIo)
+        {
+            ct.ThrowIfCancellationRequested();
+            CommitSynchronously(transaction);
+            return;
+        }
         if (commandTimeoutSeconds <= 0)
         {
             await transaction.CommitAsync(ct).ConfigureAwait(false);
@@ -184,6 +211,15 @@ internal static class TransactionCleanup
         }
     }
 
+    /// <summary>同步提交叶子（M4.5）——独立非 async 方法承载，避免 CA1849/S6966 对
+    /// async 方法内同步驱动调用的告警；调用方仅在 Provider 声明 PreferSynchronousIo 时进入。</summary>
+    private static void CommitSynchronously(DbTransaction transaction)
+        => transaction.Commit();
+
+    /// <summary>同步回滚叶子（M4.5）——口径同 <see cref="CommitSynchronously"/>。</summary>
+    private static void RollbackSynchronously(DbTransaction transaction)
+        => transaction.Rollback();
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031",
         Justification = "释放是清理路径；异常附加到主异常，不能替换原始执行失败。")]
     internal static async ValueTask DisposeTransactionPreservingAsync(
@@ -191,15 +227,28 @@ internal static class TransactionCleanup
         Exception? primaryException,
         string exceptionDataKey = "PalORM.TransactionCleanupException")
     {
-        // ITM-595/660：when (primaryException is not null) 守卫的语义——成功路径
-        // （primaryException==null）下 DisposeAsync 抛出的清理异常**向外传播**（filter 为
-        // false 不捕获），调用方看到释放失败而非静默成功；失败路径下清理异常挂主异常
-        // Data 不替换原始失败。这是有意裁决：静默吞掉释放失败违反 B26（防静默错误优先），
-        // 且成功路径 Dispose 失败极罕见（连接已断才走到此分支）——传播不掩盖真实信号。
+        // ITM-595/660 原裁决：成功路径下清理异常向外传播（防静默错误优先）。
+        // F22（2026-12-04，P1-18）收窄：**提交成功后的释放失败不得外抛**——调用方看到异常
+        // 会判定事务失败并重试（事务已提交，重试即重复写入，静默数据错误比可见的清理失败
+        // 严重得多）。成功路径的清理异常降级为结构化标记（静态最近记录 + 会话 Dispose
+        // 的同一 Data 键约定可查），失败路径仍挂主异常 Data 不替换原始失败。
         try { await transaction.DisposeAsync().ConfigureAwait(false); }
-        catch (Exception cleanupException) when (primaryException is not null)
+        catch (Exception cleanupException)
         {
-            primaryException.Data[exceptionDataKey] = cleanupException;
+            if (primaryException is not null)
+                primaryException.Data[exceptionDataKey] = cleanupException;
+            else
+                RecordSuccessfulPathCleanupFailure(cleanupException);
         }
     }
+
+    /// <summary>F22：成功路径（提交已成功）的清理失败最近记录——结构化降级而非外抛；
+    /// 诊断/测试经本属性读取，生产可挂日志（有 Logger 的部署由调用方自行读取）。</summary>
+    private static Exception? _lastSuccessfulPathCleanupFailure;
+
+    internal static Exception? LastSuccessfulPathCleanupFailure
+        => Volatile.Read(ref _lastSuccessfulPathCleanupFailure);
+
+    private static void RecordSuccessfulPathCleanupFailure(Exception exception)
+        => Volatile.Write(ref _lastSuccessfulPathCleanupFailure, exception);
 }

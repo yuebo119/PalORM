@@ -84,7 +84,6 @@ public sealed class PalORM_RuntimeTests
 
         Type entityType = typeof(InconsistentFragmentEntity);
         await Assert.That(PalORM_Runtime.TableNames.ContainsKey(entityType)).IsFalse();
-        await Assert.That(PalORM_Runtime.CommandSqls.ContainsKey(entityType)).IsFalse();
         await Assert.That(PalORM_Runtime.BindInsert.ContainsKey(entityType)).IsFalse();
         await Assert.That(PalORM_Runtime.PropertyToColumn.ContainsKey(entityType)).IsFalse();
         await Assert.That(PalORM_Runtime.CrudMetadatas.ContainsKey(entityType)).IsFalse();
@@ -109,6 +108,21 @@ public sealed class PalORM_RuntimeTests
         CrudMetadata metadata = PalORM_Runtime.CrudMetadatas[typeof(MutableFragmentEntity)];
         await Assert.That(metadata.InsertColumns[0]).IsEqualTo("original");
         await Assert.That(metadata.UpsertColumns[0]).IsEqualTo("original");
+    }
+
+    [Test]
+    public async Task EntityInfoCache_InvalidatesOnRestoreStateForTesting()
+    {
+        _ = new MergedViewEntity();
+        PalORM_Runtime.Register(CreateFragment<MergedViewEntity>("merged_view_gen", "merged_col"));
+        EntityRuntimeInfo info = PalORM_Runtime.CurrentState._entityInfo[typeof(MergedViewEntity)];
+        EntityInfoCache.Store<MergedViewEntity>(info);
+
+        await Assert.That(EntityInfoCache.Get<MergedViewEntity>()).IsNotNull();
+
+        PalORM_Runtime.RestoreStateForTesting(_stateSnapshot!);
+
+        await Assert.That(EntityInfoCache.Get<MergedViewEntity>()).IsNull();
     }
 
     [Test]
@@ -174,7 +188,6 @@ public sealed class PalORM_RuntimeTests
             CrudMetadatas = new Dictionary<Type, CrudMetadata>
             {
                 [entityType] = new(
-                    new("I", "U", "D", "IR", "UR", "UM", "IL"),
                     new CrudBindings(BindWithOffset, null, Bind, Bind, new object()),
                     new CrudColumns(insertColumns, upsertColumns, updateColumns),
                     null, static _ => false)

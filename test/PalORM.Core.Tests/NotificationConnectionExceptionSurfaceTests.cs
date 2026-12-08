@@ -50,4 +50,35 @@ internal sealed class NotificationConnectionExceptionSurfaceTests
             return exception;
         }
     }
+
+    /// <summary>S-06（2026-12-04）：服务端管理关闭（57P01）必须获得 transient 标记。
+    /// 判定统一走 <see cref="PalORM.PostgreSql.PostgreSqlProvider.IsConnectionFailure"/>，
+    /// 不再单靠 <c>NpgsqlException.IsTransient</c>——后者在 Npgsql 10 恰好也标记 57P01，
+    /// 但对 57P02/57P03/08003/08006 等 SQLSTATE 的覆盖随驱动版本漂移；本测试锁定库自身的
+    /// 判定契约（不依赖驱动未来是否继续标记）。</summary>
+    [Test]
+    public async Task WrapConnectionException_AdminShutdown_IsTransient()
+    {
+        var postgres = new Npgsql.PostgresException(
+            "terminating connection due to administrator command", "FATAL", "FATAL", "57P01");
+
+        InvalidOperationException wrapped =
+            NpgsqlNotificationConnection.WrapConnectionException(postgres);
+
+        await Assert.That(wrapped.Data["PalORM.IsTransient"] is true).IsTrue();
+    }
+
+    /// <summary>S-06 反例：业务错误（唯一冲突 23505）不是连接失败，不得获得 transient 标记
+    /// （否则监听器会对不可恢复的业务错误无限重连）。</summary>
+    [Test]
+    public async Task WrapConnectionException_BusinessError_IsNotTransient()
+    {
+        var postgres = new Npgsql.PostgresException(
+            "duplicate key value violates unique constraint", "ERROR", "ERROR", "23505");
+
+        InvalidOperationException wrapped =
+            NpgsqlNotificationConnection.WrapConnectionException(postgres);
+
+        await Assert.That(wrapped.Data["PalORM.IsTransient"] is false).IsTrue();
+    }
 }

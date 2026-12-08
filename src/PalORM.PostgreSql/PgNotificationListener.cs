@@ -103,9 +103,12 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
     }
 
-    /// <summary>A5：默认重连退避——线性递增（第 n 次 n 秒）+ 全量抖动（0~100% 随机乘子），
-    /// 上限 30 秒。全量抖动而非固定小额的原因是：监听器数量与启动时刻都不可控，
-    /// 只有打散到整个区间才能避免同步。</summary>
+    /// <summary>A5 + F18（2026-12-04，P1-14）：默认重连退避——线性递增（第 n 次 n 秒）+ 50%~100%
+    /// 抖动，上限 30 秒。
+    /// <para><b>为什么抖动下限是基值的一半</b>：原实现用 0~100% 全量乘子（下限硬编码 0.05s），
+    /// 第 n 次重连的最短延迟可能比第 1 次还短——退避的递增语义被抖动抹掉，服务端刚恢复时
+    /// 反而遭遇更高频的重连。下限 50% 保留打散效果（同批监听器仍分布在 [n/2, n] 区间），
+    /// 同时保证退避随尝试次数单调递增。</para></summary>
     // CA5394：此处要的是抖动（打散重连时刻），不是密码学随机——用 RandomNumberGenerator
     // 反而给热路径增加不必要的开销。
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA5394",
@@ -113,8 +116,8 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
     private static readonly Func<int, TimeSpan> DefaultReconnectDelay = attempt =>
     {
         double baseSeconds = Math.Min(Math.Max(attempt, 1), MaxReconnectDelaySeconds);
-        double jittered = baseSeconds * Random.Shared.NextDouble();
-        return TimeSpan.FromSeconds(Math.Max(jittered, 0.05));
+        double jittered = baseSeconds * (0.5 + (Random.Shared.NextDouble() * 0.5));
+        return TimeSpan.FromSeconds(jittered);
     };
 
     /// <summary>重连退避的上限（秒）——与 <see cref="DefaultReconnectDelay"/> 共用。</summary>
@@ -177,9 +180,7 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
         try
         {
             await started.Task.ConfigureAwait(false);
-            // ITM-761(r21)：新一次启动成功——上一次运行期的 LastError 清零，
-            // 避免已恢复的监听器被读为故障态。
-            LastError = null;
+            // H22：入口锁内已清零 LastError，此处不再重复清零（避免擦除启动后瞬间发生的运行期异常）
         }
         catch
         {
@@ -256,41 +257,16 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
                     // 复用单 CTS + CancelAfter 重臂，CTS 一经取消不可复用，空闲通道静默死亡——
                     // 与 DbBatch 探针实锤的驱动绑定清理同族）。周期 = 通知到达或心跳间隔（默认
                     // 30s），按事件率计费；无高频 LISTEN 负载证据，EPSL 触发条件不满足，不做。
+                    // C8（2026-12-03）：使用原生 WaitAsync(timeout, ct)——socket 读超时安全返回 false，
+                    // 不再取消 WaitAsync 打断健康连接，且零每轮 linked CTS 分配。
                     while (!owner.IsCancellationRequested)
                     {
-                        using var beat = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
-                        Task waitTask = connection.WaitAsync(beat.Token);
-                        try
-                        {
-                            // 超时是本分支唯一的取消源：owner 取消经 beat 联动 waitTask 传播，
-                            // 由外层 catch filter（owner.IsCancellationRequested）收口。
-                            await waitTask.WaitAsync(_keepaliveInterval, CancellationToken.None)
-                                .ConfigureAwait(false);
-                            continue;  // 通知到达
-                        }
-                        catch (TimeoutException)
-                        {
-                            // 心跳到期：取消悬挂的 wait，避免下一轮对同一连接并发等待
-                            await beat.CancelAsync().ConfigureAwait(false);
-                            // ITM-855（v6.1）：观测被取消的 waitTask——正常形态是 OCE（beat 取消）；
-                            // 若以非 OCE 失败（连接在取消竞态窗口内故障），不观测会成为
-                            // UnobservedTaskException 噪音。静默观测即可：探测分支随后判定连接死活。
-                            try
-                            {
-                                await waitTask.ConfigureAwait(false);
-                            }
-                            catch (OperationCanceledException)
-                            {
-                                // 预期形态：beat 取消传播
-                            }
-                            catch (Exception observeException) when (observeException is not OperationCanceledException)
-                            {
-                                // 非预期失败形态：观测吞掉（防 UnobservedTaskException 噪音），
-                                // 连接死活交由紧随的 ProbeConnectionAsync 判定
-                            }
-                        }
+                        bool received = await connection.WaitAsync(_keepaliveInterval, owner.Token)
+                            .ConfigureAwait(false);
+                        if (received)
+                            continue;
 
-                        // 探测连接是否仍活着（静默断线的唯一可靠信号）
+                        // 心跳超时无通知：探测连接是否仍活着（静默断线的唯一可靠信号）
                         if (!await ProbeConnectionAsync(connection, owner.Token).ConfigureAwait(false))
                             throw CreateKeepaliveFailure();
                     }
@@ -547,7 +523,17 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
     }
 
     /// <summary>发送 NOTIFY（参数化 pg_notify()，零 SQL 注入风险）。</summary>
-    public static async Task NotifyAsync(string connectionString, string channel, string? payload = null, CancellationToken ct = default)
+    public static Task NotifyAsync(
+        string connectionString, string channel, string? payload = null, CancellationToken ct = default)
+        => NotifyAsync(connectionString, channel, payload, commandTimeout: null, ct);
+
+    /// <summary>B12（2026-12-04，P2-25）：带命令超时的重载——原实现固定取
+    /// <see cref="DbOptions.DefaultCommandTimeout"/>（30 秒），调用方无法按部署调整；
+    /// NOTIFY 是单发轻量语句，但黑洞链路上仍需可收紧或放宽。既有签名保留为转发重载
+    /// （二进制兼容；<c>ct</c> 在各重载中均为最后一个参数）。
+    /// <c>commandTimeout</c> 为 null 时沿用默认值。</summary>
+    public static async Task NotifyAsync(
+        string connectionString, string channel, string? payload, TimeSpan? commandTimeout, CancellationToken ct)
     {
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
@@ -556,7 +542,8 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
         // A6：显式设 CommandTimeout——原实现走驱动默认 30s，与 DataSession.CreateCommand
         // 声明的「超时权威源」（DataSession.cs:596-600）脱钩，用户调大/调小
         // CommandTimeoutSeconds 在此处静默失效。
-        cmd.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(DbOptions.DefaultCommandTimeout);
+        cmd.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(
+            commandTimeout ?? DbOptions.DefaultCommandTimeout);
         ConfigureNotifyParameters(cmd, channel, payload);
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }

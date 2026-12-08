@@ -3,7 +3,7 @@ name: Publish to NuGet
 on:
     push:
         tags:
-            - 'v*' # v5.0.0 / v5.1.0 等
+            - 'v[0-9]*' # 仅 SemVer tag（v5.0.0 / v6.9.0-preview.1 等）；非数字开头不触发
     workflow_dispatch:
         inputs:
             version:
@@ -21,7 +21,7 @@ env:
     DOTNET_NOLOGO: true
 
 jobs:
-    # 独立审计 M0-1：发布前跑完整 PR 验证（security/gates/4×AOT/包契约）——此前 release
+    # 独立审计 M0-1：发布前跑完整 PR 验证（security/gates/5 平台 AOT 矩阵 + PG/MySQL 容器臂/包契约）——此前 release
     # 只 build+test+pack，AOT 与密钥扫描只在 PR 流水线存在，NuGet 用户拿到的是从未在
     # 发布路径上被证明可 Native AOT 编译运行的包。与 ci.yml 调用同一 verify.yml（单一真源）。
     verify:
@@ -38,32 +38,7 @@ jobs:
         environment: production
         permissions:
             contents: write # 用于创建 GitHub Release
-        services:
-            postgres:
-                image: postgres:18
-                env:
-                    POSTGRES_HOST_AUTH_METHOD: trust
-                    POSTGRES_DB: palorm
-                ports:
-                    - 5432:5432
-                options: >-
-                    --health-cmd "pg_isready -U postgres -d palorm"
-                    --health-interval 5s
-                    --health-timeout 5s
-                    --health-retries 20
-            mysql:
-                image: mysql:8.4
-                env:
-                    MYSQL_ALLOW_EMPTY_PASSWORD: yes
-                    MYSQL_DATABASE: palorm
-                ports:
-                    - 3306:3306
-                options: >-
-                    --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
-                    --health-interval 5s
-                    --health-timeout 5s
-                    --health-retries 20
-
+            id-token: write # Trusted Publishing（OIDC）：NuGet/login@v1 凭 GitHub OIDC 令牌换取短效 NuGet API key（2026-11-23 接入，替代过期退役的静态 NUGET_API_KEY）
         steps:
             - uses: actions/checkout@v7
               with:
@@ -106,31 +81,23 @@ jobs:
                   dotnet build PalORM.ci.slnf -c Release --no-restore --no-incremental
                   -warnaserror
 
-            - name: Unit tests
-              run: |
-                  dotnet run --project test/PalORM.Core.Tests -c Release --no-build --no-restore
-                  dotnet run --project test/PalORM.SourceGen.Tests -c Release --no-build --no-restore
-
-            - name: Integration tests (PostgreSQL + MySQL)
-              env:
-                  PALORM_PG_CONNECTION: Host=127.0.0.1;Username=postgres;Database=palorm
-                  PALORM_MYSQL_CONNECTION: Server=127.0.0.1;User=root;Database=palorm
-              run: |
-                  dotnet run --project test/PalORM.Integration.Tests -c Release --no-build --no-restore
-
-            - name: Verify CHANGELOG entry exists (before pack)
+            # 2026-11-23 去重：单元与集成测试曾在此重跑一遍，而 needs 的 verify 已跑过
+            # 同一套（Core + SourceGen + Integration，含覆盖率与计数地板断言，且构建同为
+            # Release -warnaserror）。发布前唯一需要重做的是 Pack 所需的 Release 构建产物，
+            # 测试结论由 verify 承担（单一真源）。实测省约 5 分钟。
+            - name: Verify CHANGELOG entry (before pack)
               # M1-3：唯一有真断言的发布校验前置到 pack/push 之前（原"Verify Release
               # Accuracy"位于 push 之后——其数字回显经 $(...) 捕获时 grep 空匹配 echo 恒
               # exit 0，结构上不可能让发布变红，还把三套测试重跑了一遍；数字口径由
               # verify.yml 的测试数地板断言（M0-3）接管）。
+              # 2026-10-26 起由 changelog-check 承接结构校验；2026-11-05 增 release-notes
+              # --check 承接 Release body 形态校验（头条存在、条目带短标题、体量上限），
+              # 两者都必须在 pack 之前过，否则包已推上 NuGet 才发现 body 不合格。
               run: |
                   VERSION="${{ steps.ver.outputs.version }}"
-                  if grep -q "\[$VERSION\]" CHANGELOG.md; then
-                      echo "✓ CHANGELOG 含 [$VERSION] 条目"
-                  else
-                      echo "::error::CHANGELOG 缺少 [$VERSION] 条目——禁止发布"
-                      exit 1
-                  fi
+                  dotnet run --file scripts/changelog-check.cs -- "$VERSION"
+                  dotnet run --file scripts/semver-bump-check.cs -- "$VERSION"
+                  dotnet run --file scripts/release-notes.cs -- "$VERSION" --check
 
             - name: Pack all src projects
               run: |
@@ -153,12 +120,23 @@ jobs:
                   fi
                   ls -la artifacts/packages/
 
+            - name: NuGet login (OIDC)
+              # Trusted Publishing：凭 job 的 OIDC 令牌（id-token: write）向 nuget.org
+              # 换取 1 小时短效 API key；nuget.org 侧需有匹配的 Trusted Publishing
+              # policy（owner/repo/workflow 文件名/environment，见发布规范 §6.4）。
+              # NUGET_USER = nuget.org 的 profile 用户名（非邮箱），存于 production
+              # environment secret。
+              id: login
+              uses: NuGet/login@v1
+              with:
+                  user: ${{ secrets.NUGET_USER }}
+
             - name: Push to NuGet.org
-              # M1-2：密钥经 env 注入而非命令行内联——run: 内联会进入 shell 进程参数表
-              # （进程枚举/崩溃回显可读）。完整 OIDC（trusted publishing，免静态 key）
-              # 需在 NuGet.org 侧配置后切换 dotnet nuget push 的 --api-key 省略形态。
+              # 密钥经 env 注入而非命令行内联——run: 内联会进入 shell 进程参数表
+              # （进程枚举/崩溃回显可读）。key 来自上一步 OIDC 交换的短效令牌，
+              # 1 小时有效，登录步紧邻 push 步。
               env:
-                  NUGET_KEY: ${{ secrets.NUGET_API_KEY }}
+                  NUGET_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
               run: >-
                   dotnet nuget push "artifacts/packages/*.nupkg"
                   --source https://api.nuget.org/v3/index.json
@@ -166,120 +144,28 @@ jobs:
                   --skip-duplicate
 
             - name: Extract Release Notes
-              if: github.event_name == 'push'
+              # 2026-11-05 起 body 由 scripts/release-notes.cs 单一实现生成：本地预览与 CI
+              # 走同一段代码，不再维护 awk 与 C# 两套提取逻辑。派生规则见发布变更日志规范 §七。
+              # push 与 workflow_dispatch 都执行：补发场景（规范 §5.2）同样需要 body 文件。
               run: |
-                  VERSION="${GITHUB_REF_NAME#v}"
-
-                  # ── 1. 提取 CHANGELOG 当前版本段 ──
-                  awk -v ver="$VERSION" '
-                      /^## \[/ {
-                          if (found) exit
-                          if (index($0, "[" ver "]")) { found=1; next }
-                      }
-                      found { print }
-                  ' CHANGELOG.md > release-notes.md
-
-                  # ── 2. 动态生成包表格（从实际打包产物读取，增减包零维护） ──
-                  PKG_TABLE=""
-                  for nupkg in artifacts/packages/*.nupkg; do
-                      pkg=$(basename "$nupkg" | sed "s/\.$VERSION\.nupkg//")
-                      PKG_TABLE="$PKG_TABLE| $pkg | $VERSION |\n"
-                  done
-
-                  # ── 3. 获取上一版本号（CHANGELOG 中当前段的下一个 ## 行） ──
-                  PREV_VER=$(awk -v ver="$VERSION" '
-                      /^## \[/ {
-                          if (found) { gsub(/## \[|\].*/, "", $0); print $0; exit }
-                          if (index($0, "[" ver "]")) found=1
-                      }
-                  ' CHANGELOG.md)
-
-                  # ── 4. 组装 Release Body ──
-                  {
-                      echo "# PalORM $GITHUB_REF_NAME"
-                      echo ""
-                      # 上一版本对比链接
-                      if [ -n "$PREV_VER" ]; then
-                          echo "**[与 v$PREV_VER 对比](https://github.com/yuebo119/PalORM/compare/v$PREV_VER...$GITHUB_REF_NAME)** |"
-                      fi
-                      echo "[NuGet](https://www.nuget.org/packages/PalORM.Core) |"
-                      echo "[完整变更日志](https://github.com/yuebo119/PalORM/blob/main/CHANGELOG.md)"
-                      echo ""
-
-                      # ── 发布包 ──
-                      echo "## 📦 发布包"
-                      echo ""
-                      echo "| 包名 | 版本 |"
-                      echo "|------|------|"
-                      echo -e "$PKG_TABLE" | head -n -1  # 去尾部空行
-                      echo ""
-
-                      # ── 安装 ──
-                      echo "## 📥 安装"
-                      echo ""
-                      echo '```bash'
-                      echo "# 按需安装 Provider（Core 是必需的）"
-                      echo "dotnet add package PalORM.Core --version $VERSION"
-                      echo ""
-                      echo "# SQLite（零配置即装即用）"
-                      echo "dotnet add package PalORM.Sqlite --version $VERSION"
-                      echo ""
-                      echo "# MySQL / PostgreSQL"
-                      echo "dotnet add package PalORM.MySql --version $VERSION"
-                      echo "dotnet add package PalORM.PostgreSql --version $VERSION"
-                      echo ""
-                      echo "# 源生成器（自动随 Provider 引入，通常无需单独安装）"
-                      echo "# dotnet add package PalORM.SourceGen --version $VERSION"
-                      echo '```'
-                      echo ""
-
-                      # ── 快速上手 ──
-                      echo "## 🚀 30 秒上手"
-                      echo ""
-                      echo '```csharp'
-                      echo '// 1. 定义实体（record 也可）'
-                      echo '[Table("users")]'
-                      echo 'public sealed partial class User'
-                      echo '{'
-                      echo '    [Key] public long Id { get; set; }'
-                      echo '    [Column("name")] public string Name { get; set; } = "";'
-                      echo '}'
-                      echo ''
-                      echo '// 2. 连接 + 操作（编译期生成全部 SQL，零反射零装箱）'
-                      echo 'await using var db = await DataSession<SqliteProvider>.CreateAsync('
-                      echo '    new DbOptions { ConnectionString = "Data Source=:memory:" });'
-                      echo 'await db.MigrateAsync();'
-                      echo 'await db.InsertAsync(new User { Name = "Alice" });'
-                      echo 'var user = await db.GetAsync<User>(1);'
-                      echo '```'
-                      echo ""
-
-                      # ── 变更明细（CHANGELOG 提取段） ──
-                      if [ -s release-notes.md ]; then
-                          echo "## 📋 变更明细"
-                          echo ""
-                          cat release-notes.md
-                          echo ""
-                      fi
-
-                      # ── 底部链接 ──
-                      echo "---"
-                      echo ""
-                      echo "| 资源 | 链接 |"
-                      echo "|------|------|"
-                      echo "| 📖 文档 | [README](https://github.com/yuebo119/PalORM#readme) |"
-                      echo "| 📋 全部变更 | [CHANGELOG.md](https://github.com/yuebo119/PalORM/blob/main/CHANGELOG.md) |"
-                      echo "| 🏗️ 架构决策 | [ADR 目录](https://github.com/yuebo119/PalORM/tree/main/docs/adr) |"
-                      echo "| 🐛 报告问题 | [Issues](https://github.com/yuebo119/PalORM/issues) |"
-                      echo "| 💬 讨论 | [Discussions](https://github.com/yuebo119/PalORM/discussions) |"
-                  } > full-release-body.md
+                  dotnet run --file scripts/release-notes.cs -- \
+                      "${{ steps.ver.outputs.version }}" \
+                      --write full-release-body.md \
+                      --packages-dir artifacts/packages
+                  echo "──── full-release-body.md ($(wc -c < full-release-body.md) 字节) ────"
+                  cat full-release-body.md
 
             - name: Create GitHub Release
-              if: github.event_name == 'push'
+              # 两种触发都建 Release（规范 §5.2 手动补发不再缺失 GitHub Release/Assets）。
+              # tag_name 统一由版本真源派生：dispatch 时 github.ref_name 是分支名（main），
+              # 不能用；push 时 tag 与版本已由上文强校验一致，两种形态取同一值。
               uses: softprops/action-gh-release@v3
               with:
-                  tag_name: ${{ github.ref_name }}
-                  name: PalORM ${{ github.ref_name }}
+                  tag_name: v${{ steps.ver.outputs.version }}
+                  name: PalORM v${{ steps.ver.outputs.version }}
+                  # SemVer 规则 9：带先行版本号（如 v6.9.0-preview.1）的发布是预发布，
+                  # 不得在 GitHub 上被当作 Latest。2026-11-05 补（此前预览版也生成正式 Release）。
+                  prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
                   body_path: full-release-body.md
                   files: |
                       artifacts/packages/*.nupkg

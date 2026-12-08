@@ -2,12 +2,17 @@
 // 发布前预检（发布规范 §4 的"模拟 CI 消费者路径"，2026-09-29 v6.1.0 发布事故固化）。
 //
 // 用法: dotnet run --file scripts/pre-release-check.cs -- <新版本>
-// 步骤（与 verify.yml "NuGet Consumer Native AOT" job 同序同参）:
+// 步骤（pack 五包 + 消费者 restore；verify.yml 的 "NuGet Consumer Native AOT" job 只 pack
+//   其引用的 SourceGen/Core/Sqlite 三包，PostgreSql/MySql 两包由发布 job 的 pack 步覆盖，
+//   本地预检按五包全查，超出 CI 消费者 job 的覆盖面）:
 //   0. 版本残留扫描（release-version-scan，含 placeholder 双判据）
-//   1. pack 五包到本地目录（= CI "Pack local packages"，多含 PG/MySQL 两包）
-//   2. 用消费者自己的 NuGet.config（clear + 本地源 PalORM.* 映射）做 dotnet restore
+//   1. CHANGELOG 版本段结构校验（changelog-check，发布变更日志规范 §四）
+//   2. SemVer 升版类型对账（semver-bump-check，发布规范 §1.4）
+//   3. Release body 形态校验与本地预览（release-notes --check，规范 §七）
+//   4. pack 五包到本地目录（= CI "Pack local packages"，含 Package Validation）
+//   5. 用消费者自己的 NuGet.config（clear + 本地源 PalORM.* 映射）做 dotnet restore
 //      ——占位版本在这一步必然失败（本地源里没有该包），正是 CI 抓到的形态
-//   3. 包契约脚本
+//   6. 包契约脚本
 // 退出码: 任一步失败即 1。发布 tag 前必跑；全绿才允许 push tag（SOP §5.1 第 4 步前）。
 using System.Text;
 
@@ -30,7 +35,7 @@ const string pkgDir = "artifacts/packages"; // 消费者 NuGet.config 的本地�
 
 var fail = 0;
 
-Step("0/3 版本残留扫描（含 placeholder 双判据）");
+Step("0/7 版本残留扫描（含 placeholder 双判据）");
 // 旧版本号从 git tag 推导：语义 tag 里除本版本外最新的一个
 var tags = Git("tag --list \"v*\" --sort=-v:refname").Split('\n', StringSplitOptions.RemoveEmptyEntries);
 var oldVersion = tags.FirstOrDefault(t => t != $"v{version}") is { } tag && tag.StartsWith('v') ? tag[1..] : "";
@@ -48,7 +53,33 @@ else
     fail = 1;
 }
 
-Step($"1/3 pack 五包到本地目录（{pkgDir}）");
+Step($"1/7 CHANGELOG 版本段结构校验（发布变更日志规范 §四）");
+var changelogArgs = oldVersion.Length > 0
+    ? $"run --file scripts/changelog-check.cs -- \"{version}\" \"{oldVersion}\""
+    : $"run --file scripts/changelog-check.cs -- \"{version}\"";
+if (RunDotnet(changelogArgs, true) != 0)
+{
+    fail = 1;
+}
+
+// 2026-11-05 增（发布规范 §1.4）：声明升版段 vs 实际 API 变化对账。
+// 破坏性证据来自 Package Validation 的抑制文件，新增证据来自归档 API 基线。
+Step("2/7 SemVer 升版类型对账（发布规范 §1.4）");
+var bumpArgs = oldVersion.Length > 0
+    ? $"run --file scripts/semver-bump-check.cs -- \"{version}\" --prev \"{oldVersion}\""
+    : $"run --file scripts/semver-bump-check.cs -- \"{version}\"";
+if (RunDotnet(bumpArgs, true) != 0)
+{
+    fail = 1;
+}
+
+Step("3/7 Release body 形态校验与预览（发布变更日志规范 §七）");
+if (RunDotnet($"run --file scripts/release-notes.cs -- \"{version}\" --check", true) != 0)
+{
+    fail = 1;
+}
+
+Step($"4/7 pack 五包到本地目录（{pkgDir}，含 Package Validation 二进制兼容性检查）");
 if (Directory.Exists(pkgDir))
 {
     Directory.Delete(pkgDir, recursive: true);
@@ -70,14 +101,14 @@ if (pkgCount != 5)
     fail = 1;
 }
 
-Step("2/3 消费者 restore 走本地包源（复刻 CI Restore package consumer）");
+Step("5/7 消费者 restore 走本地包源（复刻 CI Restore package consumer）");
 if (RunDotnet($"restore {consumerDir} --configfile {consumerDir}/NuGet.config", true) != 0)
 {
     return 1;
 }
 Console.WriteLine("消费者 restore OK——占位版本/缺包形态已在此步排除");
 
-Step("3/3 包契约");
+Step("6/7 包契约");
 if (RunDotnet("run --file scripts/test-package-contract.cs", true) != 0)
 {
     return 1;

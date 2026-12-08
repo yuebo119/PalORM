@@ -1,12 +1,16 @@
+using System.ComponentModel;
 using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>多值 INSERT 批量骨架——SQLite/MySQL Provider 共享（ITM-304：两份逐字复制已发生
+/// <summary>Internal contract: not a public API. 多值 INSERT 批量骨架——SQLite/MySQL Provider 共享（ITM-304：两份逐字复制已发生
 /// 参数钳制漂移，收敛为单一实现）。PG 的 Binary COPY 是真实方言差异，不并入此骨架。
 /// <para>职责：binder 参数数 probe 校验 → 按单语句参数上限钳制批次 →
 /// 多值 INSERT 分批执行 → 事务生命周期与异常保留清理。</para>
-/// <para>命令、回滚或事务释放失败附加到主异常，不替换原始执行失败。</para></summary>
+/// <para>命令、回滚或事务释放失败附加到主异常，不替换原始执行失败。</para>
+/// <para><b>可见性</b>：Provider 内部 API。当前 public 仅为跨程序集访问；7.0 改 internal，
+/// 消费方不要依赖本类型。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class MultiValueBulkInsert
 {
     /// <summary>B13（2026-10-01 全 API 逐项轮）：(实体类型, quotedTable) → 引用列清单串缓存——
@@ -109,7 +113,7 @@ public static class MultiValueBulkInsert
             if (ownsTransaction)
             {
                 commitAttempted = true;
-                await TransactionCleanup.CommitWithTimeoutAsync(tran, commandTimeoutSeconds, ct)
+                await TransactionCleanup.CommitWithTimeoutAsync(tran, commandTimeoutSeconds, ct: ct)
                     .ConfigureAwait(false);
             }
         }
@@ -118,14 +122,21 @@ public static class MultiValueBulkInsert
             primaryException = exception;
             // R1/T3：裁决只针对提交失败；批执行失败一律回滚。回滚本身有界
             // （TransactionCleanup.DefaultRollbackTimeoutSeconds）。
-            // BulkContext 不带方言（多值骨架被三 Provider 共享），此处只按异常形态裁决——
-            // 传输类失败在三个方言上都应回滚。
+            // A3（2026-11-24）：方言必须显式声明——无方言版已删除。本骨架当前唯一调用方是
+            // MySqlProvider（PG 走 Binary COPY，SQLite 走 RowPreparedBulkInsert）。若未来新增
+            // 网络方言复用点，在此显式传该方言；SQLite 绝不可走本路径（BUSY 的 COMMIT 失败
+            // 保留活动事务，跳过回滚会让写锁持有到连接释放）。
             if (ownsTransaction
                 && (!commitAttempted
-                    || !TransactionCleanup.TrySkipRollbackAfterCommitFailureForException(exception)))
+                    || !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
+                        SqlDialect.MySql, exception)))
             {
+                // D3（2026-12-03）：回滚传 CancellationToken.None——与 DataSession 事务路径的
+                // H1 修复同口径。原传调用方 ct，取消触发的批失败会让回滚自身被取消（记
+                // RollbackCancelledException 后即弃），服务端事务悬置到连接归还并持续持锁。
+                // 回滚只受秒级超时约束，不受调用方取消影响。
                 await TransactionCleanup.RollbackPreservingAsync(
-                    tran, exception, commandTimeoutSeconds, ct).ConfigureAwait(false);
+                    tran, exception, commandTimeoutSeconds, ct: CancellationToken.None).ConfigureAwait(false);
             }
             throw;
         }
@@ -209,7 +220,8 @@ public static class MultiValueBulkInsert
         Action<DbCommand, object, int> binder,
         Action<DbParameter[], object, int>? valuesBinder,
         Action<DbParameter[], int>? initInsertParameters,
-        int commandTimeoutSeconds, string typeName, CancellationToken ct) where T : class, new()
+        int commandTimeoutSeconds, string typeName, CancellationToken ct,
+        Action<DbCommand>? normalizeParameters = null) where T : class, new()
     {
         long total = 0;
         DbCommand batchCmd = conn.CreateCommand();
@@ -261,10 +273,9 @@ public static class MultiValueBulkInsert
                             batchCmd.Parameters.Add(p);
                             paramPool[i] = p;
                         }
-                        // B21（2026-10-01 全 API 逐项轮）：池 DbType 一次性初始化——新生成器
-                        // 形态下 BindInsertValues 只写 Value（DbType 在此建立，池存续期内恒定）；
+                        // B21（2026-10-01）+ C1（2026-12-03）：按行步长一次性初始化整池所有行的 DbType；
                         // null（旧生成器程序集）时其 BindInsertValues 自写 DbType 的旧形态。
-                        initInsertParameters?.Invoke(paramPool, 0);
+                        InitializeParameterPoolRows(initInsertParameters, paramPool, effectiveBatchSize, columnCount);
                     }
                     // B12（2026-10-01 全 API 逐项轮）：末批复用池前缀——集合裁剪到本批需要数
                     // （池前缀位序恒与 @pN 对齐，池容量 ≥ 本批需要数；ITM-785：短批恒为末次
@@ -297,6 +308,8 @@ public static class MultiValueBulkInsert
                         $"Type '{typeName}' generated {columnCount} insert columns but " +
                         $"{batchCmd.Parameters.Count} parameters after binding {batchLength} rows.");
 
+                // F20：批量骨架执行前补齐方言归一（PG COPY 回退路径的 DateTime 归一在此）
+                normalizeParameters?.Invoke(batchCmd);
                 total += await batchCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
@@ -312,17 +325,41 @@ public static class MultiValueBulkInsert
         }
         return total;
     }
+
+    /// <summary>C1（2026-12-03）：按行步长初始化多行参数池全部行的 DbType 提示。</summary>
+    internal static void InitializeParameterPoolRows(
+        Action<DbParameter[], int>? initRow, DbParameter[] pool, int rowCount, int paramsPerRow)
+    {
+        if (initRow is null) return;
+        for (int r = 0; r < rowCount; r++)
+            initRow(pool, r * paramsPerRow);
+    }
 }
 
-/// <summary>多值 INSERT 批量骨架的 provider 能力 + 批次配置聚合——消除 9 参参数列表（S107）。
-/// 每次调用 new 一个；批量内部多次复用。
+/// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
+/// <para>多值 INSERT 批量骨架的 provider 能力 + 批次配置聚合——消除 9 参参数列表（S107）。
+/// 每次调用 new 一个；批量内部多次复用。</para>
 /// <para><b>ITM-785(r21) 说明</b>：<see cref="CreateParameter"/> 执行内核当前不消费
 /// （v4.6 参数复用路径改用 batchCmd.CreateParameter）——保留是公共契约（第三方
-/// Provider 传递参数工厂的既有形态），构造点仍要求非 null。</para></summary>
+/// Provider 传递参数工厂的既有形态），构造点仍要求非 null。</para>
+/// <para><b>可见性</b>：Provider 内部 API；7.0 改 internal，消费方不要依赖。</para></summary>
+/// <param name="BatchSize">每批行数（调用方按 Provider 上限钳制后的值）。</param>
+/// <param name="MaxParametersPerStatement">单条语句参数上限（每行参数数 × 行数不得超过）。</param>
+/// <param name="QuoteIdentifier">标识符引用函数（方言相关）。</param>
+/// <param name="CreateParameter">参数工厂（历史契约；执行内核当前不消费，构造点仍要求非 null）。</param>
+/// <param name="CommandTimeoutSeconds">批量命令超时（秒，0 = 无限等待）。</param>
+/// <param name="IsolationLevel">自开事务的隔离级别（SQLite 单一隔离模型传默认无语义差异）。</param>
+/// <param name="NormalizeParameters">批量命令执行前的方言参数归一回调（null = 无需归一）。</param>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public readonly record struct BulkContext(
     int BatchSize,
     int MaxParametersPerStatement,
     Func<string, string> QuoteIdentifier,
     Func<string, object?, DbParameter> CreateParameter,
     int CommandTimeoutSeconds,
-    System.Data.IsolationLevel IsolationLevel = System.Data.IsolationLevel.ReadCommitted);  // r7-S1：自开事务隔离级别透传（SQLite 单一隔离模型传默认无语义差异）
+    System.Data.IsolationLevel IsolationLevel = System.Data.IsolationLevel.ReadCommitted,
+    // F20（2026-12-04，P1-16）：批量命令执行前的方言参数归一回调
+    // （IDbProvider.NormalizeCommandParameters）。单条 CRUD 的执行叶子一直调用它，批量骨架
+    // 原先不调用——PG 的日期时间归一在 COPY 回退路径（本骨架）被绕过。
+    // null 表示该 Provider 无需归一（接口默认无操作）。
+    Action<DbCommand>? NormalizeParameters = null);  // r7-S1：自开事务隔离级别透传（SQLite 单一隔离模型传默认无语义差异）

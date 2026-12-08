@@ -3,6 +3,7 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using PalORM.Sqlite;
 
 namespace PalORM.Core.Tests;
 
@@ -147,6 +148,97 @@ public sealed class GridReaderLifecycleTests
             resources.Reader.AllowRead.TrySetResult();
         }
         await Assert.That((await first).Count).IsEqualTo(0);
+    }
+
+    // ─── 真 SQLite 路径：越界读取与空结果集（2026-11-03 补，此前零覆盖）───
+
+    [Test]
+    public async Task ReadAsync_BeyondResultSetCount_ThrowsExplicitly()
+    {
+        // ITM-748 的行为面：SQL 只返回 1 个结果集，读第 2 次必须响亮失败，
+        // 不能静默返回空列表（那会让调用方把"没有更多结果集"当成"该集合为空"）。
+        await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
+        await using GridReader grid = await session
+            .QueryMultipleAsync<GridLifecycleEntity>($"SELECT \"Id\" FROM grid_lifecycle");
+        _ = await grid.ReadAsync<GridLifecycleEntity>();
+        Exception? beyond = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => grid.ReadAsync<GridLifecycleEntity>().AsTask());
+        await Assert.That(beyond!.Message).Contains("No more result sets");
+    }
+
+    [Test]
+    public async Task ReadFirstAsync_EmptyResultSet_ReturnsNull()
+    {
+        // 空结果集时 ReadFirstAsync 返回 null 而不是抛异常（"没有行"是合法结果）。
+        await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
+        await using GridReader grid = await session
+            .QueryMultipleAsync<GridLifecycleEntity>($"SELECT \"Id\" FROM grid_lifecycle WHERE 1 = 0");
+        GridLifecycleEntity? first = await grid.ReadFirstAsync<GridLifecycleEntity>();
+        await Assert.That(first).IsNull();
+    }
+
+    [Test]
+    public async Task ReadFirstAsync_BeyondResultSetCount_ThrowsExplicitly()
+    {
+        // 与 ReadAsync 的同款守卫（ITM-748 在 ReadFirstAsync 的对应分支）
+        await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
+        await using GridReader grid = await session
+            .QueryMultipleAsync<GridLifecycleEntity>($"SELECT \"Id\" FROM grid_lifecycle");
+        _ = await grid.ReadFirstAsync<GridLifecycleEntity>();
+        Exception? beyond = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => grid.ReadFirstAsync<GridLifecycleEntity>().AsTask());
+        await Assert.That(beyond!.Message).Contains("No more result sets");
+    }
+
+    [Test]
+    public async Task C9_DisposeAsync_ReturnsParallelReadConnection_AndReadFailurePoisonsSession()
+    {
+        // C9（2026-12-03）：GridReader 释放必须归还并行读连接，且读取阶段失败必须标脏并通知会话判死
+        var resources = new GridFailureResources();
+        int returnCalls = 0;
+        bool lastHealthy = false;
+        DbConnection? returnedConn = null;
+
+        var grid = new GridReader(
+            resources.Reader,
+            resources.Command,
+            new GridReader.GridReaderContext(
+                Connection: resources.Connection,
+                ReadConnReturner: (conn, healthy) =>
+                {
+                    returnCalls++;
+                    returnedConn = conn;
+                    lastHealthy = healthy;
+                    return ValueTask.CompletedTask;
+                }));
+
+        await grid.DisposeAsync();
+        await Assert.That(returnCalls).IsEqualTo(1);
+        await Assert.That(returnedConn).IsSameReferenceAs(resources.Connection);
+        await Assert.That(lastHealthy).IsTrue();
+
+        // 并行读作用域下连续执行多次 QueryMultipleAsync，验证连接归还复用不泄漏
+        await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
+        await using (session.ForParallelReads())
+        {
+            for (int i = 0; i < 6; i++)
+            {
+#pragma warning disable PALORM005 // 测试刻意循环执行以验证并行读连接归还复用
+                await using GridReader multi = await session
+                    .QueryMultipleAsync<GridLifecycleEntity>($"SELECT \"Id\" FROM grid_lifecycle");
+#pragma warning restore PALORM005
+                _ = await multi.ReadAsync<GridLifecycleEntity>();
+            }
+        }
+    }
+
+    private static async Task<DataSession<SqliteProvider>> CreateSqliteSessionAsync()
+    {
+        DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = $"Data Source=grid_{Guid.NewGuid():N};Mode=Memory;Cache=Shared" });
+        await session.ExecuteAsync(
+            $"CREATE TABLE grid_lifecycle (\"Id\" INTEGER PRIMARY KEY NOT NULL)");
+        return session;
     }
 }
 

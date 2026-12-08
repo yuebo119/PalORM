@@ -6,35 +6,45 @@
 
   <!-- ADO.NET Providers -->
   <ItemGroup>
-    <!-- net10 分支：11.0.0-rc.2（.NET 11 线）→ 10.0.13（.NET 10 线 stable），与 global.json
-         SDK 10.0.401 同轨；主分支（dev/main）保持 11.0.0-rc.2。 -->
-    <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="10.0.13" />
-    <!-- 2026-10-14 依赖升级轮：SQLite3MC 2.4.0→2.6.1（引擎升 SQLite 3.54.0；chacha20/poly1305
-         硬件加速、临时文件加密与新 pragma，与本仓使用面（Batteries_V2.Init + 标准 SQL）零交集，
-         无初始化 API 变更）。2026-10-19 复核：2.6.1 仍为最新稳定版。 -->
-    <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.6.1" />
-    <!-- v5.0 阶段 2.2：Npgsql 9.0.3→10.0.3。破坏性变更（date/time 默认映射 DateOnly/TimeOnly）
-         仅影响 GetValue/ExecuteScalar 路径；RowFactoryEmitter 全部用 GetDateTime/GetFieldValue<T>，
-         经源码核实 v10 仍返回 DateTime/TimeSpan，零代码改动。 -->
-    <PackageVersion Include="Npgsql" Version="10.0.3" />
-    <!-- v5.0 阶段 2.1：MySqlConnector 2.4.0→2.6.1（含安全修复 GHSA-473q-m89c-ghf8）；
-         现为 2.6.2（安全修复延续，README 驱动表同口径）。破坏性变更（State=Broken / DI 命名空间迁移）对本项目零影响（见调研报告）。 -->
-    <PackageVersion Include="MySqlConnector" Version="2.6.2" />
-    <!-- net10 分支：ILogger/ILoggerFactory 在 net11.0 由共享框架提供（已并入
-         Microsoft.NETCore.App），net10.0 须显式包引用；主线 dev/main 不需要此项。 -->
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.13" />
+    <!-- 2026-11-22 依赖升级轮：rc.2.26504.105 → 11.0.0 GA。NET10 分支复核：11.0.0 的
+         nuget 依赖组只声明 net10.0（flatcontainer nuspec 实测），net10.0 目标可直接消费，
+         故不降 10.0.x 线（10.0.15 为 net10 线最新，保留作回退选项）。 -->
+    <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="11.0.0" />
+    <!-- 2026-11-22 依赖升级轮：2.6.1→2.7.1（引擎小版本；先例 2026-10-14 轮与本仓使用面
+         Batteries_V2.Init + 标准 SQL 零交集，无初始化 API 变更）。 -->
+    <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.7.1" />
+    <!-- NET10 分支实测（2026-12-08）：11.0.0 的 nuget 依赖组只声明 net10.0，net10.0 目标
+         可直接消费——ci.slnf 构建 0 警告 0 错误，Integration 真库全绿，与主线同版本。
+         曾试降 10.0.4 作回退：同环境下 TimeKindMatrixTests（PG 非 UTC Kind 拒绝路径）在
+         10.0.4 下因驱动异常后连接不可复用而红，11.0.0 绿——故保持与主线一致。 -->
+    <PackageVersion Include="Npgsql" Version="11.0.0" />
+    <!-- 2026-11-22 依赖升级轮：2.6.2→3.0.0（MAJOR）。官方版本历史 Breaking/Possibly Breaking
+         逐条核查，三条疑面源码排除：①Binary16 GuidFormat 下 VARBINARY(16) 不再读为 Guid——
+         EntityDataReader 仅服务 MySqlBulkCopy 且实测走 GetValue 拉行（EntityDataReader.cs:131），
+         byte[] 直写 VARBINARY(16) 等价；产品读路径走驱动 GetGuid 由驱动自转换，默认 Char36 形态
+         不受影响。②XA 事务隔离级别变更——RunInTransactionScopeAsync 为自管理 DbTransaction
+         （非 System.Transactions）且 MySqlProvider 显式 AutoEnlist=false，无 XA 参与路径。
+         ③tables schema 列 long→ulong——本仓 information_schema 查询只 GetString 取表名列名。
+         OTel 实验性语义约定移除（grep SemanticConvention/db.statement 零命中）与目标框架移除
+         （net8.0 起步）均无影响。零代码适配。 -->
+    <PackageVersion Include="MySqlConnector" Version="3.0.0" />
+  </ItemGroup>
+
+  <!-- 基础依赖 (BCL 自带，无需 NuGet 引用) -->
+  <!-- Microsoft.Extensions.Logging.Abstractions：net11.0 主线由共享框架提供，NET10 分支须显式引用。
+       版本与 Npgsql 11.0.0 的传递依赖同轨（11.0.0）；该包 nuget 依赖组声明 net10.0，
+       net10.0 目标可直接消费（本仓构建 0 警告实测）。低于 Npgsql 的下界会被 NU1605 判包降级。 -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
   </ItemGroup>
 
   <!-- 源生成器 -->
   <ItemGroup>
-    <!-- 2026-09-10 升 5.6.0→5.9.0（r21 依赖升级轮）：解析验证通过（nuget.org/dotnet-tools
-         双源均可达，5.6.0 时"dotnet-tools 无 stable"的源约束已过时——packageSourceMapping
-         现允许双源）。升级验证：SourceGen 188 测试（含 13 份快照字节级对比）+
-         全量 -warnaserror 构建全绿。 -->
+    <!-- NET10 分支：5.12.0 → 5.9.0。分析器引用的编译器版本必须 ≤ 宿主编译器：.NET 10 SDK
+         自带 Roslyn 5.9.0，5.12.0 的 SourceGen 加载即报 CS9057。主线（dev/main）用 5.12.0
+         对齐 .NET 11 SDK。 -->
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.9.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.9.0" />
-    <!-- 2026-10-19 复核：5.9.0 为最新稳定版；NuGet 上 5.13.0-1.26516.101 为预览版，
-         分析器与 SDK 编译器版本兼容优先，不采用预览。 -->
   </ItemGroup>
 
   <!-- 测试 -->
@@ -44,9 +54,11 @@
          2026-10-11 依赖升级轮：1.73.5→1.73.19（patch 流，测试框架）——升后 ci.slnf 构建 + 三测试套全量验证。
          2026-10-14 依赖升级轮：1.73.19→1.74.0（minor，测试框架）——升后 ci.slnf 构建 + 三测试套全量验证。
          2026-10-19 依赖升级轮：1.74.0→1.75.0（minor，测试框架）——升后 ci.slnf 构建 + 三测试套全量验证。 -->
-    <!-- 2026-10-22 依赖升级轮：1.75.0→1.76.0（minor，测试框架）——升后 ci.slnf 构建 + 三测试套全量验证。 -->
-    <PackageVersion Include="TUnit" Version="1.76.0" />
-    <PackageVersion Include="TUnit.Assertions" Version="1.76.0" />
+    <!-- 2026-11-22 依赖升级轮：1.76.0→1.87.12（跨 11 个 minor，测试框架）——
+         升后 ci.slnf 构建 + 三测试套全量验证。
+         2026-12-06 依赖升级轮：1.87.12→1.90.6（3 个 minor），升后 ci.slnf 构建 + 三测试套全量验证。 -->
+    <PackageVersion Include="TUnit" Version="1.90.6" />
+    <PackageVersion Include="TUnit.Assertions" Version="1.90.6" />
     <!-- v5.0 阶段 1.3：移除 Microsoft.NET.Test.Sdk——TUnit 1.x 走 MTP 模式，
          dotnet run 直接执行，不再需要 VSTest 桥接（dotnet test 入口）。 -->
   </ItemGroup>
@@ -56,76 +68,82 @@
     <!-- v5.0 阶段 3.4：BenchmarkDotNet 从 NuGet 0.15.8 改为本地 ProjectReference（fork 已支持 net11）。
          删除此处的 PackageVersion，避免 NuGet 把旧包带回来覆盖 ProjectReference。
          PalORM.Benchmarks.csproj 直接 ProjectReference 引用 bench/BenchmarkDotNet。 -->
-    <!-- 2026-09-24 依赖升级轮：Dapper 2.1.79→2.1.89（patch）、Dapper.AOT 1.0.52→1.1.0（minor）。
+    <!-- 2026-11-22 依赖升级轮：Dapper 2.1.89→2.1.100（patch 流）。
          口径注记：Dapper 是三臂对照的外部锚点——版本变化会让 PerfHub/DapperSuite 的 Dapper 臂数字
          与历史批次漂移，下次全量跑测起 P/Dapper 列跨批不直接可比（批内三臂仍同批可比）。 -->
-    <PackageVersion Include="Dapper" Version="2.1.89" />
+    <PackageVersion Include="Dapper" Version="2.1.100" />
     <PackageVersion Include="Dapper.AOT" Version="1.1.0" />
     <!-- 同类 micro-ORM 对照（Dapper 官方 benchmarks/ 同样多 ORM 对照）。
          2026-10-23 依赖升级轮：1.16.0→1.17.0（minor，两包同版本号）——新增 DuckDB/CockroachDB/
          AuroraDB/Turso/Ahtola 提供者与 NativeAOT 兼容；本仓只用 Sqlite.Microsoft 的基础
          Query/QueryAll/Insert，无属性处理器与批量 API 依赖。
+         2026-12-06 依赖升级轮：RepoDb 1.17.0→1.17.1（patch）；Sqlite.Microsoft 无 1.17.1 稳定版
+         （仅 alpha），保持 1.17.0——提供者下界 >= 1.17.0，主包 1.17.1 满足。
          口径注记：RepoDb 是对照臂外部锚点，升级后 BDN 历史批次的 RepoDb 列跨批不直接可比
          （批内三臂仍同批可比），与 Dapper 版本变更同口径。 -->
-    <PackageVersion Include="RepoDb" Version="1.17.0" />
+    <PackageVersion Include="RepoDb" Version="1.17.1" />
     <PackageVersion Include="RepoDb.Sqlite.Microsoft" Version="1.17.0" />
   </ItemGroup>
 
-  <!-- 源生成器测试（Phase 2 启用） -->
-  <!--
-  <ItemGroup>
-    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.SourceGenerators.Testing" Version="1.1.2" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Analyzer.Testing" Version="1.1.2" />
-  </ItemGroup>
-  -->
-
   <!-- 质量分析器（v3.0：CI 守护层——让 SonarLint IDE 报告与 CI 编译错误对齐） -->
   <ItemGroup>
-    <!-- 2026-09-29 依赖升级轮：10.34.0.3385→10.35.0.4138——升后 ci.slnf 严格构建全绿。 -->
-    <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.35.0.4138" />
+    <!-- 2026-11-22 依赖升级轮：10.35.0.4138→10.37.0.15768——升后 ci.slnf 严格构建全绿
+         （-warnaserror 下新规则若有命中会在构建期现形）。
+         2026-12-06 依赖升级轮：10.37.0.15768→10.38.0.16364（同上口径）。 -->
+    <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.38.0.16364" />
   </ItemGroup>
 
   <!-- SourceLink（v5.0 发布管道：NuGet.org 包页源码链接 + F12 步入）。
-       2026-08-15 升 8.0.0→10.0.400：源兼容性随本次全量升级验证（build 0 警告）。 -->
+       NET10 分支：11.0.100 → 10.0.402（与 .NET 10 SDK 线同轨；11.0.100 是 .NET 11 SDK
+       附属工具包）。主线（dev/main）保持 11.0.100。 -->
   <ItemGroup>
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.402" />
-    <!-- 2026-10-19 复核：10.0.402 为最新稳定版；11.0.100-rc.2 属 SDK 预览线，不采用。 -->
   </ItemGroup>
 
-  <!-- 传递依赖稳定版固定（CentralPackageTransitivePinningEnabled）——2026-10-19 依赖升级轮：
-       `dotnet list package` 的 outdated/transitive 模式报出的可升稳定版；
-       System.* 10.0.x / SourceLink 依赖与 Roslyn 5.9 同线，ApplicationInsights 3.x 为 TUnit 测试依赖的
-       最新稳定版。预览线（System.IO.Hashing 11-rc、Roslyn 5.13-preview、Testing 3.2-preview、
-       DiaSymReader 12-alpha）不采用。 -->
+  <!-- 传递依赖稳定版固定（CentralPackageTransitivePinningEnabled）——2026-12-06 依赖升级轮：
+       `dotnet list package` 的 outdated/transitive 模式报出的可升稳定版。
+       NET10 分支：System.* / Extensions.* 统一钉 10.0.15（net10 线最新），不升 11.0.0——
+       11.0.0 与 net10 共享框架的 10.0.x 程序集版本冲突（MSB3277，RAR 强制选框架版，
+       形同虚设）。主线（dev/main）用 11.0.0 对齐 .NET 11。
+       OpenTelemetry 1.20.1→1.21.0、PersistentStorage 1.1.3→1.2.0、
+       Identity.Client 4.91.1→4.93.0、IdentityModel.Abstractions 8.23.0→8.25.0、
+       DiaSymReader 2.2.13→3.0.0（MAJOR，Roslyn 依赖下界 2.0.0，升后随本轮构建验证）。
+       ApplicationInsights 3.2.0 与 Microsoft.NETCore.Platforms 7.0.4 已为最新稳定版。
+       预览线（Roslyn 5.13-preview、Testing 3.2-preview）不采用。 -->
   <ItemGroup>
-    <PackageVersion Include="System.Collections.Immutable" Version="10.0.13" />
-    <PackageVersion Include="System.Reflection.Metadata" Version="10.0.13" />
-    <PackageVersion Include="System.Text.Encoding.CodePages" Version="10.0.13" />
+    <PackageVersion Include="System.Collections.Immutable" Version="10.0.15" />
+    <PackageVersion Include="System.Reflection.Metadata" Version="10.0.15" />
+    <PackageVersion Include="System.Text.Encoding.CodePages" Version="10.0.15" />
     <PackageVersion Include="Microsoft.NETCore.Platforms" Version="7.0.4" />
-    <PackageVersion Include="Microsoft.DiaSymReader" Version="2.2.13" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyModel" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.DiaSymReader" Version="3.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyModel" Version="10.0.15" />
     <PackageVersion Include="Microsoft.ApplicationInsights" Version="3.2.0" />
-    <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Configuration" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="10.0.13" />
+    <!-- 2026-11-09：10.0.13→10.0.14。BDN 上游要求 >= 10.0.14，CPM 钉 10.0.13 致 perf-gate
+         Restore NU1109（package downgrade）连续红。补丁版；本仓单目标 net10.0 不用该包 API
+         （IAsyncEnumerable/IAsyncDisposable 为 BCL 内置），属纯传递依赖固定。
+         2026-12-06：→11.0.0（满足 BDN 下界）。 -->
+    <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Configuration" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="10.0.15" />
     <!-- 2026-10-20 依赖复核：4.91.0→4.91.1（patch）。上游=Azure.Core 1.63.0（经
-         Microsoft.ApplicationInsights 进入测试项目），仅测试图可见，产品包不受影响。 -->
-    <PackageVersion Include="Microsoft.Identity.Client" Version="4.91.1" />
-    <PackageVersion Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.91.1" />
-    <PackageVersion Include="Microsoft.IdentityModel.Abstractions" Version="8.23.0" />
-    <!-- 2026-10-22 依赖升级轮：OpenTelemetry 1.20.0→1.20.1、PersistentStorage 1.1.2→1.1.3（patch）。 -->
-    <PackageVersion Include="OpenTelemetry" Version="1.20.1" />
-    <PackageVersion Include="OpenTelemetry.Api" Version="1.20.1" />
-    <PackageVersion Include="OpenTelemetry.Api.ProviderBuilderExtensions" Version="1.20.1" />
-    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.20.1" />
-    <PackageVersion Include="OpenTelemetry.PersistentStorage.Abstractions" Version="1.1.3" />
-    <PackageVersion Include="OpenTelemetry.PersistentStorage.FileSystem" Version="1.1.3" />
-    <PackageVersion Include="System.Memory.Data" Version="10.0.13" />
-    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.13" />
+         Microsoft.ApplicationInsights 进入测试项目），仅测试图可见，产品包不受影响。
+         2026-12-06：→4.93.0（两 minor）。 -->
+    <PackageVersion Include="Microsoft.Identity.Client" Version="4.93.0" />
+    <PackageVersion Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.93.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.Abstractions" Version="8.25.0" />
+    <!-- 2026-12-06 依赖升级轮：OpenTelemetry 1.20.1→1.21.0、PersistentStorage 1.1.3→1.2.0。 -->
+    <PackageVersion Include="OpenTelemetry" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Api" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Api.ProviderBuilderExtensions" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.PersistentStorage.Abstractions" Version="1.2.0" />
+    <PackageVersion Include="OpenTelemetry.PersistentStorage.FileSystem" Version="1.2.0" />
+    <PackageVersion Include="System.Memory.Data" Version="10.0.15" />
+    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
   </ItemGroup>
 </Project>

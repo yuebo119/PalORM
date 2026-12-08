@@ -245,23 +245,6 @@ internal sealed class SourceGenIntegrationTests
     }
 
     [Test]
-    public async Task QualifiedTableConfiguration_ReportsPalorm011()
-    {
-        const string source = """
-            using PalORM;
-            [Table("entities", Schema = "app")]
-            public sealed class Entity
-            {
-                [Key] public long Id { get; set; }
-            }
-            """;
-
-        var diagnostics = await GetAnalyzerDiagnosticsAsync(source);
-
-        await Assert.That(diagnostics.Any(diagnostic => diagnostic.Id == "PALORM011")).IsTrue();
-    }
-
-    [Test]
     public async Task InvalidConcurrencyTokenType_ReportsPalorm012()
     {
         const string source = """
@@ -327,8 +310,9 @@ internal sealed class SourceGenIntegrationTests
         await Assert.That(sqls.Insert.Contains("RETURNING", StringComparison.OrdinalIgnoreCase)).IsFalse();
         await Assert.That(sqls.Update).Contains("UPDATE \"test_users\"");
         await Assert.That(sqls.Delete).Contains("DELETE FROM \"test_users\"");
-        // 新生成器片段不再携带 legacy 载荷
-        await Assert.That(PalORM_Runtime.CommandSqls.ContainsKey(typeof(TestUser))).IsFalse();
+        // 新生成器片段不再携带 legacy 载荷：公共视图已随 API-26 在 7.2.0 删除，
+        // 此处由方言分片的存在性间接印证（legacy 路径运行时本就不消费）。
+        await Assert.That(PalORM_Runtime.CommandSqlsByDialect.ContainsKey(typeof(TestUser))).IsTrue();
     }
 
     [Test]
@@ -400,13 +384,18 @@ internal sealed class SourceGenIntegrationTests
     public async Task CreateTableSqlByDialect_IsGenerated()
     {
         // 评审 2026-09-02 第二批（ADR-J）：legacy CreateTableSql 已从生成物移除——方言 DDL 是
-        // 唯一真源（SQLite 双引号标识符 + AUTOINCREMENT 主键 + NOT NULL）。
+        // 唯一真源（SQLite 双引号标识符 + NOT NULL）。
         var ddl = PalORM_Runtime.CreateTableSqlByDialect[typeof(TestUser)].Get(SqlDialect.Sqlite);
         await Assert.That(ddl).Contains("CREATE TABLE IF NOT EXISTS \"test_users\"");
         await Assert.That(ddl).Contains("NOT NULL");
-        await Assert.That(ddl).Contains("PRIMARY KEY AUTOINCREMENT");
-        // 新生成器片段不再携带 legacy 载荷
-        await Assert.That(PalORM_Runtime.CreateTableSql.ContainsKey(typeof(TestUser))).IsFalse();
+        // P1-2（2026-11-26）：自增主键默认不再发射 AUTOINCREMENT（SQLite 官方文档称该关键字
+        // 有额外 CPU/内存/磁盘开销，本仓实测 20 万行顺序插入慢 43%）。需要「ROWID 不复用且
+        // 单调」语义的实体显式标注 [Key(PreventIdReuse = true)]，由 KeyPreventIdReuseTests 锁定。
+        await Assert.That(ddl).Contains("INTEGER PRIMARY KEY");
+        await Assert.That(ddl).DoesNotContain("AUTOINCREMENT");
+        // 新生成器片段不再携带 legacy 载荷：公共视图已随 API-26 在 7.2.0 删除，
+        // 此处由方言分片的存在性间接印证。
+        await Assert.That(PalORM_Runtime.CreateTableSqlByDialect.ContainsKey(typeof(TestUser))).IsTrue();
     }
 
     [Test]

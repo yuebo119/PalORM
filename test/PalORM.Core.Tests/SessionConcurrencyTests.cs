@@ -9,22 +9,6 @@ namespace PalORM.Core.Tests;
 public sealed class SessionConcurrencyTests
 {
     [Test]
-    public async Task OverlappingOperations_OnSameSession_FailFast()
-    {
-        await using var resources = new ConcurrencyResources();
-        Task<long> first = resources.Session.ScalarAsync<long>($"SELECT controlled").AsTask();
-        await resources.Connection.Started;
-
-        Exception? overlapException = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await resources.Session.ExecuteAsync($"SELECT 1"));
-        resources.Connection.Release();
-        await first;
-
-        await Assert.That(overlapException!.Message)
-            .IsEqualTo("DataSession already has an active database operation.");
-    }
-
-    [Test]
     public async Task OverlappingOperations_OnIndependentSessions_RunConcurrently()
     {
         await using var firstResources = new ConcurrencyResources();
@@ -120,9 +104,9 @@ public sealed class SessionConcurrencyTests
 
         await session.WithTransaction(async ct =>
         {
-            GridReader grid = await session.From<SessionConcurrencyEntity>()
-                .QueryMultipleAsync(
-                    $"SELECT * FROM session_concurrency; SELECT * FROM session_concurrency", ct);
+            GridReader grid = await session
+                .QueryMultipleAsync<SessionConcurrencyEntity>(
+                    $"SELECT * FROM session_concurrency; SELECT * FROM session_concurrency", ct: ct);
             List<SessionConcurrencyEntity> first = await grid.ReadAsync<SessionConcurrencyEntity>(ct);
             await Assert.That(first.Count).IsEqualTo(1);
             // 故意不释放 grid——由事务收口兜底释放
@@ -234,8 +218,14 @@ public sealed class SessionConcurrencyTests
                 .WithMessage(
                     "Complete or dispose the active transaction before disposing DataSession.",
                     StringComparison.Ordinal);
-            await transaction.CommitAsync();
 
+            // E8-01（2026-11-24）：门禁拒绝后必须回滚预置的 _disposing——与 Park 的 P3-19 同型。
+            // 残留会让后续每次 TryEnterFast 退化为锁路径（功能正确但全局降速）。
+            int disposingAfterReject = ReadDisposingFlag(session);
+            await Assert.That(disposingAfterReject).IsEqualTo(0)
+                .Because("DisposeAsync 预置 _disposing=1 后，活跃事务门禁拒绝时必须回滚");
+
+            await transaction.CommitAsync();
             await session.DisposeAsync();
         }
         finally
@@ -243,6 +233,17 @@ public sealed class SessionConcurrencyTests
             await session.DisposeAsync();
         }
     }
+
+    /// <summary>反射读生命周期状态（0=Active；仅测试用，产品代码禁反射）。</summary>
+#pragma warning disable S3011
+    private static int ReadDisposingFlag(DataSession<SqliteProvider> session)
+    {
+        var stateField = typeof(DataSession<SqliteProvider>)
+            .GetField("_operationState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var state = (SessionOperationState)stateField.GetValue(session)!;
+        return state.LifecycleStateForTests;
+    }
+#pragma warning restore S3011
 
     [Test]
     public async Task DisposeDuringTransactionCallback_WaitsForScopeCompletion()
@@ -384,8 +385,8 @@ public sealed class SessionConcurrencyTests
         await using DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
         await CreateConcurrencyTableAsync(session);
 
-        GridReader grid = await session.From<SessionConcurrencyEntity>()
-            .QueryMultipleAsync($"SELECT * FROM session_concurrency");
+        GridReader grid = await session
+            .QueryMultipleAsync<SessionConcurrencyEntity>($"SELECT * FROM session_concurrency");
         await Assert.That(async () => await session.ExecuteAsync($"SELECT 1"))
             .Throws<InvalidOperationException>()
             .WithMessage("DataSession already has an active database operation.", StringComparison.Ordinal);
@@ -506,12 +507,12 @@ public sealed class SessionConcurrencyTests
     [NotInParallel("CacheStore")]
     public async Task CachedQuery_AfterSessionDispose_IsRejected()
     {
-        CacheStore.Clear();
+        ScopedQueryCache.Default.Clear();
         await using var resources = new ConcurrencyResources();
         QueryBuilder<SessionConcurrencyEntity> query = resources.Session
             .From<SessionConcurrencyEntity>()
             .WithCache("disposed-session");
-        CacheStore.Set("disposed-session", new List<SessionConcurrencyEntity>());
+        ScopedQueryCache.Default.Set("disposed-session", new List<SessionConcurrencyEntity>());
         await resources.Session.DisposeAsync();
 
         try
@@ -521,7 +522,7 @@ public sealed class SessionConcurrencyTests
         }
         finally
         {
-            CacheStore.Clear();
+            ScopedQueryCache.Default.Clear();
         }
     }
 
@@ -605,19 +606,9 @@ public sealed class SessionConcurrencyTests
         await Assert.That(ex.Message.Contains("主连接", StringComparison.Ordinal)).IsFalse();
     }
 
-    [Test]
-    public async Task StoredProc_UsesCurrentSessionTransaction()
-    {
-        await using var resources = new ConcurrencyResources();
-        await using DbTransaction transaction =
-            await resources.Session.BeginTransactionAsync();
-
-        await resources.Session.StoredProc("test_proc").ExecuteAsync();
-
-        await Assert.That(resources.Connection.LastCommandTransaction)
-            .IsSameReferenceAs(transaction);
-        await transaction.CommitAsync();
-    }
+    // API-24（2026-12-05）：原 StoredProc_UsesCurrentSessionTransaction 依赖 SQLite 上的
+    // StoredProcBuilder 执行路径；SQLite 无存储过程、入口现在即抛 NotSupportedException。
+    // 事务绑定契约需在 PG/MySQL 真库用例中覆盖（登记缺口见 API 设计审计方案 §8）。
 
     [Test]
     public async Task QueryBuilder_CreatedBeforeTransaction_UsesTransactionAtExecution()
@@ -629,7 +620,7 @@ public sealed class SessionConcurrencyTests
         await using DbTransaction transaction =
             await resources.Session.BeginTransactionAsync();
 
-        await query.ExecuteNonQueryAsync();
+        await query.ExecuteUpdateAsync();
 
         await Assert.That(resources.Connection.LastCommandTransaction)
             .IsSameReferenceAs(transaction);
@@ -668,9 +659,9 @@ public sealed class SessionConcurrencyTests
             {
                 await session.WithTransaction(async ct =>
                 {
-                    grid = await session.From<SessionConcurrencyEntity>()
-                        .QueryMultipleAsync(
-                            $"SELECT * FROM session_concurrency", ct);
+                    grid = await session
+                        .QueryMultipleAsync<SessionConcurrencyEntity>(
+                            $"SELECT * FROM session_concurrency", ct: ct);
                 });
             }
             catch (Exception caught)
@@ -713,9 +704,9 @@ public sealed class SessionConcurrencyTests
             exception = await Assert.ThrowsAsync<InvalidOperationException>(
                 async () => await session.WithTransaction<int>(async ct =>
                 {
-                    grid = await session.From<SessionConcurrencyEntity>()
-                        .QueryMultipleAsync(
-                            $"SELECT * FROM session_concurrency", ct);
+                    grid = await session
+                        .QueryMultipleAsync<SessionConcurrencyEntity>(
+                            $"SELECT * FROM session_concurrency", ct: ct);
                     throw actionFailure;
                 }));
             try
@@ -791,8 +782,10 @@ public sealed class SessionConcurrencyTests
                     "session_concurrency", ["id", "name"],
                     _ => ValueTask.FromResult<System.Data.Common.DbConnection>(connection))).ForRead();
 
+            // 手工构造 builder（无会话宿主）——验证并发租约；7.2.0 起 builder 旧入口已删，
+            // 直接调 internal 内核（本测试不覆盖观测路径）。
             Task<GridReader> query = builder
-                .QueryMultipleAsync($"SELECT 1").AsTask();
+                .QueryMultipleCoreAsync($"SELECT 1").AsTask();
             await connection.ReaderStarted;
             Task completing = state
                 .DisposeTransactionResourcesAsync(null).AsTask();

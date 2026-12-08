@@ -141,4 +141,23 @@ public sealed class UpdateColumnsTests
         await Assert.That(tenant2?.name).IsEqualTo("t2-before");
         await Assert.That(tenant2?.score).IsEqualTo(20L);
     }
+
+    [Test]
+    public async Task UpdateColumns_ByColumnNameSpan_UpdatesOnlySelectedColumns()
+    {
+        // OPT-11（2026-12-03）：ReadOnlySpan<string> 零表达式树重载 + ulong 位掩码路径
+        await using Fixture fixture = await Fixture.CreateAsync();
+        DataSession<SqliteProvider> session = fixture.Session;
+        await session.InsertAsync(new PartialUpdateRow { id = 10, name = "orig", score = 5, version = 0 });
+
+        var updated = new PartialUpdateRow { id = 10, name = "by-name", score = 999, version = 0 };
+        int affected = await session.UpdateColumnsAsync(updated, ["name"]);
+        await Assert.That(affected).IsEqualTo(1);
+
+        PartialUpdateRow? stored = await session.GetAsync<PartialUpdateRow>(10L);
+        await Assert.That(stored).IsNotNull();
+        await Assert.That(stored!.name).IsEqualTo("by-name");
+        await Assert.That(stored.score).IsEqualTo(5L);
+        await Assert.That(stored.version).IsEqualTo(1);
+    }
 }

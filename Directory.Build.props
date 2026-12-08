@@ -26,6 +26,10 @@
          已消除（2026-08-15 实验验证：去抑制强制还原 Core + Tests 依赖链均无 NU1507），
          抑制项已删除——若该警告复现说明 packageSourceMapping 失效，须修复而非再抑制。 -->
 
+    <!-- NuGetAuditSuppress：SDK rc.2 自带的 ILCompiler 已知高危（GHSA-p3jp-9v83-76w9），
+         global.json 锁 rc.2 导致版本不可升，GA 后移除。构建期工具漏洞，不影响运行时产物。
+         ItemGroup 在文件末尾（不能嵌套在 PropertyGroup 内）。 -->
+
     <!-- NuGet -->
     <Authors>PalDDD</Authors>
     <Copyright>© 2026 PalDDD</Copyright>
@@ -34,13 +38,25 @@
 
     <!-- NuGet 包版本（中央管理，避免 6 个 src csproj 各自硬编码漂移）。
          只设 Version；FileVersion/AssemblyVersion 让 MSBuild 默认派生（避免补丁版强名称漂移）。 -->
-    <Version>6.8.0</Version>
+    <Version>7.3.0</Version>
 
     <!-- NuGet.org 展示元数据（指向仓库与变更日志，包页可点击） -->
     <PackageProjectUrl>https://github.com/yuebo119/PalORM</PackageProjectUrl>
     <RepositoryUrl>https://github.com/yuebo119/PalORM.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReleaseNotes>https://github.com/yuebo119/PalORM/blob/main/CHANGELOG.md</PackageReleaseNotes>
+
+    <!-- SemVer 2.0.0 规则 6/7/8 的机械化（2026-11-05 接入，发布规范 §1.4）：
+         Pack 任务尾部与上一版已发布包做元数据级 API 比对，任何二进制破坏（成员删除、
+         签名变更、TFM 支持被丢弃）直接失败（CP0002/CP0003 等）。有意破坏时用
+         dotnet pack /p:ApiCompatGenerateSuppressionFile=true 生成
+         CompatibilitySuppressions.xml 并提交：该文件存在与否是 semver-bump-check.cs
+         判定「要求 MAJOR」的机械依据。发版后删除该文件，并把基线版本推进到新版本。
+         限定 src/ 下的项目——tools/ 与 bench/ 不可发布，若也开校验会因找不到同名
+         基线包而 pack 失败（PalORM.Testing 虽在 src/ 但 IsPackable=false，pack 被跳过）。
+         离线逃生口：-p:EnablePackageValidation=false（仅本地排查，CI 不放行）。 -->
+    <EnablePackageValidation Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">true</EnablePackageValidation>
+    <PackageValidationBaselineVersion Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">7.3.0</PackageValidationBaselineVersion>
 
     <!-- SourceLink：NuGet.org 包页显示源码链接，F12 可步入源码（现代实践标准）。
          EmbedUntrackedSources 把未跟踪源文件嵌入 PDB；PublishRepositoryUrl 把仓库 URL 写入 PDB。
@@ -60,9 +76,12 @@
 
   <!-- [SqlFile] 特性的 .sql 文件经 AdditionalFiles 进入源生成器增量管线
        （评审 2026-09-02：文件内容成为缓存键——仅编辑 .sql 也触发重新生成，消除 ITM-585）。
-       NuGet 消费侧由 buildTransitive targets 自动注入同一声明；仓库内项目经本 ItemGroup 覆盖。 -->
+       NuGet 消费侧由 buildTransitive targets 自动注入同一声明；仓库内项目经本 ItemGroup 覆盖。
+       PalORMSqlChecks 同样在这里暴露：仓库内是 ProjectReference（不导入 buildTransitive），
+       若不声明，仓库项目设了属性生成器也读不到。 -->
   <ItemGroup>
     <AdditionalFiles Include="**/*.sql" />
+    <CompilerVisibleProperty Include="PalORMSqlChecks" />
   </ItemGroup>
 
   <!-- 测试项目覆盖 -->
@@ -74,8 +93,11 @@
          归一化为 /_/ 虚拟路径，破坏 ArchitectureInvariantTests 的 src 目录定位
          （dotnet/roslyn#55860）。测试项目强制 false，src/ 发布包仍享受 SourceLink 确定性构建。 -->
     <ContinuousIntegrationBuild>false</ContinuousIntegrationBuild>
-    <!-- CS1591: 测试代码非公共 API 面，不强制 XML 文档（src/ 全域强制） -->
-    <NoWarn>$(NoWarn);CA2007;CA1062;CA1031;CS1591;S8969</NoWarn>
+    <!-- CS1591: 测试代码非公共 API 面，不强制 XML 文档（src/ 全域强制）。
+         CS0618: A1 退役接口（IQueryInterceptor/AuditInterceptor/DbOptions.Interceptors）自 7.2.0
+         标 Obsolete、v9 删除；约 20 个测试文件仍在验证其既有行为，逐文件 pragma 噪声大于收益。
+         继承义务：v9 删除接口时移除本项与对应测试。发布包（src/）不豁免，包内警告仍阻断。 -->
+    <NoWarn>$(NoWarn);CA2007;CA1062;CA1031;CS1591;S8969;CS0618</NoWarn>
   </PropertyGroup>
 
   <!-- 测试支撑模型程序集（AotModels.*）：同测试项目，不强制 XML 文档 -->
@@ -94,6 +116,13 @@
     <NoWarn>$(NoWarn);CA2007;CA1724;CA1822;IDE1006;IDE0060;CS1591;NETSDK1206</NoWarn>
     <Optimize>true</Optimize>
   </PropertyGroup>
+  <!-- NuGetAuditSuppress（GATE-5 追加，2026-11-04）：SDK rc.2 自带的 ILCompiler 已知高危
+       （GHSA-p3jp-9v83-76w9），global.json 锁 rc.2 导致版本不可升，GA 后移除。
+       构建期工具漏洞，不影响运行时产物。 -->
+  <ItemGroup>
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-p3jp-9v83-76w9" />
+  </ItemGroup>
+
   <!-- 质量分析器（v3.0 引入）：
        SonarAnalyzer.CSharp 让 IDE SonarLint 报告与 CI 编译错误对齐。
        排除 SourceGen 项目——它运行在 netstandard2.0 + Roslyn 分析器上下文，SonarAnalyzer 不兼容。

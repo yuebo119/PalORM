@@ -31,6 +31,19 @@ public sealed class ArchitectureInvariantTests
         "MinAsync",
         "AvgAsync",
         "BulkDeleteAsync",   // ITM-404：批量删除与单条同语义
+        // PERF-1.1（2026-11-05）：多键点读——主键集合读，软删/租户过滤经
+        // GetDefaultFilterFragment + BindDefaultFilterParameters 在内核 GetByKeyManyCoreAsync 内绑定
+        "GetByKeyManyAsync",
+        // ADR-P v2（2026-12-06）：行级冲突诊断——软删/租户过滤在 ReadCurrentVersionsAsync
+        // 内核内经 GetDefaultFilterFragment + BindDefaultFilterParameters 绑定（与更新同视角）
+        "DiagnoseBulkUpdateConflictsAsync",
+        // 2026-11-06：生命周期与存在性三入口
+        // HardDeleteAsync → DeletePhysicalAsync（租户绑定在内核内）
+        // RestoreAsync    → 体内 BindDefaultFilterParameters（租户条件与软删方向条件同句）
+        // AnyAsync        → AnyEntryAsync（与 CountAsync 同族模板）
+        "HardDeleteAsync",
+        "RestoreAsync",
+        "AnyAsync",
     ];
 
     /// <summary>豁免清单：触表但按契约不加默认过滤的入口（每项必须给依据）。</summary>
@@ -46,7 +59,7 @@ public sealed class ArchitectureInvariantTests
         ["SaveAsync"] = "UPSERT 委托 Insert/Update 路径",
         ["BulkInsertAsync"] = "同 InsertAsync（租户列值由实体携带）",
         ["BulkUpdateAsync"] = "逐条委托 UpdateCoreAsync（已过滤路由）",
-        ["BulkUpdateBatchAsync"] = "v5.0 阶段 4.3b：批量 UPDATE 单语句（CASE WHEN/FROM VALUES）。租户过滤在 SQL 末尾自动追加，与 BulkUpdateAsync 对齐",
+        ["BulkUpdateSetBasedAsync"] = "v5.0 阶段 4.3b：批量 UPDATE 单语句（CASE WHEN/FROM VALUES）。租户过滤在 SQL 末尾自动追加，与 BulkUpdateAsync 对齐（7.2.0 起唯一入口，旧名已删除）",
         ["BulkMergeAsync"] = "逐条委托 SaveCoreAsync（Insert/Update 语义）",
         ["SeedAsync"] = "委托 BulkMergeAsync",
         // ITM-677：实体物化原始 SQL 流式入口——与 QueryAsync 同族，文档已声明过滤不适用
@@ -55,6 +68,9 @@ public sealed class ArchitectureInvariantTests
         ["UpdateColumnsAsync"] = "薄包装：过滤路由在内核 UpdateColumnsEntryAsync",
         // C4（v5.6.0）：连接池预热——不触表（只建连/归还池，无 SQL 到任何实体表）
         ["PreWarmAsync"] = "连接池预热：仅建连 + Provider 初始化钩子，不触任何实体表",
+        // D2（2026-10-29）：批量插入回填主键——INSERT 无过滤语义（租户列值由实体携带），
+        // RETURNING 只回读本次刚写入的行，不做范围读
+        ["BulkInsertReturningAsync"] = "同 BulkInsertAsync：INSERT 无过滤语义，RETURNING 只回读本批写入行",
     };
 
     [Test]
@@ -88,6 +104,11 @@ public sealed class ArchitectureInvariantTests
             // GetAllCoreAsync 内核，薄包装体以内核调用名为路由凭证（L3 同款先例）
             || body.Contains("GetByKeyCoreAsync", StringComparison.Ordinal)
             || body.Contains("GetAllCoreAsync", StringComparison.Ordinal)
+            // ADR-P v2（2026-12-06）：诊断薄入口——过滤子句与绑定在 ReadCurrentVersionsAsync 内核
+            || body.Contains("ReadCurrentVersionsAsync", StringComparison.Ordinal)
+            // 2026-11-06：HardDeleteAsync 薄入口——租户绑定在 DeletePhysicalAsync 内核内
+            //（与 DeleteAsync 的物理分支同一实现，抽出后两入口共用）
+            || body.Contains("DeletePhysicalAsync", StringComparison.Ordinal)
             // R4（2026-10-12 读预热包装）：GetAsync/GetAllAsync/Count/聚合/Query/Scalar 改
             // 非 async 薄入口（预热 + 委托 *EntryAsync 内核），过滤路由在内核体内——
             // 委托调用名为路由凭证（与 C10/L3 同款口径）
@@ -109,7 +130,7 @@ public sealed class ArchitectureInvariantTests
             .Concat(
             [
                 // 非触表或非实体泛型入口（会话/事务/迁移/健康检查/生命周期）
-                "UpdateAsync", "ValidateSchemaAsync", "MigrateAsync",
+                "UpdateAsync", "ValidateSchemaAsync", "MigrateAsync", "MigrateWithResultAsync",
                 "SavepointAsync", "RollbackToAsync", "ExecuteWithResilience",
                 "BeginTransactionAsync", "WithTransaction", "HealthCheckAsync",
                 // API-003（2026-09-23）：整事务重放——事务编排入口，不触表、不走过滤路由
@@ -187,8 +208,7 @@ public sealed class ArchitectureInvariantTests
 
     /// <summary>定位 src/PalORM.Core（[CallerFilePath] 与既有 ReadAllDataSessionSources 同源手法）。</summary>
     private static string FindCoreDir([CallerFilePath] string testPath = "")
-        => Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(testPath)!, "..", "..", "src", "PalORM.Core"));
+        => Path.Combine(RepoPaths.Root(testPath), "src", "PalORM.Core");
 
     /// <summary>检测非 async 方法体内的 Enter 族调用：对每个调用点向上找最近的方法签名行，
     /// 签名不含 async 即违规。转发包装（表达式体单行转发）自身豁免，但其调用点由同一规则覆盖。</summary>
@@ -268,12 +288,121 @@ public sealed class ArchitectureInvariantTests
     /// <summary>拼接全部 DataSession partial 文件（ITM-405：单文件扫描曾漏 Bulk 入口）。</summary>
     private static string ReadAllDataSessionSources([CallerFilePath] string testPath = "")
     {
-        string coreDir = Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(testPath)!, "..", "..", "src", "PalORM.Core"));
+        string coreDir = Path.Combine(RepoPaths.Root(testPath), "src", "PalORM.Core");
         string[] files = Directory.GetFiles(coreDir, "DataSession*.cs");
         if (files.Length < 2)
             throw new InvalidOperationException(
                 $"Expected at least DataSession.cs and DataSession_Bulk.cs under {coreDir}, found {files.Length}.");
         return string.Join("\n", files.OrderBy(static f => f, StringComparer.Ordinal).Select(File.ReadAllText));
+    }
+
+    /// <summary>列子集更新的旧生成器回退文件（D2 落地后此白名单应删除）。</summary>
+    private const string LegacyPartialUpdateFile = "DataSession.PartialUpdate.cs";
+
+    /// <summary>剥离注释后再做文本匹配（B13：门禁正则曾命中注释里的示例文本，把"文档提到"判成"代码在用"）。
+    /// <para>只处理行注释：整行注释直接丢弃，代码行内的 <c>//</c> 之后截断。字符串字面量内的
+    /// <c>//</c> 会被误截（如 URL），对本类扫描的两个模式无影响（模式本身不含 <c>//</c>）。</para></summary>
+    private static string StripComments(string source)
+    {
+        var builder = new System.Text.StringBuilder(source.Length);
+        foreach (string line in source.Split('\n'))
+        {
+            string trimmed = line.TrimStart();
+            if (trimmed.StartsWith("//", StringComparison.Ordinal))
+                continue;
+            int commentIndex = line.IndexOf("//", StringComparison.Ordinal);
+            builder.Append(commentIndex >= 0 ? line[..commentIndex] : line).Append('\n');
+        }
+        return builder.ToString();
+    }
+
+    /// <summary>批宽算式单一真源（2026-11-23，架构审查 D3/B224 族）。
+    /// <para>不变式：批量族的行数切分只能经 <see cref="BatchPlan.RowsPerStatement"/>，不得在
+    /// <c>DataSession_Bulk</c> 内就地写「参数上限 − 租户 / 每行参数」的算式。历史上同一
+    /// 「租户参数未扣减」off-by-one 被修过四次（ITM-809/883/884/r22），根因是算式有六份副本。</para></summary>
+    [Test]
+    public async Task BatchWidthFormula_OnlyInBatchPlan()
+    {
+        // 自检（验证验证者）：代码里的算式必须被抓，注释里的提及必须放行
+        string probeBad = "int rows = SqlLimits.MaxBindParametersFor(TProvider.Dialect) / cols;";
+        string probeGood = "// 见 SqlLimits.MaxBindParametersFor 的实测依据\nint rows = BatchPlan.RowsPerStatement(TProvider.Dialect, t, cols, cap);";
+        await Assert.That(string.Join(";", FindBatchWidthFormulas(probeBad, "probe.cs"))).Contains("probe.cs");
+        await Assert.That(string.Join(";", FindBatchWidthFormulas(probeGood, "probe.cs"))).IsEmpty();
+
+        string coreDir = FindCoreDir();
+        var violations = new List<string>();
+#pragma warning disable CA1849, S6966   // 源码扫描测试：同步读取与被测行为无关（同既有 Enter 族扫描）
+        foreach (string file in Directory.GetFiles(coreDir, "DataSession*.cs"))
+        {
+            violations.AddRange(FindBatchWidthFormulas(
+                File.ReadAllText(file), Path.GetFileName(file)));
+        }
+#pragma warning restore CA1849, S6966
+        await Assert.That(string.Join("\n", violations))
+            .IsEmpty()
+            .Because("批量行数切分必须经 BatchPlan.RowsPerStatement（单一真源）；"
+                + "就地写算式会重现 ITM-809 族 off-by-one 的多副本漂移");
+    }
+
+    private static List<string> FindBatchWidthFormulas(string source, string fileName)
+    {
+        string code = StripComments(source);
+        string[] patterns = ["SqlLimits.MaxBindParametersFor("];
+        return code.Split('\n')
+            .SelectMany((line, index) => patterns
+                .Where(pattern => line.Contains(pattern, StringComparison.Ordinal))
+                .Select(pattern =>
+                    $"{fileName}:{index + 1} 就地批宽算式（{pattern.TrimEnd('(', ';')}）"))
+            .ToList();
+    }
+
+    /// <summary>禁止（新增）反解生成器 SQL 文本（2026-11-23，D2 现状守卫）。
+    /// <para>不变式：<c>DataSession.PartialUpdate</c> 之外不得对生成 SQL 做
+    /// <c>LastIndexOf(" WHERE ")</c> 一类文本挖掘。该反模式在批量 UPDATE 已被 ITM-642 废弃
+    /// （改由生成物直接提供列清单），列子集更新一侧仍是旧生成器兼容回退，属**待收口**的既有例外；
+    /// 本门禁的作用是防止新增第二处，直到 D2 落地后把该例外一并移除。</para></summary>
+    [Test]
+    public async Task GeneratedSqlText_MustNotBeReverseParsedOutsideLegacySite()
+    {
+        string probeBad = "int where = fullSql.LastIndexOf(\" WHERE \", StringComparison.Ordinal);";
+        await Assert.That(string.Join(";", FindReverseParsing(probeBad, "Other.cs"))).Contains("Other.cs");
+
+        string coreDir = FindCoreDir();
+        var violations = new List<string>();
+        int legacyHits = 0;
+#pragma warning disable CA1849, S6966   // 源码扫描测试：同步读取与被测行为无关（同既有 Enter 族扫描）
+        foreach (string file in Directory.GetFiles(coreDir, "*.cs"))
+        {
+            string name = Path.GetFileName(file);
+            string source = File.ReadAllText(file);
+            if (string.Equals(name, LegacyPartialUpdateFile, StringComparison.Ordinal))
+            {
+                legacyHits += FindReverseParsing(source, name).Count;
+                continue;
+            }
+            violations.AddRange(FindReverseParsing(source, name));
+        }
+#pragma warning restore CA1849, S6966
+        await Assert.That(string.Join("\n", violations))
+            .IsEmpty()
+            .Because("生成器 SQL 只允许按结构化元数据消费（ITM-642）；除 "
+                + LegacyPartialUpdateFile + " 的旧生成器回退外，禁止文本反解");
+
+        // 棘轮：白名单文件内也只允许既有的 3 处（WHERE / AND / = @p 各一处）。
+        // D2 已让单一主键实体走结构化元数据；复合主键回退仍用这 3 处，彻底落地后应降为 0。
+        await Assert.That(legacyHits).IsEqualTo(3)
+            .Because(LegacyPartialUpdateFile + " 的反解点是棘轮常量：新增一处即失败，"
+                + "彻底结构化（复合主键）后应把期望值同步下调直至 0");
+    }
+
+    private static List<string> FindReverseParsing(string source, string fileName)
+    {
+        string code = StripComments(source);
+        string[] patterns = ["LastIndexOf(\" WHERE \"", "LastIndexOf(\" AND \"", "LastIndexOf(\" = @p\""];
+        return code.Split('\n')
+            .SelectMany((line, index) => patterns
+                .Where(pattern => line.Contains(pattern, StringComparison.Ordinal))
+                .Select(pattern => $"{fileName}:{index + 1} 反解生成 SQL 文本（{pattern}）"))
+            .ToList();
     }
 }

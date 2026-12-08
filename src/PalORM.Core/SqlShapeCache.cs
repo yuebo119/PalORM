@@ -39,6 +39,9 @@ internal static class SqlShapeCache
     /// <para><b>HasTake/HasSkip 是形态而非值</b>（SHAPE-010 参数化根解）：LIMIT/OFFSET 值经
     /// @pN 占位绑定，值不影响 SQL 文本；但 take-only / skip-only / take+skip 产出**不同文本形态**
     /// （如 SQLite skip-only 是 <c>LIMIT -1 OFFSET @pN</c>），缺形态标记会让不同形态互相复用条目。</para>
+    /// <para><b>HasSkip 只在 take 缺席时参与</b>：take 在场时 LIMIT/OFFSET 恒为两个占位符
+    /// （skip 缺省绑 0），take-only 与 take+skip 的文本相同，把 skip 是否设置放进键会为同一
+    /// 文本产出两条缓存条目（2026-12-08 Core 对抗轮：Skip(0) 归一为 no-op 后暴露）。</para>
     /// <para><b>TakeLiteral 是值</b>：First/Single 族的 SQLite 字面量形态把 take 写进 SQL 文本
     /// （<c>LIMIT 1</c>），值不同文本就不同，故必须进键。取值有界（该族的 take 恒为 1 或 2），
     /// 0 表示不是字面量形态。</para></summary>
@@ -53,7 +56,8 @@ internal static class SqlShapeCache
         string TableName,
         string? CteName,
         int TakeLiteral,
-        System.Type EntityType);
+        System.Type EntityType,
+        int ParameterCount = 0);
 
     internal sealed record SqlShapeEntry(
         string[] SqlSequence,
@@ -61,6 +65,26 @@ internal static class SqlShapeCache
         ShapeFields Fields,
         string FullSql,
         bool[] QualifySequence);
+
+    /// <summary>OPT-4（2026-12-03）：直接沿 <see cref="ClauseNode"/> 链表倒序比对，
+    /// 缓存命中路径零 <c>MaterializeClauses()</c> 数组分配。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3267:LoopsShouldBeSimplifiedWithLinq",
+        Justification = "查找本身在查询热路径上：LINQ 形式每次分配委托+迭代器，抵消缓存收益。手写循环零分配。")]
+    public static string? FindMatch(
+        int shapeHash,
+        ClauseNode? clauseChain,
+        ShapeFields fields)
+    {
+        if (!Buckets.TryGetValue(shapeHash, out SqlShapeEntry[]? bucket))
+            return null;
+        foreach (SqlShapeEntry entry in bucket)
+        {
+            if (entry.Matches(clauseChain, fields))
+                return entry.FullSql;
+        }
+        return null;
+    }
 
     /// <summary>查找与当前形状匹配的 SQL 文本——命中返回缓存的 string 实例（调用方直接复用）。
     /// R3：数组 foreach 走 span 枚举零分配（原 ConcurrentQueue 经接口每次分配枚举器）。</summary>
@@ -158,6 +182,32 @@ internal static class SqlShapeCache
 
 internal static class SqlShapeCacheExtensions
 {
+    /// <summary>OPT-4（2026-12-03）：直接沿 ClauseNode 链表从尾到头比对，零数组物化。</summary>
+    public static bool Matches(
+        this SqlShapeCache.SqlShapeEntry entry,
+        ClauseNode? clauseChain,
+        SqlShapeCache.ShapeFields fields)
+    {
+        if (entry.Fields != fields)
+            return false;
+        int count = clauseChain?.Count ?? 0;
+        if (entry.SqlSequence.Length != count)
+            return false;
+        ClauseNode? node = clauseChain;
+        for (int i = count - 1; i >= 0; i--)
+        {
+            QueryClause clause = node!.Clause;
+            if (!string.Equals(entry.SqlSequence[i], clause.Sql, System.StringComparison.Ordinal))
+                return false;
+            if (entry.KindSequence[i] != clause.Kind)
+                return false;
+            if (entry.QualifySequence[i] != clause.QualifyColumn)
+                return false;
+            node = node.Previous;
+        }
+        return true;
+    }
+
     /// <summary>核对：子句数一致 + 每条子句 Sql 文本值相等 + 字段包值相等。
     /// 全走值相等（短字符串比较/记录结构体），零分配；碰撞候选最多浪费这一次核对。</summary>
     public static bool Matches(

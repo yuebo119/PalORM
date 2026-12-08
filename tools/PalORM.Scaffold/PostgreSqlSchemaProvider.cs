@@ -26,7 +26,8 @@ internal sealed class PostgreSqlSchemaProvider : ISchemaProvider
                 c.udt_name,
                 c.is_nullable = 'YES' AS is_nullable,
                 CASE WHEN tc.constraint_type = 'PRIMARY KEY' THEN true ELSE false END AS is_pk,
-                c.is_identity = 'YES' AS is_identity
+                c.is_identity = 'YES' AS is_identity,
+                COALESCE(c.column_default, '') AS column_default
             FROM information_schema.columns c
             JOIN information_schema.tables t
                 ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND t.table_type = 'BASE TABLE'
@@ -59,10 +60,15 @@ internal sealed class PostgreSqlSchemaProvider : ISchemaProvider
             bool isNullable = reader.GetBoolean(5);
             bool isPk = reader.GetBoolean(6);
             bool isIdentity = reader.GetBoolean(7);
+            string columnDefault = reader.GetString(8);
 
             // PG 数组类型（如 _int4）——用 udt_name 检测
             string effectiveType = udtName.StartsWith('_')
                 ? udtName : dataType;
+
+            // 自增判定：IDENTITY 列，或 serial 族（nextval 默认值）——两者的"库生成"语义相同
+            bool isAutoIncrement = isIdentity
+                || columnDefault.StartsWith("nextval(", StringComparison.OrdinalIgnoreCase);
 
             string qualifiedName = $"{schema}.{tableName}";
             if (!dict.TryGetValue(qualifiedName, out var cols))
@@ -71,14 +77,14 @@ internal sealed class PostgreSqlSchemaProvider : ISchemaProvider
                 dict[qualifiedName] = cols;
                 order.Add((schema, tableName));
             }
-            cols.Add(new SchemaColumn(colName, effectiveType, isPk, isIdentity, isNullable));
+            cols.Add(new SchemaColumn(colName, effectiveType, isPk, isAutoIncrement, isNullable));
         }
 
         var result = new List<SchemaTable>(order.Count);
         foreach ((string schema, string table) in order)
         {
             string qualifiedName = $"{schema}.{table}";
-            result.Add(new SchemaTable(table, dict[qualifiedName]));
+            result.Add(new SchemaTable(table, dict[qualifiedName], schema));
         }
         return result;
     }

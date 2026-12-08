@@ -87,6 +87,27 @@ found rows（匹配行），不是 changed rows。版本列恒递增使两者对
 - 集成：`PgBatchedUpdatePathTests` / `MySqlBatchedUpdatePathTests`（跨批、冲突、重复键、
   缺失行、延迟回填、`UseAffectedRows` 两档、单行回退）；`VersionedBulkUpdateBusinessShapeTests`
   以订单行宽实体在 1000/5000 行上验证外部并发写入、调用方诊断合并重试、重复键去重重试。
+- **v2 诊断（2026-12-06）**：`BulkUpdateConflictDiagnosisTests` 三方言 8 用例——行级归属
+  （`VersionMismatch` / `Missing`）、默认过滤同视角（软删 + 跨租户归 Missing）、
+  `BulkUpdateAsync` 成功后旧版本全冲突、字符串键、输入与元数据校验。
+
+## v2 实施记录（2026-12-06）
+
+v1 第 6 点的触发条件（调用方需要一等冲突键观测）已满足，v2 以显式只读诊断入口落地：
+
+- **API**：`DiagnoseBulkUpdateConflictsAsync<T, TKey>(keys, expectedVersions, ct)` →
+  `IReadOnlyList<BulkUpdateConflict<TKey>>`（`Kind` = `Missing` / `VersionMismatch`，
+  `CurrentVersion` 仅在行可见时非空）。按输入序返回，版本一致且可见的键不入结果。
+- **实现**：分批 `SELECT pk, version FROM t WHERE pk IN (…) + 默认过滤`，固定读主连接
+  （副本延迟会制造假冲突）。**不用 PG `RETURNING`、不用 `SELECT … FOR UPDATE`**——诊断只在
+  失败路径调用，一条读查询即可两方言对称定位，零锁、零热路径成本。
+- **同视角**：查询沿用会话默认过滤（软删 + 租户），与 `BulkUpdateAsync` 的 WHERE 逐条对应
+  ——更新会 0 行命中的键必归 `Missing`。绕过过滤会让“行存在且版本匹配”与“更新失败”并存，
+  归因失真。
+- **键类型**：整型族与字符串；其余抛 `NotSupportedException`（与 `json_each` /
+  `JSON_TABLE` 的键形态白名单同源）。
+- **契约不变**：`BulkUpdateAsync` 仍为计数级；诊断不替代乐观锁判定（诊断与随后的更新之间
+  仍可能发生并发写），也不修改数据。
 - 单元：`BatchUpdateSqlBuilderTests` 版本化 SQL 快照；SourceGen 快照新增
   `FullFeatureEntity.Version` 覆盖生成方法。
 
@@ -95,3 +116,4 @@ found rows（匹配行），不是 changed rows。版本列恒递增使两者对
 | 日期 | 裁决 | 依据 |
 |---|---|---|
 | 2026-10-20 | 计数级 v1、无 RETURNING、重复键按冲突、不扩展显式 API、PG UNNEST + MySQL JoinValuesRow、落 ADR-P（六项均为推荐项） | 用户逐项确认；探针上限差与现行计数级契约 |
+| 2026-12-06 | v2 行级诊断以显式只读入口落地（分批 IN + 默认过滤；不用 RETURNING/FOR UPDATE；键类型白名单；热路径契约不变） | 用户「后续计划全部实现」；三方言 8 用例锁定 |

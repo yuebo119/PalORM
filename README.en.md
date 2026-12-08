@@ -2,7 +2,7 @@
 
 # PalORM
 
-**A .NET 10 micro-ORM for Native AOT: everything generated at compile time, zero reflection at runtime**
+**A .NET 10 micro-ORM for Native AOT: entity CRUD generated at compile time, zero reflection at runtime**
 
 *An AOT-native, compile-time-verifiable micro-ORM with SQL you control*
 
@@ -12,334 +12,256 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 [![Native AOT](https://img.shields.io/badge/Native_AOT-3_dialects_verified-512BD4)](docs/AOT部署指南.md)
-[![Diagnostics](https://img.shields.io/badge/Compile--time_diagnostics-45_rules-512BD4)](docs/API参考.md)
-[![Dialects](https://img.shields.io/badge/Dialects-PostgreSQL_·_MySQL_·_SQLite-512BD4)](#-database-compatibility)
+[![Diagnostics](https://img.shields.io/badge/Compile--time_diagnostics-54_rules-512BD4)](docs/API参考.md)
+[![Dialects](https://img.shields.io/badge/Dialects-PostgreSQL_·_MySQL_·_SQLite-512BD4)](#database-compatibility)
 
 [简体中文](README.md) | English
 
 </div>
 
-A Roslyn source generator produces SQL construction, parameter binding, object mapping, and migration DDL at compile time — zero reflection, zero IL Emit at runtime. PostgreSQL / MySQL / SQLite across three dialects, with enterprise features out of the box: multi-tenancy, optimistic locking, soft delete, auditing, advisory locks, and more.
+A Roslyn source generator produces the SQL, parameter binding, object mapping, and migration DDL for entity CRUD at compile time — zero reflection, zero IL Emit at runtime. Chainable queries build SQL at runtime from their shape (still parameterized, still reflection-free). PostgreSQL / MySQL / SQLite across three dialects, with enterprise features out of the box: multi-tenancy, optimistic locking, soft delete, auditing, advisory locks, and more.
 
 > Detailed docs (in Chinese) live under [docs/](docs/) — [API reference](docs/API参考.md), [architecture](docs/架构设计.md), [AOT deployment guide](docs/AOT部署指南.md), [benchmark methodology](docs/性能基准规范.md).
 
 ---
 
-## Table of Contents
-
-| This document | | Deep docs ([docs/](docs/), mostly Chinese) | |
-|---|---|---|---|
-| [✨ Features](#-features) | [🚀 Quick Start](#-quick-start) | [Feature panorama (source-level)](docs/功能特性.md) | [AOT deployment guide](docs/AOT部署指南.md) |
-| [🆚 ORM comparison](#-comparison-with-mainstream-orms) | [📖 Usage](#-usage) | [API reference](docs/API参考.md) | [Benchmark methodology](docs/性能基准规范.md) |
-| [📊 Performance](#-performance) | [✅ Best practices](#-best-practice-cheat-sheet) | [Architecture](docs/架构设计.md) | [Release SOP](docs/发布规范.md) |
-| [📦 Installation](#-installation) | [🔧 Configuration](#-configuration) | [ADRs](docs/adr/) | [Coding standards](docs/编码规范.md) |
-| [🔄 Upgrade guide](#-upgrade-guide) | [🧰 Development](#-development) | [Contributing](CONTRIBUTING.md) | [Changelog](CHANGELOG.md) |
-| [💬 Community](#-community) | [📄 License](#-license) | | |
+Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功能特性.md) · [API reference](docs/API参考.md) · [Configuration reference](docs/配置参考.md) · [AOT deployment guide](docs/AOT部署指南.md) · [Architecture](docs/架构设计.md) · [Benchmark methodology](docs/性能基准规范.md) · [Coding standards](docs/编码规范.md) · [Release SOP](docs/发布规范.md) · [Upgrade guide](docs/升级指南.md) · [ADRs](docs/adr/) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
 ---
 
 ## ✨ Features
 
 - **Compile-time generation**: A Roslyn source generator emits RowFactory, CommandFactory, and three-dialect Migration DDL for every `[Table]` entity, plus materializers for `[Projection]` DTOs, with zero runtime reflection and zero IL Emit.
-- **Compile-time safety net**: 45 Roslyn diagnostics catch missing keys, nullable tenant columns bypassing isolation, zero-value optimistic-lock baselines, and loop N+1 queries at build time, with errors jumping to the declaration site.
+- **Compile-time safety net**: 54 Roslyn diagnostics cover missing keys, nullable tenant columns bypassing isolation, zero-value optimistic-lock baselines, loop N+1 queries, and structurally invalid SQL in `[SqlFile]`/`Compile` literals. Missing keys and nullable tenant columns are `Error` and block by default; N+1 and the optimistic-lock baseline are `Warning` (this project turns on `TreatWarningsAsErrors`, so they block here too). All but two (the generator-skip case has no location; the degraded-checks info only points at the file) jump to the declaration site or to the offending `.sql` line (PALORM061/062).
 - **Full-pipeline Native AOT**: Publish verification and native execution pass on SQLite, PostgreSQL, and MySQL, and consumers need no TrimmerRootAssembly.
 - **Floor-level performance**: Single-row CRUD matches hand-written ADO.NET, bulk writes automatically take the fastest per-dialect path (PG Binary COPY, MySQL LOAD DATA, SQLite row-prepared batches and json_each bulk delete), and a session pool is built in for request-per-session web services.
 - **Enterprise cross-cutting**: Multi-tenant column isolation, optimistic locking, soft delete, audit interception, read/write splitting, advisory locks, resilient retry, and circuit breaking work out of the box.
-- **SQL assets managed at compile time**: `[SqlFile]` embeds and validates .sql files, `[SqlTemplate]` turns interpolated SQL into constants, and AutoTagging injects "file:line member" locating comments automatically.
+- **SQL assets managed at compile time**: `[SqlFile]` embeds and validates .sql files, `[SqlTemplate]` turns interpolated SQL into constants, and AutoTagging (`PalORMAutoTagging=true` opt-in) injects "file:line member" locating comments automatically.
 - **Operations and observability**: Health checks, a cross-dialect unified exception family, and OpenTelemetry tracing and metrics are built in.
-- **Dialect-specific capabilities**: PostgreSQL gets UNNEST, advisory locks, LISTEN/NOTIFY, pgvector, and JSONB path queries; MySQL gets local_infile degradation and UPDATE JOIN; SQLite gets AES-256 encryption and automatic PRAGMA tuning.
+- **Dialect-specific capabilities**: PostgreSQL gets UNNEST, advisory locks, LISTEN/NOTIFY, a pgvector text-boundary recipe (`VectorText` + `::vector` cast), and JSONB path queries; MySQL gets local_infile degradation and UPDATE JOIN; SQLite gets driver-level AES-256 encryption at rest and automatic PRAGMA tuning.
 - **Schema and seeding**: `MigrateAsync` runs three-dialect DDL in foreign-key topological order, `SeedAsync` seeds idempotently inside a transaction, and `ValidateSchemaAsync` reports missing columns against entity declarations.
-- **Zero-dependency core**: PalORM.Core references no third-party NuGet packages, only BCL and ADO.NET abstractions.
+- **Zero-dependency core**: PalORM.Core has no third-party runtime dependencies; code uses only the BCL, ADO.NET abstractions, and the logging abstraction in the shared framework. Build time adds only SourceLink and SonarAnalyzer (both `PrivateAssets=all`, absent from consumer dependencies).
 
 ## 🆚 Comparison with mainstream ORMs
 
-> Version baseline (verified against NuGet latest on 2026-10-26): PalORM 6.7.0 / Dapper 2.1.89 / RepoDb 1.17.0 (versions actually referenced by this repo's benchmark suite); EF Core 10.0.13 (latest 10.x LTS patch, comparison reference).
+> Versions (verified 2026-12-08): PalORM 7.3.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1.
 
 | Feature | **PalORM** | Dapper | EF Core | RepoDb |
 |------|:---:|:---:|:---:|:---:|
-| **Full-pipeline Native AOT** | ✓ source-generated, verified | △ Dapper.Aot optional (experimental interceptors) | ❌ experimental, not production-ready | △ NativeAOT/trimming annotations across all packages + SQLite AOT smoke test (reflection-based, no source generation) |
-| **Compile-time type diagnostics** | ✓ 45 rules (42 analyzers + 3 generators), errors jump to declaration sites | ❌ fails at runtime | △ migration checks (design time) | ❌ fails at runtime |
-| **Compile-time SQL pre-building** | ✓ Roslyn source generation | ❌ runtime concatenation | △ precompiled queries (experimental) | ❌ runtime expression trees |
-| **Runtime reflection** | Zero | △ first-use reflection + IL Emit cache | △ expression-tree compilation | ❌ reflection + compiled expressions (IL Emit removed) |
-| **Query authoring model** | ✓ chained builder (SQL visible) + `FormattableString` raw SQL | △ hand-written SQL | ✓ strongly-typed LINQ translation | △ QueryBuilder |
-| **Model build cost** | ✓ compile-time generation, zero runtime build | ✓ no model (first-use reflection + cache) | △ runtime build (Compiled Model needs manual regeneration) | ✓ cached on first use |
-| **Per-dialect bulk strategies** | ✓ COPY / BulkCopy / row-prepared & multi-value / `= ANY` arrays | ❌ hand-written multi-value SQL | △ varies by provider | △ Bulk extension packages cover 13+ databases (SQL Server/MySQL/Oracle etc., some preview) |
-| **Single-statement multi-row UPDATE** | ✓ FROM VALUES / UPDATE JOIN VALUES ROW / CASE WHEN | ❌ | ❌ ExecuteUpdate is single-value per WHERE only | ❌ |
-| **IN collection parameter translation** | ✓ automatic 500-key batching + PG `= ANY` array form | ❌ hand-written | ✓ EF10 makes multi-parameter the default, translation mode configurable (JSON/constant) | △ DeleteAll batches internally by `MaxParameterCount`; query-side IN hand-written |
-| **Bulk UPSERT** | ✓ `BulkMergeAsync` (ON CONFLICT / ON DUPLICATE KEY, conflict updates tenant-scoped) | ❌ hand-written | ❌ raw SQL required | △ Merge via extension packages across multiple providers (SQL Server/MySQL/Oracle etc.) |
-| **Optimistic locking** | ✓ `[ConcurrencyCheck]` automatic; bulk updates via versioned single statements (PG/MySQL; falls back to packed DbBatch) | ❌ hand-written | ✓ `RowVersion` automatic | ❌ hand-written |
-| **Soft delete** | ✓ `[SoftDelete]` automatic filtering (bulk delete becomes UPDATE) | ❌ | ✓ global query filters (EF10 named filters can be disabled by name) | ❌ |
-| **Multi-tenant column isolation** | ✓ `[TenantAware]` compile time; cross-tenant guards on bulk writes | ❌ | △ manual implementation | ❌ |
-| **Value conversion + enum storage** | ✓ `[Converter]` / three enum strategies (int32/int64/text) emitted at compile time | △ hand-written TypeHandler | ✓ ValueConverter / HasConversion (runtime) | △ TypeHandler |
-| **Read-replica routing** | ✓ `ParallelReadScope` + `readFromReplica` on the query family | ❌ | △ manual multi-context setup | ❌ |
-| **Automatic schema migration** | ✓ `MigrateAsync` + concurrent-race tolerance (duplicate objects skipped) | ❌ (no migration system) | ✓ Migrations (most complete) | ❌ |
-| **OwnedJson compile-time safety** | ✓ `[OwnedJson]` + source generation | △ PropertyHandler mapping (runtime reflection annotated RUC/DC; AOT requires a source-generated `JsonTypeInfo`) | △ Owned Types (runtime) | ❌ |
-| **Audit interceptor** | ✓ | ❌ | ✓ Interceptors | ❌ |
-| **Advisory locks** | ✓ `pg_advisory_xact_lock` | ❌ | ❌ | ❌ |
-| **Session-level SET** | ✓ `SessionSetupSql` | ❌ | ❌ | ❌ |
-| **SQL file embedding** | ✓ `[SqlFile]` compile-time validation | ❌ | ❌ | ❌ |
-| **Circuit breaker + retry** | ✓ built in (concurrency-safe HalfOpen probe slots) | ❌ needs Polly | △ execution strategies | ❌ |
-| **Query cache** | ✓ `WithCache` bounded cache + TTL + `EvictQueryCache` narrowing | ❌ | ❌ third-party interceptor | ✓ native `cacheKey` argument |
-| **Streaming consumption** | ✓ `QueryAsyncEnumerable` / `ForEachAsync` | △ hand-written CommandBehavior | ✓ native `AsAsyncEnumerable` | ❌ |
-| **Observability (OTel)** | ✓ built-in `WithMetrics` / `WithTracing` | ❌ | △ third-party instrumentation package | △ own telemetry extension packages (Telemetry.Core/Default, not OTel) |
-| **SQL preview** | ✓ `AsDryRun` (SQL + parameters) | ❌ | ✓ `ToQueryString` | △ builder-level `GetString` |
-| **Pessimistic locking** | ✓ chained `ForUpdate` / `ForShare` | ❌ hand-written SQL | △ not in the core (PG provider extension) | ❌ |
-| **Navigation object graphs** | △ `Include` generates JOINs without assembly (micro-ORM trade-off; group by parent yourself) | △ hand-written multi-mapping | ✓ full `Include` assembly + change tracking | ❌ |
-| **Change tracking / unit of work** | ❌ stateless design (zero tracking overhead) | ❌ | ✓ ChangeTracker (identity resolution + state machine) | ❌ |
-| **JSON column queries** | △ `WhereJson` JSONB path queries (PG only); mapping see `[OwnedJson]` above | △ hand-written SQL | ✓ EF7+ JSON column mapping + path queries (EF10: SQL Server 2025 json type, ExecuteUpdate support) | △ PropertyHandler mapping, no path queries |
-| **CTE / window functions** | ✓ chained API | △ raw SQL strings | △ LINQ translation (partial) | △ raw SQL |
-| **Multiple result sets** | ✓ `GridReader` | ✓ `QueryMultiple` | ❌ | ✓ `ExecuteQueryMultiple` |
-| **Keyset paging** | ✓ `ToPageAsync` | ❌ | ❌ | ❌ |
-| **Scaffold tool** | ✓ all three providers | ❌ | ✓ `dotnet ef dbContext scaffold` | ❌ |
-| **Connection-string auto-tuning** | ✓ PG 6 / MySQL 5 / SQLite 9 settings | ❌ | ❌ | ❌ |
-| **Session pooling** | ✓ `DataSessionPool` built-in (P99 −18% at 32 concurrent) | ❌ | ✓ `DbContextPool` | ❌ |
-| **Stored procedures** | ✓ `StoredProc` with typed input/output parameters | ✓ `DynamicParameters` | △ `FromSqlRaw` indirect | ✓ `ExecuteQuery` |
-| **Whole-transaction transient retry** | ✓ `WithTransactionRetry` (dialect error codes, at-least-once) | ❌ | ✓ `EnableRetryOnFailure` execution strategy | ❌ |
-| **Database health check** | ✓ `HealthCheckAsync` | ❌ hand-written SELECT 1 | ✓ `CanConnect()` | ❌ |
-| **SQL file / template assets** | ✓ `[SqlFile]` dialect sections + `[SqlTemplate]` constants, compile-time validated | ❌ | ❌ | ❌ |
-| **SQL locating comments** | ✓ AutoTagging injects "file:line member" automatically (opt-in) | ❌ | △ `TagWith()` manual | ❌ |
-| **pgvector** | ✓ text-boundary route (`::vector` write, AOT-compatible) | ❌ | △ third-party extension packages | ❌ |
-| **Seed data** | ✓ `SeedAsync` idempotent upsert in a transaction | ❌ | ✓ `HasData` (design time) | ❌ |
-| **BulkInsert memory** | SQLite ≈ 40% of Dapper (PG / MySQL 5%~7%) | baseline | highest (ChangeTracker) | medium |
-| **Database breadth** | three dialects (deeply tuned) | any ADO.NET (dialect handling manual) | official provider matrix (SQL Server / SQLite / PG / MySQL / Cosmos…) | 15+ providers (majorly expanded in 1.16/1.17) |
-| **Core NuGet dependencies** | zero | zero | high (multi-package) | medium |
-| **Target frameworks** | net10.0 (single target) | multi-target (netstandard2.0+) | multi-target (net8+) | multi-target (netstandard2.0+) |
-| **License** | Apache-2.0 | Apache-2.0 | MIT | Apache-2.0 |
+| **AOT & generation timing** | ✓ entity CRUD SQL / binding / mapping / DDL fully source-generated at compile time; chainable queries build SQL at runtime; zero reflection at runtime | △ hand-written SQL; optional Dapper.AOT (interceptor-based generation) | △ runtime expression trees + model building; AOT needs Compiled Model + precompiled queries | △ runtime reflection + compiled expressions, AOT relies on trimming annotations |
+| **Compile-time diagnostics** | ✓ 54 rules (49 analyzers + 5 generators), jumps to declarations or .sql lines | ❌ fails at runtime | △ migration checks (design time) | ❌ fails at runtime |
+| **SQL injection surface** | △ query family uses `FormattableString`; `Compile<T>(string sql)`, `Raw(string)`, and `UnsafeWindowOver` are explicit bare-string entry points | △ `string` + anonymous-object params (reflection-bound) | △ LINQ parameterized, `FromSqlRaw` keeps a bare-string shape | △ values flow into runtime expression trees |
+| **Query authoring model** | ✓ chained builder (SQL visible) + `FormattableString` | △ hand-written SQL | ✓ strongly-typed LINQ translation | △ QueryBuilder |
+| **Per-dialect bulk strategies** | ✓ COPY / BulkCopy / row-prepared / `= ANY`; key sets batched by dialect parameter limits (`WhereIn` splits above 500 values) | ❌ hand-written multi-value SQL and IN strings | △ varies by provider | △ bulk extension packages cover 17 providers, no auto-batching |
+| **Single-statement multi-row UPDATE** | ✓ FROM VALUES / JOIN VALUES ROW / CASE WHEN | ❌ | ❌ `ExecuteUpdate` is single-value per WHERE | ❌ |
+| **Bulk UPSERT** | ✓ `BulkMergeAsync` (conflict updates tenant-scoped) | ❌ hand-written | ❌ raw SQL required | △ `Merge` in the core package |
+| **Optimistic locking** | ✓ `[ConcurrencyCheck]`; bulk uses versioned single statements | ❌ hand-written | ✓ `RowVersion` automatic | ❌ hand-written |
+| **Soft delete** | ✓ `[SoftDelete]` automatic filtering (bulk delete becomes UPDATE) | ❌ | ✓ global filters | ❌ |
+| **Multi-tenant isolation** | ✓ `[TenantAware]` compile-time isolation + cross-tenant write guards | ❌ | △ manual implementation | ❌ |
+| **Schema migration** | ✓ `MigrateAsync` (FK order + race tolerance) | ❌ no migration system | ✓ Migrations (most complete) | ❌ |
+| **JSON columns** | ✓ `[OwnedJson]` source-generated; PG `WhereJson` path queries | △ PropertyHandler (AOT needs `JsonTypeInfo`) | ✓ EF7+ mapping + path queries | △ PropertyHandler, no path queries |
+| **Navigation assembly** | △ `Include` emits JOINs without assembly (group by parent yourself) | △ hand-written multi-mapping | ✓ full assembly + change tracking | ❌ |
+| **Change tracking / UoW** | ❌ stateless design (zero tracking overhead) | ❌ | ✓ ChangeTracker | ❌ |
+| **Streaming** | ✓ `QueryAsyncEnumerable` / `ForEachAsync` (O(1) memory) | △ hand-written CommandBehavior | ✓ `AsAsyncEnumerable` | ❌ |
+| **Breadth & dependencies** | three dialects deeply tuned; zero third-party runtime deps in the core; single target `net10.0`; Apache-2.0 | any ADO.NET; multi-target (netstandard2.0 / net8.0 / net10.0 / net461); Apache-2.0 | provider matrix; many packages, heavy deps; `net10.0`; MIT | 22 provider packages; core multi-target; Apache-2.0 |
 
-Core differentiators: compile-time generation + full-pipeline AOT compatibility + per-dialect bulk strategies (COPY / BulkCopy / row-prepared / arrays). Dapper is fast but reflects at runtime; EF Core is feature-complete but heavy at runtime with AOT still experimental; RepoDb is also a micro-ORM but has no source generation, with bulk support extended via companion packages to SQL Server/MySQL/Oracle and 13+ databases.
+### Raw-string entry points and safe usage
 
+Three entry points accept caller-provided SQL text (`Compile<T>(string sql)`, `Raw(string)`,
+`UnsafeWindowOver(string func, string over)`). They do not escape or parameterize it; `Raw` and
+`UnsafeWindowOver` only reject control characters. Quote and keyword balance is outside that defense.
+
+| Scenario | Unsafe | Safe |
+|----------|--------|------|
+| Sort column | concatenate a user-supplied string | map an enum to a fixed column name |
+| Table name | concatenate a string | validate against a whitelist dictionary |
+| Window function | concatenate `func` and `over` | accept predefined constants only |
+| Filter values | interpolate into SQL text | parameterize with `@p0` (`Where` / `FormattableString`) |
+
+Structural mistakes in `Compile<T>` and `[SqlFile]` are reported at build time by PALORM061/063
+(unclosed quotes, parentheses, malformed placeholders); set `PalORMSqlChecks=off` to disable those checks.
+
+### AOT implementation approaches (PalORM / Dapper.AOT / RepoDb / EF Core / FreeSql)
+
+What matters for AOT is how each library replaces runtime reflection: **compile-time source generation** (PalORM, Dapper.AOT), **expression interpretation + trimming annotations** (RepoDb), **runtime building with optional pre-generation** (EF Core), **runtime reflection with no adaptation** (FreeSql).
+
+| Dimension&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | PalORM 7.3.0                                                                                                                                           | Dapper.AOT 1.1.0                                                                                                                                                                                                                                                             | RepoDb 1.17.1&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                         | EF Core 10.0.15&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                                                       | FreeSql 3.5.312                                                                                                                                                                              |
+|-----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Implementation approach** | Entity CRUD generated at compile time, chainable queries built at runtime; zero runtime reflection | Source generation + interceptors replacing call sites | Runtime expression trees, interpreted under AOT | Runtime expression-tree compilation + model building | Runtime reflection, no AOT adaptation |
+| **AOT support level** | ✅ **Full**: three-dialect publish passes, zero IL warnings, 5-platform CI matrix | 🟦 **High**: core APIs generated, explicit opt-in | 🟨 **Medium**: regular entities and LINQ work | 🟧 **Low**: Compiled Model + precompiled queries, experimental | 🟥 **None**: zero annotations, no AOT CI, 7 of 9 default-publish projects fail |
+| **Defects & failure modes** | Most unsupported shapes are diagnosed at compile time; `BulkUpdateSetBasedAsync` + `[ConcurrencyCheck]` is only a warning, and `WhereJson` off PostgreSQL or `ForUpdate`/`ForShare` on SQLite throw `NotSupportedException` at runtime | Uncovered APIs fall back to reflection (unsafe); Contrib and non-generic `typeof` unsupported; misconfigured interceptors silently skip | dynamic / Expando annotated unsafe; SQLite smoke only; interpreted execution slower | Precompiled queries and model must be hand-written and maintained; capability is a JIT subset | Needs TrimmerRootAssembly roots; 212 IL warnings with analyzers on; crashes at runtime (trimmed constructors) |
+| **Performance under AOT** | AOT has no tiered compilation or dynamic PGO, so steady-state throughput differs from JIT by deployment form; compare only same-form ratios | Bypasses reflection; officially AOT-safe | Per-query overhead above JIT | Depends on precompilation, no commitment | Interpreted degradation + one-time metadata build |
+| **Integration constraints** | `[Table]` / `[Projection]` annotations + public parameterless ctor; generator ships with the package | Zero rewrite; explicit opt-in; declarative type handlers | Works out of the box; avoid dynamic APIs under AOT | Precompiled queries + Compiled Model required | TrimmerRootAssembly + per-feature native smoke tests |
+| **Escape hatch & boundaries** | `FormattableString` / `[SqlFile]` are the AOT-safe outlets; no dynamic entities, no full LINQ translation | Uncovered calls must be rewritten; minor behavioral differences allowed | No safe outlet; wide API surface under JIT, 22 providers | No escape-hatch promise; most complete JIT feature set | No escape hatch; broadest surface, AOT is the user's responsibility |
+
+> Scale (under AOT): ✅ Full · 🟦 High (with defects) · 🟨 Medium · 🟧 Low · 🟥 None
 
 ## 📊 Performance
 
-> **Test environment**: AMD Ryzen 9 8945HX (32 logical cores) · Windows 10 22H2 · .NET 11 RC2 · SQLite temp-file DB (WAL + 64 MB cache + mmap) · PG 18.6 / MySQL 8.4.11 local containers. **Four arms, same process, same round, same data, same instrumentation**: ADO.NET (hand-written floor) / Dapper 2.1.89 / FreeSql 3.5.311 / PalORM — each arm uses its ecosystem's idiomatic best practice; every operation runs twice with reversed arm order and takes the median (removes arm-order phase bias).
+> **Test environment**: AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 11 GA · SQLite temp-file database (WAL + 2 MB cache + mmap, default since 7.2.0) · PostgreSQL 18.6 / MySQL 8.4.11 local containers.
 >
-> **Data batch**: night of 2026-10-25, code `3affd97`. CrossBench four-arm batch `crossbench-20261025-213235.json` + three full `PerfCli full` batches (416 items each); same-batch gates BDN 27/27 and index 171 items 0 FAIL. All numbers are derived from the batch JSON by the frozen template script (`scripts/crossbench-report.cs`); full reports in `bench/reports/`.
+> **Data source**: 9 groups measured in the same batch, 2026-12-06, batch `crossbench-20261206-152602.json` (783/783 measurement points, none missing); the PalORM column uses the 7.2.0 code baseline (7.3.0 changed no hot path, not re-run). The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Full report: [性能全量报告-2026-12-06.md](docs/性能全量报告-2026-12-06.md), charts: [横评图表-20261206.html](docs/perf/横评图表-20261206.html).
 
-**Reading the tables**: each cell = time [ratio vs ADO] / memory [ratio vs ADO]; [1.00] = ±0.5% parity band; ≤0.67 or ≥1.5 bold = outside the line; 📌 = flagged for review; 🏆 = fastest arm in the cell. Color scale (positive % = slower/more than baseline): 🟢 strong win ≤−30% · 🟩 mid win −29%~−10% · 🔹 slight win −9%~−1% · 🔸 slight loss +1%~+9% · 🟧 mid loss +10%~+29% · 🟥 strong loss ≥+30%.
+### Overview
 
-### Overview (4 arms × 3 dialects × 14 operations = 69 cells)
+9 groups × three dialects × two tiers (2000 / 20000) × 17 operations (transactions on the smallest tier only) = **87 cells**, each operation averaged over two reverse-order passes. All ratios use hand-written ADO.NET SQL from the same batch as the 1.00 baseline; below 1 means faster.
 
-**CRUD single-row and reads (baseline = ADO [1.00])**
+| Group | Wins /87 | Median latency ratio | Median memory ratio |
+|---|---:|---:|---:|
+| ADO | — | 1.00 | 1.00 |
+| PalORM | 30 | 1.00 | 1.00 |
+| Dapper.AOT | 6 | 1.08 | 1.15 |
+| RepoDb | 5 | 1.16 | 1.52 |
+| EF Core | 8 | 3.30 | 8.78 |
+| Dapper | 5 | 1.10 | 1.69 |
+| FreeSql | 0 | 1.43 | 1.98 |
+| linq2db | 0 | 1.41 | 3.02 |
+| SqlSugar | 1 | 2.16 | 3.52 |
 
-- 🥇 GetByKey SQLite: PalORM **0.78** (22% faster), FreeSql **4.70** (370% slower, worst in all dialects at 5.00)
-- QueryAll MySQL 20000 allocation: PalORM **0.91** (9% faster), Dapper 1.11 (11% slower)
-- Insert SQLite: PalORM 1.00 (even), FreeSql **1.74** (74% slower)
+- **PalORM**: wins 30/87 (34%), median latency ratio **1.00** (full range 0.45 ~ 1.16), median memory ratio **1.00**, no cell at 1.5x or worse.
+- **Largest outliers**: SqlSugar UpsertBatch (SQLite 112.1x, 107.4x) and EF Core single-row Insert (SQLite 66.5x, 64.1x, the per-operation DbContext shape).
 
-**Bulk processing (baseline = ADO [1.00])**
+### Operation comparison (latency [ratio] and memory [relative to baseline]; colors follow the six percentage bands via MathJax)
 
-- 🥇 BulkDelete PG 20000: PalORM **0.44** (56% faster), allocation **0.10** (90% faster)
-- 🥇 UpsertBatch PG 20000: PalORM **0.60** (40% faster), allocation **0.37** (63% faster)
-- BulkInsert SQLite 20000: PalORM 1.03 (3% slower), Dapper 1.68 (68% slower), FreeSql **3.99** (299% slower)
-- BulkUpdate three dialects both tiers: PalORM 0.89~1.03, Dapper worst **3.77** (277% slower)
+#### SQLite (2000 and 20000)
 
-**Transactions (baseline = ADO [1.00])**
+| Operation | Tier | 🏆&nbsp;/&nbsp;💾 | ADO | PalORM | Dapper.AOT | RepoDb | EF Core | Dapper | FreeSql | linq2db | SqlSugar |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| GetByKey | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;Dapper.AOT | 7.8&nbsp;µs<br>1.00<br>2.1&nbsp;KB<br>1.00 | 🏆&nbsp;6.3&nbsp;µs<br>$\color{#65a30d}{0.80}$<br>2.2&nbsp;KB<br>$\color{#d97706}{1.03}$ | 💾&nbsp;7.0&nbsp;µs<br>0.90<br>2.0&nbsp;KB<br>0.97 | 16.6&nbsp;µs<br>**2.13**<br>4.5&nbsp;KB<br>**2.13** | 142.1&nbsp;µs<br>**18.22**<br>49.2&nbsp;KB<br>**23.29** | 10.6&nbsp;µs<br>1.36<br>2.8&nbsp;KB<br>1.34 | 37.1&nbsp;µs<br>**4.76**<br>10.2&nbsp;KB<br>**4.84** | 23.8&nbsp;µs<br>**3.04**<br>6.4&nbsp;KB<br>**3.03** | 84.2&nbsp;µs<br>**10.79**<br>30.0&nbsp;KB<br>**14.21** |
+| GetByKey | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;Dapper.AOT | 6.6&nbsp;µs<br>1.00<br>2.1&nbsp;KB<br>1.00 | 🏆&nbsp;6.5&nbsp;µs<br>$\color{#2563eb}{0.99}$<br>2.2&nbsp;KB<br>$\color{#d97706}{1.03}$ | 💾&nbsp;7.3&nbsp;µs<br>1.10<br>2.1&nbsp;KB<br>0.97 | 9.3&nbsp;µs<br>1.40<br>4.4&nbsp;KB<br>**2.07** | 82.3&nbsp;µs<br>**12.48**<br>48.9&nbsp;KB<br>**23.13** | 7.7&nbsp;µs<br>1.17<br>2.8&nbsp;KB<br>1.33 | 33.0&nbsp;µs<br>**4.99**<br>10.4&nbsp;KB<br>**4.92** | 17.1&nbsp;µs<br>**2.59**<br>6.4&nbsp;KB<br>**3.02** | 76.5&nbsp;µs<br>**11.58**<br>29.8&nbsp;KB<br>**14.11** |
+| GetAllAsync | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 1.04&nbsp;ms<br>1.00<br>309&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;1.03&nbsp;ms<br>$\color{#2563eb}{0.99}$<br>292&nbsp;KB<br>$\color{#2563eb}{0.95}$ | 1.21&nbsp;ms<br>1.16<br>356&nbsp;KB<br>1.15 | 1.24&nbsp;ms<br>1.20<br>372&nbsp;KB<br>1.21 | 1.48&nbsp;ms<br>1.42<br>728&nbsp;KB<br>**2.36** | 1.48&nbsp;ms<br>1.42<br>513&nbsp;KB<br>1.66 | 1.48&nbsp;ms<br>1.42<br>314&nbsp;KB<br>1.02 | 1.45&nbsp;ms<br>1.39<br>311&nbsp;KB<br>1.01 | 3.42&nbsp;ms<br>**3.29**<br>580&nbsp;KB<br>1.88 |
+| GetAllAsync | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 10.45&nbsp;ms<br>1.00<br>3343&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;10.29&nbsp;ms<br>$\color{#2563eb}{0.98}$<br>2984&nbsp;KB<br>$\color{#65a30d}{0.89}$ | 12.17&nbsp;ms<br>1.16<br>3814&nbsp;KB<br>1.14 | 12.56&nbsp;ms<br>1.20<br>3972&nbsp;KB<br>1.19 | 14.38&nbsp;ms<br>1.38<br>7146&nbsp;KB<br>**2.14** | 14.88&nbsp;ms<br>1.42<br>5385&nbsp;KB<br>1.61 | 14.75&nbsp;ms<br>1.41<br>3356&nbsp;KB<br>1.00 | 14.33&nbsp;ms<br>1.37<br>3353&nbsp;KB<br>1.00 | 33.93&nbsp;ms<br>**3.25**<br>5920&nbsp;KB<br>1.77 |
+| QueryAll | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 1.02&nbsp;ms<br>1.00<br>308&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;1.02&nbsp;ms<br>$\color{#2563eb}{1.00}$<br>293&nbsp;KB<br>$\color{#2563eb}{0.95}$ | 1.21&nbsp;ms<br>1.18<br>356&nbsp;KB<br>1.15 | 1.23&nbsp;ms<br>1.21<br>372&nbsp;KB<br>1.21 | 1.43&nbsp;ms<br>1.40<br>728&nbsp;KB<br>**2.36** | 1.46&nbsp;ms<br>1.43<br>513&nbsp;KB<br>1.66 | 1.47&nbsp;ms<br>1.44<br>314&nbsp;KB<br>1.02 | 1.44&nbsp;ms<br>1.41<br>311&nbsp;KB<br>1.01 | 3.40&nbsp;ms<br>**3.33**<br>580&nbsp;KB<br>1.88 |
+| QueryAll | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 10.96&nbsp;ms<br>1.00<br>3344&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;10.33&nbsp;ms<br>$\color{#2563eb}{0.94}$<br>2984&nbsp;KB<br>$\color{#65a30d}{0.89}$ | 12.24&nbsp;ms<br>1.12<br>3814&nbsp;KB<br>1.14 | 12.37&nbsp;ms<br>1.13<br>3972&nbsp;KB<br>1.19 | 14.67&nbsp;ms<br>1.34<br>7146&nbsp;KB<br>**2.14** | 14.85&nbsp;ms<br>1.36<br>5385&nbsp;KB<br>1.61 | 14.91&nbsp;ms<br>1.36<br>3357&nbsp;KB<br>1.00 | 14.75&nbsp;ms<br>1.35<br>3354&nbsp;KB<br>1.00 | 33.64&nbsp;ms<br>**3.07**<br>5921&nbsp;KB<br>1.77 |
+| Insert | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 18.9&nbsp;µs<br>1.00<br>2.8&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;18.4&nbsp;µs<br>$\color{#2563eb}{0.97}$<br>2.7&nbsp;KB<br>$\color{#2563eb}{0.98}$ | 18.5&nbsp;µs<br>0.98<br>2.9&nbsp;KB<br>1.04 | 20.3&nbsp;µs<br>1.07<br>3.0&nbsp;KB<br>1.09 | 1.18&nbsp;ms<br>**62.51**<br>55.3&nbsp;KB<br>**19.89** | 19.9&nbsp;µs<br>1.05<br>3.6&nbsp;KB<br>1.30 | 31.1&nbsp;µs<br>1.65<br>5.8&nbsp;KB<br>**2.07** | 1.12&nbsp;ms<br>**59.29**<br>19.4&nbsp;KB<br>**6.98** | 1.13&nbsp;ms<br>**59.71**<br>15.0&nbsp;KB<br>**5.40** |
+| Insert | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 18.7&nbsp;µs<br>1.00<br>2.9&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;17.9&nbsp;µs<br>$\color{#2563eb}{0.96}$<br>2.7&nbsp;KB<br>$\color{#2563eb}{0.95}$ | 18.2&nbsp;µs<br>0.97<br>2.8&nbsp;KB<br>0.99 | 20.6&nbsp;µs<br>1.10<br>3.0&nbsp;KB<br>1.05 | 1.18&nbsp;ms<br>**63.32**<br>55.6&nbsp;KB<br>**19.41** | 19.8&nbsp;µs<br>1.06<br>3.6&nbsp;KB<br>1.27 | 31.6&nbsp;µs<br>1.69<br>5.7&nbsp;KB<br>1.99 | 1.09&nbsp;ms<br>**58.20**<br>19.5&nbsp;KB<br>**6.79** | 1.15&nbsp;ms<br>**61.48**<br>15.8&nbsp;KB<br>**5.50** |
+| Update | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;7.6&nbsp;µs<br>1.00<br>2.5&nbsp;KB<br>1.00 | 7.8&nbsp;µs<br>$\color{#d97706}{1.02}$<br>2.9&nbsp;KB<br>$\color{#ea580c}{1.16}$ | 8.1&nbsp;µs<br>1.06<br>2.8&nbsp;KB<br>1.11 | 9.6&nbsp;µs<br>1.26<br>4.1&nbsp;KB<br>1.62 | 85.6&nbsp;µs<br>**11.26**<br>52.5&nbsp;KB<br>**20.85** | 8.6&nbsp;µs<br>1.13<br>3.3&nbsp;KB<br>1.30 | 21.0&nbsp;µs<br>**2.76**<br>7.4&nbsp;KB<br>**2.94** | 14.4&nbsp;µs<br>1.90<br>19.7&nbsp;KB<br>**7.84** | 35.6&nbsp;µs<br>**4.69**<br>14.6&nbsp;KB<br>**5.78** |
+| Update | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;ADO | 💾&nbsp;8.7&nbsp;µs<br>1.00<br>2.5&nbsp;KB<br>1.00 | 🏆&nbsp;8.0&nbsp;µs<br>$\color{#2563eb}{0.91}$<br>2.9&nbsp;KB<br>$\color{#ea580c}{1.16}$ | 8.4&nbsp;µs<br>0.97<br>2.8&nbsp;KB<br>1.11 | 9.8&nbsp;µs<br>1.12<br>4.1&nbsp;KB<br>1.62 | 93.0&nbsp;µs<br>**10.68**<br>52.6&nbsp;KB<br>**20.82** | 8.6&nbsp;µs<br>0.98<br>3.3&nbsp;KB<br>1.30 | 23.9&nbsp;µs<br>**2.75**<br>7.4&nbsp;KB<br>**2.94** | 17.6&nbsp;µs<br>**2.02**<br>19.8&nbsp;KB<br>**7.83** | 38.0&nbsp;µs<br>**4.37**<br>14.6&nbsp;KB<br>**5.77** |
+| BulkInsert | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;linq2db | 2.74&nbsp;ms<br>1.00<br>1758&nbsp;KB<br>1.00 | 🏆&nbsp;2.68&nbsp;ms<br>$\color{#2563eb}{0.98}$<br>1758&nbsp;KB<br>$\color{#2563eb}{1.00}$ | 4.52&nbsp;ms<br>1.65<br>4353&nbsp;KB<br>**2.48** | 18.11&nbsp;ms<br>**6.61**<br>2709&nbsp;KB<br>1.54 | 23.42&nbsp;ms<br>**8.55**<br>17.4&nbsp;MB<br>**10.12** | 4.54&nbsp;ms<br>1.66<br>4354&nbsp;KB<br>**2.48** | 10.78&nbsp;ms<br>**3.94**<br>6647&nbsp;KB<br>**3.78** | 💾&nbsp;5.05&nbsp;ms<br>1.84<br>1278&nbsp;KB<br>0.73 | 7.56&nbsp;ms<br>**2.76**<br>4509&nbsp;KB<br>**2.57** |
+| BulkInsert | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;linq2db | 🏆&nbsp;29.16&nbsp;ms<br>1.00<br>17.2&nbsp;MB<br>1.00 | 29.55&nbsp;ms<br>$\color{#d97706}{1.01}$<br>17.2&nbsp;MB<br>$\color{#2563eb}{1.00}$ | 48.28&nbsp;ms<br>1.66<br>42.5&nbsp;MB<br>**2.48** | 172.80&nbsp;ms<br>**5.92**<br>26.1&nbsp;MB<br>1.52 | 255.50&nbsp;ms<br>**8.76**<br>173.3&nbsp;MB<br>**10.10** | 50.07&nbsp;ms<br>1.72<br>42.5&nbsp;MB<br>**2.48** | 118.80&nbsp;ms<br>**4.07**<br>66.1&nbsp;MB<br>**3.85** | 💾&nbsp;53.80&nbsp;ms<br>1.84<br>10.9&nbsp;MB<br>0.63 | 82.14&nbsp;ms<br>**2.82**<br>44.9&nbsp;MB<br>**2.62** |
+| BulkUpdate | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;2.44&nbsp;ms<br>1.00<br>1735&nbsp;KB<br>1.00 | 2.46&nbsp;ms<br>$\color{#d97706}{1.01}$<br>1736&nbsp;KB<br>$\color{#d97706}{1.00}$ | 8.95&nbsp;ms<br>**3.67**<br>5642&nbsp;KB<br>**3.25** | 7.33&nbsp;ms<br>**3.00**<br>5308&nbsp;KB<br>**3.06** | 27.95&nbsp;ms<br>**11.45**<br>18.0&nbsp;MB<br>**10.62** | 9.24&nbsp;ms<br>**3.79**<br>6502&nbsp;KB<br>**3.75** | 14.00&nbsp;ms<br>**5.74**<br>7202&nbsp;KB<br>**4.15** | 23.39&nbsp;ms<br>**9.58**<br>38.5&nbsp;MB<br>**22.74** | 5.96&nbsp;ms<br>**2.44**<br>4503&nbsp;KB<br>**2.60** |
+| BulkUpdate | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;27.03&nbsp;ms<br>1.00<br>17.0&nbsp;MB<br>1.00 | 27.42&nbsp;ms<br>$\color{#d97706}{1.01}$<br>17.0&nbsp;MB<br>$\color{#d97706}{1.00}$ | 95.63&nbsp;ms<br>**3.54**<br>55.2&nbsp;MB<br>**3.25** | 77.02&nbsp;ms<br>**2.85**<br>51.9&nbsp;MB<br>**3.05** | 337.24&nbsp;ms<br>**12.47**<br>179.5&nbsp;MB<br>**10.56** | 100.37&nbsp;ms<br>**3.71**<br>63.6&nbsp;MB<br>**3.74** | 146.32&nbsp;ms<br>**5.41**<br>73.4&nbsp;MB<br>**4.32** | 232.00&nbsp;ms<br>**8.58**<br>385.3&nbsp;MB<br>**22.67** | 75.08&nbsp;ms<br>**2.78**<br>44.8&nbsp;MB<br>**2.63** |
+| BulkDelete | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;ADO | 💾&nbsp;832.8&nbsp;µs<br>1.00<br>197&nbsp;KB<br>1.00 | 🏆&nbsp;831.0&nbsp;µs<br>$\color{#2563eb}{1.00}$<br>198&nbsp;KB<br>$\color{#d97706}{1.01}$ | 23.73&nbsp;ms<br>**28.49**<br>1605&nbsp;KB<br>**8.14** | 21.43&nbsp;ms<br>**25.73**<br>3207&nbsp;KB<br>**16.27** | 11.66&nbsp;ms<br>**14.00**<br>2520&nbsp;KB<br>**12.78** | 23.69&nbsp;ms<br>**28.45**<br>1605&nbsp;KB<br>**8.14** | 1.61&nbsp;ms<br>1.93<br>569&nbsp;KB<br>**2.89** | 2.55&nbsp;ms<br>**3.06**<br>271&nbsp;KB<br>1.37 | 2.43&nbsp;ms<br>**2.92**<br>353&nbsp;KB<br>1.79 |
+| BulkDelete | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;ADO | 💾&nbsp;9.25&nbsp;ms<br>1.00<br>2077&nbsp;KB<br>1.00 | 🏆&nbsp;9.03&nbsp;ms<br>$\color{#2563eb}{0.98}$<br>2078&nbsp;KB<br>$\color{#d97706}{1.00}$ | 235.14&nbsp;ms<br>**25.42**<br>15.6&nbsp;MB<br>**7.71** | 213.97&nbsp;ms<br>**23.13**<br>31.0&nbsp;MB<br>**15.27** | 122.99&nbsp;ms<br>**13.30**<br>24.6&nbsp;MB<br>**12.13** | 238.29&nbsp;ms<br>**25.76**<br>15.7&nbsp;MB<br>**7.72** | 20.51&nbsp;ms<br>**2.22**<br>6101&nbsp;KB<br>**2.94** | 16.93&nbsp;ms<br>1.83<br>2790&nbsp;KB<br>1.34 | 37.29&nbsp;ms<br>**4.03**<br>4341&nbsp;KB<br>**2.09** |
+| UpsertBatch | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;2.52&nbsp;ms<br>1.00<br>1736&nbsp;KB<br>1.00 | 2.60&nbsp;ms<br>$\color{#d97706}{1.03}$<br>1753&nbsp;KB<br>$\color{#d97706}{1.01}$ | 114.97&nbsp;ms<br>**45.61**<br>8172&nbsp;KB<br>**4.71** | 19.62&nbsp;ms<br>**7.78**<br>11.6&nbsp;MB<br>**6.85** | 21.01&nbsp;ms<br>**8.34**<br>5506&nbsp;KB<br>**3.17** | 4.38&nbsp;ms<br>1.74<br>4334&nbsp;KB<br>**2.50** | 3.82&nbsp;ms<br>1.52<br>2556&nbsp;KB<br>1.47 | 23.36&nbsp;ms<br>**9.27**<br>42.8&nbsp;MB<br>**25.23** | 278.23&nbsp;ms<br>**110.37**<br>219.9&nbsp;MB<br>**129.73** |
+| UpsertBatch | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;27.59&nbsp;ms<br>1.00<br>17.0&nbsp;MB<br>1.00 | 28.72&nbsp;ms<br>$\color{#d97706}{1.04}$<br>17.2&nbsp;MB<br>$\color{#d97706}{1.01}$ | 1.14&nbsp;s<br>**41.29**<br>79.8&nbsp;MB<br>**4.69** | 194.76&nbsp;ms<br>**7.06**<br>116.2&nbsp;MB<br>**6.83** | 1.59&nbsp;s<br>**57.60**<br>57.6&nbsp;MB<br>**3.39** | 47.86&nbsp;ms<br>1.73<br>42.4&nbsp;MB<br>**2.49** | 41.31&nbsp;ms<br>1.50<br>25.8&nbsp;MB<br>1.52 | 231.51&nbsp;ms<br>**8.39**<br>427.7&nbsp;MB<br>**25.16** | 2.80&nbsp;s<br>**101.35**<br>2365.1&nbsp;MB<br>**139.14** |
+| KeysetPage | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;ADO | 💾&nbsp;62.4&nbsp;µs<br>1.00<br>18.0&nbsp;KB<br>1.00 | 🏆&nbsp;62.3&nbsp;µs<br>$\color{#2563eb}{1.00}$<br>18.3&nbsp;KB<br>$\color{#d97706}{1.02}$ | 96.7&nbsp;µs<br>1.55<br>20.7&nbsp;KB<br>1.15 | 73.4&nbsp;µs<br>1.18<br>25.0&nbsp;KB<br>1.39 | 167.3&nbsp;µs<br>**2.68**<br>86.7&nbsp;KB<br>**4.83** | 85.3&nbsp;µs<br>1.37<br>29.3&nbsp;KB<br>1.63 | 112.8&nbsp;µs<br>1.81<br>28.0&nbsp;KB<br>1.56 | 89.1&nbsp;µs<br>1.43<br>23.3&nbsp;KB<br>1.30 | 248.7&nbsp;µs<br>**3.99**<br>63.2&nbsp;KB<br>**3.52** |
+| KeysetPage | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;60.7&nbsp;µs<br>1.00<br>18.0&nbsp;KB<br>1.00 | 61.3&nbsp;µs<br>$\color{#d97706}{1.01}$<br>18.3&nbsp;KB<br>$\color{#d97706}{1.02}$ | 94.7&nbsp;µs<br>1.56<br>20.7&nbsp;KB<br>1.15 | 71.0&nbsp;µs<br>1.17<br>25.0&nbsp;KB<br>1.39 | 166.9&nbsp;µs<br>**2.75**<br>86.7&nbsp;KB<br>**4.83** | 84.0&nbsp;µs<br>1.38<br>29.3&nbsp;KB<br>1.63 | 112.3&nbsp;µs<br>1.85<br>28.0&nbsp;KB<br>1.56 | 89.1&nbsp;µs<br>1.47<br>23.3&nbsp;KB<br>1.30 | 251.5&nbsp;µs<br>**4.14**<br>63.3&nbsp;KB<br>**3.52** |
+| WhereIn | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 140.9&nbsp;µs<br>1.00<br>47.4&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;137.9&nbsp;µs<br>$\color{#2563eb}{0.98}$<br>41.7&nbsp;KB<br>$\color{#65a30d}{0.88}$ | 311.0&nbsp;µs<br>**2.21**<br>101&nbsp;KB<br>**2.13** | 275.6&nbsp;µs<br>1.95<br>90.9&nbsp;KB<br>1.92 | 292.3&nbsp;µs<br>**2.07**<br>203&nbsp;KB<br>**4.29** | 263.6&nbsp;µs<br>1.87<br>101&nbsp;KB<br>**2.14** | 175.6&nbsp;µs<br>1.25<br>45.3&nbsp;KB<br>0.96 | 152.2&nbsp;µs<br>1.08<br>42.0&nbsp;KB<br>0.89 | 371.4&nbsp;µs<br>**2.63**<br>108&nbsp;KB<br>**2.29** |
+| WhereIn | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 136.4&nbsp;µs<br>1.00<br>48.0&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;133.3&nbsp;µs<br>$\color{#2563eb}{0.98}$<br>42.3&nbsp;KB<br>$\color{#65a30d}{0.88}$ | 260.8&nbsp;µs<br>1.91<br>102&nbsp;KB<br>**2.12** | 272.5&nbsp;µs<br>2.00<br>91.7&nbsp;KB<br>1.91 | 294.4&nbsp;µs<br>**2.16**<br>204&nbsp;KB<br>**4.25** | 262.1&nbsp;µs<br>1.92<br>102&nbsp;KB<br>**2.13** | 172.3&nbsp;µs<br>1.26<br>49.4&nbsp;KB<br>1.03 | 152.8&nbsp;µs<br>1.12<br>43.3&nbsp;KB<br>0.90 | 376.8&nbsp;µs<br>**2.76**<br>111&nbsp;KB<br>**2.31** |
+| Count | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;4.7&nbsp;µs<br>1.00<br>1.0&nbsp;KB<br>1.00 | 5.3&nbsp;µs<br>$\color{#ea580c}{1.13}$<br>1.8&nbsp;KB<br>$\color{#dc2626}{1.78}$ | 5.2&nbsp;µs<br>1.10<br>1.0&nbsp;KB<br>1.04 | 5.5&nbsp;µs<br>1.16<br>1.3&nbsp;KB<br>1.33 | 55.9&nbsp;µs<br>**11.89**<br>46.2&nbsp;KB<br>**46.20** | 5.0&nbsp;µs<br>1.06<br>1.1&nbsp;KB<br>1.07 | 35.3&nbsp;µs<br>**7.51**<br>5.8&nbsp;KB<br>**5.85** | 6.7&nbsp;µs<br>1.41<br>2.2&nbsp;KB<br>**2.24** | 64.4&nbsp;µs<br>**13.70**<br>25.5&nbsp;KB<br>**25.51** |
+| Count | 20,000 | 🏆&nbsp;Dapper.AOT<br>💾&nbsp;ADO | 💾&nbsp;9.8&nbsp;µs<br>1.00<br>1.0&nbsp;KB<br>1.00 | 10.2&nbsp;µs<br>$\color{#d97706}{1.04}$<br>1.8&nbsp;KB<br>$\color{#dc2626}{1.77}$ | 🏆&nbsp;8.7&nbsp;µs<br>0.89<br>1.1&nbsp;KB<br>1.04 | 10.2&nbsp;µs<br>1.04<br>1.3&nbsp;KB<br>1.32 | 65.3&nbsp;µs<br>**6.70**<br>46.2&nbsp;KB<br>**45.52** | 9.7&nbsp;µs<br>0.99<br>1.1&nbsp;KB<br>1.07 | 248.9&nbsp;µs<br>**25.53**<br>6.4&nbsp;KB<br>**6.35** | 8.9&nbsp;µs<br>0.91<br>2.3&nbsp;KB<br>**2.22** | 272.3&nbsp;µs<br>**27.92**<br>26.1&nbsp;KB<br>**25.71** |
 
-- PalORM 0.95~1.15 across all items, fastest TxHundredInserts MySQL **0.95**
-- FreeSql worst TxRollback SQLite **13.26**, Dapper worst TxRollback SQLite **3.86**
-- EnumInserts SQLite allocation: PalORM 1.00 (even), FreeSql **8.42** (742% slower)
+#### MySQL (2000 and 20000)
 
-**Fastest wins**
+| Operation | Tier | 🏆&nbsp;/&nbsp;💾 | ADO | PalORM | Dapper.AOT | RepoDb | EF Core | Dapper | FreeSql | linq2db | SqlSugar |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| GetByKey | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;ADO | 💾&nbsp;209.2&nbsp;µs<br>1.00<br>3.9&nbsp;KB<br>1.00 | 🏆&nbsp;194.6&nbsp;µs<br>$\color{#2563eb}{0.93}$<br>4.3&nbsp;KB<br>$\color{#ea580c}{1.11}$ | 233.2&nbsp;µs<br>1.11<br>4.9&nbsp;KB<br>1.26 | 228.6&nbsp;µs<br>1.09<br>8.1&nbsp;KB<br>**2.07** | 739.8&nbsp;µs<br>**3.54**<br>94.8&nbsp;KB<br>**24.33** | 217.9&nbsp;µs<br>1.04<br>5.5&nbsp;KB<br>1.42 | 434.9&nbsp;µs<br>**2.08**<br>15.8&nbsp;KB<br>**4.04** | 267.4&nbsp;µs<br>1.28<br>25.7&nbsp;KB<br>**6.60** | 494.4&nbsp;µs<br>**2.36**<br>35.5&nbsp;KB<br>**9.11** |
+| GetByKey | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;218.1&nbsp;µs<br>1.00<br>3.9&nbsp;KB<br>1.00 | 222.1&nbsp;µs<br>$\color{#d97706}{1.02}$<br>4.4&nbsp;KB<br>$\color{#ea580c}{1.12}$ | 226.7&nbsp;µs<br>1.04<br>4.9&nbsp;KB<br>1.24 | 263.5&nbsp;µs<br>1.21<br>8.1&nbsp;KB<br>**2.08** | 776.3&nbsp;µs<br>**3.56**<br>95.0&nbsp;KB<br>**24.25** | 227.9&nbsp;µs<br>1.05<br>5.5&nbsp;KB<br>1.41 | 463.3&nbsp;µs<br>**2.12**<br>16.0&nbsp;KB<br>**4.08** | 284.6&nbsp;µs<br>1.30<br>25.9&nbsp;KB<br>**6.61** | 513.4&nbsp;µs<br>**2.35**<br>35.6&nbsp;KB<br>**9.10** |
+| GetAllAsync | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;PalORM | 🏆&nbsp;979.9&nbsp;µs<br>1.00<br>241&nbsp;KB<br>1.00 | 💾&nbsp;983.1&nbsp;µs<br>$\color{#d97706}{1.00}$<br>226&nbsp;KB<br>$\color{#2563eb}{0.94}$ | 981.7&nbsp;µs<br>1.00<br>243&nbsp;KB<br>1.01 | 1.03&nbsp;ms<br>1.06<br>244&nbsp;KB<br>1.01 | 3.46&nbsp;ms<br>**3.53**<br>4503&nbsp;KB<br>**18.65** | 1.10&nbsp;ms<br>1.12<br>446&nbsp;KB<br>1.85 | 1.29&nbsp;ms<br>1.32<br>249&nbsp;KB<br>1.03 | 2.86&nbsp;ms<br>**2.92**<br>4058&nbsp;KB<br>**16.81** | 1.44&nbsp;ms<br>1.47<br>260&nbsp;KB<br>1.08 |
+| GetAllAsync | 20,000 | 🏆&nbsp;Dapper.AOT<br>💾&nbsp;PalORM | 8.21&nbsp;ms<br>1.00<br>2572&nbsp;KB<br>1.00 | 💾&nbsp;8.23&nbsp;ms<br>$\color{#d97706}{1.00}$<br>2217&nbsp;KB<br>$\color{#65a30d}{0.86}$ | 🏆&nbsp;8.18&nbsp;ms<br>1.00<br>2574&nbsp;KB<br>1.00 | 8.36&nbsp;ms<br>1.02<br>2576&nbsp;KB<br>1.00 | 35.79&nbsp;ms<br>**4.36**<br>46.3&nbsp;MB<br>**18.42** | 10.21&nbsp;ms<br>1.24<br>4609&nbsp;KB<br>1.79 | 9.21&nbsp;ms<br>1.12<br>2582&nbsp;KB<br>1.00 | 33.52&nbsp;ms<br>**4.08**<br>43.2&nbsp;MB<br>**17.21** | 10.78&nbsp;ms<br>1.31<br>2596&nbsp;KB<br>1.01 |
+| QueryAll | 2,000 | 🏆&nbsp;Dapper.AOT<br>💾&nbsp;PalORM | 997.3&nbsp;µs<br>1.00<br>242&nbsp;KB<br>1.00 | 💾&nbsp;978.1&nbsp;µs<br>$\color{#2563eb}{0.98}$<br>227&nbsp;KB<br>$\color{#2563eb}{0.94}$ | 🏆&nbsp;975.5&nbsp;µs<br>0.98<br>243&nbsp;KB<br>1.01 | 1.01&nbsp;ms<br>1.01<br>244&nbsp;KB<br>1.01 | 3.57&nbsp;ms<br>**3.58**<br>4503&nbsp;KB<br>**18.64** | 1.08&nbsp;ms<br>1.08<br>446&nbsp;KB<br>1.85 | 1.27&nbsp;ms<br>1.27<br>249&nbsp;KB<br>1.03 | 2.88&nbsp;ms<br>**2.89**<br>4058&nbsp;KB<br>**16.80** | 1.43&nbsp;ms<br>1.43<br>260&nbsp;KB<br>1.08 |
+| QueryAll | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 8.31&nbsp;ms<br>1.00<br>2573&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;8.12&nbsp;ms<br>$\color{#2563eb}{0.98}$<br>2219&nbsp;KB<br>$\color{#65a30d}{0.86}$ | 8.17&nbsp;ms<br>0.98<br>2574&nbsp;KB<br>1.00 | 8.20&nbsp;ms<br>0.99<br>2576&nbsp;KB<br>1.00 | 34.70&nbsp;ms<br>**4.18**<br>46.3&nbsp;MB<br>**18.42** | 9.02&nbsp;ms<br>1.09<br>4607&nbsp;KB<br>1.79 | 9.06&nbsp;ms<br>1.09<br>2582&nbsp;KB<br>1.00 | 31.64&nbsp;ms<br>**3.81**<br>43.2&nbsp;MB<br>**17.20** | 10.77&nbsp;ms<br>1.30<br>2596&nbsp;KB<br>1.01 |
+| Insert | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;Dapper.AOT | 🏆&nbsp;3.85&nbsp;ms<br>1.00<br>17.2&nbsp;KB<br>1.00 | 3.90&nbsp;ms<br>$\color{#d97706}{1.01}$<br>16.4&nbsp;KB<br>$\color{#2563eb}{0.95}$ | 💾&nbsp;4.08&nbsp;ms<br>1.06<br>16.1&nbsp;KB<br>0.94 | 3.93&nbsp;ms<br>1.02<br>16.9&nbsp;KB<br>0.98 | 5.90&nbsp;ms<br>1.54<br>121&nbsp;KB<br>**7.07** | 3.86&nbsp;ms<br>1.00<br>16.2&nbsp;KB<br>0.94 | 4.28&nbsp;ms<br>1.11<br>21.7&nbsp;KB<br>1.26 | 4.04&nbsp;ms<br>1.05<br>36.7&nbsp;KB<br>**2.14** | 4.27&nbsp;ms<br>1.11<br>28.3&nbsp;KB<br>1.65 |
+| Insert | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;Dapper.AOT | 🏆&nbsp;3.88&nbsp;ms<br>1.00<br>16.2&nbsp;KB<br>1.00 | 3.88&nbsp;ms<br>$\color{#d97706}{1.00}$<br>16.0&nbsp;KB<br>$\color{#2563eb}{0.99}$ | 💾&nbsp;4.14&nbsp;ms<br>1.07<br>15.6&nbsp;KB<br>0.97 | 3.90&nbsp;ms<br>1.01<br>16.6&nbsp;KB<br>1.02 | 5.46&nbsp;ms<br>1.41<br>121&nbsp;KB<br>**7.46** | 3.89&nbsp;ms<br>1.00<br>16.2&nbsp;KB<br>1.00 | 4.49&nbsp;ms<br>1.16<br>22.4&nbsp;KB<br>1.38 | 3.99&nbsp;ms<br>1.03<br>36.7&nbsp;KB<br>**2.27** | 4.30&nbsp;ms<br>1.11<br>28.5&nbsp;KB<br>1.76 |
+| Update | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;Dapper.AOT | 200.6&nbsp;µs<br>1.00<br>4.7&nbsp;KB<br>1.00 | 🏆&nbsp;199.8&nbsp;µs<br>$\color{#2563eb}{1.00}$<br>5.5&nbsp;KB<br>$\color{#ea580c}{1.17}$ | 💾&nbsp;213.8&nbsp;µs<br>1.07<br>4.5&nbsp;KB<br>0.94 | 220.4&nbsp;µs<br>1.10<br>7.3&nbsp;KB<br>1.55 | 729.9&nbsp;µs<br>**3.64**<br>93.2&nbsp;KB<br>**19.64** | 204.7&nbsp;µs<br>1.02<br>4.9&nbsp;KB<br>1.04 | 445.4&nbsp;µs<br>**2.22**<br>12.6&nbsp;KB<br>**2.65** | 274.6&nbsp;µs<br>1.37<br>31.0&nbsp;KB<br>**6.54** | 463.3&nbsp;µs<br>**2.31**<br>19.7&nbsp;KB<br>**4.15** |
+| Update | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;Dapper.AOT | 🏆&nbsp;206.6&nbsp;µs<br>1.00<br>4.7&nbsp;KB<br>1.00 | 211.8&nbsp;µs<br>$\color{#d97706}{1.03}$<br>5.6&nbsp;KB<br>$\color{#ea580c}{1.17}$ | 💾&nbsp;219.6&nbsp;µs<br>1.06<br>4.5&nbsp;KB<br>0.94 | 235.2&nbsp;µs<br>1.14<br>7.3&nbsp;KB<br>1.54 | 724.0&nbsp;µs<br>**3.51**<br>93.1&nbsp;KB<br>**19.62** | 217.6&nbsp;µs<br>1.05<br>5.0&nbsp;KB<br>1.04 | 444.1&nbsp;µs<br>**2.15**<br>12.6&nbsp;KB<br>**2.65** | 281.9&nbsp;µs<br>1.36<br>31.1&nbsp;KB<br>**6.54** | 466.9&nbsp;µs<br>**2.26**<br>19.7&nbsp;KB<br>**4.16** |
+| BulkInsert | 2,000 | 🏆&nbsp;RepoDb<br>💾&nbsp;RepoDb | 11.83&nbsp;ms<br>1.00<br>485&nbsp;KB<br>1.00 | 11.82&nbsp;ms<br>$\color{#2563eb}{1.00}$<br>478&nbsp;KB<br>$\color{#2563eb}{0.99}$ | 35.38&nbsp;ms<br>**2.99**<br>6828&nbsp;KB<br>**14.09** | 🏆&nbsp;💾&nbsp;11.37&nbsp;ms<br>0.96<br>474&nbsp;KB<br>0.98 | 88.82&nbsp;ms<br>**7.51**<br>20.1&nbsp;MB<br>**42.56** | 34.08&nbsp;ms<br>**2.88**<br>6826&nbsp;KB<br>**14.08** | 17.98&nbsp;ms<br>1.52<br>3308&nbsp;KB<br>**6.82** | 22.22&nbsp;ms<br>1.88<br>3344&nbsp;KB<br>**6.90** | 16.07&nbsp;ms<br>1.36<br>2394&nbsp;KB<br>**4.94** |
+| BulkInsert | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;RepoDb | 61.80&nbsp;ms<br>1.00<br>4581&nbsp;KB<br>1.00 | 🏆&nbsp;58.81&nbsp;ms<br>$\color{#2563eb}{0.95}$<br>4506&nbsp;KB<br>$\color{#2563eb}{0.98}$ | 251.50&nbsp;ms<br>**4.07**<br>66.4&nbsp;MB<br>**14.84** | 💾&nbsp;61.85&nbsp;ms<br>1.00<br>4499&nbsp;KB<br>0.98 | 600.39&nbsp;ms<br>**9.72**<br>199.8&nbsp;MB<br>**44.67** | 259.43&nbsp;ms<br>**4.20**<br>66.4&nbsp;MB<br>**14.85** | 128.28&nbsp;ms<br>**2.08**<br>33.2&nbsp;MB<br>**7.42** | 234.57&nbsp;ms<br>**3.80**<br>31.3&nbsp;MB<br>**6.99** | 99.08&nbsp;ms<br>1.60<br>24.4&nbsp;MB<br>**5.44** |
+| BulkUpdate | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;RepoDb | 10.15&nbsp;ms<br>1.00<br>4690&nbsp;KB<br>1.00 | 🏆&nbsp;9.62&nbsp;ms<br>$\color{#2563eb}{0.95}$<br>3738&nbsp;KB<br>$\color{#65a30d}{0.80}$ | 11.38&nbsp;ms<br>1.12<br>6610&nbsp;KB<br>1.41 | 💾&nbsp;162.63&nbsp;ms<br>**16.02**<br>906&nbsp;KB<br>**0.19** | 161.36&nbsp;ms<br>**15.89**<br>36.1&nbsp;MB<br>**7.89** | 11.45&nbsp;ms<br>1.13<br>6609&nbsp;KB<br>1.41 | 10.67&nbsp;ms<br>1.05<br>2135&nbsp;KB<br>**0.46** | 32.84&nbsp;ms<br>**3.23**<br>7746&nbsp;KB<br>1.65 | 12.64&nbsp;ms<br>1.24<br>2353&nbsp;KB<br>0.50 |
+| BulkUpdate | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;RepoDb | 🏆&nbsp;86.73&nbsp;ms<br>1.00<br>14.6&nbsp;MB<br>1.00 | 87.87&nbsp;ms<br>$\color{#d97706}{1.01}$<br>13.7&nbsp;MB<br>$\color{#2563eb}{0.94}$ | 145.35&nbsp;ms<br>1.68<br>64.5&nbsp;MB<br>**4.42** | 💾&nbsp;401.75&nbsp;ms<br>**4.63**<br>5562&nbsp;KB<br>**0.37** | 1.60&nbsp;s<br>**18.49**<br>359.1&nbsp;MB<br>**24.59** | 145.77&nbsp;ms<br>1.68<br>64.5&nbsp;MB<br>**4.42** | 99.81&nbsp;ms<br>1.15<br>21.8&nbsp;MB<br>1.49 | 322.73&nbsp;ms<br>**3.72**<br>75.9&nbsp;MB<br>**5.20** | 106.65&nbsp;ms<br>1.23<br>24.0&nbsp;MB<br>1.64 |
+| BulkDelete | 2,000 | 🏆&nbsp;SqlSugar<br>💾&nbsp;SqlSugar | 12.74&nbsp;ms<br>1.00<br>882&nbsp;KB<br>1.00 | 12.49&nbsp;ms<br>$\color{#2563eb}{0.98}$<br>806&nbsp;KB<br>$\color{#2563eb}{0.91}$ | 12.96&nbsp;ms<br>1.02<br>1377&nbsp;KB<br>1.56 | 27.95&nbsp;ms<br>**2.19**<br>19.3&nbsp;MB<br>**22.41** | 24.89&nbsp;ms<br>1.95<br>3784&nbsp;KB<br>**4.29** | 12.85&nbsp;ms<br>1.01<br>1377&nbsp;KB<br>1.56 | 17.93&nbsp;ms<br>1.41<br>613&nbsp;KB<br>0.70 | 13.48&nbsp;ms<br>1.06<br>715&nbsp;KB<br>0.81 | 🏆&nbsp;💾&nbsp;12.17&nbsp;ms<br>0.96<br>374&nbsp;KB<br>**0.42** |
+| BulkDelete | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 86.14&nbsp;ms<br>1.00<br>8701&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;72.71&nbsp;ms<br>$\color{#65a30d}{0.84}$<br>3622&nbsp;KB<br>$\color{#16a34a}{0.42}$ | 81.38&nbsp;ms<br>0.94<br>13.2&nbsp;MB<br>1.56 | 235.61&nbsp;ms<br>**2.74**<br>195.2&nbsp;MB<br>**22.97** | 270.78&nbsp;ms<br>**3.14**<br>37.0&nbsp;MB<br>**4.36** | 177.36&nbsp;ms<br>**2.06**<br>13.6&nbsp;MB<br>1.60 | 190.00&nbsp;ms<br>**2.21**<br>6146&nbsp;KB<br>0.71 | 79.10&nbsp;ms<br>0.92<br>7068&nbsp;KB<br>0.81 | 170.20&nbsp;ms<br>1.98<br>4398&nbsp;KB<br>0.51 |
+| UpsertBatch | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;RepoDb | 8.48&nbsp;ms<br>1.00<br>2965&nbsp;KB<br>1.00 | 🏆&nbsp;8.13&nbsp;ms<br>$\color{#2563eb}{0.96}$<br>2518&nbsp;KB<br>$\color{#65a30d}{0.85}$ | 11.36&nbsp;ms<br>1.34<br>6778&nbsp;KB<br>**2.29** | 💾&nbsp;162.47&nbsp;ms<br>**19.17**<br>917&nbsp;KB<br>**0.31** | 16.16&nbsp;ms<br>1.91<br>10.2&nbsp;MB<br>**3.52** | 11.61&nbsp;ms<br>1.37<br>6779&nbsp;KB<br>**2.29** | 9.85&nbsp;ms<br>1.16<br>2554&nbsp;KB<br>0.86 | 32.79&nbsp;ms<br>**3.87**<br>8095&nbsp;KB<br>**2.73** | 289.55&nbsp;ms<br>**34.16**<br>219.3&nbsp;MB<br>**75.74** |
+| UpsertBatch | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;RepoDb | 78.18&nbsp;ms<br>1.00<br>12.9&nbsp;MB<br>1.00 | 🏆&nbsp;77.17&nbsp;ms<br>$\color{#2563eb}{0.99}$<br>12.6&nbsp;MB<br>$\color{#2563eb}{0.98}$ | 135.03&nbsp;ms<br>1.73<br>66.1&nbsp;MB<br>**5.15** | 💾&nbsp;419.83&nbsp;ms<br>**5.37**<br>5597&nbsp;KB<br>**0.43** | 169.89&nbsp;ms<br>**2.17**<br>103.4&nbsp;MB<br>**8.04** | 139.64&nbsp;ms<br>1.79<br>66.1&nbsp;MB<br>**5.15** | 134.05&nbsp;ms<br>1.71<br>25.8&nbsp;MB<br>**2.01** | 320.35&nbsp;ms<br>**4.10**<br>79.2&nbsp;MB<br>**6.16** | 2.85&nbsp;s<br>**36.50**<br>2358.3&nbsp;MB<br>**183.51** |
+| KeysetPage | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;278.2&nbsp;µs<br>1.00<br>16.4&nbsp;KB<br>1.00 | 291.4&nbsp;µs<br>$\color{#d97706}{1.05}$<br>18.3&nbsp;KB<br>$\color{#ea580c}{1.11}$ | 279.4&nbsp;µs<br>1.00<br>17.5&nbsp;KB<br>1.07 | 299.6&nbsp;µs<br>1.08<br>22.1&nbsp;KB<br>1.35 | 948.6&nbsp;µs<br>**3.41**<br>318&nbsp;KB<br>**19.41** | 293.4&nbsp;µs<br>1.05<br>28.3&nbsp;KB<br>1.73 | 532.8&nbsp;µs<br>1.92<br>29.9&nbsp;KB<br>1.82 | 439.7&nbsp;µs<br>1.58<br>228&nbsp;KB<br>**13.91** | 572.3&nbsp;µs<br>**2.06**<br>52.8&nbsp;KB<br>**3.22** |
+| KeysetPage | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;ADO | 💾&nbsp;277.9&nbsp;µs<br>1.00<br>16.4&nbsp;KB<br>1.00 | 🏆&nbsp;269.3&nbsp;µs<br>$\color{#2563eb}{0.97}$<br>18.2&nbsp;KB<br>$\color{#ea580c}{1.11}$ | 281.5&nbsp;µs<br>1.01<br>17.5&nbsp;KB<br>1.07 | 290.4&nbsp;µs<br>1.05<br>22.1&nbsp;KB<br>1.35 | 916.5&nbsp;µs<br>**3.30**<br>318&nbsp;KB<br>**19.40** | 286.8&nbsp;µs<br>1.03<br>28.3&nbsp;KB<br>1.72 | 543.1&nbsp;µs<br>1.95<br>29.9&nbsp;KB<br>1.82 | 414.4&nbsp;µs<br>1.49<br>228&nbsp;KB<br>**13.91** | 563.6&nbsp;µs<br>**2.03**<br>52.8&nbsp;KB<br>**3.22** |
+| WhereIn | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;FreeSql | 🏆&nbsp;372.0&nbsp;µs<br>1.00<br>57.7&nbsp;KB<br>1.00 | 380.3&nbsp;µs<br>$\color{#d97706}{1.02}$<br>53.5&nbsp;KB<br>$\color{#2563eb}{0.93}$ | 395.1&nbsp;µs<br>1.06<br>90.2&nbsp;KB<br>1.56 | 488.9&nbsp;µs<br>1.31<br>101&nbsp;KB<br>1.75 | 1.28&nbsp;ms<br>**3.45**<br>491&nbsp;KB<br>**8.51** | 395.9&nbsp;µs<br>1.06<br>90.7&nbsp;KB<br>1.57 | 💾&nbsp;613.9&nbsp;µs<br>1.65<br>47.1&nbsp;KB<br>0.82 | 551.7&nbsp;µs<br>1.48<br>266&nbsp;KB<br>**4.61** | 728.3&nbsp;µs<br>1.96<br>97.8&nbsp;KB<br>1.70 |
+| WhereIn | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;FreeSql | 387.8&nbsp;µs<br>1.00<br>57.7&nbsp;KB<br>1.00 | 🏆&nbsp;370.3&nbsp;µs<br>$\color{#2563eb}{0.95}$<br>53.5&nbsp;KB<br>$\color{#2563eb}{0.93}$ | 388.5&nbsp;µs<br>1.00<br>90.2&nbsp;KB<br>1.56 | 484.6&nbsp;µs<br>1.25<br>101&nbsp;KB<br>1.75 | 1.29&nbsp;ms<br>**3.33**<br>506&nbsp;KB<br>**8.77** | 398.6&nbsp;µs<br>1.03<br>90.7&nbsp;KB<br>1.57 | 💾&nbsp;623.0&nbsp;µs<br>1.61<br>50.5&nbsp;KB<br>0.88 | 567.9&nbsp;µs<br>1.46<br>285&nbsp;KB<br>**4.94** | 705.9&nbsp;µs<br>1.82<br>99.7&nbsp;KB<br>1.73 |
+| Count | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;590.5&nbsp;µs<br>1.00<br>3.7&nbsp;KB<br>1.00 | 605.7&nbsp;µs<br>$\color{#d97706}{1.03}$<br>5.0&nbsp;KB<br>$\color{#dc2626}{1.33}$ | 596.4&nbsp;µs<br>1.01<br>4.1&nbsp;KB<br>1.10 | 601.4&nbsp;µs<br>1.02<br>4.6&nbsp;KB<br>1.24 | 1.15&nbsp;ms<br>1.95<br>82.0&nbsp;KB<br>**21.89** | 610.7&nbsp;µs<br>1.03<br>4.1&nbsp;KB<br>1.10 | 816.0&nbsp;µs<br>1.38<br>11.7&nbsp;KB<br>**3.11** | 615.0&nbsp;µs<br>1.04<br>6.9&nbsp;KB<br>1.84 | 883.9&nbsp;µs<br>1.50<br>30.4&nbsp;KB<br>**8.12** |
+| Count | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;778.2&nbsp;µs<br>1.00<br>4.3&nbsp;KB<br>1.00 | 789.8&nbsp;µs<br>$\color{#d97706}{1.01}$<br>5.5&nbsp;KB<br>$\color{#ea580c}{1.28}$ | 790.5&nbsp;µs<br>1.02<br>4.6&nbsp;KB<br>1.08 | 799.8&nbsp;µs<br>1.03<br>5.2&nbsp;KB<br>1.22 | 1.32&nbsp;ms<br>1.69<br>82.5&nbsp;KB<br>**19.21** | 798.7&nbsp;µs<br>1.03<br>4.6&nbsp;KB<br>1.07 | 1.03&nbsp;ms<br>1.32<br>12.3&nbsp;KB<br>**2.85** | 794.3&nbsp;µs<br>1.02<br>7.4&nbsp;KB<br>1.73 | 1.08&nbsp;ms<br>1.39<br>31.0&nbsp;KB<br>**7.21** |
 
-| Arm | Fastest / 69 cells |
-|---|---:|
-| ADO.NET (floor) | **33** (48%) |
-| PalORM | **31** (45%) |
-| Dapper | **5** (7%) |
-| FreeSql | **0** (0%) |
+#### PostgreSQL (2000 and 20000)
 
-> P/ADO median **1.00** (even with the hand-written SQL floor), range 0.44~1.15.
+| Operation | Tier | 🏆&nbsp;/&nbsp;💾 | ADO | PalORM | Dapper.AOT | RepoDb | EF Core | Dapper | FreeSql | linq2db | SqlSugar |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| GetByKey | 2,000 | 🏆&nbsp;Dapper.AOT<br>💾&nbsp;Dapper.AOT | 233.6&nbsp;µs<br>1.00<br>3.0&nbsp;KB<br>1.00 | 233.2&nbsp;µs<br>$\color{#2563eb}{1.00}$<br>3.4&nbsp;KB<br>$\color{#ea580c}{1.15}$ | 🏆&nbsp;💾&nbsp;220.8&nbsp;µs<br>0.95<br>2.6&nbsp;KB<br>0.88 | 234.3&nbsp;µs<br>1.00<br>5.7&nbsp;KB<br>1.91 | 335.9&nbsp;µs<br>1.44<br>43.9&nbsp;KB<br>**14.68** | 225.1&nbsp;µs<br>0.96<br>3.2&nbsp;KB<br>1.08 | 301.9&nbsp;µs<br>1.29<br>12.0&nbsp;KB<br>**4.00** | 250.6&nbsp;µs<br>1.07<br>7.7&nbsp;KB<br>**2.56** | 359.6&nbsp;µs<br>1.54<br>31.4&nbsp;KB<br>**10.48** |
+| GetByKey | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;Dapper.AOT | 🏆&nbsp;219.8&nbsp;µs<br>1.00<br>2.9&nbsp;KB<br>1.00 | 223.8&nbsp;µs<br>$\color{#d97706}{1.02}$<br>3.4&nbsp;KB<br>$\color{#ea580c}{1.15}$ | 💾&nbsp;224.3&nbsp;µs<br>1.02<br>2.6&nbsp;KB<br>0.90 | 237.5&nbsp;µs<br>1.08<br>5.7&nbsp;KB<br>1.93 | 352.3&nbsp;µs<br>1.60<br>43.9&nbsp;KB<br>**14.90** | 230.2&nbsp;µs<br>1.05<br>3.3&nbsp;KB<br>1.11 | 311.5&nbsp;µs<br>1.42<br>12.0&nbsp;KB<br>**4.08** | 254.7&nbsp;µs<br>1.16<br>7.7&nbsp;KB<br>**2.61** | 367.9&nbsp;µs<br>1.67<br>31.4&nbsp;KB<br>**10.64** |
+| GetAllAsync | 2,000 | 🏆&nbsp;Dapper.AOT<br>💾&nbsp;PalORM | 713.9&nbsp;µs<br>1.00<br>240&nbsp;KB<br>1.00 | 💾&nbsp;752.5&nbsp;µs<br>$\color{#d97706}{1.05}$<br>224&nbsp;KB<br>$\color{#2563eb}{0.93}$ | 🏆&nbsp;708.3&nbsp;µs<br>0.99<br>239&nbsp;KB<br>1.00 | 793.1&nbsp;µs<br>1.11<br>241&nbsp;KB<br>1.00 | 893.6&nbsp;µs<br>1.25<br>652&nbsp;KB<br>**2.72** | 824.9&nbsp;µs<br>1.16<br>443&nbsp;KB<br>1.84 | 777.5&nbsp;µs<br>1.09<br>244&nbsp;KB<br>1.02 | 729.3&nbsp;µs<br>1.02<br>241&nbsp;KB<br>1.01 | 934.6&nbsp;µs<br>1.31<br>254&nbsp;KB<br>1.06 |
+| GetAllAsync | 20,000 | 🏆&nbsp;FreeSql<br>💾&nbsp;PalORM | 6.04&nbsp;ms<br>1.00<br>2575&nbsp;KB<br>1.00 | 💾&nbsp;5.91&nbsp;ms<br>$\color{#2563eb}{0.98}$<br>2220&nbsp;KB<br>$\color{#65a30d}{0.86}$ | 6.29&nbsp;ms<br>1.04<br>2565&nbsp;KB<br>1.00 | 5.88&nbsp;ms<br>0.97<br>2574&nbsp;KB<br>1.00 | 6.92&nbsp;ms<br>1.15<br>6356&nbsp;KB<br>**2.47** | 6.84&nbsp;ms<br>1.13<br>4599&nbsp;KB<br>1.79 | 🏆&nbsp;5.88&nbsp;ms<br>0.97<br>2575&nbsp;KB<br>1.00 | 6.40&nbsp;ms<br>1.06<br>2574&nbsp;KB<br>1.00 | 7.72&nbsp;ms<br>1.28<br>2585&nbsp;KB<br>1.00 |
+| QueryAll | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;PalORM | 🏆&nbsp;702.9&nbsp;µs<br>1.00<br>240&nbsp;KB<br>1.00 | 💾&nbsp;717.1&nbsp;µs<br>$\color{#d97706}{1.02}$<br>225&nbsp;KB<br>$\color{#2563eb}{0.94}$ | 725.0&nbsp;µs<br>1.03<br>239&nbsp;KB<br>1.00 | 795.5&nbsp;µs<br>1.13<br>241&nbsp;KB<br>1.01 | 904.2&nbsp;µs<br>1.29<br>652&nbsp;KB<br>**2.72** | 787.0&nbsp;µs<br>1.12<br>443&nbsp;KB<br>1.85 | 797.0&nbsp;µs<br>1.13<br>245&nbsp;KB<br>1.02 | 750.4&nbsp;µs<br>1.07<br>241&nbsp;KB<br>1.01 | 937.1&nbsp;µs<br>1.33<br>254&nbsp;KB<br>1.06 |
+| QueryAll | 20,000 | 🏆&nbsp;linq2db<br>💾&nbsp;PalORM | 6.31&nbsp;ms<br>1.00<br>2576&nbsp;KB<br>1.00 | 💾&nbsp;6.34&nbsp;ms<br>$\color{#d97706}{1.01}$<br>2221&nbsp;KB<br>$\color{#65a30d}{0.86}$ | 6.67&nbsp;ms<br>1.06<br>2567&nbsp;KB<br>1.00 | 6.02&nbsp;ms<br>0.96<br>2575&nbsp;KB<br>1.00 | 7.00&nbsp;ms<br>1.11<br>6356&nbsp;KB<br>**2.47** | 6.63&nbsp;ms<br>1.05<br>4599&nbsp;KB<br>1.79 | 6.00&nbsp;ms<br>0.95<br>2575&nbsp;KB<br>1.00 | 🏆&nbsp;5.95&nbsp;ms<br>0.94<br>2570&nbsp;KB<br>1.00 | 9.52&nbsp;ms<br>1.51<br>2586&nbsp;KB<br>1.00 |
+| Insert | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;Dapper.AOT | 🏆&nbsp;1.38&nbsp;ms<br>1.00<br>7.6&nbsp;KB<br>1.00 | 1.44&nbsp;ms<br>$\color{#d97706}{1.05}$<br>7.8&nbsp;KB<br>$\color{#d97706}{1.03}$ | 💾&nbsp;1.43&nbsp;ms<br>1.04<br>6.7&nbsp;KB<br>0.88 | 1.44&nbsp;ms<br>1.04<br>7.9&nbsp;KB<br>1.05 | 1.52&nbsp;ms<br>1.10<br>52.0&nbsp;KB<br>**6.88** | 1.41&nbsp;ms<br>1.02<br>7.3&nbsp;KB<br>0.97 | 1.46&nbsp;ms<br>1.06<br>11.0&nbsp;KB<br>1.45 | 1.48&nbsp;ms<br>1.08<br>21.8&nbsp;KB<br>**2.89** | 1.50&nbsp;ms<br>1.09<br>18.8&nbsp;KB<br>**2.48** |
+| Insert | 20,000 | 🏆&nbsp;Dapper.AOT<br>💾&nbsp;Dapper.AOT | 1.41&nbsp;ms<br>1.00<br>7.6&nbsp;KB<br>1.00 | 1.39&nbsp;ms<br>$\color{#2563eb}{0.98}$<br>7.6&nbsp;KB<br>$\color{#d97706}{1.01}$ | 🏆&nbsp;💾&nbsp;1.38&nbsp;ms<br>0.98<br>6.7&nbsp;KB<br>0.88 | 1.45&nbsp;ms<br>1.03<br>7.9&nbsp;KB<br>1.05 | 1.56&nbsp;ms<br>1.11<br>52.0&nbsp;KB<br>**6.89** | 1.41&nbsp;ms<br>1.00<br>7.3&nbsp;KB<br>0.97 | 1.48&nbsp;ms<br>1.05<br>11.0&nbsp;KB<br>1.45 | 1.46&nbsp;ms<br>1.03<br>21.8&nbsp;KB<br>**2.88** | 1.48&nbsp;ms<br>1.05<br>18.8&nbsp;KB<br>**2.48** |
+| Update | 2,000 | 🏆&nbsp;Dapper<br>💾&nbsp;Dapper.AOT | 1.48&nbsp;ms<br>1.00<br>9.1&nbsp;KB<br>1.00 | 1.45&nbsp;ms<br>$\color{#2563eb}{0.98}$<br>8.0&nbsp;KB<br>$\color{#65a30d}{0.89}$ | 💾&nbsp;1.42&nbsp;ms<br>0.96<br>6.6&nbsp;KB<br>0.73 | 1.47&nbsp;ms<br>0.99<br>9.9&nbsp;KB<br>1.09 | 1.56&nbsp;ms<br>1.05<br>52.1&nbsp;KB<br>**5.75** | 🏆&nbsp;1.42&nbsp;ms<br>0.96<br>7.6&nbsp;KB<br>0.84 | 1.50&nbsp;ms<br>1.01<br>13.7&nbsp;KB<br>1.51 | 1.46&nbsp;ms<br>0.99<br>25.1&nbsp;KB<br>**2.77** | 1.58&nbsp;ms<br>1.07<br>21.3&nbsp;KB<br>**2.35** |
+| Update | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;Dapper.AOT | 🏆&nbsp;1.40&nbsp;ms<br>1.00<br>7.4&nbsp;KB<br>1.00 | 1.45&nbsp;ms<br>$\color{#d97706}{1.03}$<br>8.1&nbsp;KB<br>$\color{#ea580c}{1.10}$ | 💾&nbsp;1.41&nbsp;ms<br>1.01<br>6.6&nbsp;KB<br>0.90 | 1.51&nbsp;ms<br>1.08<br>9.6&nbsp;KB<br>1.31 | 1.59&nbsp;ms<br>1.13<br>52.2&nbsp;KB<br>**7.09** | 1.43&nbsp;ms<br>1.02<br>7.2&nbsp;KB<br>0.98 | 1.44&nbsp;ms<br>1.03<br>13.2&nbsp;KB<br>1.79 | 1.51&nbsp;ms<br>1.08<br>25.2&nbsp;KB<br>**3.43** | 1.53&nbsp;ms<br>1.09<br>21.2&nbsp;KB<br>**2.89** |
+| BulkInsert | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;5.00&nbsp;ms<br>1.00<br>339&nbsp;KB<br>1.00 | 5.26&nbsp;ms<br>$\color{#d97706}{1.05}$<br>341&nbsp;KB<br>$\color{#d97706}{1.00}$ | 18.09&nbsp;ms<br>**3.62**<br>6849&nbsp;KB<br>**20.19** | 6.12&nbsp;ms<br>1.22<br>845&nbsp;KB<br>**2.49** | 47.00&nbsp;ms<br>**9.41**<br>15.9&nbsp;MB<br>**47.98** | 17.46&nbsp;ms<br>**3.49**<br>6851&nbsp;KB<br>**20.19** | 14.87&nbsp;ms<br>**2.98**<br>3937&nbsp;KB<br>**11.60** | 12.81&nbsp;ms<br>**2.56**<br>1172&nbsp;KB<br>**3.45** | 28.65&nbsp;ms<br>**5.74**<br>7576&nbsp;KB<br>**22.33** |
+| BulkInsert | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;22.34&nbsp;ms<br>1.00<br>3329&nbsp;KB<br>1.00 | 23.15&nbsp;ms<br>$\color{#d97706}{1.04}$<br>3333&nbsp;KB<br>$\color{#d97706}{1.00}$ | 204.54&nbsp;ms<br>**9.16**<br>66.9&nbsp;MB<br>**20.56** | 29.54&nbsp;ms<br>1.32<br>8205&nbsp;KB<br>**2.46** | 477.21&nbsp;ms<br>**21.36**<br>153.7&nbsp;MB<br>**47.26** | 211.77&nbsp;ms<br>**9.48**<br>66.9&nbsp;MB<br>**20.57** | 126.99&nbsp;ms<br>**5.69**<br>39.5&nbsp;MB<br>**12.16** | 132.78&nbsp;ms<br>**5.94**<br>10.0&nbsp;MB<br>**3.09** | 306.42&nbsp;ms<br>**13.72**<br>75.0&nbsp;MB<br>**23.06** |
+| BulkUpdate | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;ADO | 💾&nbsp;5.71&nbsp;ms<br>1.00<br>419&nbsp;KB<br>1.00 | 🏆&nbsp;5.40&nbsp;ms<br>$\color{#2563eb}{0.95}$<br>422&nbsp;KB<br>$\color{#d97706}{1.01}$ | 16.62&nbsp;ms<br>**2.91**<br>6688&nbsp;KB<br>**15.95** | 58.38&nbsp;ms<br>**10.22**<br>3883&nbsp;KB<br>**9.26** | 65.24&nbsp;ms<br>**11.42**<br>16.0&nbsp;MB<br>**39.13** | 16.61&nbsp;ms<br>**2.91**<br>6689&nbsp;KB<br>**15.95** | 14.66&nbsp;ms<br>**2.57**<br>2779&nbsp;KB<br>**6.63** | 15.22&nbsp;ms<br>**2.66**<br>2138&nbsp;KB<br>**5.10** | 40.76&nbsp;ms<br>**7.13**<br>11.8&nbsp;MB<br>**28.88** |
+| BulkUpdate | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;72.18&nbsp;ms<br>1.00<br>4193&nbsp;KB<br>1.00 | 73.61&nbsp;ms<br>$\color{#d97706}{1.02}$<br>4200&nbsp;KB<br>$\color{#d97706}{1.00}$ | 227.57&nbsp;ms<br>**3.15**<br>65.4&nbsp;MB<br>**15.97** | 576.54&nbsp;ms<br>**7.99**<br>37.9&nbsp;MB<br>**9.25** | 686.41&nbsp;ms<br>**9.51**<br>155.0&nbsp;MB<br>**37.85** | 228.99&nbsp;ms<br>**3.17**<br>65.4&nbsp;MB<br>**15.97** | 142.37&nbsp;ms<br>1.97<br>28.3&nbsp;MB<br>**6.91** | 168.21&nbsp;ms<br>**2.33**<br>21.2&nbsp;MB<br>**5.17** | 475.63&nbsp;ms<br>**6.59**<br>120.7&nbsp;MB<br>**29.47** |
+| BulkDelete | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 3.71&nbsp;ms<br>1.00<br>784&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;2.42&nbsp;ms<br>$\color{#16a34a}{0.65}$<br>89.5&nbsp;KB<br>$\color{#16a34a}{0.11}$ | 3.92&nbsp;ms<br>1.06<br>1338&nbsp;KB<br>1.71 | 20.17&nbsp;ms<br>**5.44**<br>19.2&nbsp;MB<br>**25.02** | 4.43&nbsp;ms<br>1.20<br>177&nbsp;KB<br>**0.23** | 3.87&nbsp;ms<br>1.04<br>1339&nbsp;KB<br>1.71 | 5.81&nbsp;ms<br>1.57<br>570&nbsp;KB<br>0.73 | 4.65&nbsp;ms<br>1.25<br>264&nbsp;KB<br>**0.34** | 4.09&nbsp;ms<br>1.10<br>346&nbsp;KB<br>**0.44** |
+| BulkDelete | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 27.73&nbsp;ms<br>1.00<br>7881&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;13.28&nbsp;ms<br>$\color{#16a34a}{0.48}$<br>865&nbsp;KB<br>$\color{#16a34a}{0.11}$ | 32.55&nbsp;ms<br>1.17<br>13.0&nbsp;MB<br>1.69 | 189.75&nbsp;ms<br>**6.84**<br>193.8&nbsp;MB<br>**25.19** | 43.01&nbsp;ms<br>1.55<br>1753&nbsp;KB<br>**0.22** | 30.61&nbsp;ms<br>1.10<br>13.1&nbsp;MB<br>1.70 | 60.72&nbsp;ms<br>**2.19**<br>6092&nbsp;KB<br>0.77 | 35.04&nbsp;ms<br>1.26<br>2705&nbsp;KB<br>**0.34** | 31.05&nbsp;ms<br>1.12<br>4454&nbsp;KB<br>0.57 |
+| UpsertBatch | 2,000 | 🏆&nbsp;EF Core<br>💾&nbsp;PalORM | 17.81&nbsp;ms<br>1.00<br>2785&nbsp;KB<br>1.00 | 💾&nbsp;8.94&nbsp;ms<br>$\color{#16a34a}{0.50}$<br>449&nbsp;KB<br>$\color{#16a34a}{0.16}$ | 21.52&nbsp;ms<br>1.21<br>6865&nbsp;KB<br>**2.47** | 27.93&nbsp;ms<br>1.57<br>5918&nbsp;KB<br>**2.13** | 🏆&nbsp;3.07&nbsp;ms<br>**0.17**<br>3040&nbsp;KB<br>1.09 | 21.55&nbsp;ms<br>1.21<br>6866&nbsp;KB<br>**2.47** | 18.72&nbsp;ms<br>1.05<br>2803&nbsp;KB<br>1.01 | 17.69&nbsp;ms<br>0.99<br>2151&nbsp;KB<br>0.77 | 291.86&nbsp;ms<br>**16.39**<br>219.2&nbsp;MB<br>**80.61** |
+| UpsertBatch | 20,000 | 🏆&nbsp;EF Core<br>💾&nbsp;PalORM | 153.15&nbsp;ms<br>1.00<br>11.6&nbsp;MB<br>1.00 | 💾&nbsp;106.38&nbsp;ms<br>$\color{#16a34a}{0.69}$<br>4439&nbsp;KB<br>$\color{#16a34a}{0.37}$ | 246.42&nbsp;ms<br>1.61<br>67.0&nbsp;MB<br>**5.78** | 270.12&nbsp;ms<br>1.76<br>57.4&nbsp;MB<br>**4.95** | 🏆&nbsp;50.10&nbsp;ms<br>**0.33**<br>29.1&nbsp;MB<br>**2.51** | 242.61&nbsp;ms<br>1.58<br>67.0&nbsp;MB<br>**5.78** | 170.61&nbsp;ms<br>1.11<br>28.4&nbsp;MB<br>**2.45** | 188.92&nbsp;ms<br>1.23<br>21.2&nbsp;MB<br>1.83 | 3.12&nbsp;s<br>**20.38**<br>2358.6&nbsp;MB<br>**203.38** |
+| KeysetPage | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;Dapper.AOT | 🏆&nbsp;267.6&nbsp;µs<br>1.00<br>15.4&nbsp;KB<br>1.00 | 293.9&nbsp;µs<br>$\color{#ea580c}{1.10}$<br>17.3&nbsp;KB<br>$\color{#ea580c}{1.12}$ | 💾&nbsp;274.7&nbsp;µs<br>1.03<br>15.4&nbsp;KB<br>1.00 | 267.8&nbsp;µs<br>1.00<br>19.7&nbsp;KB<br>1.28 | 407.6&nbsp;µs<br>1.52<br>78.3&nbsp;KB<br>**5.08** | 284.1&nbsp;µs<br>1.06<br>26.1&nbsp;KB<br>1.69 | 358.9&nbsp;µs<br>1.34<br>25.9&nbsp;KB<br>1.68 | 301.9&nbsp;µs<br>1.13<br>21.2&nbsp;KB<br>1.37 | 422.1&nbsp;µs<br>1.58<br>48.8&nbsp;KB<br>**3.16** |
+| KeysetPage | 20,000 | 🏆&nbsp;ADO<br>💾&nbsp;Dapper.AOT | 🏆&nbsp;268.2&nbsp;µs<br>1.00<br>15.4&nbsp;KB<br>1.00 | 274.6&nbsp;µs<br>$\color{#d97706}{1.02}$<br>17.3&nbsp;KB<br>$\color{#ea580c}{1.12}$ | 💾&nbsp;269.6&nbsp;µs<br>1.01<br>15.4&nbsp;KB<br>1.00 | 286.3&nbsp;µs<br>1.07<br>19.8&nbsp;KB<br>1.28 | 440.6&nbsp;µs<br>1.64<br>78.4&nbsp;KB<br>**5.08** | 282.4&nbsp;µs<br>1.05<br>26.1&nbsp;KB<br>1.69 | 380.9&nbsp;µs<br>1.42<br>26.0&nbsp;KB<br>1.68 | 313.6&nbsp;µs<br>1.17<br>21.2&nbsp;KB<br>1.37 | 456.6&nbsp;µs<br>1.70<br>48.9&nbsp;KB<br>**3.17** |
+| WhereIn | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 383.9&nbsp;µs<br>1.00<br>52.8&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;322.9&nbsp;µs<br>$\color{#65a30d}{0.84}$<br>17.8&nbsp;KB<br>$\color{#16a34a}{0.34}$ | 413.9&nbsp;µs<br>1.08<br>87.2&nbsp;KB<br>1.65 | 503.6&nbsp;µs<br>1.31<br>93.9&nbsp;KB<br>1.78 | 452.9&nbsp;µs<br>1.18<br>76.8&nbsp;KB<br>1.45 | 412.4&nbsp;µs<br>1.07<br>87.7&nbsp;KB<br>1.66 | 513.3&nbsp;µs<br>1.34<br>43.4&nbsp;KB<br>0.82 | 463.1&nbsp;µs<br>1.21<br>40.4&nbsp;KB<br>0.76 | 628.3&nbsp;µs<br>1.64<br>93.2&nbsp;KB<br>1.76 |
+| WhereIn | 20,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 427.6&nbsp;µs<br>1.00<br>53.0&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;365.4&nbsp;µs<br>$\color{#65a30d}{0.85}$<br>18.0&nbsp;KB<br>$\color{#16a34a}{0.34}$ | 443.0&nbsp;µs<br>1.04<br>87.3&nbsp;KB<br>1.65 | 545.5&nbsp;µs<br>1.28<br>94.4&nbsp;KB<br>1.78 | 500.1&nbsp;µs<br>1.17<br>76.9&nbsp;KB<br>1.45 | 444.6&nbsp;µs<br>1.04<br>87.8&nbsp;KB<br>1.66 | 569.1&nbsp;µs<br>1.33<br>47.0&nbsp;KB<br>0.89 | 493.6&nbsp;µs<br>1.15<br>41.1&nbsp;KB<br>0.78 | 664.4&nbsp;µs<br>1.55<br>95.3&nbsp;KB<br>1.80 |
+| Count | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;255.2&nbsp;µs<br>1.00<br>1.9&nbsp;KB<br>1.00 | 258.8&nbsp;µs<br>$\color{#d97706}{1.01}$<br>3.1&nbsp;KB<br>$\color{#dc2626}{1.63}$ | 258.0&nbsp;µs<br>1.01<br>2.0&nbsp;KB<br>1.03 | 260.7&nbsp;µs<br>1.02<br>2.7&nbsp;KB<br>1.41 | 371.6&nbsp;µs<br>1.46<br>41.0&nbsp;KB<br>**21.54** | 258.3&nbsp;µs<br>1.01<br>2.0&nbsp;KB<br>1.05 | 333.7&nbsp;µs<br>1.31<br>7.6&nbsp;KB<br>**4.00** | 260.4&nbsp;µs<br>1.02<br>2.3&nbsp;KB<br>1.21 | 365.5&nbsp;µs<br>1.43<br>26.4&nbsp;KB<br>**13.90** |
+| Count | 20,000 | 🏆&nbsp;Dapper.AOT<br>💾&nbsp;ADO | 💾&nbsp;711.6&nbsp;µs<br>1.00<br>3.2&nbsp;KB<br>1.00 | 749.2&nbsp;µs<br>$\color{#d97706}{1.05}$<br>4.5&nbsp;KB<br>$\color{#dc2626}{1.40}$ | 🏆&nbsp;705.7&nbsp;µs<br>0.99<br>3.2&nbsp;KB<br>1.01 | 711.1&nbsp;µs<br>1.00<br>4.0&nbsp;KB<br>1.24 | 907.6&nbsp;µs<br>1.28<br>42.5&nbsp;KB<br>**13.23** | 713.7&nbsp;µs<br>1.00<br>3.3&nbsp;KB<br>1.02 | 868.6&nbsp;µs<br>1.22<br>9.1&nbsp;KB<br>**2.83** | 712.4&nbsp;µs<br>1.00<br>3.6&nbsp;KB<br>1.12 | 931.5&nbsp;µs<br>1.31<br>28.1&nbsp;KB<br>**8.73** |
 
-### Table 1: CRUD single-row and reads (three dialects, two tiers)
+### Transaction comparison (2000 tier only)
 
-> Wins: ADO 15 · PalORM 11 · Dapper 4 · FreeSql 0
+> 🏆 = fastest latency group · 💾 = least memory group
 
-| Operation | What it measures | Verdict |
-|---|---|---|
-| GetByKey | Primary-key single-row lookup | PalORM ties the floor (SQLite session overhead offset by constant SQL cache); FreeSql slowest in all dialects (expression evaluated every call) |
-| GetAllAsync | Whole-table query API (PalORM-specific GetAllAsync; the others use QueryAll) | Close across four arms on network dialects; on SQLite Dapper (reflection materialization) and FreeSql (expression pipeline) are clearly slower |
-| QueryAll | Full materialized query (From<T>().ToListAsync / Select.ToList) | Same as GetAllAsync: PalORM ≈ ADO floor, both competitors clearly slower on SQLite |
-| Insert | Single-row insert (auto-increment key) | fsync-dominated, four arms even on network dialects; on SQLite PalORM even, FreeSql clearly slower (expression pipeline) |
-| Update | Single-row full-row update | fsync-dominated, even on network dialects; FreeSql clearly slower on SQLite and MySQL |
+#### SQLite
 
-**SQLite**
+| Operation | Tier | 🏆&nbsp;/&nbsp;💾 | ADO | PalORM | Dapper.AOT | RepoDb | EF Core | Dapper | FreeSql | linq2db | SqlSugar |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| TxSingleInsert | 2,000 | 🏆&nbsp;Dapper.AOT<br>💾&nbsp;ADO | 💾&nbsp;20.8&nbsp;µs<br>1.00<br>3.9&nbsp;KB<br>1.00 | 21.0&nbsp;µs<br>$\color{#d97706}{1.01}$<br>4.4&nbsp;KB<br>$\color{#ea580c}{1.11}$ | 🏆&nbsp;20.6&nbsp;µs<br>0.99<br>4.0&nbsp;KB<br>1.03 | 22.4&nbsp;µs<br>1.08<br>4.2&nbsp;KB<br>1.07 | 1.19&nbsp;ms<br>**57.20**<br>58.6&nbsp;KB<br>**14.84** | 21.1&nbsp;µs<br>1.02<br>4.7&nbsp;KB<br>1.20 | 34.9&nbsp;µs<br>1.68<br>7.0&nbsp;KB<br>1.77 | 1.07&nbsp;ms<br>**51.75**<br>20.9&nbsp;KB<br>**5.28** | 1.14&nbsp;ms<br>**54.95**<br>16.3&nbsp;KB<br>**4.13** |
+| TxHundredInserts | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;PalORM | 197.3&nbsp;µs<br>1.00<br>137&nbsp;KB<br>1.00 | 🏆&nbsp;💾&nbsp;192.3&nbsp;µs<br>$\color{#2563eb}{0.97}$<br>92.9&nbsp;KB<br>$\color{#16a34a}{0.68}$ | 467.8&nbsp;µs<br>**2.37**<br>280&nbsp;KB<br>**2.05** | 607.8&nbsp;µs<br>**3.08**<br>295&nbsp;KB<br>**2.16** | 2.04&nbsp;ms<br>**10.32**<br>934&nbsp;KB<br>**6.83** | 263.4&nbsp;µs<br>1.33<br>220&nbsp;KB<br>1.61 | 1.63&nbsp;ms<br>**8.26**<br>541&nbsp;KB<br>**3.96** | 2.00&nbsp;ms<br>**10.15**<br>1646&nbsp;KB<br>**12.03** | 3.48&nbsp;ms<br>**17.61**<br>1198&nbsp;KB<br>**8.76** |
+| TxBulkInsert | 2,000 | 🏆&nbsp;PalORM<br>💾&nbsp;linq2db | 2.71&nbsp;ms<br>1.00<br>1758&nbsp;KB<br>1.00 | 🏆&nbsp;2.66&nbsp;ms<br>$\color{#2563eb}{0.98}$<br>1758&nbsp;KB<br>$\color{#d97706}{1.00}$ | 4.45&nbsp;ms<br>1.64<br>4353&nbsp;KB<br>**2.48** | 17.99&nbsp;ms<br>**6.63**<br>2709&nbsp;KB<br>1.54 | 23.80&nbsp;ms<br>**8.77**<br>17.3&nbsp;MB<br>**10.10** | 4.56&nbsp;ms<br>1.68<br>4354&nbsp;KB<br>**2.48** | 8.14&nbsp;ms<br>**3.00**<br>3563&nbsp;KB<br>**2.03** | 💾&nbsp;4.13&nbsp;ms<br>1.52<br>1280&nbsp;KB<br>0.73 | 9.31&nbsp;ms<br>**3.43**<br>5569&nbsp;KB<br>**3.17** |
+| TxRollback | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;606.0&nbsp;µs<br>1.00<br>435&nbsp;KB<br>1.00 | 674.4&nbsp;µs<br>$\color{#ea580c}{1.11}$<br>437&nbsp;KB<br>$\color{#d97706}{1.01}$ | 2.20&nbsp;ms<br>**3.63**<br>1410&nbsp;KB<br>**3.24** | 2.90&nbsp;ms<br>**4.78**<br>2025&nbsp;KB<br>**4.66** | 5.69&nbsp;ms<br>**9.39**<br>4617&nbsp;KB<br>**10.62** | 2.26&nbsp;ms<br>**3.73**<br>1625&nbsp;KB<br>**3.74** | 8.20&nbsp;ms<br>**13.53**<br>3549&nbsp;KB<br>**8.16** | 5.80&nbsp;ms<br>**9.57**<br>9862&nbsp;KB<br>**22.68** | 14.45&nbsp;ms<br>**23.85**<br>7231&nbsp;KB<br>**16.63** |
 
-| Operation | Tier | 🏆 | ADO.NET | **PalORM** | Dapper | FreeSql |
-|---|---:|:-:|---|---|---|---|
-| GetByKey | 2000 | 🏆 **PalORM** | 7.4 µs [1.00] / 2.1KB [1.00] | **5.8 µs [0.78] / 2.1KB [1.02]** | 9.7 µs [1.30] / 2.8KB [1.34] | 34.8 µs [**4.70**] / 10.2KB [**4.86**] |
-| GetAllAsync | 2000 | 🏆 **PalORM** | 957.8 µs [1.00] / 308KB [1.00] | **949.0 µs [0.99] / 294KB [0.95]** | 1.36 ms [1.42] / 513KB [**1.66**] | 1.38 ms [1.44] / 314KB [1.02] |
-| QueryAll | 2000 | 🏆 **PalORM** | 956.6 µs [1.00] / 308KB [1.00] | **947.0 µs [0.99] / 292KB [0.95]** | 1.34 ms [1.40] / 513KB [**1.66**] | 1.37 ms [1.43] / 314KB [1.02] |
-| Insert | 2000 | ADO | **17.0 µs [1.00] / 2.8KB [1.00]** | 17.0 µs [1.00] / 2.7KB [0.97] | 17.8 µs [1.05] / 3.5KB [1.28] | 29.6 µs [**1.74**] / 5.7KB [**2.06**] |
-| Update | 2000 | ADO | **7.0 µs [1.00] / 2.5KB [1.00]** | 7.2 µs [1.01] / 2.9KB [1.15] | 7.8 µs [1.11] / 3.3KB [1.30] | 19.1 µs [**2.71**] / 7.4KB [**2.94**] |
-| GetByKey | 20000 | ADO | **6.0 µs [1.00] / 2.1KB [1.00]** | 6.2 µs [1.04] / 2.2KB [1.02] | 7.1 µs [1.18] / 2.8KB [1.33] | 30.0 µs [**5.00**] / 10.4KB [**4.93**] |
-| GetAllAsync | 20000 | ADO | **9.52 ms [1.00] / 3.3MB [1.00]** | 9.55 ms [1.00] / 2.9MB [0.89] | 13.72 ms [1.44] / 5.3MB [**1.61**] | 13.82 ms [1.45] / 3.3MB [1.01] |
-| QueryAll | 20000 | 🏆 **PalORM** | 9.54 ms [1.00] / 3.3MB [1.00] | **9.48 ms [0.99] / 2.9MB [0.89]** | 13.66 ms [1.43] / 5.3MB [**1.61**] | 13.78 ms [1.44] / 3.3MB [1.01] |
-| Insert | 20000 | 🏆 **PalORM** | 17.1 µs [1.00] / 2.8KB [1.00] | **16.9 µs [0.99] / 2.7KB [0.97]** | 18.0 µs [1.06] / 3.6KB [1.31] | 29.1 µs [**1.71**] / 5.7KB [**2.06**] |
-| Update | 20000 | ADO | **7.1 µs [1.00] / 2.5KB [1.00]** | 7.1 µs [1.00] / 2.9KB [1.15] | 8.0 µs [1.12] / 3.3KB [1.30] | 21.4 µs [**3.01**] / 7.4KB [**2.95**] |
+#### MySQL
 
-**MySQL**
+| Operation | Tier | 🏆&nbsp;/&nbsp;💾 | ADO | PalORM | Dapper.AOT | RepoDb | EF Core | Dapper | FreeSql | linq2db | SqlSugar |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| TxSingleInsert | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;4.24&nbsp;ms<br>1.00<br>19.4&nbsp;KB<br>1.00 | 4.85&nbsp;ms<br>$\color{#ea580c}{1.14}$<br>21.7&nbsp;KB<br>$\color{#ea580c}{1.12}$ | 4.64&nbsp;ms<br>1.09<br>19.6&nbsp;KB<br>1.01 | 4.61&nbsp;ms<br>1.09<br>21.5&nbsp;KB<br>1.10 | 6.05&nbsp;ms<br>1.43<br>134&nbsp;KB<br>**6.90** | 4.51&nbsp;ms<br>1.06<br>20.2&nbsp;KB<br>1.04 | 4.97&nbsp;ms<br>1.17<br>26.6&nbsp;KB<br>1.37 | 4.85&nbsp;ms<br>1.15<br>53.5&nbsp;KB<br>**2.75** | 4.85&nbsp;ms<br>1.14<br>32.8&nbsp;KB<br>1.69 |
+| TxHundredInserts | 2,000 | 🏆&nbsp;EF Core<br>💾&nbsp;PalORM | 28.08&nbsp;ms<br>1.00<br>317&nbsp;KB<br>1.00 | 💾&nbsp;29.18&nbsp;ms<br>$\color{#d97706}{1.04}$<br>274&nbsp;KB<br>$\color{#65a30d}{0.86}$ | 28.82&nbsp;ms<br>1.03<br>437&nbsp;KB<br>1.38 | 30.72&nbsp;ms<br>1.09<br>586&nbsp;KB<br>1.85 | 🏆&nbsp;10.62&nbsp;ms<br>**0.38**<br>1134&nbsp;KB<br>**3.58** | 30.45&nbsp;ms<br>1.08<br>339&nbsp;KB<br>1.07 | 33.10&nbsp;ms<br>1.18<br>794&nbsp;KB<br>**2.51** | 34.90&nbsp;ms<br>1.24<br>2539&nbsp;KB<br>**8.01** | 35.02&nbsp;ms<br>1.25<br>1485&nbsp;KB<br>**4.69** |
+| TxBulkInsert | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;11.75&nbsp;ms<br>1.00<br>475&nbsp;KB<br>1.00 | 12.10&nbsp;ms<br>$\color{#d97706}{1.03}$<br>481&nbsp;KB<br>$\color{#d97706}{1.01}$ | 26.05&nbsp;ms<br>**2.22**<br>6813&nbsp;KB<br>**14.33** | 12.42&nbsp;ms<br>1.06<br>479&nbsp;KB<br>1.01 | 95.31&nbsp;ms<br>**8.11**<br>20.1&nbsp;MB<br>**43.33** | 29.27&nbsp;ms<br>**2.49**<br>6813&nbsp;KB<br>**14.33** | 20.97&nbsp;ms<br>1.79<br>3498&nbsp;KB<br>**7.36** | 17.71&nbsp;ms<br>1.51<br>3203&nbsp;KB<br>**6.74** | 27.81&nbsp;ms<br>**2.37**<br>7011&nbsp;KB<br>**14.75** |
+| TxRollback | 2,000 | 🏆&nbsp;EF Core<br>💾&nbsp;ADO | 💾&nbsp;103.81&nbsp;ms<br>1.00<br>1117&nbsp;KB<br>1.00 | 105.95&nbsp;ms<br>$\color{#d97706}{1.02}$<br>1264&nbsp;KB<br>$\color{#ea580c}{1.13}$ | 110.34&nbsp;ms<br>1.06<br>2125&nbsp;KB<br>1.90 | 120.05&nbsp;ms<br>1.16<br>3554&nbsp;KB<br>**3.18** | 🏆&nbsp;37.16&nbsp;ms<br>**0.36**<br>9205&nbsp;KB<br>**8.24** | 111.35&nbsp;ms<br>1.07<br>2339&nbsp;KB<br>**2.09** | 130.30&nbsp;ms<br>1.26<br>4880&nbsp;KB<br>**4.37** | 149.66&nbsp;ms<br>1.44<br>14.9&nbsp;MB<br>**13.64** | 143.18&nbsp;ms<br>1.38<br>8608&nbsp;KB<br>**7.70** |
 
-| Operation | Tier | 🏆 | ADO.NET | **PalORM** | Dapper | FreeSql |
-|---|---:|:-:|---|---|---|---|
-| GetByKey | 2000 | ADO | **190.0 µs [1.00] / 4.5KB [1.00]** | 190.8 µs [1.00] / 4.9KB [1.09] | 198.4 µs [1.04] / 5.8KB [1.30] | 414.6 µs [**2.18**] / 16.5KB [**3.68**] |
-| GetAllAsync | 2000 | ADO | **1.09 ms [1.00] / 398KB [1.00]** | 1.10 ms [1.00] / 384KB [0.96] | 1.13 ms [1.04] / 447KB [1.12] | 1.36 ms [1.24] / 407KB [1.02] |
-| QueryAll | 2000 | 🏆 **PalORM** | 1.11 ms [1.00] / 398KB [1.00] | **1.10 ms [0.99] / 384KB [0.96]** | 1.13 ms [1.02] / 447KB [1.12] | 1.36 ms [1.22] / 407KB [1.02] |
-| Insert | 2000 | 🏆 **PalORM** | 3.84 ms [1.00] / 16.3KB [1.00] | **3.66 ms [0.95] / 16.3KB [1.00]** | 3.79 ms [0.98] / 16.4KB [1.01] | 4.09 ms [1.06] / 22.1KB [1.35] |
-| Update | 2000 | 🏆 **PalORM** | 193.4 µs [1.00] / 5.3KB [1.00] | **189.7 µs [0.98] / 5.8KB [1.09]** | 198.6 µs [1.03] / 5.2KB [0.97] | 402.8 µs [**2.08**] / 13.2KB [**2.47**] |
-| GetByKey | 20000 | ADO | **194.3 µs [1.00] / 4.5KB [1.00]** | 194.7 µs [1.00] / 4.9KB [1.09] | 204.5 µs [1.05] / 5.9KB [1.30] | 421.9 µs [**2.17**] / 16.8KB [**3.72**] |
-| GetAllAsync | 20000 | Dapper | 9.95 ms [1.00] / 4.0MB [1.00] | 9.84 ms [0.99] / 3.7MB [0.91] | **9.84 ms [0.99] / 4.5MB [1.11]** | 10.50 ms [1.06] / 4.1MB [1.00] |
-| QueryAll | 20000 | ADO | **9.47 ms [1.00] / 4.0MB [1.00]** | 9.76 ms [1.03] / 3.7MB [0.91] | 9.82 ms [1.04] / 4.5MB [1.11] | 10.57 ms [1.12] / 4.1MB [1.00] |
-| Insert | 20000 | 🏆 **PalORM** | 3.90 ms [1.00] / 16.7KB [1.00] | **3.85 ms [0.99] / 16.7KB [0.99]** | 3.87 ms [0.99] / 16.4KB [0.98] | 4.27 ms [1.10] / 22.6KB [1.35] |
-| Update | 20000 | ADO | **167.3 µs [1.00] / 5.1KB [1.00]** | 176.8 µs [1.06] / 5.7KB [1.11] | 174.3 µs [1.04] / 5.1KB [1.00] | 400.3 µs [**2.39**] / 13.3KB [**2.59**] |
+#### PostgreSQL
 
-**PostgreSQL**
+| Operation | Tier | 🏆&nbsp;/&nbsp;💾 | ADO | PalORM | Dapper.AOT | RepoDb | EF Core | Dapper | FreeSql | linq2db | SqlSugar |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| TxSingleInsert | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;Dapper.AOT | 🏆&nbsp;1.53&nbsp;ms<br>1.00<br>8.4&nbsp;KB<br>1.00 | 1.56&nbsp;ms<br>$\color{#d97706}{1.02}$<br>9.3&nbsp;KB<br>$\color{#ea580c}{1.12}$ | 💾&nbsp;1.55&nbsp;ms<br>1.01<br>7.4&nbsp;KB<br>0.89 | 1.58&nbsp;ms<br>1.03<br>8.6&nbsp;KB<br>1.03 | 2.01&nbsp;ms<br>1.32<br>57.1&nbsp;KB<br>**6.83** | 1.57&nbsp;ms<br>1.02<br>8.1&nbsp;KB<br>0.97 | 1.63&nbsp;ms<br>1.06<br>12.1&nbsp;KB<br>1.45 | 1.61&nbsp;ms<br>1.05<br>23.4&nbsp;KB<br>**2.80** | 1.64&nbsp;ms<br>1.07<br>19.9&nbsp;KB<br>**2.38** |
+| TxHundredInserts | 2,000 | 🏆&nbsp;EF Core<br>💾&nbsp;PalORM | 22.61&nbsp;ms<br>1.00<br>310&nbsp;KB<br>1.00 | 💾&nbsp;22.73&nbsp;ms<br>$\color{#d97706}{1.01}$<br>210&nbsp;KB<br>$\color{#16a34a}{0.68}$ | 24.15&nbsp;ms<br>1.07<br>311&nbsp;KB<br>1.00 | 25.00&nbsp;ms<br>1.11<br>431&nbsp;KB<br>1.39 | 🏆&nbsp;3.76&nbsp;ms<br>**0.17**<br>878&nbsp;KB<br>**2.83** | 23.28&nbsp;ms<br>1.03<br>282&nbsp;KB<br>0.91 | 26.30&nbsp;ms<br>1.16<br>694&nbsp;KB<br>**2.24** | 26.64&nbsp;ms<br>1.18<br>1817&nbsp;KB<br>**5.86** | 29.94&nbsp;ms<br>1.32<br>1511&nbsp;KB<br>**4.88** |
+| TxBulkInsert | 2,000 | 🏆&nbsp;ADO<br>💾&nbsp;ADO | 🏆&nbsp;💾&nbsp;5.19&nbsp;ms<br>1.00<br>340&nbsp;KB<br>1.00 | 5.33&nbsp;ms<br>$\color{#d97706}{1.03}$<br>342&nbsp;KB<br>$\color{#d97706}{1.00}$ | 17.08&nbsp;ms<br>**3.29**<br>6849&nbsp;KB<br>**20.14** | 6.38&nbsp;ms<br>1.23<br>846&nbsp;KB<br>**2.49** | 45.19&nbsp;ms<br>**8.71**<br>15.8&nbsp;MB<br>**47.71** | 17.11&nbsp;ms<br>**3.30**<br>6852&nbsp;KB<br>**20.15** | 24.64&nbsp;ms<br>**4.75**<br>3496&nbsp;KB<br>**10.28** | 11.83&nbsp;ms<br>**2.28**<br>1174&nbsp;KB<br>**3.45** | 28.52&nbsp;ms<br>**5.50**<br>7578&nbsp;KB<br>**22.29** |
+| TxRollback | 2,000 | 🏆&nbsp;EF Core<br>💾&nbsp;ADO | 💾&nbsp;115.56&nbsp;ms<br>1.00<br>927&nbsp;KB<br>1.00 | 118.11&nbsp;ms<br>$\color{#d97706}{1.02}$<br>1068&nbsp;KB<br>$\color{#ea580c}{1.15}$ | 119.47&nbsp;ms<br>1.03<br>1531&nbsp;KB<br>1.65 | 118.21&nbsp;ms<br>1.02<br>2943&nbsp;KB<br>**3.18** | 🏆&nbsp;15.58&nbsp;ms<br>**0.13**<br>4240&nbsp;KB<br>**4.58** | 118.68&nbsp;ms<br>1.03<br>1746&nbsp;KB<br>1.88 | 137.67&nbsp;ms<br>1.19<br>4492&nbsp;KB<br>**4.85** | 137.51&nbsp;ms<br>1.19<br>10.5&nbsp;MB<br>**11.62** | 159.57&nbsp;ms<br>1.38<br>8740&nbsp;KB<br>**9.43** |
 
-| Operation | Tier | 🏆 | ADO.NET | **PalORM** | Dapper | FreeSql |
-|---|---:|:-:|---|---|---|---|
-| GetByKey | 2000 | Dapper | 197.4 µs [1.00] / 3.0KB [1.00] | 198.2 µs [1.00] / 3.4KB [1.13] | **192.8 µs [0.98] / 3.2KB [1.09]** | 263.5 µs [1.33] / 12.0KB [**4.04**] |
-| GetAllAsync | 2000 | 🏆 **PalORM** | 665.7 µs [1.00] / 240KB [1.00] | **662.2 µs [0.99] / 225KB [0.94]** | 725.4 µs [1.09] / 442KB [**1.85**] | 742.8 µs [1.12] / 244KB [1.02] |
-| QueryAll | 2000 | ADO | **637.3 µs [1.00] / 239KB [1.00]** | 664.5 µs [1.04] / 225KB [0.94] | 668.5 µs [1.05] / 442KB [**1.85**] | 735.0 µs [1.15] / 244KB [1.02] |
-| Insert | 2000 | ADO | **1.36 ms [1.00] / 7.5KB [1.00]** | 1.40 ms [1.03] / 7.5KB [1.01] | 1.41 ms [1.03] / 7.3KB [0.98] | 1.42 ms [1.04] / 11.0KB [1.47] |
-| Update | 2000 | Dapper | 1.39 ms [1.00] / 7.3KB [1.00] | 1.40 ms [1.01] / 7.8KB [1.06] | **1.38 ms [1.00] / 7.2KB [0.97]** | 1.43 ms [1.03] / 13.0KB [**1.77**] |
-| GetByKey | 20000 | ADO | **199.5 µs [1.00] / 3.0KB [1.00]** | 199.6 µs [1.00] / 3.4KB [1.13] | 200.6 µs [1.01] / 3.3KB [1.09] | 271.3 µs [1.36] / 12.1KB [**4.06**] |
-| GetAllAsync | 20000 | ADO | **5.14 ms [1.00] / 2.5MB [1.00]** | 5.15 ms [1.00] / 2.2MB [0.86] | 5.34 ms [1.04] / 4.5MB [**1.79**] | 5.81 ms [1.13] / 2.5MB [1.00] |
-| QueryAll | 20000 | ADO | **5.12 ms [1.00] / 2.5MB [1.00]** | 5.20 ms [1.02] / 2.2MB [0.86] | 5.37 ms [1.05] / 4.5MB [**1.79**] | 5.92 ms [1.16] / 2.5MB [1.00] |
-| Insert | 20000 | 🏆 **PalORM** | 1.37 ms [1.00] / 7.5KB [1.00] | **1.36 ms [1.00] / 7.5KB [1.00]** | 1.38 ms [1.01] / 7.1KB [0.96] | 1.44 ms [1.05] / 11.0KB [1.47] |
-| Update | 20000 | Dapper | 1.44 ms [1.00] / 7.7KB [1.00] | 1.39 ms [0.96] / 7.8KB [1.01] | **1.39 ms [0.96] / 7.0KB [0.91]** | 1.48 ms [1.03] / 13.1KB [**1.70**] |
+### Reproduce
 
-### Table 2: Bulk processing (three dialects, two tiers)
-
-> Wins: PalORM 14 · ADO 10 · Dapper 0 · FreeSql 0
-
-| Operation | What it measures | Verdict |
-|---|---|---|
-| BulkInsert | Bulk insert (SQLite row-prepared / PG COPY / MySQL BulkCopy) | PalORM ties ADO with the same form; Dapper/FreeSql bulk paths slower in all dialects, widest on PG/MySQL large tier |
-| BulkUpdate | Bulk update (SQLite per-row in tx / PG UPDATE FROM VALUES / MySQL CASE WHEN) | PalORM ties ADO in all three dialects; Dapper/FreeSql lack set-based wrappers, clearly slower |
-| BulkDelete | Bulk delete (SQLite json_each single-param / PG = ANY array / MySQL IN batches) | PG array form beats ADO's IN placeholders; SQLite json_each and MySQL batching near the floor |
-| UpsertBatch | Bulk UPSERT (ON CONFLICT / ON DUPLICATE KEY) | PG array form faster than ADO and the rest; SQLite all four arms same form; MySQL Dapper/FreeSql slower |
-
-**SQLite**
-
-| Operation | Tier | 🏆 | ADO.NET | **PalORM** | Dapper | FreeSql |
-|---|---:|:-:|---|---|---|---|
-| BulkInsert | 2000 | ADO | **2.52 ms [1.00] / 1.7MB [1.00]** | 2.54 ms [1.01] / 1.7MB [1.00] | 4.55 ms [**1.81**] / 4.3MB [**2.48**] | 10.61 ms [**4.21**] / 6.5MB [**3.79**] |
-| BulkUpdate | 2000 | 🏆 **PalORM** | 2.31 ms [1.00] / 1.7MB [1.00] | **2.30 ms [1.00] / 1.8MB [1.04]** | 8.69 ms [**3.77**] / 6.3MB [**3.75**] | 13.38 ms [**5.80**] / 7.0MB [**4.15**] |
-| BulkDelete | 2000 | 🏆 **PalORM** | 803.4 µs [1.00] / 197KB [1.00] | **797.3 µs [0.99] / 198KB [1.01]** | 21.65 ms [**26.95**] / 1.6MB [**8.12**] | 1.53 ms [**1.91**] / 568KB [**2.88**] |
-| UpsertBatch | 2000 | ADO | **2.38 ms [1.00] / 1.7MB [1.00]** | 2.41 ms [1.01] / 1.7MB [1.01] | 4.81 ms [**2.02**] / 4.2MB [**2.50**] | 3.59 ms [**1.51**] / 2.5MB [1.47] |
-| BulkInsert | 20000 | ADO | **28.19 ms [1.00] / 17.2MB [1.00]** | 29.04 ms [1.03] / 17.2MB [1.00] | 47.26 ms [**1.68**] / 42.5MB [**2.48**] | 112.42 ms [**3.99**] / 66.1MB [**3.85**] |
-| BulkUpdate | 20000 | 🏆 **PalORM** | 25.82 ms [1.00] / 17.0MB [1.00] | **25.52 ms [0.99] / 17.6MB [1.04]** | 90.97 ms [**3.52**] / 63.5MB [**3.74**] | 134.45 ms [**5.21**] / 73.4MB [**4.32**] |
-| BulkDelete | 20000 | 🏆 **PalORM** | 8.44 ms [1.00] / 2.0MB [1.00] | **8.18 ms [0.97] / 2.0MB [1.00]** | 218.58 ms [**25.89**] / 15.6MB [**7.71**] | 15.87 ms [**1.88**] / 5.9MB [**2.94**] |
-| UpsertBatch | 20000 | ADO | **25.54 ms [1.00] / 17.0MB [1.00]** | 26.19 ms [1.03] / 17.1MB [1.01] | 59.79 ms [**2.34**] / 42.4MB [**2.50**] | 40.46 ms [**1.58**] / 25.8MB [**1.52**] |
-
-**MySQL**
-
-| Operation | Tier | 🏆 | ADO.NET | **PalORM** | Dapper | FreeSql |
-|---|---:|:-:|---|---|---|---|
-| BulkInsert | 2000 | 🏆 **PalORM** | 11.60 ms [1.00] / 476KB [1.00] | **11.41 ms [0.98] / 480KB [1.01]** | 24.56 ms [**2.12**] / 6.7MB [**14.30**] | 17.33 ms [1.49] / 3.2MB [**6.95**] |
-| BulkUpdate | 2000 | 🏆 **PalORM** | 10.87 ms [1.00] / 4.6MB [1.00] | **9.68 ms [0.89] / 3.7MB [0.80]** | 11.05 ms [1.02] / 6.5MB [1.41] | 9.83 ms [0.90] / 2.1MB [**0.45**] |
-| BulkDelete | 2000 | ADO | **12.07 ms [1.00] / 882KB [1.00]** | 12.10 ms [1.00] / 808KB [0.92] | 12.10 ms [1.00] / 1.3MB [**1.56**] | 17.46 ms [1.45] / 608KB [0.69] |
-| UpsertBatch | 2000 | 🏆 **PalORM** | 8.28 ms [1.00] / 2.9MB [1.00] | **8.03 ms [0.97] / 2.5MB [0.85]** | 10.62 ms [1.28] / 6.6MB [**2.28**] | 9.06 ms [1.09] / 2.5MB [0.86] |
-| BulkInsert | 20000 | ADO | **58.38 ms [1.00] / 4.4MB [1.00]** | 59.30 ms [1.02] / 4.4MB [1.00] | 257.38 ms [**4.41**] / 66.5MB [**14.95**] | 116.99 ms [**2.00**] / 33.2MB [**7.47**] |
-| BulkUpdate | 20000 | 🏆 **PalORM** | 88.98 ms [1.00] / 14.6MB [1.00] | **88.76 ms [1.00] / 13.7MB [0.94]** | 139.83 ms [**1.57**] / 64.5MB [**4.42**] | 92.33 ms [1.04] / 21.8MB [1.49] |
-| BulkDelete | 20000 | 🏆 **PalORM** | 75.24 ms [1.00] / 8.4MB [1.00] | **70.44 ms [0.94] / 3.5MB [0.42]** | 76.69 ms [1.02] / 13.2MB [**1.57**] | 182.86 ms [**2.43**] / 6.2MB [0.74] |
-| UpsertBatch | 20000 | ADO | **75.36 ms [1.00] / 12.9MB [1.00]** | 79.85 ms [1.06] / 12.6MB [0.98] | 131.34 ms [**1.74**] / 66.1MB [**5.15**] | 124.68 ms [**1.65**] / 25.8MB [**2.01**] |
-
-**PostgreSQL**
-
-| Operation | Tier | 🏆 | ADO.NET | **PalORM** | Dapper | FreeSql |
-|---|---:|:-:|---|---|---|---|
-| BulkInsert | 2000 | ADO | **4.72 ms [1.00] / 341KB [1.00]** | 4.90 ms [1.04] / 343KB [1.01] | 16.82 ms [**3.56**] / 6.7MB [**20.10**] | 12.95 ms [**2.74**] / 3.8MB [**11.56**] |
-| BulkUpdate | 2000 | ADO | **5.28 ms [1.00] / 418KB [1.00]** | 5.45 ms [1.03] / 422KB [1.01] | 19.04 ms [**3.61**] / 6.5MB [**15.99**] | 14.07 ms [**2.67**] / 2.7MB [**6.64**] |
-| 📌BulkDelete | 2000 | 🏆 **PalORM** | 3.49 ms [1.00] / 784KB [1.00] | **2.27 ms [0.65] / 89.2KB [0.11]** | 3.97 ms [1.14] / 1.3MB [**1.71**] | 5.88 ms [**1.68**] / 571KB [0.73] |
-| 📌UpsertBatch | 2000 | 🏆 **PalORM** | 14.90 ms [1.00] / 2.7MB [1.00] | **7.53 ms [0.51] / 445KB [0.16]** | 20.29 ms [1.36] / 6.7MB [**2.47**] | 16.17 ms [1.09] / 2.7MB [1.01] |
-| BulkInsert | 20000 | ADO | **19.89 ms [1.00] / 3.3MB [1.00]** | 20.29 ms [1.02] / 3.3MB [1.00] | 197.63 ms [**9.94**] / 66.9MB [**20.55**] | 110.04 ms [**5.53**] / 39.6MB [**12.15**] |
-| BulkUpdate | 20000 | 🏆 **PalORM** | 68.68 ms [1.00] / 4.1MB [1.00] | **61.05 ms [0.89] / 4.1MB [0.99]** | 224.10 ms [**3.26**] / 65.4MB [**16.00**] | 124.58 ms [**1.81**] / 28.3MB [**6.92**] |
-| 📌BulkDelete | 20000 | 🏆 **PalORM** | 25.03 ms [1.00] / 7.6MB [1.00] | **10.99 ms [0.44] / 815KB [0.10]** | 27.89 ms [1.11] / 13.0MB [**1.71**] | 59.11 ms [**2.36**] / 6.0MB [0.78] |
-| 📌UpsertBatch | 20000 | 🏆 **PalORM** | 137.91 ms [1.00] / 11.6MB [1.00] | **83.33 ms [0.60] / 4.3MB [0.37]** | 219.95 ms [**1.59**] / 66.9MB [**5.79**] | 151.51 ms [1.10] / 28.3MB [**2.45**] |
-
-### Table 3: Transactions (three dialects, smallest tier only)
-
-> Wins: ADO 8 · PalORM 6 · Dapper 1 · FreeSql 0
-
-| Operation | What it measures | Verdict |
-|---|---|---|
-| TxSingleInsert | Single insert inside a transaction | Four arms even (transaction overhead dominates) |
-| TxHundredInserts | 100 per-row inserts inside a transaction | Close on network dialects; FreeSql clearly slower on SQLite (per-row expression overhead amplified) |
-| TxBulkInsert | Bulk insert inside a transaction | PalORM ties the floor; Dapper (multi-exec without statement-cache reuse) and FreeSql clearly slower |
-| TxRollback | Transaction rollback (update then explicit Rollback) | Close on network dialects; SQLite FreeSql clearly slower |
-| EnumInserts | Enum-column per-row inserts in a transaction (Status TEXT) | PalORM ties (SQLite slightly above = per-call session contract cost, probe-adjudicated); FreeSql clearly slower in all dialects, Dapper slower on SQLite |
-
-**SQLite**
-
-| Operation | Tier | 🏆 | ADO.NET | **PalORM** | Dapper | FreeSql |
-|---|---:|:-:|---|---|---|---|
-| TxSingleInsert | 2000 | ADO | **18.9 µs [1.00] / 3.9KB [1.00]** | 19.6 µs [1.03] / 4.3KB [1.09] | 19.6 µs [1.04] / 4.7KB [1.20] | 32.4 µs [**1.71**] / 7.0KB [**1.78**] |
-| TxHundredInserts | 2000 | 🏆 **PalORM** | 185.7 µs [1.00] / 137KB [1.00] | **185.4 µs [1.00] / 92.7KB [0.68]** | 254.3 µs [1.37] / 220KB [**1.61**] | 1.51 ms [**8.11**] / 541KB [**3.96**] |
-| TxBulkInsert | 2000 | ADO | **2.54 ms [1.00] / 1.7MB [1.00]** | 2.56 ms [1.01] / 1.7MB [1.00] | 4.50 ms [**1.77**] / 4.3MB [**2.48**] | 7.51 ms [**2.96**] / 3.5MB [**2.02**] |
-| TxRollback | 2000 | ADO | **569.8 µs [1.00] / 435KB [1.00]** | 631.5 µs [1.11] / 437KB [1.01] | 2.20 ms [**3.86**] / 1.6MB [**3.74**] | 7.55 ms [**13.26**] / 3.5MB [**8.16**] |
-| EnumInserts | 2000 | ADO | **129.9 µs [1.00] / 59.0KB [1.00]** | 149.2 µs [1.15] / 59.1KB [1.00] | 365.1 µs [**2.81**] / 223KB [**3.77**] | 1.25 ms [**9.58**] / 497KB [**8.42**] |
-
-**MySQL**
-
-| Operation | Tier | 🏆 | ADO.NET | **PalORM** | Dapper | FreeSql |
-|---|---:|:-:|---|---|---|---|
-| TxSingleInsert | 2000 | Dapper | 4.48 ms [1.00] / 21.1KB [1.00] | 4.43 ms [0.99] / 22.2KB [1.05] | **4.42 ms [0.99] / 25.6KB [1.21]** | 4.54 ms [1.01] / 26.9KB [1.27] |
-| TxHundredInserts | 2000 | 🏆 **PalORM** | 25.70 ms [1.00] / 368KB [1.00] | **24.46 ms [0.95] / 301KB [0.82]** | 25.16 ms [0.98] / 348KB [0.94] | 27.74 ms [1.08] / 811KB [**2.20**] |
-| TxBulkInsert | 2000 | 🏆 **PalORM** | 11.64 ms [1.00] / 485KB [1.00] | **11.56 ms [0.99] / 490KB [1.01]** | 27.22 ms [**2.34**] / 6.7MB [**14.07**] | 20.97 ms [**1.80**] / 3.4MB [**7.22**] |
-| TxRollback | 2000 | ADO | **93.37 ms [1.00] / 1.3MB [1.00]** | 93.93 ms [1.01] / 1.4MB [1.02] | 99.58 ms [1.07] / 2.4MB [**1.78**] | 114.81 ms [1.23] / 4.9MB [**3.62**] |
-| EnumInserts | 2000 | 🏆 **PalORM** | 24.93 ms [1.00] / 286KB [1.00] | **24.48 ms [0.98] / 285KB [1.00]** | 25.80 ms [1.03] / 434KB [**1.52**] | 29.01 ms [1.16] / 772KB [**2.70**] |
-
-**PostgreSQL**
-
-| Operation | Tier | 🏆 | ADO.NET | **PalORM** | Dapper | FreeSql |
-|---|---:|:-:|---|---|---|---|
-| TxSingleInsert | 2000 | ADO | **1.52 ms [1.00] / 8.4KB [1.00]** | 1.53 ms [1.01] / 9.3KB [1.11] | 1.56 ms [1.03] / 8.2KB [0.98] | 1.60 ms [1.06] / 12.3KB [1.47] |
-| TxHundredInserts | 2000 | 🏆 **PalORM** | 20.60 ms [1.00] / 314KB [1.00] | **20.46 ms [0.99] / 212KB [0.67]** | 20.91 ms [1.01] / 283KB [0.90] | 23.98 ms [1.16] / 703KB [**2.24**] |
-| TxBulkInsert | 2000 | 🏆 **PalORM** | 4.77 ms [1.00] / 340KB [1.00] | **4.75 ms [1.00] / 341KB [1.00]** | 17.79 ms [**3.73**] / 6.7MB [**20.13**] | 21.38 ms [**4.48**] / 3.4MB [**10.24**] |
-| TxRollback | 2000 | ADO | **102.80 ms [1.00] / 934KB [1.00]** | 102.91 ms [1.00] / 1.0MB [1.11] | 105.76 ms [1.03] / 1.7MB [**1.88**] | 122.72 ms [1.19] / 4.4MB [**4.85**] |
-| EnumInserts | 2000 | ADO | **19.86 ms [1.00] / 163KB [1.00]** | 20.26 ms [1.02] / 184KB [1.13] | 20.51 ms [1.03] / 280KB [**1.72**] | 23.45 ms [1.18] / 660KB [**4.05**] |
-
-### Table 4: Cross-dialect PalORM/ADO ratio (bulk family + GetAllAsync; raw ratio, 📌 = outside the line)
-
-| Operation | Tier | SQLite | PostgreSQL | MySQL |
-|---|---:|---:|---:|---:|
-| BulkInsert | 2000 | 1.01 | 1.04 | 0.98 |
-| BulkInsert | 20000 | 1.03 | 1.02 | 1.02 |
-| BulkUpdate | 2000 | 1.00 | 1.03 | 0.89 |
-| BulkUpdate | 20000 | 0.99 | 0.89 | 1.00 |
-| BulkDelete | 2000 | 0.99 | 📌0.65 | 1.00 |
-| BulkDelete | 20000 | 0.97 | 📌0.44 | 0.94 |
-| UpsertBatch | 2000 | 1.01 | 📌0.51 | 0.97 |
-| UpsertBatch | 20000 | 1.03 | 📌0.60 | 1.06 |
-| GetAllAsync | 2000 | 0.99 | 0.99 | 1.00 |
-| GetAllAsync | 20000 | 1.00 | 1.00 | 0.99 |
-
-## 📦 Installation
-
-> Pick one of the three provider packages; each automatically brings `PalORM.Core` (runtime) and `PalORM.SourceGen` (compile-time generator).
-> Requirements: .NET SDK `10.0.401` or later (`global.json` pins `rollForward: latestFeature`); your IDE must support Roslyn source generators (SourceGen builds against Microsoft.CodeAnalysis 5.9.0). Native AOT publishes additionally need about 4 GB of memory (ILC compiler) — see [Development](#-development).
-
-```xml
-<!-- PostgreSQL -->
-<PackageReference Include="PalORM.PostgreSql" Version="6.8.0" />
-<!-- MySQL -->
-<PackageReference Include="PalORM.MySql" Version="6.8.0" />
-<!-- SQLite -->
-<PackageReference Include="PalORM.Sqlite" Version="6.8.0" />
+```bash
+# full cross-bench batch (~40 min, needs local PG / MySQL containers)
+dotnet run --project tools/PalORM.PerfCli -c Release -- full
+# cross-bench only
+dotnet run --project tools/PalORM.PerfCli -c Release -- crossbench
 ```
 
-Each provider package pulls in `PalORM.Core` (runtime) and `PalORM.SourceGen` (compile-time source generator). After installing, verify with the minimal Quick Start example below: if you can create a session and complete one insert, the install works.
-
-### Database compatibility
-
-| Database | Version | Driver | Encryption |
-|----------|---------|--------|:---:|
-| PostgreSQL | 14+ (18 recommended) | Npgsql 10.0.3 | SSL/TLS |
-| MySQL | 8.0+ (8.4 LTS recommended) | MySqlConnector 2.6.2 | SSL/TLS |
-| SQLite | 3.54+ (via SQLite3MC 2.6.1) | Microsoft.Data.Sqlite.Core 11.0.0-rc.2 | AES-256 (driver level, `Password=`) |
+Notes: all 9 groups come from a single batch, so ratios are only comparable within that batch; absolute times are not comparable across machines. The full 87-row detail (all 17 operations, two tiers, three dialects, with latency and memory percentages) is in [性能全量报告-2026-12-06.md](docs/性能全量报告-2026-12-06.md). PalORM self-regression (micro-benchmarks, concurrency, memory curves, stability) is measured separately by the PerfHub fixture, see [bench/perfhub/README.md](bench/perfhub/README.md).
 
 ## 🚀 Quick Start
 
-> Five steps to a running app: define entities → create a session → migrate and seed → CRUD → bulk operations. All snippets combine into a minimal runnable program.
+> `.NET 10` (every package targets `net10.0` only) + SDK version pinned by `global.json` (currently `10.0.401`); the IDE must support Roslyn source generators. Native AOT publish additionally needs about 4 GB of memory (ILC compile time, not runtime).
+
+```xml
+<PackageReference Include="PalORM.PostgreSql" Version="7.3.0" />   <!-- or PalORM.MySql / PalORM.Sqlite -->
+<PackageReference Include="PalORM.SourceGen" Version="7.3.0" PrivateAssets="all" />
+```
+
+The provider package brings `PalORM.Core` and the driver; the source generator must be referenced separately (`PalORM.SourceGen` with `PrivateAssets="all"` so it does not flow downstream). Six steps below, full patterns and decision tables in [Best practices](docs/最佳实践.md).
 
 ### Define an entity
 
@@ -352,393 +274,80 @@ public partial class User
     [Key] public long Id { get; set; }
     [Column("email")] public string Email { get; set; } = "";
     [Column("created_at")] public DateTime CreatedAt { get; set; }
-    [Column("metadata")]
-    [OwnedJson(typeof(UserJsonContext))]
-    public UserMetadata? Metadata { get; set; }
 }
 ```
 
-> **Nullability convention**: when a reference-type property is declared non-nullable (e.g. `string Email`) but the column stores NULL, reads throw `SqlNullValueException` (fail loudly — never return null, never produce silently wrong data). Declare columns that may hold NULL as nullable (`string?`). The evaluation of alternatives is documented in `docs/性能优化方案-step7-pg-master.md` T13 (Chinese).
+> A NULL column never yields null into a non-nullable property. With nullable reference types enabled and the property declared non-nullable, the value is read directly and the driver throws (the exception type varies by driver, e.g. `SqlNullValueException` or `InvalidCastException`); on an entity with `#nullable disable` the generated reader throws `InvalidOperationException` naming the column and property. Declare nullable (`string?`) for columns that may hold NULL.
 
 ### Create a session
 
 ```csharp
-using var db = await DataSession<PostgreSqlProvider>.CreateAsync(new DbOptions
+using PalORM.PostgreSql;
+
+await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(new DbOptions
 {
     ConnectionString = "Host=localhost;Username=user;Password=xxx;Database=mydb"
 });
 ```
 
-Optional: pre-warm the connection pool at startup (v5.6.0) so the first burst of queries hits warm connections instead of paying connection setup each (measured ~8.5 ms per remote connection):
+Reuse one `db` per scope (the third same-shape operation promotes a command reuse slot); `PreWarmAsync(options, count: 10)` warms the pool at startup.
+
+For per-request sessions (web/API), prefer `DataSessionPool`: the session, connection, and command reuse slots survive across requests, and transient state is reset on return. In the local SQLite benchmark (PerfHub batch 2026-12-06), pooled single-key reads are about 46% lower latency (6.7 → 3.6 µs) and 61% lower allocation (2.3 → 0.9 KB) than creating a session per operation.
 
 ```csharp
-// Opens N connections and returns them to the pool; SQLite has no pool and returns immediately.
-// Pair with MinPoolSize to keep them warm
-await DataSession<PostgreSqlProvider>.PreWarmAsync(options, count: 10);
+var pool = DataSessionPool<PostgreSqlProvider>.Create(options, maxIdleSize: 16);
+
+await using var db = await pool.RentAsync();   // DisposeAsync returns it to the pool; when the pool is full or disposed it degrades to a real release and closes the physical connection
 ```
 
 ### Migrate and seed
 
 ```csharp
-// Runs the compile-time three-dialect DDL (idempotent: existing objects skipped; tables created in FK dependency order)
-await db.MigrateAsync();
-
-// Seed data: idempotent upsert on stable primary keys inside a transaction
-await db.SeedAsync(new[] { new User { Id = 1, Email = "admin@example.com", CreatedAt = DateTime.UtcNow } });
-
-// Diff the database against entity declarations (returns missing columns — for upgrades/audits)
-List<string> missing = await db.ValidateSchemaAsync<User>();
+await db.MigrateAsync();                                                                    // three-dialect DDL, idempotent; FK order
+await db.SeedAsync([new User { Id = 1, Email = "admin@example.com", CreatedAt = DateTime.UtcNow }]);   // idempotent upsert
+List<string> missing = await db.ValidateSchemaAsync<User>();                                // diff the database against the entity
 ```
 
 ### CRUD
 
 ```csharp
-// Insert (auto-increment backfilled via PG/SQLite RETURNING / MySQL LAST_INSERT_ID)
-var user = await db.InsertAsync(new User { Email = "alice@example.com", CreatedAt = DateTime.UtcNow });
+var user  = await db.InsertAsync(new User { Email = "alice@example.com", CreatedAt = DateTime.UtcNow });  // identity backfilled
+var alice = await db.GetAsync<User>(user.Id);                                                             // single-key lookup
+var all   = await db.From<User>().Where($"email LIKE {"%@example.com%"}").ToListAsync();
 
-// Query
-var alice = await db.GetAsync<User>(user.Id);   // single-key lookup: prefer the dedicated API
-var all = await db.From<User>().Where($"email LIKE {"%@example.com%"}").ToListAsync();
-
-// Update (optimistic-lock entities verify the version automatically; conflicts throw ConcurrencyConflictException)
 alice.Email = "new@example.com";
-await db.UpdateAsync(alice);
-
-// Insert-or-update (default key inserts, non-default key does a single-row UPSERT)
-await db.SaveAsync(alice);
-
-// Delete (soft-delete entities turn into an UPDATE of deleted_at; otherwise physical DELETE)
-await db.DeleteAsync<User>(alice.Id);
+await db.UpdateAsync(alice);            // optimistic-lock entities verify the version; conflicts throw ConcurrencyConflictException
+await db.SaveAsync(alice);              // default key inserts, non-default key does a single-row UPSERT ([ConcurrencyCheck] entities throw NotSupportedException)
+await db.DeleteAsync<User>(alice.Id);   // soft-delete entities become an UPDATE
 ```
+
+**Use `GetAsync` for single-key lookups**: ~880 B per operation less and 25~30% faster than the equivalent `From<T>().Where(Id==x).FirstOrDefaultAsync()`.
+
+### Compiled queries (repeated shapes)
+
+```csharp
+using var plan = db.Compile<User>(
+    """SELECT "Id", "email" FROM "users" WHERE "Id" = @p0""", "@p0");
+var user = (await plan.ExecuteAsync([userId]))[0];
+```
+
+A plan fixes the SQL text and parameter template to a session-scoped object; repeated executions only write values and reuse the command. In the local SQLite BDN benchmark (2026-10-31), a single-row query is 22.6% faster and allocates 29.8% less than the optimized fluent path. SQL is executed verbatim, default filters do not apply; runtime parameter types must stay stable, and the plan must be disposed before the session.
 
 ### Bulk operations
 
 ```csharp
-// Bulk insert (PG: Binary COPY / MySQL: BulkCopy or multi-value INSERT / SQLite: row-prepared bulk)
-await db.BulkInsertAsync(users);
-
-// Bulk update (row-by-row + optimistic lock; since v5.9 concurrent entities on MySQL/PG go through a packed DbBatch)
-await db.BulkUpdateAsync(users);
-
-// Bulk update (v5.0 single-statement batch)
-await db.BulkUpdateBatchAsync(users);
-
-// Bulk delete (PG: single = ANY(array) statement / MySQL & SQLite: batched IN statements, full-batch command & parameter pooling)
-await db.BulkDeleteAsync<User>(keyList);
-
-// Bulk UPSERT (single multi-row UPSERT statement; default-key new rows go row-by-row INSERT to backfill identity IDs)
-await db.BulkMergeAsync(users);
+await db.BulkInsertAsync(users);                 // PG Binary COPY / MySQL BulkCopy or multi-value INSERT / SQLite row-prepared (no key backfill)
+await db.BulkUpdateAsync(users);                 // optimistic-lock entities: versioned single statement (PG UNNEST / MySQL JOIN VALUES ROW; the fallback uses DbBatch on PG/MySQL, row-by-row on SQLite)
+await db.BulkUpdateSetBasedAsync(users);         // single multi-row SET (PG prefers UNNEST arrays, FROM VALUES is the fallback; MySQL 8.0.19+ JOIN VALUES ROW, older CASE WHEN)
+await db.BulkDeleteAsync<User, long>(keyList);   // PG = ANY / SQLite json_each / MySQL JSON_TABLE (IN batching on older engines)
+await db.BulkMergeAsync(users);                  // multi-row UPSERT
 ```
 
-Per-dialect SQL strategies:
-
-| Method | PG | MySQL | SQLite |
-|------|------|------|------|
-| `BulkInsertAsync` | Binary COPY | BulkCopy (local_infile) or multi-value INSERT | Row-prepared bulk |
-| `BulkUpdateAsync` | Versioned single statement + optimistic lock (falls back to packed DbBatch) | Versioned single statement + optimistic lock (falls back to packed DbBatch) | Row-by-row + optimistic lock |
-| `BulkUpdateBatchAsync` | `FROM VALUES` | `UPDATE JOIN VALUES ROW` (8.0.19+; CASE WHEN fallback on older) | Automatic row-by-row fallback |
-| `BulkDeleteAsync` | Single `= ANY(array)` statement | Batched `IN` statements | `json_each` single server-side-expanded parameter |
-| `BulkMergeAsync` | Multi-row UPSERT (`ON CONFLICT DO UPDATE`) | Multi-row UPSERT (`ON DUPLICATE KEY UPDATE`) | Row-prepared UPSERT (`ON CONFLICT DO UPDATE`, single-statement cache reuse) |
-
-`BulkMergeAsync` (set-based since v5.6.0) partitions by key state: default-key rows (new) go row-by-row INSERT to preserve the ID-backfill contract; on PG/MySQL non-default-key rows are batched by dialect parameter limits into multi-row UPSERT (PG and MySQL 65535 parameter limit; MySQL ODKU batches of 1000 rows), while SQLite uses the row-prepared UPSERT (single-statement cache reuse, no parameter-limit batching); `[ConcurrencyCheck]` entities stay row-by-row (UPSERT cannot honor optimistic locking).
-
-## 📖 Usage
-
-> Queries and paging, aggregation and streaming, transactions and resilience, cross-cutting concerns, raw SQL and stored procedures, scaffolding, bulk API selection and shape-based selection.
-
-### Queries and paging
-
-`From<T>()` returns a `struct QueryBuilder<T>` with chaining `.Where()` / `.OrderBy()` / `.Take()` / `.Skip()` / `.Select()` / `.GroupBy()` / `.Having()` / `.Include()` / `.ThenInclude()`. Supports `InnerJoin` / `LeftJoin` / `RightJoin`, `WhereIn` / `WhereNotIn` (automatic batching), CTEs (`.With()`), window functions, pessimistic locking (`ForUpdate` / `ForShare`), SQL preview (`AsDryRun`), query caching (`WithCache`), and observability (`WithMetrics` / `WithTracing`, OTel metrics and tracing).
-
-Declare a parallel-read lease before running multiple queries concurrently on one session:
-
-```csharp
-await using (db.ForParallelReads())
-{
-    await Task.WhenAll(db.From<User>().ToListAsync(), db.From<Order>().ToListAsync());
-}
-```
-
-Keyset cursor paging (stable at large offsets where OFFSET degrades; returns the row list and total count):
-
-```csharp
-// First page: top 20 rows ordered by CreatedAt descending
-var (rows, total) = await db.From<Order>().ToPageAsync(20, o => o.CreatedAt);
-
-// Next page: the last row's sort value from the previous page is the cursor
-var next = await db.From<Order>().ToPageAsync(20, o => o.CreatedAt, lastValue: rows[^1].CreatedAt);
-```
-
-The five aggregate functions (soft-delete and tenant filters apply automatically):
-
-```csharp
-long count = await db.CountAsync<Order>($"status = {OrderStatus.Paid}");
-decimal sum = await db.SumAsync<Order>(o => o.Amount);
-double avg = await db.AvgAsync<Order>(o => o.Amount);
-DateTime? latest = await db.MaxAsync<Order, DateTime>(o => o.CreatedAt);
-```
-
-Streaming large result sets (neither form materializes a full `List<T>`; peak memory O(1)):
-
-```csharp
-// Callback form: consume row by row, no list built
-await db.From<Order>().ForEachAsync(order => sink.Write(order));
-
-// Async-enumerable form: await foreach over a raw-SQL result
-await foreach (var order in db.QueryAsyncEnumerable<Order>($"SELECT * FROM orders WHERE status = {status}"))
-    sink.Write(order);
-```
-
-Multiple result sets (`GridReader`):
-
-```csharp
-await using var grid = await db.From<User>()
-    .QueryMultipleAsync($"SELECT * FROM users WHERE id = {userId}; SELECT * FROM orders WHERE user_id = {userId}");
-var user = await grid.ReadFirstAsync<User>();
-var orders = await grid.ReadAsync<Order>().ToListAsync();
-```
-
-### Transactions and resilience
-
-Functional transactions `WithTransaction(callback)` commit/roll back automatically and support savepoints:
-
-```csharp
-await db.WithTransaction(async ct =>
-{
-    await db.InsertAsync(order, ct);
-    await db.BulkInsertAsync(order.Items, ct);
-    await db.ExecuteAsync($"UPDATE inventory SET stock = stock - {order.Items.Count} WHERE product_id = {productId}", ct);
-});
-```
-
-Whole-transaction transient-fault retry (replays the transaction per dialect error codes, at-least-once contract: PG 40001/40P01, MySQL 1213/1205, SQLite BUSY/LOCKED); savepoints and external transactions:
-
-```csharp
-// Transaction retry: deadlock/lock-timeout replays the whole transaction (the callback must be idempotent)
-await db.WithTransactionRetry(async ct => await db.BulkInsertAsync(items, ct: ct));
-
-// Savepoints: partial rollback inside a long transaction
-await using var tran = await db.BeginTransactionAsync();
-await db.InsertAsync(order);
-await db.SavepointAsync(tran, "sp1");
-await db.ExecuteAsync($"UPDATE ...");           // on failure, roll back only to sp1
-await db.RollbackToAsync(tran, "sp1");
-await tran.CommitAsync();
-
-// External transaction adoption (after the external Dispose, further commands fail loudly — no silent auto-commit)
-db.UseTransaction(externalTran);
-
-// Isolation level: session-level setting; subsequent BeginTransactionAsync calls pick it up
-db.WithIsolationLevel(IsolationLevel.ReadCommitted);
-await using var tran2 = await db.BeginTransactionAsync();
-```
-
-Resilience policies (`WithRetry` exponential backoff + `WithCircuitBreaker`) have covered the read-only query pipeline automatically since v5.4:
-
-```csharp
-// The Production preset already includes resilience (MaxRetries=5 / breaker threshold 10 / 60s half-open / Process scope)
-await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(
-    DbOptions.Production(connectionString));
-
-// Override thresholds on the session when needed (methods live on DataSession, returning the same session)
-db.WithRetry(maxRetries: 3)
-  .WithCircuitBreaker(failureThreshold: 5, resetAfter: TimeSpan.FromSeconds(30));
-
-// Transient SELECT failures (deadlocks/timeouts/connection drops) retry automatically;
-// non-idempotent writes are not retried automatically — declare resilience intent explicitly
-long affected = await db.ExecuteWithResilience(
-    token => db.From<Order>()
-        .Set(o => o.Status, OrderStatus.Paid)
-        .Where($"id = {orderId}")
-        .ExecuteNonQueryAsync(token), ct);
-```
-
-| Path | Resilience | Notes |
-|------|:---:|------|
-| `From<T>()` SELECT family, `GetAsync`/`GetAllAsync`, aggregates | Automatic | Transient failures retried per config and counted toward the breaker |
-| Connection establishment | Automatic | `CreateAsync` has its own retry loop |
-| Write paths (Insert/Update/Delete/Save/Bulk/stored procedures) | Direct | Auto-retrying non-idempotent writes risks double execution; use `ExecuteWithResilience` when explicitly needed |
-| Queries inside transactions / `ToPageAsync` / raw SQL family | Direct | Retrying inside a transaction masks the root cause with secondary exceptions |
-
-The per-query constant overhead of resilience on read-only queries is about 272 B allocated, independent of row count (+8% single-row, +0.2% at a thousand rows); `MaxRetries=0` + `CircuitBreakerThreshold=0` gives a fully direct path at the cost of losing timeout exceptions tagged `PalORM.InfrastructureTimeout`.
-
-PG transaction-scoped advisory locks (`TryAcquireXactLockAsync` is the non-blocking variant; must be called inside a transaction — acquiring outside one releases immediately and reports an explicit error):
-
-```csharp
-await db.WithTransaction(async ct =>
-{
-    await db.AcquireXactLockAsync(resourceKey, ct);
-    // critical section...
-});
-// the lock is released automatically when the transaction ends
-```
-
-### Cross-cutting concerns
-
-```csharp
-// Audit interceptor (v5.0): with logParameters:true, parameter values of [SensitiveData] columns are masked automatically
-var db = await DataSession<PostgreSqlProvider>.CreateAsync(new DbOptions
-{
-    ConnectionString = connectionString,
-    Interceptors = [new AuditInterceptor(loggerFactory.CreateLogger("Audit"))],
-    SessionSetupSql = "SET TIME ZONE 'UTC'; SET search_path TO 'app, public'"
-});
-```
-
-⚠️ `AuditInterceptor` coverage: entity SELECT pipeline, QueryBuilder UPDATE, and `ExecuteAsync` (integrated in v5.6.0); `InsertAsync`/`DeleteAsync`/`SaveAsync`/the Bulk family/stored procedures/migrations produce no audit records — for complete write auditing use database-level auditing or OpenTelemetry.
-
-Other cross-cutting capabilities: `[SoftDelete]` automatic WHERE filtering, `[TenantAware]` + `WithTenant(id)` single-database column isolation (cache keys automatically prefixed `__t:{tenantId}:`; `IgnoreFilters()` uses a separate `__all__:` namespace), `[ConcurrencyCheck]` optimistic locking, `ForRead` read/write splitting. All 23 annotations and execution-method details: [API reference](docs/API参考.md) (Chinese).
-
-### Raw SQL and SQL files
-
-```csharp
-var count = await db.ScalarAsync<long>($"SELECT COUNT(*) FROM users WHERE email LIKE {"%@example.com%"}");
-```
-
-SQL files are embedded at compile time, validated for existence, and can extract dialect sections on demand:
-
-```csharp
-public static partial class Reports
-{
-    [SqlFile("Reports/MonthlySales.sql")]
-    public static partial string MonthlySales();
-
-    // Provider = "pg" extracts only the -- @pg dialect section inside the file
-    [SqlFile("Reports/Sales.sql", Provider = "pg")]
-    public static partial string SalesPg();
-}
-
-// MonthlySales() returns the compile-time-embedded SQL text (the generator validates the file exists),
-// executed via QueryAsync / ScalarAsync and friends
-```
-
-`[SqlTemplate]` promotes an interpolated string into a template constant (the method must be parameterless and non-generic; interpolation holes may only reference statically resolvable symbols), so repeated SQL skips per-call string construction, pairing with the query builder's `.AsPrepared()` for `DbCommand.PrepareAsync` pre-compilation:
-
-```csharp
-public static class UserQueries
-{
-    [SqlTemplate("ActiveUsers")]
-    public static FormattableString ActiveUsers()
-        => $"SELECT * FROM users WHERE active = 1 AND deleted_at IS NULL";
-}
-
-// The template method returns a FormattableString — feed it straight to the raw-SQL family
-var users = await db.QueryAsync<User>(UserQueries.ActiveUsers());
-```
-
-PG-specific: `WhereJson` (JSONB path queries), `PgNotificationListener` (async NOTIFY/LISTEN listener with automatic reconnection), and `NotifyAsync` (parameterized `pg_notify()` sending).
-
-### Stored procedures and health checks
-
-```csharp
-// Stored procedures: typed input/output parameters, procedure-name allowlist validation, single-use contract
-var sp = db.StoredProc("sp_transfer_stock")
-    .WithParam("from_sku", fromSku)
-    .WithParam("qty", qty)
-    .WithOutputParam<int>("rows_affected");
-int affected = await sp.ExecuteAsync(ct);             // returns affected rows
-int? moved = sp.GetOutputValue<int>("rows_affected"); // typed output-parameter retrieval
-
-// Stored-procedure result sets materialize directly
-List<StockRow> rows = await sp.QueryAsync<StockRow>(ct);
-
-// Health check: SELECT 1 probe (error messages expose only the exception type name, preventing topology leaks)
-HealthResult health = await db.HealthCheckAsync();
-
-// Unique-key violations translate uniformly across dialects (no driver error-code memorization)
-try { await db.InsertAsync(user); }
-catch (UniqueConstraintViolationException) { /* email already registered */ }
-
-// Optimistic-lock conflicts (version mismatch on UpdateAsync of a [ConcurrencyCheck] entity)
-try { await db.UpdateAsync(order); }
-catch (ConcurrencyConflictException) { /* re-read and merge */ }
-```
-
-When you need driver-native capabilities, `db.GetRawConnection()` returns the underlying `DbConnection` escape hatch.
-
-### Scaffold tool
-
-Reverse-generate entities from an existing database:
-
-```bash
-dotnet run --project tools/PalORM.Scaffold -- <connection-string> --dialect sqlite|pg|mysql [--namespace NS] [--output DIR]
-```
-
-Schema-to-C#-entities for all three providers, 40+ type mappings (`uuid` → `Guid`, `jsonb` → `string`, `bytea` → `byte[]`, `date` → `DateOnly`, `time` → `TimeOnly`).
-
-### Bulk API selection cheat sheet
-
-| Scenario | Use | Avoid | Why |
-|------|-----|------|------|
-| Bulk insert, no ID backfill needed | `BulkInsertAsync` | row-by-row / `SessionBatch` | Fastest path per dialect (COPY / LOAD DATA / row-prepared); measured 8.4× vs row-by-row for 100 rows in a transaction |
-| Bulk insert with per-row identity backfill | `BulkMergeAsync` (default-key rows backfill) or `SessionBatch` | `BulkInsertAsync` | COPY / LOAD DATA do not backfill IDs |
-| Mixed statements or per-row control | `SessionBatch` (packed DbBatch) | row-by-row round trips | Multiple statements per round trip; SQLite 20 statements per batch |
-| Bulk update by non-key columns (different values per row) | `BulkUpdateBatchAsync` | row-by-row | Single multi-row SET statement (PG `FROM VALUES` / MySQL `JOIN VALUES ROW`) |
-| Bulk update of optimistic-lock entities | `BulkUpdateAsync` | `BulkUpdateBatchAsync` | UPSERT/single-statement shapes cannot verify versions per row; DbBatch packing preserves semantics |
-| Insert-or-update (update on key conflict) | `BulkMergeAsync` | hand-written ON CONFLICT | Tenant entities are automatically scoped to the current tenant (cross-tenant hits match 0 rows) |
-| Large key-set deletes (tens of thousands and up) | `BulkDeleteAsync` | per-row Delete | SQLite json_each single server-side-expanded parameter (no parameter-limit batching) / PG = ANY array / MySQL IN batched by limit, one transaction over the whole call, parameter objects reused across batches |
-
-## ✅ Best-practice cheat sheet
-
-Grouped by frequency; detailed rationale at each linked section:
-
-**Session and connections**
-- Reuse one `DataSession` per scope; do not `CreateAsync` per operation (from the 3rd same-shape operation the session reuses the command and parameter slots automatically)
-- Web/API request-per-session deployments should use `DataSessionPool` (create the pool at startup, `RentAsync` to rent, `DisposeAsync` to return): reuse slots surviving across rentals is the core pooling benefit; without pooling they never activate in that shape
-- Pre-warm the connection pool at startup with `PreWarmAsync` (remote connection setup measured ~8.5 ms each), paired with `MinPoolSize` to stay warm
-- High-frequency single-key lookups use `GetAsync` (25~30% faster and 880 B cheaper than the chained equivalent); use `From<T>()` only with filter conditions
-- With `ReadConnectionString` configured, put report/list queries on `.ForRead()` explicitly; replication-lag-sensitive strong reads stay on the primary
-- Declare `await using (db.ForParallelReads())` before concurrent queries; inside the scope `GetAsync` and the query family use the scope-local read pool (up to 8 connections); writes that overlap an in-flight read are rejected by the single-operation gate
-- A "not registered" error for cross-assembly models: each model assembly registers via `ModuleInitializer` on first touch, so make sure entity types are genuinely referenced (instantiation/member access both count as touching)
-
-**Queries and result sets**
-- Stream unbounded tables with `QueryAsyncEnumerable<T>` (peak memory O(1)) instead of `ToListAsync`
-- Deep paging uses `ToPageAsync` keyset cursors, not large OFFSETs (scan volume grows linearly with offset)
-- Filter large key sets with `WhereIn`/`WhereNotIn` (automatic 500-key batching, empty sets safely false; the total bind-parameter count is still bounded by the dialect, SQLite 999 / general 65535, and exceeding it throws `ArgumentException` up front — use a temp-table JOIN for larger sets)
-- Hoist hot-path `OrderBy`/`Select` expressions to static fields (saves 512 B + 0.5~1.6 µs per call)
-- Preview SQL with `AsDryRun()`/`ToSql` (SQL + parameters, no execution) when troubleshooting; in production, enable AutoTagging (`PalORMAutoTagging` build switch) to auto-inject "file:line member" comments into SQL
-- `Include`/`ThenInclude` generate JOINs without navigation assembly (group by parent yourself); for column-trimmed materialization use `[Projection]` DTOs + `QueryAsync<T>` (`Select` projection only works with DryRun/ToSql)
-- `WithCache` is opt-in per query (off by default); without an injected `DbOptions.QueryCache` it uses the process-wide default instance (1024 entries, tenant-isolated by the `__t:` prefix); inject an independent instance to control capacity/TTL per tenant; TTL is eventually consistent, use `db.EvictQueryCache()` to narrow the read-after-write window
-
-**Writes and bulk operations**
-- Pick bulk APIs by the cheat sheet above; never loop `InsertAsync` (round trips are an order-of-magnitude difference)
-- Catch `UniqueConstraintViolationException` for unique-key conflicts (unified across dialects, no driver error codes to memorize); catch `ConcurrencyConflictException` for optimistic-lock conflicts (re-read, merge, retry)
-- Never call `BulkUpdateBatchAsync` on `[ConcurrencyCheck]` entities (single-statement shape cannot verify per-row versions; PALORM031 already blocks it at compile time); use `BulkUpdateAsync` (packed DbBatch preserves semantics)
-- `BulkInsertAsync` does not backfill auto-increment IDs (COPY / LOAD DATA contract); for per-row backfill use `BulkMergeAsync` (default keys go row-by-row) or `SessionBatch`
-- Declare nullable properties for columns that may hold NULL (`string?`); non-nullable properties fail loudly with `SqlNullValueException` on NULL (never silently null)
-- Mark sensitive columns with `[SensitiveData]` (`Set()` values for those columns are masked in audit logs; values in hand-written Where SQL have no column mapping and are not masked); do not rely on automatic retry for non-idempotent writes (write paths are direct), wrap with `ExecuteWithResilience` only after assessing duplication risk
-
-**Transactions**
-- Inside a transaction prefer `BulkInsertAsync` over `SessionBatch` (100 rows: 5.4ms vs 16.8ms)
-- Queries and raw SQL inside transactions are not retried automatically (retries would mask the root cause with secondary exceptions); use `WithTransactionRetry` for transaction-level tolerance (replays the whole transaction on dialect transient codes) with an idempotent callback (at-least-once contract)
-- Nested transactions are unsupported (a second `BeginTransactionAsync` throws loudly); use savepoints `SavepointAsync`/`RollbackToAsync` for partial rollback inside long transactions
-- After adopting an external transaction via `UseTransaction`, using the session after the external Dispose fails loudly (no silent auto-commit)
-
-**Multi-tenancy and cross-cutting concerns**
-- Call `WithTenant(id)` right after creating a session for `[TenantAware]` entities, before the first query (cache-key prefixes follow the tenant)
-- `InsertAsync`/`BulkInsertAsync`/`BulkMergeAsync` add no tenant predicate: the caller must assign `tenant_id` (PALORM040 only catches nullable columns); the tenant column is immutable in Update/BulkUpdate and UPSERT conflict updates (prevents cross-tenant moves) — use raw SQL for a deliberate migration
-- Use `IgnoreFilters()` for cross-tenant administrative queries; it switches the session to the unfiltered view and there is no public reset API, so use a separate session afterwards (renting again from the pool is enough) rather than continuing tenant-scoped work on the same session
-- `AuditInterceptor` covers the entity SELECT pipeline / QueryBuilder UPDATE / `ExecuteAsync`; `InsertAsync`/`DeleteAsync`/the bulk family/stored procedures produce no audit records — use database-level auditing or OpenTelemetry for full write auditing
-- With the PG tuning `NoResetOnClose=true`, raw-SQL `SET`s/temp tables stay visible across pool tenants (ITM-652): use a dedicated connection (`Max Pool Size=1`) or an explicit `DISCARD` when isolation is needed
-
-**AOT and deployment**
-- `[OwnedJson]` object shapes must pair with a source-generated System.Text.Json `JsonSerializerContext` (a hard AOT-safety requirement; missing contexts fail at compile time with PALORM008-010)
-- Enable `<ServerGarbageCollection>true</ServerGarbageCollection>` on high-throughput servers; set `GarbageCollectionHeapHardLimit` in containers to prevent OOM (allocation numbers are unchanged under Server GC; GC frequency and pause distribution differ)
-- When deploying a single dialect, set the MSBuild property `PalORMTargetDialects` to trim the CRUD SQL emission surface (DDL always emits all dialects); AOT publishing needs ~4 GB of memory (the ILC compiler)
-
-**Operations and troubleshooting**
-- Use `DbOptions.Production` in production (resilience and pooling presets included); override only what you actually need
-- For short-lived per-request sessions: the `Production` preset already defaults to `CircuitBreakerScope.Process` (failures accumulate across sessions, so a persistently failing database trips the breaker and requests fail fast); when building `DbOptions` by hand, set `CircuitBreakerScope.Process` explicitly, Session-scope counts die with the session, so with per-request sessions the threshold is practically unreachable
-- Wire `HealthCheckAsync` into health-check endpoints (SELECT 1 probe; error messages expose only the exception type name, preventing database-topology leaks)
-- Wire observability into OTel: `WithTracing` + `WithMetrics` (counters `palorm.query.executions`/`palorm.query.duration`; the query cache adds four `palorm.cache.*` metrics)
-- Timeout exceptions tagged `PalORM.InfrastructureTimeout` are infrastructure-side (network/server): check the environment before the code; classify transient faults with the `Data["PalORM.IsTransient"]` marker
-- On MySQL, check server-side `max_allowed_packet` first when bulk writes report `ER_NET_PACKET_TOO_LARGE`; LOAD DATA falling back to multi-value INSERT when `local_infile` is off is expected behavior (not an error)
+`BulkInsertAsync` uses each dialect's fastest write shape and does not return generated keys; use `BulkInsertReturningAsync` when you need them back. `BulkMergeAsync` batches default-key new rows through multi-row `INSERT ... RETURNING` on PG/SQLite and row-by-row on MySQL; `[ConcurrencyCheck]` entities stay row-by-row.
 
 ## 🔧 Configuration
 
-> Start from the three presets (Development / Production / Testing); override any of the 24 settings as needed. Connection-string auto-tuning only fills driver defaults and never overrides explicit values.
-
-### Presets
+> Start from the three presets (Development / Production / Testing); override any of the 30 settings as needed, connection-string auto-tuning only fills driver defaults. Full list: [configuration reference](docs/配置参考.md) (Chinese).
 
 ```csharp
 var dev  = DbOptions.Development(connectionString);            // development
@@ -747,219 +356,47 @@ var test = DbOptions.Testing(connectionString);               // testing (zero r
 var env  = DbOptions.FromEnvironment("PALORM_CONNECTION");    // environment variables (Docker/K8s friendly)
 ```
 
-Environment variables supported by `FromEnvironment`: `PALORM_CONNECTION` (required), `PALORM_READ_CONNECTION`, `PALORM_COMMAND_TIMEOUT`, `PALORM_CONNECTION_TIMEOUT`, `PALORM_MAX_RETRIES`, `PALORM_CIRCUIT_BREAKER_THRESHOLD`, `PALORM_MAX_POOL_SIZE`; the result is `Validate()`d automatically so invalid values fail at startup.
+`FromEnvironment` reads `PALORM_*` variables (`PALORM_CONNECTION` required) and validates them at startup; full list in the [configuration reference](docs/配置参考.md) (Chinese).
 
-### Options
+## Database compatibility
 
-**Connection & pooling**
+| Database | Verified | Driver | Floor |
+| --- | --- | --- | --- |
+| PostgreSQL | **18.6** (CI `postgres:18`) | Npgsql 11.0.0 | none; the source does no version probing, so the real floor follows the SQL used (Binary COPY, JSONB `->>`, `pg_advisory_xact_lock`) |
+| MySQL | **8.4.11** (CI `mysql:8.4`) | MySqlConnector 3.0.0 | **8.0.19** (`UPDATE JOIN VALUES ROW`); older servers fall back to `CASE WHEN`, and the version parser accepts 5.7 strings |
+| SQLite | **3.54.1** (SQLite3MC 2.7.1) | Microsoft.Data.Sqlite.Core 11.0.0 | **3.35+** (`INSERT ... RETURNING`, declared unconditionally); bulk delete `json_each` uses a runtime probe and falls back to `IN` |
 
-| Property | Type | Default | Notes |
-|---|---|:---:|---|
-| `ConnectionString` | `string` (required) | — | Primary connection string, supports `$ENV:VAR` references |
-| `ReadConnectionString` | `string?` | null | Read-replica string; `ForRead()` routes automatically when set |
-| `MaxPoolSize` | `int` | 100 | Pool upper bound (ignored for SQLite) |
-| `MinPoolSize` | `int` | 0 | Warm-connection floor (0=driver default) |
-| `PoolIdleTimeoutSeconds` | `int` | 0 | Idle timeout seconds (0=driver default) |
-| `PoolLifetimeMinutes` | `int` | 60 | Max connection lifetime; force-rebuilt on expiry |
-| `PoolConnectionValidationInterval` | `TimeSpan` | 30s | Liveness-probe interval on rentals (0=off) |
+> Verified versions come from CI. The MySQL 8.0.19 and SQLite 3.35 floors are syntax branches visible in the source; SQLite `json_each` and MySQL `JSON_TABLE` (8.0.4+) use a runtime engine capability probe and fall back when unavailable; PostgreSQL is not version-checked.
 
-**Timeouts, retries, breaker**
-
-| Property | Type | Default | Notes |
-|---|---|:---:|---|
-| `ConnectionTimeout` | `TimeSpan` | 15s | Connection establishment timeout (including retries) |
-| `CommandTimeout` | `TimeSpan` | 30s | Command execution timeout; sub-second values round up to 1 second |
-| `MaxRetries` | `int` | 3 | Max transient-failure retries (0=disabled, cap 10; read pipeline only) |
-| `RetryBackoff` | `Func<int, TimeSpan>?` | 100→200→400ms | Custom retry backoff (parameter = retry count) |
-| `OverallDeadline` | `TimeSpan` | Zero (off) | Total budget per operation; retries stop and a timeout is thrown on expiry |
-| `CircuitBreakerThreshold` | `int` | 5 | Consecutive-failure threshold (0=disable the breaker) |
-| `CircuitBreakerResetAfter` | `TimeSpan` | 30s | Wait before the breaker moves to half-open |
-| `CircuitBreakerScope` | `CircuitBreakerScope` | Session | Breaker scope (Session/Process, see notes) |
-
-**Session & behavior**
-
-| Property | Type | Default | Notes |
-|---|---|:---:|---|
-| `SessionSetupSql` | `string?` | null | SQL executed when the primary connection first activates (semicolon-separated) |
-| `ReadSessionSetupSql` | `string?` | null | Same for read-replica connections (once per session) |
-| `Interceptors` | `IReadOnlyList<IQueryInterceptor>?` | null | Query interceptors, ascending `Priority` order |
-| `ValidateQueryColumnOrder` | `bool` | true | First-row column-order check on `QueryAsync` (see notes) |
-| `UseSynchronousRowRead` | `bool` | false | Materialized reads use sync `Read()` (recommended on MySQL, see notes) |
-| `PrepareCacheSize` | `int` | 100 | PG AutoPrepare cache capacity (0=disable; other dialects ignore) |
-| `PrepareThreshold` | `int` | 2 | PG auto-prepare threshold for repeated SQL (min 1; other dialects ignore) |
-| `QueryCache` | `IQueryCache?` | 1024 entries | Query cache (process-wide shared by default) |
-| `LoggerFactory` | `ILoggerFactory?` | null | When set, `DataSession` creates `ILogger`s |
-
-Notes (mechanics):
-
-- `OverallDeadline`: unset, worst-case wall clock ≈ (MaxRetries+1)×CommandTimeout+Σbackoff (about 120 s with defaults); should exceed a single `CommandTimeout`. On expiry a `TimeoutException` tagged `PalORM.InfrastructureTimeout` is thrown.
-- `CircuitBreakerScope`: Session counts failures per session (fine for long-lived sessions); Process accumulates across sessions keyed by (Provider, connection string, threshold, cooldown) and is mandatory for short-lived per-request sessions, otherwise the breaker can never trip. The `Production` preset already defaults to `Process`.
-- `MinPoolSize` / `PoolIdleTimeoutSeconds`: 0=keep driver default (Npgsql 300s / MySqlConnector 180s); only positive values override. Positive floors eliminate latency spikes from rebuilding connections on bursts, at the cost that the first query after an idle expiry rebuilds a physical connection (measured cross-subnet `SELECT 1`: 0.3 ms pooled vs 13.5 ms fresh; IdleTimeout defaults to 0 since v5.6.0).
-- `RetryBackoff`: default backoff includes 50~100% jitter; negative values throw.
-- `UseSynchronousRowRead`: measured on MySQL at ~998 vs 1846~2043 ns/row; SQLite is always synchronous (in-process engine); streaming APIs are always async; validate thread-pool pressure on high-concurrency servers first.
-- `ValidateQueryColumnOrder`: disable when using column aliases/expression columns.
-- `QueryCache`: inject an independent instance for session/tenant-level isolation (must be thread-safe).
-
-> **SQLite concurrent-write scalability** (measured 2026-09-21): under an 80/20 read/write mix, SQLite throughput drops 69% from 1 to 8 threads (WAL single-writer model; raw ADO.NET control shows the same −69%, not a PalORM-introduced lock); PostgreSQL +7.2× and MySQL +4.6× over the same range. Choose PG/MySQL for high-concurrency writes; SQLite fits read-heavy or low-concurrency-write embedded scenarios. Details: [architecture doc](docs/架构设计.md) (Chinese).
-
-### Connection-string auto-tuning
-
-Applied at `CreateConnection`; defaults are overridden only when the user has not set a value explicitly.
-
-**PostgreSQL** (6 settings):
-
-| Parameter | Default → tuned | Benefit |
-|------|:---:|------|
-| `MaxAutoPrepare` | 0 → 100 | Automatic prepared statements, −30~50% query latency |
-| `AutoPrepareMinUsages` | 5 → 2 | Prepare from the 2nd execution |
-| `NoResetOnClose` | false → true | Skip DISCARD ALL on return, +30% localhost throughput |
-| `ReadBufferSize` | 8192 → 16384 | Large result-set throughput |
-| `WriteBufferSize` | 8192 → 16384 | Large-value write throughput |
-| `Enlist` | true → false | Skip TransactionScope checks |
-
-**MySQL** (5 settings):
-
-| Parameter | Default → tuned | Benefit |
-|------|:---:|------|
-| `AutoEnlist` | true → false | Skip TransactionScope |
-| `ConnectionReset` | true → false | Skip COM_RESET_CONNECTION |
-| `CancellationTimeout` | 2 → 5 | Prevent connection leaks |
-| `AllowLoadLocalInfile` | false → true | Prerequisite for MySqlBulkCopy |
-| `ServerRedirectionMode` | Disabled → Preferred | Direct connection on Azure MySQL |
-
-**SQLite PRAGMA** (9 settings):
-
-| PRAGMA | Default → tuned | Benefit |
-|------|:---:|------|
-| `busy_timeout` | 0 → 5000ms | Concurrent-write BUSY waits inside the engine |
-| `synchronous` | FULL → NORMAL | Safe under WAL, fewer fsyncs |
-| `cache_size` | 2MB → 64MB | Read-heavy improvement |
-| `temp_store` | DEFAULT → MEMORY | Temp tables in memory |
-| `wal_autocheckpoint` | 1000 → 1000 | Explicitly pinned to prevent drift |
-| `journal_size_limit` | -1 → 64MB | Prevent unbounded WAL growth slowing checkpoints |
-| `mmap_size` | 0 → 256MB | File-database I/O speedup (skipped for `:memory:`) |
-| `analysis_limit` | 1000 → 400 | Caps optimize/ANALYZE sampling cost |
-| `optimize` | 0 → 0x10002 | Automatic statistics optimization on connection open (official recommendation for long-lived connections; sampling cost bounded by `analysis_limit`); file databases only — memory DBs have no persistent statistics face and read-only connections would hit `SQLITE_READONLY` |
-
-The session-state leakage trade-off of `NoResetOnClose=true` (raw-SQL SET/temp tables visible across pool tenants) is documented as ITM-652: when isolation is needed, use a dedicated connection (`Max Pool Size=1` in the connection string) or an explicit `DISCARD`.
-
-### Advanced recipes
-
-**SQLite** (executed via `DbOptions.SessionSetupSql`; can override the defaults above):
-
-| Scenario | Recipe | Notes |
-|------|------|------|
-| Bulk/large-row workload database creation | `PRAGMA page_size=16384` | Must take effect before the database is first created; silent no-op on existing databases |
-| Read-heavy | `PRAGMA mmap_size=1073741824` | Raise to 1GB (engine cap 2GB−64KB) |
-| Delete-heavy | `PRAGMA secure_delete=OFF` | Removes write amplification from zeroing freed pages; deleted content is no longer zeroed — forensic residue on encrypted databases |
-| Local resilience passthrough | `MaxRetries = 0` | Local BUSY is already absorbed by `busy_timeout`; the resilience machinery is pure overhead on a local database at RTT≈0. Keep the default for remote databases |
-
-**PostgreSQL** (enabled explicitly at the connection-string level; each has trigger conditions and trade-offs):
-
-| Scenario | Recipe | Notes |
-|------|------|------|
-| Local/same-container PG | `Host=/var/run/postgresql` | Unix domain socket instead of TCP (Npgsql official performance docs); a `Host` starting with a slash or drive letter is parsed as a socket directory |
-| GSS negotiation tail latency | `GssEncryptionMode=Disable` | Measured (2026-09-26, Npgsql 10.0.3 × PG 18.4): median connection time unchanged, tail 149ms → ≤21ms; a security policy change — only use when the server does not require GSS encryption |
-| Bulk writes to non-critical tables | `SET LOCAL synchronous_commit TO off` as the first statement in the transaction | PG official docs §28.4: the biggest application-level lever for short-transaction throughput; a crash loses the most recent ~600ms of commits (no data corruption). Acceptable for event logs/caches, not for ledgers; explicit opt-in — PalORM never enables it by default |
-
-**MySQL** (server/DBA decisions or explicit operations):
-
-| Scenario | Recipe | Notes |
-|------|------|------|
-| Planner statistics refresh | `ANALYZE TABLE name` (via `ExecuteAsync`) | InnoDB auto-recomputes at 10% row-count change by default — manual runs rarely needed; MigrateAsync does not run it |
-| Bulk-write commit tail latency | `innodb_flush_log_at_trx_commit=2` (server global) | Commits write only to the OS cache without fsync; a crash loses the most recent ~1 second of commits; same criteria as PG `synchronous_commit=off` |
-| Lock waits | No configuration needed | `innodb_lock_wait_timeout` (default 50s) + PalORM resilient retry (deadlock 1213 / lock wait 1205) as two layers of protection |
-| Bulk-write packet limit | Server `max_allowed_packet` ≥ 16MB | LOAD DATA and large parameter batches can reach several MB per packet; exceeding it raises `ER_NET_PACKET_TOO_LARGE` or drops the connection silently — check the server value first when this error appears |
-| Bulk-write LOAD DATA switch | Server `local_infile=ON` | Missing either falls back to multi-value INSERT (detection cached per connection for 60s); locally measured LOAD DATA is 1.39× faster than multi-value INSERT, with a larger gap on remote databases (official benchmarks in the 4~5× range) |
-| Multi-row inserts inside a transaction | Prefer `BulkInsertAsync` | Same transaction, 100 rows: row-by-row 45.7ms → BulkInsert 5.4ms (8.44×) → `SessionBatch` 16.8ms; use SessionBatch only when you need per-row identity backfill or mixed statements |
-| Sort/join memory buffers | `sort_buffer_size` / `join_buffer_size` ≥ 256KB (the default) | For remote large result sets / million-row sorted joins, first confirm no `Using filesort` via `EXPLAIN`, then adjust as needed (DBA decision) |
-| Isolation level RR→RC | `WithIsolationLevel(IsolationLevel.ReadCommitted)` | The engine default RR (gap locks) amplifies hot-row lock contention; the trade-off is a change in MVCC snapshot semantics — a business decision |
-
-## 🔄 Upgrade guide
-
-> Ordered newest first; for data-correctness fixes read the matching section first.
-
-### Upgrading from 6.3.x to 6.4.0: Production preset breaker scope change
-
-Starting with 6.4.0, the `DbOptions.Production` preset explicitly sets `CircuitBreakerScope = Process` (previously Session):
-
-- **What changes**: with the `Production` preset, breaker failure counts accumulate across sessions keyed by (Provider, connection string, threshold, cooldown). Under per-request sessions, a persistently failing database now trips the breaker and requests fail fast, instead of the previous shape where every request retried 5 times and failed on its own while the breaker never tripped.
-- **Unchanged**: bare `new DbOptions { ... }` still defaults to `Session`; long-lived sessions and test scenarios see no change.
-- **Multi-tenant note**: tenants sharing one connection string share the breaker; deployments needing tenant-level isolation should use separate connection strings, or fall back explicitly with `with { CircuitBreakerScope = CircuitBreakerScope.Session }`.
-
-### Upgrading from 6.2.x and earlier to 6.3.x (data-correctness fix — strongly recommended)
-
-6.3.0 fixes **R-UNNESTB: silently wrong row counts from the PG auto-prepare × command-reuse-slot interaction** (affects 5.7.0 ~ 6.2.0, seven versions); 6.3.1 additionally restores the pooled BulkDelete IN-form performance on top (20K keys at the 37 ms fast band, 0.55× the floor, see [Performance](#-performance)). R-UNNESTB trigger: `MaxAutoPrepare` enabled in the connection string (PalORM's default tuning sets it to 100) plus a third and subsequent equal-length bulk batch in the same session; the consequence is that from the third batch on, the second batch's parameters are silently re-sent (bulk deletes miss rows, bulk UPSERTs write wrong keys) with no exception and no warning.
-
-- **Upgrading to 6.3.1** fixes it completely (parameter objects stay stable from creation to release, so the auto-prepare cache never holds a stale reference)
-- **Hotfix if you cannot upgrade yet**: add `MaxAutoPrepare=0` to the connection string (costs the auto-prepare latency win; 0 is the Npgsql default)
-- Exposure check: if historical workloads matched the trigger conditions, reconcile the affected tables' bulk-operation results (row counts / key sets)
-
-6.3.0 also moves three PG bulk-write paths to array form (`UPDATE FROM VALUES(...)` UNNEST and `DELETE ... = ANY(array)`, −40~74% latency on the bulk family) with no behavioral break.
-
-### Upgrading from 5.x to 6.0
-
-<details>
-<summary><b>Four breaking changes (full table in ADR-N)</b></summary>
-
-| Removal / change | Migration action |
-|-----------|---------|
-| `IRowFactory<T>` interface | None — zero implementations and zero consumers; if external code referenced it (no official usage exists), delete the reference |
-| `DataSession.DiffAsync<T>()` | Switch to `ValidateSchemaAsync<T>()`; prepend `[DIFF]` yourself if needed |
-| `DbOptions.NamingConvention` (incl. `ApplyNaming`) | **Just delete the setting — it never took effect** (column mapping is compile-time via `[Table]`/`[Column]`); use `[Column("...")]` to rename |
-| `DbOptions.PoolExplicitlyConfigured` | None — an internal marker with zero readers; `WithPool`/`PALORM_MAX_POOL_SIZE` behavior unchanged |
-| `[Column]` `Length/Precision/Scale`: `int?` → `int` (0 = unset) | None — `[Column(Length = 64)]` never compiled in 5.x (CS0655); the syntax becomes usable and DDL-relevant in v6.0 |
-
-Full breaking-change table: [ADR-N: v6.0 breaking changes](docs/adr/ADR-N-v6.0-破坏性变更汇总.md) (Chinese).
-
-</details>
-
-Full version history: [CHANGELOG.md](CHANGELOG.md) (Chinese).
-
-## 🧰 Development
-
-> Build environment, project layout, and the registration contract; full build paths and commit defenses live in [CONTRIBUTING.md](CONTRIBUTING.md).
-
-### Requirements
-
-| Dimension | JIT runtime | Native AOT publish |
-|------|:---:|:---:|
-| CPU architecture | x64 / ARM64 | x64 verified (ARM64 untested), RID required (`-r win-x64` / `linux-x64`) |
-| Memory | 256 MB | 4 GB (ILC compiler; runtime needs only ~100 MB) |
-| Disk | 50 MB | 100 MB, SSD recommended (ILC writes many temp files; HDD compiles 5-10x slower) |
-
-Software: .NET SDK 11.0.100-rc.2+ (pinned by `global.json`) · C# `latest` · Windows 10+ / Linux / macOS · Visual Studio 2026 / Rider / VS Code (Roslyn source generator support required).
-
-### Project structure
-
-```
-PalORM.Core           Runtime core (DataSession / QueryBuilder / Resilience / IQueryInterceptor)
-PalORM.PostgreSql     Npgsql adapter + JSONB / NOTIFY / Binary COPY / AdvisoryXactLock
-PalORM.MySql          MySqlConnector adapter + MySqlBulkCopy
-PalORM.Sqlite         MDS + SQLite3MC adapter + PRAGMA tuning
-PalORM.SourceGen      Roslyn IIncrementalGenerator (netstandard2.0 compiler plugin)
-PalORM.Testing        Test helpers (TestEnvironment / TestDb)
-```
-
-**Cross-assembly registration contract**: each model assembly's generated output registers with `PalORM_Runtime` via `ModuleInitializer` when that module is first touched (any member called, type instantiated, or static field accessed). Referencing a library assembly without ever touching any of its types means its entities are not registered — consumers across assemblies must ensure entity types are actually referenced.
-
-### Build, test, and benchmark
-
-SQLite tests run out of the box (no external database needed); PG/MySQL integration tests require external databases. Build paths, local commit gates, and the benchmark environment (BenchmarkDotNet local fork) are described in [CONTRIBUTING.md](CONTRIBUTING.md); architecture decisions in [docs/架构设计.md](docs/架构设计.md) and [docs/adr/](docs/adr/) (Chinese).
+> Verified versions are what CI runs; floors are syntax limits visible in the source. Build and benchmark environment: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 🤝 Contributing
 
-Issues and PRs are welcome. Before submitting, run the relevant test suites and keep zero warnings (`TreatWarningsAsErrors`); performance-related changes should include before/after benchmarks. See [CONTRIBUTING.md](CONTRIBUTING.md) for the detailed workflow.
+Issues and PRs are welcome; keep zero warnings (`TreatWarningsAsErrors`) and attach before/after benchmarks for performance changes. Workflow: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## 💬 Community
+
+<div align="center">
+
+<img src="docs/qq-group.jpg" width="260" alt="QQ group QR code: C#/.NET New Tech Exchange Group (group no. 1125599744)">
+
+**C#/.NET New Tech Exchange Group** (group no. **1125599744**)
+
+</div>
+
+## 🤖 AI-generated code
+
+All code in this project is generated by AI.
+
+This is an experimental project and is not recommended for production use.
 
 ## 📄 License
 
 [Apache-2.0](LICENSE)
 
-Released versions up to and including v6.7.0 remain under AGPL-3.0-only;<br>
-versions from v6.8.0 onward are uniformly released under Apache-2.0.
+Licensing is divided by release version, not by when code was introduced:
 
-<div align="right">
+- v6.7.0 and earlier released versions: AGPL-3.0-only (a granted license is not revoked by a later relicense)
+- v6.8.0 (2026-10-26) and later released versions: Apache-2.0 (covers all source in that release, including code inherited from before 6.7)
 
-[⬆ Back to top](#palorm)
-
-</div>
+All source currently in this repository is licensed under Apache-2.0.

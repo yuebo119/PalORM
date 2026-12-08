@@ -1,14 +1,16 @@
+using System.ComponentModel;
 using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>批量写入骨架共享助手——三 Provider（SQLite/MySQL/PG）的 probe + cleanup 模式收敛。
+/// <summary>Internal contract: not a public API. 批量写入骨架共享助手——三 Provider（SQLite/MySQL/PG）的 probe + cleanup 模式收敛。
 /// <para><b>ITM-412 防漂移锚点</b>：此前 MultiValueBulkInsert 与 PostgreSqlProvider 各自复制
 /// ProbeBinderAsync + DisposePreservingAsync，两侧分叉即温床。本类作为单一实现点，修改一处全生效。</para>
 /// <para>异常保留模式：cleanup 失败的异常挂到主异常的 Data 字典（不替换原始失败）——
 /// 调用方可通过 Data 键追溯清理链。</para>
 /// <para><b>可见性</b>：标 public 而非 internal——PalORM.PostgreSql / PalORM.MySql / PalORM.Sqlite
 /// 是独立程序集，需跨程序集访问。仍是 PalORM 内部 API（不写入公共文档/不保证兼容）。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class BulkOperationFramework
 {
     /// <summary>批量写入共用的插入元数据前置守卫——审计 2026-09-19 PROV-010：四处同型守卫
@@ -18,8 +20,13 @@ public static class BulkOperationFramework
     /// <returns>已验证的写入元数据与表名（InsertColumns 非空）。</returns>
     public static (CrudMetadata Metadata, string TableName) EnsureInsertMetadata(Type entityType)
     {
-        if (!PalORM_Runtime.CrudMetadatas.TryGetValue(entityType, out CrudMetadata metadata)
-            || !PalORM_Runtime.TableNames.TryGetValue(entityType, out string? tableName)
+        ArgumentNullException.ThrowIfNull(entityType);
+        // L1（2026-12-06）：一次取注册表快照，替代 CrudMetadatas/TableNames 两次独立
+        // Volatile.Read + 属性判空——两次读之间若发生 Register/热重载，可能取到跨版本
+        // 混用的元数据与表名（与 Insert/Update 的 r19/ITM-703 单快照纪律对齐）。
+        PalORM_Runtime.RuntimeRegistryState state = PalORM_Runtime.CurrentState;
+        if (!state._crudMetadatas.TryGetValue(entityType, out CrudMetadata metadata)
+            || !state._tableNames.TryGetValue(entityType, out string? tableName)
             || metadata.InsertColumns.Count == 0)
             throw new InvalidOperationException(
                 $"Type '{entityType.Name}' has no generated insert metadata.");
@@ -45,6 +52,10 @@ public static class BulkOperationFramework
         string cleanupDataKey,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(conn);
+        ArgumentNullException.ThrowIfNull(binder);
+        ArgumentNullException.ThrowIfNull(typeName);
+        ArgumentNullException.ThrowIfNull(cleanupDataKey);
         DbCommand probeCommand = conn.CreateCommand();
         Exception? probeException = null;
         try
@@ -97,6 +108,8 @@ public static class BulkOperationFramework
         Exception? primaryException,
         string dataKey)
     {
+        ArgumentNullException.ThrowIfNull(resource);
+        ArgumentNullException.ThrowIfNull(dataKey);
         try { await resource.DisposeAsync().ConfigureAwait(false); }
         catch (Exception cleanupException) when (primaryException is not null)
         {
@@ -114,7 +127,10 @@ public static class BulkOperationFramework
     /// （无测试断言旧文案；InfrastructureTimeout 标记与调用方判定语义不变）。</para></summary>
     public static ValueTask CommitWithTimeoutAsync(
         DbTransaction transaction, int commandTimeoutSeconds, CancellationToken ct = default)
-        => TransactionCleanup.CommitWithTimeoutAsync(transaction, commandTimeoutSeconds, ct);
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        return TransactionCleanup.CommitWithTimeoutAsync(transaction, commandTimeoutSeconds, ct: ct);
+    }
 
     /// <summary>有界回滚的跨程序集入口——Provider 批量路径（PG COPY / MySQL LOAD DATA）复用 Core 的
     /// 单一实现（<see cref="TransactionCleanup.RollbackPreservingAsync"/>），不各自复制。
@@ -130,13 +146,24 @@ public static class BulkOperationFramework
         DbTransaction transaction, Exception primaryException,
         int rollbackTimeoutSeconds = TransactionCleanup.DefaultRollbackTimeoutSeconds,
         CancellationToken ct = default)
-        => TransactionCleanup.RollbackPreservingAsync(transaction, primaryException, rollbackTimeoutSeconds, ct);
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(primaryException);
+        return TransactionCleanup.RollbackPreservingAsync(
+            transaction, primaryException, rollbackTimeoutSeconds, ct: ct);
+    }
 
     /// <summary>失败提交后跳过回滚的裁决（ITM-870，r23）——Provider 批量路径（PG COPY / MySQL
-    /// LOAD DATA）的跨程序集入口，与 Core 的 MultiValueBulkInsert 同一语义：<b>服务端返回错误</b>的
-    /// COMMIT 已由服务端终止事务（PG/MySQL 文档口径），后续 RollbackAsync 只会得到
-    /// "transaction already completed" 噪音并多一次徒劳往返；连接类失败（取消/超时/IO）服务端状态
-    /// 未知，照常回滚。返回 true = 已在主异常 Data 标记跳过（调用方不再回滚）。</summary>
+    /// LOAD DATA）的跨程序集入口：<b>服务端返回错误</b>的 COMMIT 已由服务端终止事务（PG/MySQL
+    /// 文档口径），后续 RollbackAsync 只会得到 "transaction already completed" 噪音并多一次徒劳
+    /// 往返；连接类失败（取消/超时/IO）服务端状态未知，照常回滚。
+    /// <para><b>A3（2026-11-24）</b>：只服务网络方言，故固定传 <see cref="SqlDialect.PostgreSql"/>
+    /// ——该参数只用于 SQLite 例外判定（SQLite 恒不跳过），PG 与 MySQL 语义相同。
+    /// 本入口无 SQLite 调用方；SQLite 批量走 <c>RowPreparedBulkInsert</c> 并显式传 Sqlite。</para>
+    /// 返回 true = 已在主异常 Data 标记跳过（调用方不再回滚）。</summary>
     public static bool TrySkipRollbackAfterCommitFailure(Exception primaryException)
-        => TransactionCleanup.TrySkipRollbackAfterCommitFailureForException(primaryException);
+    {
+        ArgumentNullException.ThrowIfNull(primaryException);
+        return TransactionCleanup.TrySkipRollbackAfterCommitFailure(SqlDialect.PostgreSql, primaryException);
+    }
 }

@@ -28,22 +28,72 @@ _ = args.Length > 0 && args[0] == "--ci";
 
 Console.WriteLine("═══════ 断言强度扫描 ═══════");
 
-var behavioral = new Regex(@"\.(IsEqualTo|IsGreaterThan|IsGreaterThanOrEqualTo|IsLessThan|IsLessThanOrEqualTo|IsNotEmpty|IsTypeOf|Contains|StartsWith|EndsWith|Matches|IsEmpty|IsFalse|IsTrue|IsNull)\(", RegexOptions.Compiled);
-var assertRe = new Regex(@"\bAssert\w*[.(]|\bThrows(Async)?\s*[<(]|\.Verify\(", RegexOptions.Compiled);
-var testMethodRe = new Regex(@"\[Test\][^{]*?(?:async\s+)?(?:Task|void|ValueTask)\s+(\w+)\s*\([^)]*\)\s*(\{)", RegexOptions.Singleline | RegexOptions.Compiled);
-var helperMethodRe = new Regex(@"(?:async\s+)?(?:Task|void|ValueTask)\s+(\w+)(?:<[^>]*>)?\s*\([^)]*\)\s*(?:where[^{]*)?\{", RegexOptions.Singleline | RegexOptions.Compiled);
-var notnullRe = new Regex(@"\.IsNotNull\(\)", RegexOptions.Compiled);
+var behavioral = AssertionStrengthPatterns.Behavioral;
+var assertRe = AssertionStrengthPatterns.Assert;
+var testAttrRe = AssertionStrengthPatterns.TestAttr;
+// 方法签名头只匹配到 '(' 为止，参数表交给 FindCloseParen 按括号配平扫描。
+// 旧写法 `\([^)]*\)` 在含嵌套括号的参数上（如
+// Func<string, CancellationToken, ValueTask<(DialectScope Scope, IAsyncDisposable Owner)>>）
+// 会在第一个 ')' 处提前收口，`RunOneAsync` 这类 helper 因此漏登记，委托它的测试被误判零断言
+// （2026-11-04 CI 实测：PostgreSql/MySql_Contract_Holds 被误报）。
+var methodHeadRe = AssertionStrengthPatterns.MethodHead;
+var notnullRe = AssertionStrengthPatterns.NotNull;
 
 var weakNotnull = new List<string>();
 var zeroAssert = new List<string>();
 
-foreach (var path in Directory.EnumerateFiles("test", "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+// --self-check（2026-11-04，GATE-1）：合成好/坏测试文本自证扫描判据——
+// 只含 IsNotNull 的坏文本必须被判出（弱断言或零断言），含行为断言的好文本必须干净。
+if (args.Length == 1 && args[0] == "--self-check")
 {
-    var rel = path.Replace('\\', '/');
-    if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
-    var lines = File.ReadAllLines(path);
-    var text = string.Join("\n", lines);
+    return SelfCheck();
+}
 
+int SelfCheck()
+{
+    var badWeak = new List<string>();
+    var badZero = new List<string>();
+    const string badText = @"
+public sealed class ZzSelfCheckProbe
+{
+    [Test]
+    public async Task Bad_OnlyNotNull()
+    {
+        var x = Make();
+        await Assert.That(x).IsNotNull();
+    }
+}";
+    ScanFile("zz_selfcheck_bad.cs", badText, badWeak, badZero);
+    bool badCaught = badWeak.Count + badZero.Count > 0;
+
+    var goodWeak = new List<string>();
+    var goodZero = new List<string>();
+    const string goodText = @"
+public sealed class ZzSelfCheckProbe
+{
+    [Test]
+    public async Task Good_Behavioral()
+    {
+        var x = Make();
+        await Assert.That(x).IsEqualTo(1);
+    }
+}";
+    ScanFile("zz_selfcheck_good.cs", goodText, goodWeak, goodZero);
+    bool goodClean = goodWeak.Count + goodZero.Count == 0;
+
+    Console.WriteLine($"  {(badCaught ? "PASS" : "FAIL")} 坏文本（仅 IsNotNull）被判出");
+    Console.WriteLine($"  {(goodClean ? "PASS" : "FAIL")} 好文本（行为断言）未误报");
+    if (badCaught && goodClean)
+    {
+        Console.WriteLine("assertion-strength-check self-check: PASS（扫描判据可失败、不误报）");
+        return 0;
+    }
+    Console.Error.WriteLine("::error::assertion-strength-check self-check: FAIL");
+    return 1;
+}
+
+void ScanFile(string rel, string text, List<string> weakNotnull, List<string> zeroAssert)
+{
     // 模式 1：IsNotNull 弱断言——仅当所在 [Test] 方法体内无任何行为断言（前置判空豁免 ITM-868）
     var notnullLines = new HashSet<int>();
     foreach (Match m in notnullRe.Matches(text))
@@ -52,36 +102,112 @@ foreach (var path in Directory.EnumerateFiles("test", "*.cs", SearchOption.AllDi
     }
     if (notnullLines.Count > 0)
     {
-        foreach (Match m in testMethodRe.Matches(text))
+        foreach (var (_, attrIndex, bodyIndex) in EnumerateTestMethods(text, testAttrRe, methodHeadRe))
         {
-            var end = BlockEnd(text, m.Groups[2].Index);
-            var block = text[m.Index..(end + 1)];
+            var end = BlockEnd(text, bodyIndex);
+            var block = text[attrIndex..(end + 1)];
             if (behavioral.IsMatch(block)) continue; // 方法体内有行为断言：IsNotNull 是前置判空
-            var startLine = CountNewlines(text, m.Index);
+            var startLine = CountNewlines(text, attrIndex);
             var endLine = CountNewlines(text, end);
             foreach (var ln in notnullLines.Where(l => startLine <= l && l <= endLine).OrderBy(l => l))
             {
-                weakNotnull.Add($"{rel}:{ln + 1}:        {(ln < lines.Length ? lines[ln].Trim() : "")}");
+                weakNotnull.Add($"{rel}:{ln + 1}:        {(ln < text.Split('\n').Length ? text.Split('\n')[ln].Trim() : "")}");
             }
         }
     }
 
     // 模式 2：测试方法零 Assert（含 helper 断言跟随豁免——SavepointRoundTripAsync 形态）
     var assertingHelpers = new HashSet<string>(StringComparer.Ordinal);
-    foreach (Match m in helperMethodRe.Matches(text))
+    foreach (var (name, headIndex, bodyIndex) in EnumerateMethods(text, methodHeadRe))
     {
-        var end = BlockEnd(text, m.Index + m.Length - 1);
-        if (assertRe.IsMatch(text[m.Index..(end + 1)])) assertingHelpers.Add(m.Groups[1].Value);
+        var end = BlockEnd(text, bodyIndex);
+        if (assertRe.IsMatch(text[headIndex..(end + 1)])) assertingHelpers.Add(name);
     }
-    foreach (Match m in testMethodRe.Matches(text))
+    foreach (var (name, attrIndex, bodyIndex) in EnumerateTestMethods(text, testAttrRe, methodHeadRe))
     {
-        var end = BlockEnd(text, m.Groups[2].Index);
-        var block = text[m.Index..(end + 1)];
+        var end = BlockEnd(text, bodyIndex);
+        var block = text[attrIndex..(end + 1)];
         if (assertRe.IsMatch(block)) continue;
-        // helper 跟随：调用了本文件内含断言的方法即视为有断言（LINQ Any，方法名逐个转义后匹配调用点）
-        if (assertingHelpers.Any(h => Regex.IsMatch(block, $@"\b{Regex.Escape(h)}\s*\("))) continue;
-        zeroAssert.Add($"{rel}:{m.Groups[1].Value}");
+        // helper 跟随：调用了本文件内含断言的方法即视为有断言（LINQ Any，方法名逐个转义后匹配调用点）。
+        // 2026-12-06 修正：调用点可能带泛型实参（`RunCoreScenarioAsync<SqliteProvider, DiagCoreRow>(`），
+        // 原 `\s*\(` 在 `<` 前不匹配，把泛型 helper 调用误判成零断言。
+        if (assertingHelpers.Any(h => Regex.IsMatch(block, $@"\b{Regex.Escape(h)}\s*(?:<[^<>()]*>)?\s*\("))) continue;
+        zeroAssert.Add($"{rel}:{name}");
     }
+}
+
+foreach (var path in Directory.EnumerateFiles("test", "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+{
+    var rel = path.Replace('\\', '/');
+    if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
+    ScanFile(rel, string.Join("\n", File.ReadAllLines(path)), weakNotnull, zeroAssert);
+}
+
+// [Test] 与其后第一个方法声明配对；中间出现成员边界（'{' / '}' / ';'）即视为不配对。
+// 返回 (方法名, 属性起始下标, 方法体 '{' 下标)。
+static IEnumerable<(string Name, int AttrIndex, int BodyIndex)> EnumerateTestMethods(string text, Regex testAttr, Regex headRe)
+{
+    var heads = EnumerateMethods(text, headRe).ToList();
+    foreach (Match attr in testAttr.Matches(text))
+    {
+        int attrEnd = attr.Index + attr.Length;
+        foreach (var (name, headIndex, bodyIndex) in heads)
+        {
+            if (headIndex < attrEnd) continue;
+            var between = text[attrEnd..headIndex];
+            if (between.Contains('{') || between.Contains('}') || between.Contains(';')) break;
+            yield return (name, attr.Index, bodyIndex);
+            break;
+        }
+    }
+}
+
+// 全部方法声明 → (方法名, 签名起始下标, 方法体 '{' 下标)。参数表按括号配平扫描：
+// 正则 `\([^)]*\)` 在嵌套括号参数上会提前收口（见 methodHeadRe 注释）。
+// 表达式体（=>）与无体声明（抽象/接口）跳过——本门禁只审块体方法。
+static IEnumerable<(string Name, int HeadIndex, int BodyIndex)> EnumerateMethods(string text, Regex headRe)
+{
+    foreach (Match m in headRe.Matches(text))
+    {
+        int open = m.Index + m.Length;              // 签名头以 (?=\() 收尾，紧跟 '('
+        int close = FindCloseParen(text, open);
+        if (close < 0) continue;
+        int body = FindBodyBrace(text, close + 1);
+        if (body < 0) continue;
+        yield return (m.Groups[1].Value, m.Index, body);
+    }
+}
+
+// 从 '(' 起按括号配平找配对的 ')'。
+static int FindCloseParen(string text, int openIndex)
+{
+    var depth = 0;
+    for (var i = openIndex; i < text.Length; i++)
+    {
+        var c = text[i];
+        if (c == '(') depth++;
+        else if (c == ')')
+        {
+            depth--;
+            if (depth == 0) return i;
+        }
+        else if (c == ';' || c == '{') return -1;   // 未配平即越界到别的成员
+    }
+    return -1;
+}
+
+// 参数表之后找方法体 '{'；先遇到 ';'（声明）或 '=>'（表达式体）返回 -1。
+// where 约束里的泛型尖括号与括号不含花括号，直接线性扫描即可。
+static int FindBodyBrace(string text, int from)
+{
+    for (var i = from; i < text.Length; i++)
+    {
+        var c = text[i];
+        if (c == '{') return i;
+        if (c == ';') return -1;
+        if (c == '=' && i + 1 < text.Length && text[i + 1] == '>') return -1;
+    }
+    return -1;
 }
 
 if (weakNotnull.Count > 0)
@@ -201,4 +327,18 @@ static string FindRepoRoot()
     Console.Error.WriteLine("错误: 未找到仓库根（PalORM.slnx 哨兵缺失）");
     Environment.Exit(2);
     return "";
+}
+
+/// <summary>断言强度扫描的判据正则（单一声明点：主扫描与 --self-check 共用）。</summary>
+internal static class AssertionStrengthPatterns
+{
+    internal static readonly Regex Behavioral = new Regex(
+        @"\.(IsEqualTo|IsGreaterThan|IsGreaterThanOrEqualTo|IsLessThan|IsLessThanOrEqualTo|IsNotEmpty|IsTypeOf|Contains|StartsWith|EndsWith|Matches|IsEmpty|IsFalse|IsTrue|IsNull)\(",
+        RegexOptions.Compiled);
+    internal static readonly Regex Assert = new Regex(
+        @"\bAssert\w*[.(]|\bThrows(Async)?\s*[<(]|\.Verify\(", RegexOptions.Compiled);
+    internal static readonly Regex TestAttr = new Regex(@"\[Test\]", RegexOptions.Compiled);
+    internal static readonly Regex MethodHead = new Regex(
+        @"(?:async\s+)?(?:Task|void|ValueTask)\s+(\w+)(?:<[^>]*>)?\s*(?=\()", RegexOptions.Compiled);
+    internal static readonly Regex NotNull = new Regex(@"\.IsNotNull\(\)", RegexOptions.Compiled);
 }

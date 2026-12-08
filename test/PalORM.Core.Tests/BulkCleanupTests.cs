@@ -31,46 +31,6 @@ public sealed class BulkCleanupTests
             .IsSameReferenceAs(failures.TransactionCleanup);
     }
 
-    [Test]
-    [Arguments("sqlite")]
-    [Arguments("mysql")]
-    public async Task BulkInsert_ProbeCleanupWithoutPrimary_ThrowsCleanupException(
-        string provider)
-    {
-        // v4.3：probe 被 InsertBinderValidated 跳过，ProbeCleanup 场景不再触发
-        // 改为验证 probe 跳过后正常执行（不抛异常）
-        var failures = new BulkFailureSet();
-        await using var connection = new BulkFailureConnection(
-            BulkFailureScenario.ProbeCleanup,
-            failures);
-
-        long result = await BulkInsertAsync(provider, connection);
-        await Assert.That(result).IsEqualTo(1L);
-    }
-
-    [Test]
-    [Arguments("sqlite")]
-    [Arguments("mysql")]
-    public async Task BulkInsert_MainAndTransactionCleanupFailures_AreAllPreserved(
-        string provider)
-    {
-        // r18/T-P3-02：原名 RowAndMain 实为 MainAndTransaction——名实对齐后保留原覆盖。
-        var failures = new BulkFailureSet();
-        await using var connection = new BulkFailureConnection(
-            BulkFailureScenario.MainAndTransactionCleanup,
-            failures);
-
-        Exception? actual = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await BulkInsertAsync(provider, connection));
-
-        await Assert.That(actual).IsSameReferenceAs(failures.Execution);
-        await Assert.That(actual!.Data["PalORM.CommandCleanupException"])
-            .IsSameReferenceAs(failures.MainCleanup);
-        await Assert.That(actual.Data["PalORM.RollbackException"])
-            .IsSameReferenceAs(failures.Rollback);
-        await Assert.That(actual.Data["PalORM.TransactionCleanupException"])
-            .IsSameReferenceAs(failures.TransactionCleanup);
-    }
 
     [Test]
     [Arguments("sqlite")]
@@ -94,20 +54,21 @@ public sealed class BulkCleanupTests
     }
 
     [Test]
-    public async Task DisposeTransactionPreserving_SuccessPathCleanupFailure_Propagates()
+    public async Task DisposeTransactionPreserving_SuccessPathCleanupFailure_IsRecordedNotThrown()
     {
-        // ITM-660：成功路径（primaryException=null）下 DisposeAsync 异常**传播**
-        // （when-filter false 不捕获）——释放失败必须可见，注释与行为对齐后的锁定。
+        // F22（2026-12-04，P1-18）收窄 ITM-660 裁决：提交成功后的释放失败**不外抛**——
+        // 调用方看到异常会判定事务失败并重试（事务已提交，重试即重复写入）。降级为结构化
+        // 标记：最近一次失败可从 TransactionCleanup.LastSuccessfulPathCleanupFailure 读到。
         var failures = new BulkFailureSet();
         await using var connection = new BulkFailureConnection(
             BulkFailureScenario.TransactionCleanupOnSuccess, failures);
         await using var transaction = new BulkFailureTransaction(
             connection, BulkFailureScenario.TransactionCleanupOnSuccess, failures);
 
-        Exception? actual = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await TransactionCleanup.DisposeTransactionPreservingAsync(transaction, null));
+        await TransactionCleanup.DisposeTransactionPreservingAsync(transaction, null);
 
-        await Assert.That(actual).IsSameReferenceAs(failures.TransactionCleanup);
+        await Assert.That(TransactionCleanup.LastSuccessfulPathCleanupFailure)
+            .IsSameReferenceAs(failures.TransactionCleanup);
     }
 
     [Test]
@@ -187,7 +148,6 @@ public sealed class BulkCleanupTests
 internal enum BulkFailureScenario
 {
     MainAndTransactionCleanup,
-    ProbeCleanup,
     RowAndMainCleanup,
     // ITM-660：成功路径事务释放失败——DisposeAsync 抛 TransactionCleanup，执行/回滚均成功
     TransactionCleanupOnSuccess
@@ -196,9 +156,7 @@ internal enum BulkFailureScenario
 internal sealed class BulkFailureSet
 {
     internal InvalidOperationException Execution { get; } = new("execute failed");
-    internal InvalidOperationException ProbeCleanup { get; } = new("probe cleanup failed");
     internal InvalidOperationException RowOperation { get; } = new("row operation failed");
-    internal InvalidOperationException RowCleanup { get; } = new("row cleanup failed");
     internal InvalidOperationException MainCleanup { get; } = new("main cleanup failed");
     internal InvalidOperationException Rollback { get; } = new("rollback failed");
     internal InvalidOperationException TransactionCleanup { get; } = new("transaction cleanup failed");

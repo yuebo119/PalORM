@@ -7,6 +7,15 @@ namespace PalORM.Sqlite;
 /// <summary>SQLite Provider —— Microsoft.Data.Sqlite 适配。</summary>
 public sealed class SqliteProvider : IDbProvider
 {
+    /// <summary>连接判死（2026-11-04，FLT-4；2026-11-09 FLT4-1 修正匹配式）：外部关闭连接后
+    /// <c>DbConnection.State</c> 可能仍报 Open，PalORM 靠这条判定把会话标脏并在下次建命令前重建连接。
+    /// SQLite 的真实形态是 <see cref="InvalidOperationException"/>（"ExecuteNonQuery can only be called
+    /// when the connection is open."，2026-11-09 实测；原精确匹配 "Connection is not open" 从不命中，
+    /// 是死代码）。</summary>
+    public static bool IsConnectionFailure(Exception exception)
+        => exception is InvalidOperationException
+            && exception.Message.Contains("when the connection is open", StringComparison.Ordinal);
+
     /// <summary>C5：SQLitePCL bundle 初始化改走 <see cref="ModuleInitializerAttribute"/>。
     /// <para><b>为什么</b>：显式静态构造器使类型失去 <c>beforefieldinit</c>，CLR 在<b>每次</b>
     /// 静态成员访问前都要插入类型初始化检查——<see cref="Name"/>、<see cref="QuoteIdentifier"/>、
@@ -69,10 +78,6 @@ public sealed class SqliteProvider : IDbProvider
     {
         internal volatile bool Dirty;
     }
-
-    /// <summary>复用已初始化句柄时仍须每会话执行的 PRAGMA——外键约束是完整性约束而非调优项
-    /// （STD-CONC-008：每次连接开启），会话内被关掉也不得经池化句柄带入下一个会话。</summary>
-    private const string PragmaPerSession = "PRAGMA foreign_keys = ON";
 
     /// <summary>SQL 方言标识:<see cref="SqlDialect.Sqlite"/>。</summary>
     public static SqlDialect Dialect => SqlDialect.Sqlite;
@@ -139,16 +144,71 @@ public sealed class SqliteProvider : IDbProvider
     /// 不含 optimize：内存库无持久统计面；只读连接上 ANALYZE 写 sqlite_stat1 会抛
     /// SQLITE_READONLY（引擎语义），故只落在 <see cref="PragmaFileDb"/>。</summary>
     private const string PragmaNarrow =
-        "PRAGMA foreign_keys = ON; PRAGMA busy_timeout=5000; PRAGMA cache_size=-65536; PRAGMA analysis_limit=400";
+        "PRAGMA foreign_keys = ON; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2000; PRAGMA analysis_limit=400";
 
-    /// <summary>PRAGMA 初始化文本（宽分支：文件读写库）。理由见 <see cref="PragmaNarrow"/>。</summary>
+    /// <summary>PRAGMA 初始化文本（宽分支：文件读写库）。H23：optimize 拆出独立尽力执行。</summary>
     private const string PragmaFileDb =
         "PRAGMA foreign_keys = ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; "
-        + "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; "
+        + "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-2000; "
         + "PRAGMA temp_store=MEMORY; PRAGMA wal_autocheckpoint=1000; "
         + "PRAGMA journal_size_limit=67108864; "
-        + "PRAGMA mmap_size=268435456; PRAGMA analysis_limit=400; "
-        + "PRAGMA optimize=0x10002";
+        + "PRAGMA mmap_size=268435456; PRAGMA analysis_limit=400";
+
+    private const string PragmaOptimizeOnOpen = "PRAGMA optimize=0x10002";
+
+    /// <summary>同步初始化（2026-11-04，FLT-4）。</summary>
+    public static void InitializeConnection(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        (bool isInMemory, bool isReadOnly, bool isPooled) = ResolveConnectionMode(connection.ConnectionString);
+        object? handle = isPooled ? (connection as SqliteConnection)?.Handle : null;
+        // H23②（2026-12-06）：干净句柄零往返；新句柄与**脏句柄**都走完整初始化。
+        // 脏句柄原实现只重设 foreign_keys，用户经原始 SQL 改过的其它 PRAGMA（journal_mode/
+        // synchronous/cache_size/mmap_size/secure_delete 等）会跨租期泄漏；完整重跑整组
+        // 成本 8.6µs，只在执行过原始 SQL 的句柄上发生一次（MarkConnectionStateUnknown 之后）。
+        if (handle is not null && InitializedHandles!.TryGetValue(handle, out HandleState? state) && !state.Dirty)
+            return;
+
+        using (DbCommand command = connection.CreateCommand())
+        {
+            command.CommandText = isInMemory || isReadOnly ? PragmaNarrow : PragmaFileDb;
+            command.ExecuteNonQuery();
+        }
+        if (!isInMemory && !isReadOnly)
+            TryRunOptimizeSync(connection);
+        if (handle is not null)
+        {
+            InitializedHandles!.AddOrUpdate(handle, new HandleState());
+        }
+    }
+
+    private static void TryRunOptimizeSync(DbConnection connection)
+    {
+        try
+        {
+            using DbCommand opt = connection.CreateCommand();
+            opt.CommandText = PragmaOptimizeOnOpen;
+            opt.ExecuteNonQuery();
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
+        {
+            // H23：并发首开 SQLITE_BUSY(5)/LOCKED(6) 或只读 SQLITE_READONLY(8) 时降级跳过
+        }
+    }
+
+    private static async Task TryRunOptimizeAsync(DbConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            await using DbCommand opt = connection.CreateCommand();
+            opt.CommandText = PragmaOptimizeOnOpen;
+            await opt.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
+        {
+            // H23：并发首开 SQLITE_BUSY(5)/LOCKED(6) 或只读 SQLITE_READONLY(8) 时降级跳过
+        }
+    }
 
     /// <summary>SQLite 连接初始化：开启 FK 约束 + WAL 模式 + 写入/读取 PRAGMA 调优。
     /// 数据库文件被其他进程锁定时受调用方取消/超时约束。
@@ -156,7 +216,11 @@ public sealed class SqliteProvider : IDbProvider
     /// busy_timeout=5000（并发写下 BUSY 在引擎内等待至多 5s，替代上层重试的 CTS+退避循环；
     /// 2026-09-25 引入）；
     /// synchronous=NORMAL（WAL 下安全，减少 fsync，写性能提升）；
-    /// cache_size=-65536（64MB 页缓存，默认 2MB，读密集型提升）；
+    /// cache_size=-2000（2MB 页缓存 = 引擎默认；C4 双轴实测 2026-12-06：
+    /// 97MB 库 + mmap 256MB 下，64MB 与 2MB 的点查/扫描吞吐无显著差（2MB+mmap 组
+    /// 点查 5.7µs / 扫描 9.8ms 反而略优），而 32 连接扫描时 64MB 组进程 WorkingSet
+    /// 增量约 +103MB、2MB 组约 +14MB——mmap 已承担文件页缓存，pager cache 再加 64MB
+    /// 是重复缓存。原 64MB 是「每连接上限」而非预分配，多连接下按需求填满后形成放大）；
     /// temp_store=MEMORY（临时表/索引走内存；引擎编译选项 TEMP_STORE=2 已内置，此处显式
     /// 固定防第三方引擎漂移）；
     /// journal_size_limit=67108864（64MB 上限防 WAL 无界膨胀拖慢检查点；2026-09-25 引入）；
@@ -169,7 +233,10 @@ public sealed class SqliteProvider : IDbProvider
     /// （默认掩码只看近期用过的表）；0x10 位默认开启（ANALYZE 期间施加临时 analysis_limit），
     /// 加上前置的 analysis_limit=400，成本有界。收益：查询计划统计（sqlite_stat1）随首开建立，
     /// 数据演化的长跑应用不再依赖应用侧手动 ANALYZE。</para>
-    /// <para><b>mmap_size=268435456</b>（256MB mmap I/O）仅文件数据库追加。</para>
+    /// <para><b>mmap_size=268435456</b>（256MB mmap I/O）仅文件数据库追加。C4 实测（2026-12-06）：
+    /// mmap 是单连接读吞吐的实际贡献项——有 mmap 组点查 5.6~5.7µs、扫描 9.8~10.1ms，
+    /// 无 mmap 组 7.8~9.0µs、11.1~13.5ms；内存增量由 pager cache 贡献较小（2MB cache + mmap
+    /// 组的 32 连接增量约 14MB）。</para>
     /// <para><b>内存库分支收窄</b>：<c>:memory:</c> 库仅执行 foreign_keys / busy_timeout /
     /// cache_size / analysis_limit——journal_mode=WAL / synchronous(fsync) / wal_autocheckpoint
     /// (检查点) / journal_size_limit / mmap_size 对无文件 I/O 的内存库均无语义（SQLite 静默
@@ -185,11 +252,13 @@ public sealed class SqliteProvider : IDbProvider
     /// Provider 的 0x10002 形态覆盖，数据快速演化的应用可经应用侧定时器补跑；<c>Pooling=False</c>
     /// 的短生命周期真实关闭形态，官方建议在关闭前执行一次 <c>PRAGMA optimize</c>，可放入
     /// 会话末尾的 SessionSetupSql 或应用侧关闭序列）。</para>
-    /// <para><b>池化复用（2026-10-02）</b>：整组 PRAGMA 每个物理连接（池化原生句柄）只执行一次，
-    /// 复用已初始化句柄时只重设 <c>foreign_keys = ON</c>（文件库实测整组 8.6µs / 3KB，单条 1.0µs /
-    /// 520B）。会话内用原始 SQL 改过的调优 PRAGMA 会随句柄带入后续会话——需要每会话复位的设置请放进
+    /// <para><b>池化复用（2026-10-02，H23② 2026-12-06 修订）</b>：整组 PRAGMA 每个物理连接
+    ///（池化原生句柄）只执行一次；未标脏的复用零往返。会话执行过原始 SQL/存储过程等可能改写
+    /// 连接态的操作后句柄被标脏（<see cref="MarkConnectionStateUnknown"/>），下次取用**完整重跑
+    /// 整组 PRAGMA**（实测整组 8.6µs / 3KB）——原实现只重设 foreign_keys，用户改过的其它
+    /// PRAGMA 会跨租期泄漏。需要每会话复位的设置请放进
     /// <see cref="DbOptions.SessionSetupSql"/>：执行会话 SQL 前会话层先调用
-    /// <see cref="InvalidateConnectionInitialization"/>，该句柄下次被取用时重新完整初始化。</para></summary>
+    /// <see cref="InvalidateConnectionInitialization"/>，该句柄下次被取用时同样完整初始化。</para></summary>
     public static async Task InitializeConnectionAsync(DbConnection connection, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -197,35 +266,23 @@ public sealed class SqliteProvider : IDbProvider
         // 只有池化文件库会复用原生句柄（探针实测：共享内存库与 Pooling=False 每次 Open 都是新句柄）——
         // 其余形态不登记，免去每会话一次弱表写入（BDN 共享内存库形态实测 +25~33B/会话）
         object? handle = isPooled ? (connection as SqliteConnection)?.Handle : null;
-        if (handle is not null && InitializedHandles!.TryGetValue(handle, out HandleState? state))
-        {
-            // 干净句柄：调优 PRAGMA 与 foreign_keys 都仍是上次初始化后的形态，零往返直接返回。
-            if (!state.Dirty)
-                return;
-            // 脏句柄：只重设会话级关键项；调优项与既有契约一致（整组只在首开执行）。
-            await using DbCommand perSession = connection.CreateCommand();
-            perSession.CommandText = PragmaPerSession;
-            await perSession.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            state.Dirty = false;
+        // H23②（2026-12-06）：干净句柄零往返；新句柄与脏句柄都走完整初始化（理由见同步版）。
+        if (handle is not null && InitializedHandles!.TryGetValue(handle, out HandleState? state) && !state.Dirty)
             return;
-        }
 
         await using DbCommand command = connection.CreateCommand();
-        // 单次往返执行全部 PRAGMA（用分号连接，SQLite 原生支持）。
-        // ITM-766(r21)：只读库（Mode=ReadOnly / 只读副本）走窄分支——journal_mode=WAL 在只读
-        // 连接上抛 SqliteException Error 8（SQLite 真库探针实证），会使会话创建与读副本连接
-        // 整体失败。只读库本就不写入，WAL/synchronous/checkpoint 类治理无语义；
-        // foreign_keys 与 cache_size 是纯连接态设置，只读下安全。
         command.CommandText = isInMemory || isReadOnly ? PragmaNarrow : PragmaFileDb;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        if (!isInMemory && !isReadOnly)
+            await TryRunOptimizeAsync(connection, ct).ConfigureAwait(false);
         // 只在整组成功后登记——中途失败的句柄下次仍走完整路径
         if (handle is not null)
             InitializedHandles!.AddOrUpdate(handle, new HandleState());
     }
 
     /// <summary>会话执行过可能改写连接态的原生 SQL（含存储过程/批量脚本/DDL/裸连接）——
-    /// 把已初始化句柄标脏：下一次初始化走 <see cref="PragmaPerSession"/> 的精简复位而非零操作。
-    /// 未登记句柄（内存库 / Pooling=False）为空操作，其生命周期本就是一次 Open 一次完整初始化。</summary>
+    /// 把已初始化句柄标脏：下一次初始化**完整重跑整组 PRAGMA**（H23②，2026-12-06；原实现只
+    /// 重设 <c>foreign_keys</c>，用户经原始 SQL 改过的其它调优/安全项会跨租期泄漏）。</summary>
     public static void MarkConnectionStateUnknown(DbConnection connection)
     {
         if ((connection as SqliteConnection)?.Handle is { } handle
@@ -254,12 +311,27 @@ public sealed class SqliteProvider : IDbProvider
         try
         {
             var builder = new SqliteConnectionStringBuilder(connectionString);
-            // Microsoft.Data.Sqlite 语义：Mode=Memory（含 ":memory:" 与命名共享内存库）
-            // 或省略 Data Source（临时内存库）均为内存库。
+            string dataSource = builder.DataSource ?? string.Empty;
+            // H23（2026-12-03）：识别 file: URI 的 mode=ro / mode=memory 参数
+            bool uriMemory = false;
+            bool uriReadOnly = false;
+            if (dataSource.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                int q = dataSource.IndexOf('?', StringComparison.Ordinal);
+                if (q >= 0)
+                {
+                    ReadOnlySpan<char> query = dataSource.AsSpan(q + 1);
+                    uriMemory = query.Contains("mode=memory", StringComparison.OrdinalIgnoreCase);
+                    uriReadOnly = query.Contains("mode=ro", StringComparison.OrdinalIgnoreCase)
+                        && !query.Contains("mode=rw", StringComparison.OrdinalIgnoreCase);
+                }
+            }
             bool isInMemory = builder.Mode == SqliteOpenMode.Memory
-                || string.IsNullOrEmpty(builder.DataSource)
-                || string.Equals(builder.DataSource, ":memory:", StringComparison.Ordinal);
-            mode = (isInMemory, builder.Mode == SqliteOpenMode.ReadOnly, builder.Pooling && !isInMemory);
+                || uriMemory
+                || string.IsNullOrEmpty(dataSource)
+                || string.Equals(dataSource, ":memory:", StringComparison.Ordinal);
+            bool isReadOnly = builder.Mode == SqliteOpenMode.ReadOnly || uriReadOnly;
+            mode = (isInMemory, isReadOnly, builder.Pooling && !isInMemory);
         }
         catch (ArgumentException)
         {
@@ -279,8 +351,13 @@ public sealed class SqliteProvider : IDbProvider
             InitializedHandles!.Remove(handle);
     }
 
-    /// <summary>用 PRAGMA table_info 查询列信息,列名位于结果集序号 1。
-    /// SQLite 不支持实体 Schema——schema 非空时抛 <see cref="NotSupportedException"/>。</summary>
+    /// <summary>用 PRAGMA table_xinfo 查询列信息，列名位于结果集序号 1。
+    /// SQLite 不支持实体 Schema——schema 非空时抛 <see cref="NotSupportedException"/>。
+    /// <para><b>为什么用 table_xinfo 而不是 table_info</b>：table_info 不返回 GENERATED 列，
+    /// <c>[Computed]</c> 映射的 <c>GENERATED ALWAYS AS (...) STORED</c> 列会被
+    /// <c>ValidateSchemaAsync</c> 与迁移漂移检测误报为"库内缺失"。table_xinfo 返回含
+    /// hidden 与 generated 列；对无虚拟列的普通表，列集与 table_info 完全一致（多出的只有
+    /// 虚拟表的 hidden 列，本项目不生成虚拟表）。最低引擎 3.26。</para></summary>
     public static int ConfigureSchemaCommand(DbCommand command, string tableName, string? schema = null)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -288,7 +365,7 @@ public sealed class SqliteProvider : IDbProvider
             throw new NotSupportedException("The SQLite provider does not support entity schema configuration.");
         // S2077 报备（M1-5）：PRAGMA 不支持参数占位——表名经 QuoteIdentifier 转义（标识符面）
 #pragma warning disable S2077
-        command.CommandText = $"PRAGMA table_info({QuoteIdentifier(tableName)})";
+        command.CommandText = $"PRAGMA table_xinfo({QuoteIdentifier(tableName)})";
 #pragma warning restore S2077
         return 1;
     }

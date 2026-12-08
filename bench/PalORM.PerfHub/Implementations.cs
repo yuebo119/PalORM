@@ -6,6 +6,7 @@ using System.Text.Json;
 using Dapper;
 using Npgsql;
 using NpgsqlTypes;
+using PalORM;
 using PalORM.MySql;
 using PalORM.PostgreSql;
 using PalORM.Sqlite;
@@ -16,7 +17,7 @@ namespace PalORM.PerfHub;
 /// 三实现测同一份数据、同一组 SQL 语义，只有"谁来生成 SQL/绑定参数/物化行"不同。</summary>
 internal interface IPerfImplementation
 {
-    /// <summary>实现标识：ADO_NET（地板基线）/ Dapper / PalORM。</summary>
+    /// <summary>实现标识：ADO_NET（基准基线）/ Dapper / PalORM。</summary>
     string Name { get; }
 
     Task SetupAsync(DbConnection conn, int rows, CancellationToken ct);
@@ -24,8 +25,24 @@ internal interface IPerfImplementation
 
     /// <summary>池化租借形态的逐键查询（2026-10-13 二轮方案臂）：每键一次完整租期
     ///（租出 → GetByKey → 归还）——"一请求一会话"的真实请求形状。PalORM 臂走
-    /// DataSessionPool；ADO/Dapper 无会话税，天然形态即地板（实现与 GetByKeySession 同）。</summary>
+    /// DataSessionPool；ADO/Dapper 无会话税，天然形态即基准（实现与 GetByKeySession 同）。</summary>
     Task<int> PooledGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct);
+
+    // ── 写路径池化租还组（PERF-5.2，2026-11-05）──
+    // 现矩阵的写路径只有 per-op 形态（每操作一个会话），而"高吞吐逐行写"的真实形态是
+    // 池化租还：一次租期写一行再归还。三项各测一条，三方言都跑。
+    /// <summary>池化单行 INSERT（租出 → 写 → 归还）。ADO/Dapper 无会话税，天然形态即基准。</summary>
+    Task PooledInsertAsync(DbConnection conn, S1Row row, CancellationToken ct)
+        => throw new NotSupportedException(
+            "写路径池化租还组仅 PerfHub 采集（PERF-5.2）；CrossBench 对照臂不实现、横评 17 操作不采集。");
+    /// <summary>池化单行 UPDATE（租出 → 写 → 归还）。</summary>
+    Task PooledUpdateAsync(DbConnection conn, S1Row row, CancellationToken ct)
+        => throw new NotSupportedException(
+            "写路径池化租还组仅 PerfHub 采集（PERF-5.2）；CrossBench 对照臂不实现、横评 17 操作不采集。");
+    /// <summary>池化批量插入（一次租期写整批）。</summary>
+    Task<long> PooledBulkInsertAsync(DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
+        => throw new NotSupportedException(
+            "写路径池化租还组仅 PerfHub 采集（PERF-5.2）；CrossBench 对照臂不实现、横评 17 操作不采集。");
     /// <summary>长会话循环直查（GetByKeySession 项）——单会话内循环 N 次按键直查并返回命中数。
     /// N 固定 32（覆盖 A9 晋升阈值 3 且摊销会话构造）；三臂契约：ADO 命令复用、Dapper 无状态
     /// 循环、PalORM 单 DataSession（A9 复用槽生效）——"推荐用法"的对照面（step13 §6.2 挂账）。</summary>
@@ -46,6 +63,29 @@ internal interface IPerfImplementation
     Task<List<S1Row>> KeysetPageAsync(DbConnection conn, long lastId, int pageSize, CancellationToken ct);
     Task<List<S1Row>> WhereInAsync(DbConnection conn, long[] ids, CancellationToken ct);
     Task<long> CountAsync(DbConnection conn, CancellationToken ct);
+
+    // ── 生命周期与存在性（2026-11-06 新增四项 API 的对照面）──
+    // 采集面=PerfHub 五项对照（三方言）；CrossBench 对照臂不实现（横评 17 操作不采集），
+    // 未实现者经默认实现显式拒绝，防静默空转绿。
+    /// <summary>存在性判断。PalORM 走 <c>AnyAsync</c>（SELECT 1 … LIMIT 1 命中即短路），
+    /// 另外两臂写等价 SQL。</summary>
+    Task<bool> AnyAsync(DbConnection conn, CancellationToken ct)
+        => throw new NotSupportedException("生命周期对照组仅 PerfHub 采集；CrossBench 对照臂不实现、横评 17 操作不采集。");
+    /// <summary>条件删除单语句（DELETE … WHERE name = @p），返回受影响行数。
+    /// 与 PalORM 的 <c>ExecuteDeleteAsync</c> 同语义；两臂手写 SQL。条件列取 perf_soft 的
+    /// 小写 name（PG 标识符大小写敏感，全小写让三臂写同一段不带引号的 SQL）。</summary>
+    Task<int> DeleteWhereAsync(DbConnection conn, string name, CancellationToken ct)
+        => throw new NotSupportedException("生命周期对照组仅 PerfHub 采集；CrossBench 对照臂不实现、横评 17 操作不采集。");
+
+    /// <summary>单行软删（UPDATE deleted_at）——HardDelete 与 Restore 的对照基线。</summary>
+    Task<int> SoftDeleteAsync(DbConnection conn, long id, CancellationToken ct)
+        => throw new NotSupportedException("生命周期对照组仅 PerfHub 采集；CrossBench 对照臂不实现、横评 17 操作不采集。");
+    /// <summary>恢复软删行（UPDATE deleted_at = NULL）。</summary>
+    Task<int> RestoreAsync(DbConnection conn, long id, CancellationToken ct)
+        => throw new NotSupportedException("生命周期对照组仅 PerfHub 采集；CrossBench 对照臂不实现、横评 17 操作不采集。");
+    /// <summary>物理删除单行，绕过软删改写。</summary>
+    Task<int> HardDeleteAsync(DbConnection conn, long id, CancellationToken ct)
+        => throw new NotSupportedException("生命周期对照组仅 PerfHub 采集；CrossBench 对照臂不实现、横评 17 操作不采集。");
 
     // ── 阶段 2 新增（v2 方案 §2 #11/12/16/17）──
     /// <summary>批量 UPSERT（方言：ON CONFLICT / ON DUPLICATE KEY）。</summary>
@@ -71,7 +111,7 @@ internal interface IPerfImplementation
     /// <summary>租户会话 COUNT + Value 范围条件——阈值随档位走（rows / 2）。</summary>
     Task<long> TenantCountWhereAsync(DbConnection conn, int rows, CancellationToken ct);
     /// <summary>租户会话全表物化——含 OwnedJson 列反序列化（产品臂走 SourceGen 反序列化，
-    /// 地板/Dapper 臂手工 STJ 反序列化）。</summary>
+    /// 基准/Dapper 臂手工 STJ 反序列化）。</summary>
     Task<List<BenchTenantPost>> TenantGetAllAsync(DbConnection conn, CancellationToken ct);
     /// <summary>OwnedJson 列读路径——Take(50) 固定窗口（LIMIT 50 三方言同款）。</summary>
     Task<List<BenchTenantPost>> OwnedJsonQueryAsync(DbConnection conn, CancellationToken ct);
@@ -83,17 +123,17 @@ internal interface IPerfImplementation
     // ── 枚举列形态 + GetAllAsync 直查（2026-10-04 全量复读落地轮）──
     /// <summary>枚举列事务内逐条插入（EnumInserts 项）——事务内 N 次单行 INSERT 到 perf_enum，
     /// 三臂同一语句形态（单行参数化 INSERT），唯一差异是绑定机械与枚举→字符串转换：
-    /// ADO 地板 = 单命令复用 + 逐行 Status.ToString()（行业常规写法）；
+    /// ADO 基准 = 单命令复用 + 逐行 Status.ToString()（行业常规写法）；
     /// Dapper = 每行 ExecuteAsync + ToString()；PalORM = PL-2 复用命令 + EnumStr 生成式
     /// switch（N2 零分配化的量化面）。</summary>
     Task EnumInsertsAsync(DbConnection conn, IReadOnlyList<EnumRow> rows, CancellationToken ct);
     /// <summary>全表直查（GetAllAsync 项）——PalORM 的 GetAllAsync 公共 API 路径（N5 组合句缓存）；
-    /// 地板与 QueryAll 同形（SELECT 全列 + 手工物化），Dapper 走 QueryAsync。</summary>
+    /// 基准与 QueryAll 同形（SELECT 全列 + 手工物化），Dapper 走 QueryAsync。</summary>
     Task<List<S1Row>> GetAllAsync(DbConnection conn, CancellationToken ct);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ADO.NET 基线——性能地板。所有比值（Ratio）以它为分母。
+// ADO.NET 基线——性能基准。所有比值（Ratio）以它为分母。
 // 手写参数化 SQL + 手工物化，是"不靠任何 ORM 能做到的最好情况"。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -103,10 +143,13 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
 
     /// <summary>local_infile 探测结果缓存——PerfHub 全程共用一条连接，实例级字段即等效于
     /// 产品的按连接缓存（ConditionalWeakTable + 60s TTL 的简化形态）。不缓存则每次批量
-    /// 插入都付一次额外 RTT，地板被 PalORM 反超（门禁抓出后修正）。</summary>
+    /// 插入都付一次额外 RTT，基准被 PalORM 反超（门禁抓出后修正）。</summary>
     private bool? _mysqlLocalInfile;
 
     private string T => Dataset.Table(dialect.Dialect);
+
+    /// <summary>软删生命周期表（perf_soft）的引用名——SoftDelete / Restore / HardDelete 三项专用。</summary>
+    private string ST => Dataset.SoftTable(dialect.Dialect);
     private string Q(string c) => Dataset.Q(dialect.Dialect, c);
     private string Cols => Dataset.SelectColumns(dialect.Dialect);
     private Dialect D => dialect.Dialect;
@@ -168,10 +211,19 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
     }
 
     /// <summary>枚举列形态表的重置（EnumInserts 项）——写专用表：DROP + CREATE 空表即可
-    /// （无读取项，无需播种；prepare 语义为预热前/计时前各一次，不进测量）。</summary>
+    /// （无读取项，无需播种；prepare 语义为预热前/计时前各一次，不进测量）。
+    /// <para>lowercaseTable 非空时建独立小写表（SqlSugar+PG 组），列序与类型同共享表。</para></summary>
     internal static async Task SetupPerfEnumTableAsync(
-        Dialect dialect, DbConnection conn, CancellationToken ct)
+        Dialect dialect, DbConnection conn, CancellationToken ct, string? lowercaseTable = null)
     {
+        if (lowercaseTable is not null)
+        {
+            await ExecSetupAsync(conn, $"DROP TABLE IF EXISTS {lowercaseTable}", ct).ConfigureAwait(false);
+            await ExecSetupAsync(conn, Dataset.CreateEnumLowercaseTableSql(dialect, lowercaseTable), ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
         await ExecSetupAsync(conn, Dataset.DropEnumTableSql(dialect), ct).ConfigureAwait(false);
         await ExecSetupAsync(conn, Dataset.CreateEnumTableSql(dialect), ct).ConfigureAwait(false);
     }
@@ -280,8 +332,8 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
             p.Value = id;
             await using DbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             // 口径修正：PalORM 臂调用 GetAsync 会完整物化 S1Row，Dapper 臂 QueryFirstOrDefault
-            // 同样物化；地板此前只 ReadAsync 计数，省掉了实体分配与列读取，导致 GetByKeySession/
-            // PooledGetByKey 的 P/ADO 比值失真。地板按同一物化语义计算。
+            // 同样物化；基准此前只 ReadAsync 计数，省掉了实体分配与列读取，导致 GetByKeySession/
+            // PooledGetByKey 的 P/ADO 比值失真。基准按同一物化语义计算。
             if (await r.ReadAsync(ct).ConfigureAwait(false))
             {
                 _ = Map(r);
@@ -291,9 +343,19 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
         return found;
     }
 
-    /// <summary>池化臂的地板：ADO 无会话税，天然形态即行业最优（与 GetByKeySession 同体）。</summary>
+    /// <summary>池化臂的基准：ADO 无会话税，天然形态即行业最优（与 GetByKeySession 同体）。</summary>
     public Task<int> PooledGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
         => GetByKeySessionAsync(conn, ids, ct);
+
+    // 写路径池化组：无会话可池化，天然形态即 per-op 实体（与 PooledGetByKey 同口径）。
+    public Task PooledInsertAsync(DbConnection conn, S1Row row, CancellationToken ct)
+        => InsertAsync(conn, row, ct);
+
+    public Task PooledUpdateAsync(DbConnection conn, S1Row row, CancellationToken ct)
+        => UpdateAsync(conn, row, ct);
+
+    public Task<long> PooledBulkInsertAsync(DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
+        => BulkInsertAsync(conn, rows, ct);
 
     public async Task<List<S1Row>> QueryAllAsync(DbConnection conn, CancellationToken ct)
     {
@@ -344,10 +406,10 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
     public async Task<long> BulkInsertAsync(DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         => await BulkInsertAsync(conn, rows, null, ct).ConfigureAwait(false);
 
-    /// <summary>批量插入——按方言走驱动最优（v2 三臂契约：地板必须是天花板）：
+    /// <summary>批量插入——按方言走驱动最优（v2 三臂契约：基准必须是天花板）：
     /// PG 走 Npgsql Binary COPY，MySQL 走 MySqlBulkCopy（LOAD DATA LOCAL INFILE 协议），
     /// SQLite 走行预编译单行语句（ADR-Q 形态断点，2026-10-25：命令文本恒定命中连接级
-    /// 语句缓存，探针 2.2~2.6µs/行 vs 多值 8.6~9.4——"多值即最快"的地板假设被证伪）。</summary>
+    /// 语句缓存，探针 2.2~2.6µs/行 vs 多值 8.6~9.4——"多值即最快"的基准假设被证伪）。</summary>
     public async Task<long> BulkInsertAsync(
         DbConnection conn, IReadOnlyList<S1Row> rows, DbTransaction? tran, CancellationToken ct)
     {
@@ -360,7 +422,7 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
         };
     }
 
-    /// <summary>SQLite 行预编译批插（地板，ADR-Q）：单行 INSERT + 5 参数一次建立挂命令，
+    /// <summary>SQLite 行预编译批插（基准，ADR-Q）：单行 INSERT + 5 参数一次建立挂命令，
     /// 事务内逐行只写 Value。未传事务时自开（与 MultiValueInsertAsync 同语义）。</summary>
     private async Task<long> RowPreparedInsertAsync(
         DbConnection conn, IReadOnlyList<S1Row> rows, DbTransaction? tran, CancellationToken ct)
@@ -404,7 +466,7 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
     }
 
     /// <summary>MySQL 批量插入路由——与产品 MySqlProvider 同分流：服务端 <c>@@local_infile</c>
-    /// 为 ON 走 MySqlBulkCopy（LOAD DATA 协议），否则回退多值 VALUES。地板与 PalORM 臂
+    /// 为 ON 走 MySqlBulkCopy（LOAD DATA 协议），否则回退多值 VALUES。基准与 PalORM 臂
     /// 走同一路径才可比——只开客户端 AllowLoadLocalInfile 而服务端关着时，
     /// 驱动直接抛 "Loading local data is disabled"（实测）。</summary>
     private async Task<long> BulkInsertMySqlAsync(
@@ -505,7 +567,7 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
     /// ① 命令与参数池一次建好，跨批只写 Value；② <b>整批裹一个事务</b>（未传事务时自开）
     /// ——每语句 autocommit 各一次 journal 同步，是量具早期实测被 PalORM 反超 6× 的直接原因
     /// （门禁抓出后修正）。</summary>
-    /// <summary>SQLite 行预编译批量 UPSERT（地板，ADR-Q）：单行 INSERT … ON CONFLICT DO
+    /// <summary>SQLite 行预编译批量 UPSERT（基准，ADR-Q）：单行 INSERT … ON CONFLICT DO
     /// UPDATE + 5 参数一次建立挂命令，事务内逐行只写 Value。冲突子句与 BulkSql.UpsertBatch
     /// 同谓词列集（ON CONFLICT("Id") DO UPDATE SET 全列 = excluded.列）。</summary>
     private async Task<long> RowPreparedUpsertAsync(
@@ -695,7 +757,7 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
         return total;
     }
 
-    /// <summary>PG 地板：UPDATE ... FROM UNNEST(数组参数)，与产品 BatchUpdateSqlBuilder 的
+    /// <summary>PG 基准：UPDATE ... FROM UNNEST(数组参数)，与产品 BatchUpdateSqlBuilder 的
     /// UNNEST 形态同代。每列一个类型化数组参数，语句文本与批宽无关，整段单次往返。</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell",
         "S3265:Non-flags enums should not be used in bitwise operations",
@@ -821,7 +883,7 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
         }
     }
 
-    /// <summary>E 方案地板形态：DELETE ... WHERE Id IN (SELECT value FROM json_each(@ids))，
+    /// <summary>E 方案基准形态：DELETE ... WHERE Id IN (SELECT value FROM json_each(@ids))，
     /// 单参数（JSON 数组文本，手写不变文化构建）。</summary>
     private async Task<long> ExecuteJsonEachDeleteAsync(
         DbConnection conn, IReadOnlyList<object> keys, DbTransaction tx, CancellationToken ct)
@@ -853,7 +915,7 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
         DbConnection conn, IReadOnlyList<object> keys, DbTransaction tx, CancellationToken ct)
     {
         // E 方案（ADR-R，2026-10-25）：SQLite 切 json_each 单参数形态（与产品同路径，
-        // DeleteProbe 实测 0.21~0.25µs/键 vs 参数化 IN 3.64~3.86）；地板必须保持最紧形态。
+        // DeleteProbe 实测 0.21~0.25µs/键 vs 参数化 IN 3.64~3.86）；基准必须保持最紧形态。
         if (D == Dialect.Sqlite)
         {
             return await ExecuteJsonEachDeleteAsync(conn, keys, tx, ct).ConfigureAwait(false);
@@ -950,6 +1012,60 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
         return Convert.ToInt64(result, System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    public async Task<bool> AnyAsync(DbConnection conn, CancellationToken ct)
+    {
+        await using DbCommand cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT 1 FROM {T} LIMIT 1";
+        object? result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return result is not null and not DBNull;
+    }
+
+    public async Task<int> DeleteWhereAsync(DbConnection conn, string name, CancellationToken ct)
+    {
+        await using DbCommand cmd = conn.CreateCommand();
+        cmd.CommandText = $"DELETE FROM {ST} WHERE name = {Dataset.P(0)}";
+        DbParameter p = cmd.CreateParameter();
+        p.ParameterName = $"{Dataset.P(0)}";
+        p.Value = name;
+        cmd.Parameters.Add(p);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<int> SoftDeleteAsync(DbConnection conn, long id, CancellationToken ct)
+    {
+        await using DbCommand cmd = conn.CreateCommand();
+        cmd.CommandText = $"UPDATE {ST} SET deleted_at = CURRENT_TIMESTAMP "
+            + $"WHERE id = {Dataset.P(0)} AND deleted_at IS NULL";
+        DbParameter p = cmd.CreateParameter();
+        p.ParameterName = $"{Dataset.P(0)}";
+        p.Value = id;
+        cmd.Parameters.Add(p);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<int> RestoreAsync(DbConnection conn, long id, CancellationToken ct)
+    {
+        await using DbCommand cmd = conn.CreateCommand();
+        cmd.CommandText = $"UPDATE {ST} SET deleted_at = NULL "
+            + $"WHERE id = {Dataset.P(0)} AND deleted_at IS NOT NULL";
+        DbParameter p = cmd.CreateParameter();
+        p.ParameterName = $"{Dataset.P(0)}";
+        p.Value = id;
+        cmd.Parameters.Add(p);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<int> HardDeleteAsync(DbConnection conn, long id, CancellationToken ct)
+    {
+        await using DbCommand cmd = conn.CreateCommand();
+        cmd.CommandText = $"DELETE FROM {ST} WHERE id = {Dataset.P(0)}";
+        DbParameter p = cmd.CreateParameter();
+        p.ParameterName = $"{Dataset.P(0)}";
+        p.Value = id;
+        cmd.Parameters.Add(p);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
     // ── 租户会话 / OwnedJson / SessionBatch ──
 
     /// <summary>bench_tenant 播种——首次全量（多值 INSERT 分批 + 建快照表），后续走
@@ -1039,7 +1155,7 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
         => TenantQueryAsync(conn, " LIMIT 50", ct);
 
     /// <summary>租户会话读——产品臂在 WithTenant 下自动附加同款过滤（deleted_at IS NULL
-    /// AND tenant_id = @__tenant0），地板臂显式拼 <c>Dataset.WhereTenant</c> 同构 SQL；
+    /// AND tenant_id = @__tenant0），基准臂显式拼 <c>Dataset.WhereTenant</c> 同构 SQL；
     /// limit 段由调用方给（空 = 全表）。Payload 列读 string 后经 BenchTenantJsonContext
     /// 手工反序列化（STJ 源生成路径，与产品 OwnedJson emit 同形态）。</summary>
     private async Task<List<BenchTenantPost>> TenantQueryAsync(
@@ -1365,7 +1481,7 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
     public Task TxHundredInsertsAsync(DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         => TxTenInsertsAsync(conn, rows, ct);
 
-    /// <summary>枚举列事务内逐条插入（EnumInserts 项）——地板写法：单命令跨行复用，每行只写
+    /// <summary>枚举列事务内逐条插入（EnumInserts 项）——基准写法：单命令跨行复用，每行只写
     /// 参数 Value；Status 列是枚举→TEXT 的行业常规转换（逐行 ToString()，每行分配一个新串）。
     /// 这正是 N2 前产品臂的形态，作为对照面保留。</summary>
     public async Task EnumInsertsAsync(DbConnection conn, IReadOnlyList<EnumRow> rows, CancellationToken ct)
@@ -1392,8 +1508,8 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
         await tran.CommitAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>全表直查（GetAllAsync 项）——地板与 QueryAll 同一写法（SELECT 全列 + 手工物化）：
-    /// 该臂的地板语义就是"全表 SELECT 物化"，API 形态差异只在 PalORM 侧（GetAllAsync vs 管线）。</summary>
+    /// <summary>全表直查（GetAllAsync 项）——基准与 QueryAll 同一写法（SELECT 全列 + 手工物化）：
+    /// 该臂的基准语义就是"全表 SELECT 物化"，API 形态差异只在 PalORM 侧（GetAllAsync vs 管线）。</summary>
     public Task<List<S1Row>> GetAllAsync(DbConnection conn, CancellationToken ct)
         => QueryAllAsync(conn, ct);
 
@@ -1597,6 +1713,9 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
     }
 
     private string T => Dataset.Table(dialect.Dialect);
+
+    /// <summary>软删生命周期表（perf_soft）的引用名——SoftDelete / Restore / HardDelete 三项专用。</summary>
+    private string ST => Dataset.SoftTable(dialect.Dialect);
     private string C(string c) => Dataset.Q(dialect.Dialect, c);
     private string Cols => Dataset.SelectColumns(dialect.Dialect);
     private string TT => Dataset.TenantTable(dialect.Dialect);
@@ -1628,6 +1747,16 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
     public Task<int> PooledGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
         => GetByKeySessionAsync(conn, ids, ct);
 
+    // 写路径池化组：无会话可池化，天然形态即 per-op 实体（与 PooledGetByKey 同口径）。
+    public Task PooledInsertAsync(DbConnection conn, S1Row row, CancellationToken ct)
+        => InsertAsync(conn, row, ct);
+
+    public Task PooledUpdateAsync(DbConnection conn, S1Row row, CancellationToken ct)
+        => UpdateAsync(conn, row, ct);
+
+    public Task<long> PooledBulkInsertAsync(DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
+        => BulkInsertAsync(conn, rows, ct);
+
     public async Task<List<S1Row>> QueryAllAsync(DbConnection conn, CancellationToken ct)
     {
         IEnumerable<S1Row> rows = await conn.QueryAsync<S1Row>($"SELECT {Cols} FROM {T}").ConfigureAwait(false);
@@ -1637,7 +1766,8 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
     public async Task<long> StreamAllAsync(DbConnection conn, Func<S1Row, ValueTask> onRow, CancellationToken ct)
     {
         long n = 0;
-        await foreach (S1Row? row in conn.QueryUnbufferedAsync<S1Row>($"SELECT {Cols} FROM {T}").ConfigureAwait(false))
+        await foreach (S1Row? row in conn.QueryUnbufferedAsync<S1Row>($"SELECT {Cols} FROM {T}")
+            .WithCancellation(ct).ConfigureAwait(false))
         {
             await onRow(row).ConfigureAwait(false);
             n++;
@@ -1726,7 +1856,7 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
             $"UPDATE {T} SET {C("Name")}=@Name, {C("Qty")}=@Qty, {C("Price")}=@Price, {C("Marker")}=@Marker WHERE {C("Id")}=@Id",
             row).ConfigureAwait(false);
 
-    /// <summary>批量更新——方言最优（v2 三臂契约，SQL 与 ADO 地板共用 BulkSql 真源）：
+    /// <summary>批量更新——方言最优（v2 三臂契约，SQL 与 ADO 基准共用 BulkSql 真源）：
     /// PG 发 UPDATE FROM VALUES、MySQL 发 CASE WHEN；SQLite 逐条裹单事务
     /// （Dapper 无集合式封装，真实 Dapper 用户同样手拼这两类 SQL）。</summary>
     public async Task<long> BulkUpdateAsync(DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
@@ -1825,6 +1955,25 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
     public async Task<long> CountAsync(DbConnection conn, CancellationToken ct)
         => await conn.ExecuteScalarAsync<long>($"SELECT COUNT(*) FROM {T}").ConfigureAwait(false);
 
+    public async Task<bool> AnyAsync(DbConnection conn, CancellationToken ct)
+        => await conn.ExecuteScalarAsync<long?>($"SELECT 1 FROM {T} LIMIT 1").ConfigureAwait(false) is not null;
+
+    public async Task<int> DeleteWhereAsync(DbConnection conn, string name, CancellationToken ct)
+        => await conn.ExecuteAsync($"DELETE FROM {ST} WHERE name = @name", new { name }).ConfigureAwait(false);
+
+    public async Task<int> SoftDeleteAsync(DbConnection conn, long id, CancellationToken ct)
+        => await conn.ExecuteAsync(
+            $"UPDATE {ST} SET deleted_at = CURRENT_TIMESTAMP WHERE id = @id AND deleted_at IS NULL",
+            new { id }).ConfigureAwait(false);
+
+    public async Task<int> RestoreAsync(DbConnection conn, long id, CancellationToken ct)
+        => await conn.ExecuteAsync(
+            $"UPDATE {ST} SET deleted_at = NULL WHERE id = @id AND deleted_at IS NOT NULL",
+            new { id }).ConfigureAwait(false);
+
+    public async Task<int> HardDeleteAsync(DbConnection conn, long id, CancellationToken ct)
+        => await conn.ExecuteAsync($"DELETE FROM {ST} WHERE id = @id", new { id }).ConfigureAwait(false);
+
     // ── 租户会话 / OwnedJson / SessionBatch ──
 
     /// <summary>bench_tenant 的 Dapper 投影 DTO——列名即属性名（含产品契约列的
@@ -1863,7 +2012,7 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
     public Task<List<BenchTenantPost>> TenantGetAllAsync(DbConnection conn, CancellationToken ct)
         => TenantQueryAsync(conn, "");
 
-    /// <summary>OwnedJson 读路径——LIMIT 50 固定窗口（三方言同款，与地板臂同 SQL 形态）。</summary>
+    /// <summary>OwnedJson 读路径——LIMIT 50 固定窗口（三方言同款，与基准臂同 SQL 形态）。</summary>
     public Task<List<BenchTenantPost>> OwnedJsonQueryAsync(DbConnection conn, CancellationToken ct)
         => TenantQueryAsync(conn, " LIMIT 50");
 
@@ -1956,7 +2105,7 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
         return batched;
     }
 
-    /// <summary>自增插入并回填主键——与 ADO 地板同 SQL 同 1 RTT 形态。</summary>
+    /// <summary>自增插入并回填主键——与 ADO 基准同 SQL 同 1 RTT 形态。</summary>
     public async Task<long> InsertReturningIdAsync(DbConnection conn, string name, int qty, CancellationToken ct)
     {
         string sql = dialect.Dialect == Dialect.MySql
@@ -2168,10 +2317,12 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
         return _mySqlLocalInfile.Value;
     }
 
-    /// <summary>按操作新建会话——与 Dapper 无状态扩展方法对等的用法形态。</summary>
-    private static DataSession<TProvider> Session<TProvider>(DbConnection conn, bool ownsConnection = true)
+    /// <summary>按操作新建会话——与 Dapper 无状态扩展方法对等的用法形态。
+    /// 会话选项与池共用 <see cref="PoolOptions"/> 的完整凭据连接串（不用已打开连接的
+    /// <c>ConnectionString</c>，理由见 <see cref="PoolOptions"/>）。</summary>
+    private DataSession<TProvider> Session<TProvider>(DbConnection conn, bool ownsConnection = true)
         where TProvider : IDbProvider, new()
-        => new(conn, Opts(conn), [], null, ownsConnection);
+        => new(conn, PoolOptions(), [], null, ownsConnection);
 
     // ── 池化租借臂（2026-10-13 二轮方案）：每方言一个进程级池 ──
     // 连接串来源：Connections.Resolve（环境变量/.env.test，含真实凭据）——已打开连接的
@@ -2184,7 +2335,11 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     private DataSessionPool<PalORM.MySql.MySqlProvider>? _mySqlPool;
     private DataSessionPool<PalORM.PostgreSql.PostgreSqlProvider>? _pgPool;
 
-    /// <summary>池基准连接串（凭据完整形态，与夹具连接同源同变换）。</summary>
+    /// <summary>完整凭据的连接串（会话选项与池共用，与夹具连接同源同变换）。
+    /// 不用已打开连接的 <c>ConnectionString</c>：驱动会脱敏（MySqlConnector/Npgsql 隐藏密码），
+    /// 而产品的引擎能力探测（MySQL JSON_TABLE）与池化子连接用该串自建连接，脱敏形态必然
+    /// Access denied，能力位被误判 false 并终态缓存（2026-12-06 CrossBench MySQL 档实测：
+    /// WhereIn 因此永久回退 IN 分批）；MySQL 追加与三臂一致的 WithLocalInfile 变换。</summary>
     private DbOptions PoolOptions()
     {
         string cs = Connections.Resolve(dialect);
@@ -2212,6 +2367,90 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
                 return PooledLoopAsync(_pgPool, ids, ct);
             default:
                 throw UnsupportedDialect(D);
+        }
+    }
+
+    // ── 写路径池化租还组（PERF-5.2，2026-11-05）：每操作一次完整租期 ──
+    // 池按方言惰性建一次（与 PooledGetByKey 共用同一组实例字段，池在预热段稳定）。
+
+    public Task PooledInsertAsync(DbConnection conn, S1Row row, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => PooledInsertCoreAsync(
+                _sqlitePool ??= DataSessionPool<PalORM.Sqlite.SqliteProvider>.Create(PoolOptions()), row, ct),
+            Dialect.MySql => PooledInsertCoreAsync(
+                _mySqlPool ??= DataSessionPool<PalORM.MySql.MySqlProvider>.Create(PoolOptions()), row, ct),
+            Dialect.PostgreSql => PooledInsertCoreAsync(
+                _pgPool ??= DataSessionPool<PalORM.PostgreSql.PostgreSqlProvider>.Create(PoolOptions()), row, ct),
+            _ => throw UnsupportedDialect(D)
+        };
+
+    public Task PooledUpdateAsync(DbConnection conn, S1Row row, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => PooledUpdateCoreAsync(
+                _sqlitePool ??= DataSessionPool<PalORM.Sqlite.SqliteProvider>.Create(PoolOptions()), row, ct),
+            Dialect.MySql => PooledUpdateCoreAsync(
+                _mySqlPool ??= DataSessionPool<PalORM.MySql.MySqlProvider>.Create(PoolOptions()), row, ct),
+            Dialect.PostgreSql => PooledUpdateCoreAsync(
+                _pgPool ??= DataSessionPool<PalORM.PostgreSql.PostgreSqlProvider>.Create(PoolOptions()), row, ct),
+            _ => throw UnsupportedDialect(D)
+        };
+
+    public Task<long> PooledBulkInsertAsync(DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => PooledBulkInsertCoreAsync(
+                _sqlitePool ??= DataSessionPool<PalORM.Sqlite.SqliteProvider>.Create(PoolOptions()), rows, ct),
+            Dialect.MySql => PooledBulkInsertCoreAsync(
+                _mySqlPool ??= DataSessionPool<PalORM.MySql.MySqlProvider>.Create(PoolOptions()), rows, ct),
+            Dialect.PostgreSql => PooledBulkInsertCoreAsync(
+                _pgPool ??= DataSessionPool<PalORM.PostgreSql.PostgreSqlProvider>.Create(PoolOptions()), rows, ct),
+            _ => throw UnsupportedDialect(D)
+        };
+
+    private static async Task PooledInsertCoreAsync<TProvider>(
+        DataSessionPool<TProvider> pool, S1Row row, CancellationToken ct)
+        where TProvider : IDbProvider, new()
+    {
+        DataSession<TProvider> session = await pool.RentAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _ = await session.InsertAsync(row, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task PooledUpdateCoreAsync<TProvider>(
+        DataSessionPool<TProvider> pool, S1Row row, CancellationToken ct)
+        where TProvider : IDbProvider, new()
+    {
+        DataSession<TProvider> session = await pool.RentAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _ = await session.UpdateAsync(row, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<long> PooledBulkInsertCoreAsync<TProvider>(
+        DataSessionPool<TProvider> pool, IReadOnlyList<S1Row> rows, CancellationToken ct)
+        where TProvider : IDbProvider, new()
+    {
+        DataSession<TProvider> session = await pool.RentAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await session.BulkInsertAsync(rows, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
         }
     }
 
@@ -2248,9 +2487,6 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => 1000
         };
 
-    private static DbOptions Opts(DbConnection conn)
-        => new() { ConnectionString = conn.ConnectionString ?? "" };
-
     // ── 播种：DDL 走 PerfHub 自己的方言枚举，灌数走 PalORM 批量路径 ──
     public Task SetupAsync(DbConnection conn, int rows, CancellationToken ct)
         => D switch
@@ -2261,7 +2497,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static async Task SetupCoreAsync<TProvider>(
+    private async Task SetupCoreAsync<TProvider>(
         DbConnection conn, int rows, Dialect dialect, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
@@ -2307,8 +2543,9 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     /// 子句链/参数 List/形状查询）与 List(1) 物化的合计。</para>
     /// <para>该复核逐臂做过：Count/StreamAll/InsertReturningId 等已是专用 API 形态；
     /// QueryAll/WideQueryAll 保持链式（固定开销占其总成本 &lt;1%，换形态无实质收益）；
-    /// WhereIn/KeysetPage/IncludeJoin 的链式是过滤表达式的唯一自然形态。</para></summary>
-    private static Task<S1Row?> GetByKeyCoreAsync<TProvider>(DbConnection conn, long id, CancellationToken ct)
+    /// KeysetPage/IncludeJoin 的链式是过滤表达式的唯一自然形态（WhereIn 于 2026-12-06
+    /// 改走多键点读专用 API <c>GetByKeyManyAsync</c>，见 <see cref="WhereInCoreAsync"/>）。</para></summary>
+    private Task<S1Row?> GetByKeyCoreAsync<TProvider>(DbConnection conn, long id, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).GetAsync<S1Row>(id, ct).AsTask();
 
@@ -2316,7 +2553,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     /// A9 读查询命令复用槽在第 3 次同形态查询后晋升（ReusableQuerySlot.PromotionThreshold=3），
     /// 会话构造 968B 被循环摊销。这是产品对"同会话重复查询"场景的推荐形态，
     /// 与 GetByKey 项的"每操作一新会话"互为对照面（step13 §6.2 挂账清理）。</summary>
-    private static async Task<int> GetByKeySessionCoreAsync<TProvider>(
+    private async Task<int> GetByKeySessionCoreAsync<TProvider>(
         DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
@@ -2351,7 +2588,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static Task<List<S1Row>> QueryAllCoreAsync<TProvider>(DbConnection conn, CancellationToken ct)
+    private Task<List<S1Row>> QueryAllCoreAsync<TProvider>(DbConnection conn, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).From<S1Row>().ToListAsync(ct).AsTask();
 
@@ -2373,7 +2610,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     /// 写成 <c>$"SELECT {列} FROM {表}"</c> 会把标识符当插值项参数化，拼出
     /// <c>SELECT @p0 FROM @p1</c>——SQLite 直接语法错误。故用 0 插值项的
     /// <c>FormattableStringFactory.Create</c> 承载已拼好的 SQL 文本。</para></summary>
-    private static async Task<long> StreamAllCoreAsync<TProvider>(
+    private async Task<long> StreamAllCoreAsync<TProvider>(
         DbConnection conn, Func<S1Row, ValueTask> onRow, Dialect dialect, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
@@ -2398,7 +2635,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static async Task InsertCoreAsync<TProvider>(DbConnection conn, S1Row row, CancellationToken ct)
+    private async Task InsertCoreAsync<TProvider>(DbConnection conn, S1Row row, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
         await Session<TProvider>(conn).InsertAsync(row, ct).ConfigureAwait(false);
@@ -2417,10 +2654,11 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
         DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
-        bool localInfile = await EnsureMySqlLocalInfileAsync(conn, ct).ConfigureAwait(false);
-        return await Session<TProvider>(conn)
-            .BulkInsertAsync(rows, BulkBatchRows(TProvider.Dialect, rows.Count, localInfile), ct)
-            .ConfigureAwait(false);
+        // 2026-11-03：改调默认重载——默认重载即产品默认路径（PG/MySQL 整段单批、SQLite 忽略
+        // 批宽）。此前显式传 BulkBatchRows 使基准测的不是默认路径：产品默认对 MySQL 停在 1000，
+        // 而报告数字来自整段配置（同批 P/ADO 1.34 vs 0.97），默认路径的退化在门禁里不可见。
+        // 默认重载落地后两条路径的批宽逐位一致，本项数值不变、覆盖面对齐。
+        return await Session<TProvider>(conn).BulkInsertAsync(rows, ct).ConfigureAwait(false);
     }
 
     public Task<int> UpdateAsync(DbConnection conn, S1Row row, CancellationToken ct)
@@ -2432,7 +2670,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static Task<int> UpdateCoreAsync<TProvider>(DbConnection conn, S1Row row, CancellationToken ct)
+    private Task<int> UpdateCoreAsync<TProvider>(DbConnection conn, S1Row row, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).UpdateAsync(row, ct).AsTask();
 
@@ -2445,10 +2683,10 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static Task<long> BulkUpdateCoreAsync<TProvider>(
+    private Task<long> BulkUpdateCoreAsync<TProvider>(
         DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         where TProvider : IDbProvider, new()
-        => Session<TProvider>(conn).BulkUpdateAsync(rows, ct).AsTask();
+        => Session<TProvider>(conn).BulkUpdateAsync(rows, ct: ct).AsTask();
 
     public Task<long> BulkDeleteAsync(DbConnection conn, IReadOnlyList<object> keys, CancellationToken ct)
         => D switch
@@ -2459,7 +2697,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static Task<long> BulkDeleteCoreAsync<TProvider>(
+    private Task<long> BulkDeleteCoreAsync<TProvider>(
         DbConnection conn, IReadOnlyList<object> keys, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).BulkDeleteAsync<S1Row>(keys, ct).AsTask();
@@ -2474,7 +2712,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static string BuildGetByKeyCore<TProvider>(DbConnection conn, long id)
+    private string BuildGetByKeyCore<TProvider>(DbConnection conn, long id)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).From<S1Row>()
             .Where(Dataset.WhereId(TProvider.Dialect, id))
@@ -2489,7 +2727,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static string BuildComplexCore<TProvider>(DbConnection conn, Dialect dialect)
+    private string BuildComplexCore<TProvider>(DbConnection conn, Dialect dialect)
         where TProvider : IDbProvider, new()
     {
         // 列名必须走文本段（B78）：写成插值项会被参数化成字符串，PG 报 text = bigint
@@ -2516,7 +2754,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static Task<List<S1Row>> KeysetPageCoreAsync<TProvider>(
+    private Task<List<S1Row>> KeysetPageCoreAsync<TProvider>(
         DbConnection conn, long lastId, int pageSize, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).From<S1Row>()
@@ -2534,10 +2772,16 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static Task<List<S1Row>> WhereInCoreAsync<TProvider>(
+    /// <summary>按主键集合的补充读（WhereIn 项）。2026-12-06 改走产品多键点读专用 API
+    /// <c>GetByKeyManyAsync</c>（2026-11-05 性能方案 Phase 1 落地）：SQLite 走 <c>json_each</c>
+    /// 单参数、PostgreSQL 走 <c>= ANY(@ids)</c> 数组、MySQL 走 JSON_TABLE，均单往返；
+    /// 与链式 <c>WhereIn</c> 的 <c>IN (@p0..@pN)</c> 语义等价（缺键跳过、空集返回空、单主键约束），
+    /// 但属产品对"按主键集合读"的最优路径——横评口径要求各组用各自最优写法。
+    /// 链式形态保留在 <see cref="KeysetPageCoreAsync"/> 等真过滤场景。</summary>
+    private Task<List<S1Row>> WhereInCoreAsync<TProvider>(
         DbConnection conn, long[] ids, CancellationToken ct)
         where TProvider : IDbProvider, new()
-        => Session<TProvider>(conn).From<S1Row>().WhereIn(static x => x.Id, ids).ToListAsync(ct).AsTask();
+        => Session<TProvider>(conn).GetByKeyManyAsync<S1Row, long>(ids, ct).AsTask();
 
     public Task<long> CountAsync(DbConnection conn, CancellationToken ct)
         => D switch
@@ -2548,9 +2792,74 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static Task<long> CountCoreAsync<TProvider>(DbConnection conn, CancellationToken ct)
+    private Task<long> CountCoreAsync<TProvider>(DbConnection conn, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).CountAsync<S1Row>(ct: ct).AsTask();
+
+    public Task<bool> AnyAsync(DbConnection conn, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => AnyCoreAsync<SqliteProvider>(conn, ct),
+            Dialect.MySql => AnyCoreAsync<MySqlProvider>(conn, ct),
+            Dialect.PostgreSql => AnyCoreAsync<PostgreSqlProvider>(conn, ct),
+            _ => throw UnsupportedDialect(D)
+        };
+
+    private Task<bool> AnyCoreAsync<TProvider>(DbConnection conn, CancellationToken ct)
+        where TProvider : IDbProvider, new()
+        => Session<TProvider>(conn).AnyAsync<S1Row>(ct: ct).AsTask();
+
+    public Task<int> DeleteWhereAsync(DbConnection conn, string name, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => DeleteWhereCoreAsync<SqliteProvider>(conn, name, ct),
+            Dialect.MySql => DeleteWhereCoreAsync<MySqlProvider>(conn, name, ct),
+            Dialect.PostgreSql => DeleteWhereCoreAsync<PostgreSqlProvider>(conn, name, ct),
+            _ => throw UnsupportedDialect(D)
+        };
+
+    private Task<int> DeleteWhereCoreAsync<TProvider>(DbConnection conn, string name, CancellationToken ct)
+        where TProvider : IDbProvider, new()
+        => Session<TProvider>(conn).From<SoftRow>().Where($"name = {name}").ExecuteDeleteAsync(ct).AsTask();
+
+    public Task<int> SoftDeleteAsync(DbConnection conn, long id, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => SoftDeleteCoreAsync<SqliteProvider>(conn, id, ct),
+            Dialect.MySql => SoftDeleteCoreAsync<MySqlProvider>(conn, id, ct),
+            Dialect.PostgreSql => SoftDeleteCoreAsync<PostgreSqlProvider>(conn, id, ct),
+            _ => throw UnsupportedDialect(D)
+        };
+
+    private Task<int> SoftDeleteCoreAsync<TProvider>(DbConnection conn, long id, CancellationToken ct)
+        where TProvider : IDbProvider, new()
+        => Session<TProvider>(conn).DeleteAsync<SoftRow>(id, ct).AsTask();
+
+    public Task<int> RestoreAsync(DbConnection conn, long id, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => RestoreCoreAsync<SqliteProvider>(conn, id, ct),
+            Dialect.MySql => RestoreCoreAsync<MySqlProvider>(conn, id, ct),
+            Dialect.PostgreSql => RestoreCoreAsync<PostgreSqlProvider>(conn, id, ct),
+            _ => throw UnsupportedDialect(D)
+        };
+
+    private Task<int> RestoreCoreAsync<TProvider>(DbConnection conn, long id, CancellationToken ct)
+        where TProvider : IDbProvider, new()
+        => Session<TProvider>(conn).RestoreAsync<SoftRow>(id, ct).AsTask();
+
+    public Task<int> HardDeleteAsync(DbConnection conn, long id, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => HardDeleteCoreAsync<SqliteProvider>(conn, id, ct),
+            Dialect.MySql => HardDeleteCoreAsync<MySqlProvider>(conn, id, ct),
+            Dialect.PostgreSql => HardDeleteCoreAsync<PostgreSqlProvider>(conn, id, ct),
+            _ => throw UnsupportedDialect(D)
+        };
+
+    private Task<int> HardDeleteCoreAsync<TProvider>(DbConnection conn, long id, CancellationToken ct)
+        where TProvider : IDbProvider, new()
+        => Session<TProvider>(conn).HardDeleteAsync<SoftRow>(id, ct).AsTask();
 
     // ── 租户会话 / OwnedJson / SessionBatch ──
 
@@ -2564,8 +2873,8 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
         };
 
     /// <summary>租户会话 COUNT——WithTenant 让产品自动附加"deleted_at IS NULL AND
-    /// tenant_id = @__tenant0"（与地板/Dapper 臂的同款 WHERE 段同源）。</summary>
-    private static Task<long> TenantCountCoreAsync<TProvider>(DbConnection conn, CancellationToken ct)
+    /// tenant_id = @__tenant0"（与基准/Dapper 臂的同款 WHERE 段同源）。</summary>
+    private Task<long> TenantCountCoreAsync<TProvider>(DbConnection conn, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).WithTenant(Dataset.TenantArmId)
             .CountAsync<BenchTenantPost>(ct: ct).AsTask();
@@ -2579,7 +2888,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static Task<long> TenantCountWhereCoreAsync<TProvider>(
+    private Task<long> TenantCountWhereCoreAsync<TProvider>(
         DbConnection conn, int rows, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
@@ -2600,7 +2909,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static Task<List<BenchTenantPost>> TenantGetAllCoreAsync<TProvider>(
+    private Task<List<BenchTenantPost>> TenantGetAllCoreAsync<TProvider>(
         DbConnection conn, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).WithTenant(Dataset.TenantArmId)
@@ -2617,7 +2926,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
 
     /// <summary>OwnedJson 读路径——产品的 From&lt;T&gt;().Take(50)：租户 + 软删过滤自动附加，
     /// Payload 列由 SourceGen 的 OwnedJson 反序列化路径回填（BenchTenantJsonContext）。</summary>
-    private static Task<List<BenchTenantPost>> OwnedJsonQueryCoreAsync<TProvider>(
+    private Task<List<BenchTenantPost>> OwnedJsonQueryCoreAsync<TProvider>(
         DbConnection conn, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => Session<TProvider>(conn).WithTenant(Dataset.TenantArmId)
@@ -2637,15 +2946,15 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     /// <para>INSERT 不加租户过滤（产品语义：Insert/Save 不过滤租户，实体自带 tenant_id
     /// 列值）；Payload 列传 JSON 文本——Append 只做参数绑定，序列化是调用方责任，
     /// 与产品的单行 Insert 路径同纪律。</para></summary>
-    private static async Task<int> SessionBatchCoreAsync<TProvider>(
+    private async Task<int> SessionBatchCoreAsync<TProvider>(
         DbConnection conn, int offset, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
-        Dialect dialect = Dataset.Of(TProvider.Dialect);
+        Dialect sqlDialect = Dataset.Of(TProvider.Dialect);
         // 用 format-item 版而不是 TenantInsertSql 的字面 @pN 版——产品的 FormattableString
         // 守卫拒绝字面占位符文本（"literal text '@p…' collides with PalORM's reserved
         // parameter naming"）。列名走文本段（B78），值只进 format items。
-        string format = Dataset.TenantInsertRowFormat(dialect);
+        string format = Dataset.TenantInsertRowFormat(sqlDialect);
         DataSession<TProvider> session = Session<TProvider>(conn);
         using var batch = session.CreateBatch();
         for (int k = 0; k < Dataset.SessionBatchRows; k++)
@@ -2668,9 +2977,9 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     public Task<long> UpsertBatchAsync(DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         => D switch
         {
-            Dialect.Sqlite => Session<SqliteProvider>(conn).BulkMergeAsync(rows, ct).AsTask(),
-            Dialect.MySql => Session<MySqlProvider>(conn).BulkMergeAsync(rows, ct).AsTask(),
-            Dialect.PostgreSql => Session<PostgreSqlProvider>(conn).BulkMergeAsync(rows, ct).AsTask(),
+            Dialect.Sqlite => Session<SqliteProvider>(conn).BulkMergeAsync(rows, ct: ct).AsTask(),
+            Dialect.MySql => Session<MySqlProvider>(conn).BulkMergeAsync(rows, ct: ct).AsTask(),
+            Dialect.PostgreSql => Session<PostgreSqlProvider>(conn).BulkMergeAsync(rows, ct: ct).AsTask(),
             _ => throw UnsupportedDialect(D)
         };
 
@@ -2708,7 +3017,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static async Task<int> WideCoreAsync<TProvider>(DbConnection conn, CancellationToken ct)
+    private async Task<int> WideCoreAsync<TProvider>(DbConnection conn, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
         List<WideRow> rows = await Session<TProvider>(conn).From<WideRow>().ToListAsync(ct)
@@ -2736,13 +3045,13 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
         }
     }
 
-    private static async Task<(int Parents, int Children)> JoinCoreAsync<TProvider>(
+    private async Task<(int Parents, int Children)> JoinCoreAsync<TProvider>(
         DbConnection conn, int parentCount, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
         // Include 生成 INNER JOIN；Select 列含父全列 + 子两列，行按父 Id 去重计数
         List<S1Row> flat = await Session<TProvider>(conn).From<S1Row>()
-            .Include<ChildRow>(static p => p.Id, static c => c.ParentId)
+            .JoinRelated<ChildRow>(static p => p.Id, static c => c.ParentId)
             .Where(Dataset.WhereIdLe(DialectOf<TProvider>(), parentCount))
             .ToListAsync(ct).ConfigureAwait(false);
         long last = 0;
@@ -2770,7 +3079,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
         _ => throw UnsupportedDialect(D)
     };
 
-    private static async Task TxSingleCoreAsync<TProvider>(DbConnection conn, S1Row row, CancellationToken ct)
+    private async Task TxSingleCoreAsync<TProvider>(DbConnection conn, S1Row row, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
         DataSession<TProvider> session = Session<TProvider>(conn);
@@ -2809,7 +3118,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static async Task EnumInsertsCoreAsync<TProvider>(
+    private async Task EnumInsertsCoreAsync<TProvider>(
         DbConnection conn, IReadOnlyList<EnumRow> rows, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
@@ -2835,7 +3144,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
-    private static async Task<List<S1Row>> GetAllCoreAsync<TProvider>(
+    private async Task<List<S1Row>> GetAllCoreAsync<TProvider>(
         DbConnection conn, CancellationToken ct)
         where TProvider : IDbProvider, new()
         => await Session<TProvider>(conn).GetAllAsync<S1Row>(ct).ConfigureAwait(false);
@@ -2851,7 +3160,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
 
     /// <summary>事务内批量提交——走产品的 BulkInsertAsync（PG COPY / MySQL 能力分流 /
     /// SQLite 多值），与 v2 三臂契约一致。此前误用逐行 InsertAsync（2000 行 = 2000 次往返，
-    /// MySQL 实测 706 ms vs 地板 21.7 ms，门禁方向的对称暴露）。</summary>
+    /// MySQL 实测 706 ms vs 基准 21.7 ms，门禁方向的对称暴露）。</summary>
     private async Task TxBulkCoreAsync<TProvider>(
         DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         where TProvider : IDbProvider, new()
@@ -2867,7 +3176,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     /// <summary>事务内 N 条插入——10 / 100 / 批量三档共用同一路径，规模差异由调用方传入的
     /// <paramref name="rows"/> 决定（PalORM 没有独立的 bulk-in-transaction 入口，
     /// 这正是要与 Dapper multi-exec 对照的点）。</summary>
-    private static async Task TxInsertManyCoreAsync<TProvider>(
+    private async Task TxInsertManyCoreAsync<TProvider>(
         DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {
@@ -2895,7 +3204,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     /// 2026-10-02 对等化：改用 BeginTransactionAsync（发布为会话活动事务，UpdateAsync 自动挂上）+
     /// 显式 RollbackAsync，与 ADO/Dapper 的回滚触发方式一致；原实现靠抛异常让 WithTransaction 回滚，
     /// 异常经多层 async 帧传播的成本只落在本臂。</summary>
-    private static async Task TxRollbackCoreAsync<TProvider>(
+    private async Task TxRollbackCoreAsync<TProvider>(
         DbConnection conn, IReadOnlyList<S1Row> rows, CancellationToken ct)
         where TProvider : IDbProvider, new()
     {

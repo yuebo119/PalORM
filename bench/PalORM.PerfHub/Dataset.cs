@@ -1,5 +1,7 @@
+using System.Data.Common;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using PalORM.Testing;
 
@@ -79,6 +81,32 @@ internal static class Dataset
     public static string DropTableSql(Dialect dialect)
         => $"DROP TABLE IF EXISTS {(dialect == Dialect.MySql ? "`perf_s1`" : "\"perf_s1\"")}";
 
+    /// <summary>小写列变体表名（SqlSugar PG 专用，2026-11-01）。
+    /// <para><b>为什么需要独立表</b>：SqlSugar 的 PG 通道把标识符折叠小写后再加引号
+    ///（探针实证 SELECT "id","name" FROM "ssrow"），而共享表是 CamelCase 引号 DDL；
+    /// 两者结构性冲突。给该组一张列名不加引号的小写表即可，其余 8 组仍用 <see cref="Table"/>，
+    /// 快照、复位与判据全部不变。MySQL/SQLite 列名大小写不敏感，不需要变体。</para></summary>
+    public const string S1LowercaseTableName = "perf_s1_lc";
+
+    /// <summary>小写列变体表 DDL（列名不加引号，PG 折叠为小写；与共享表列序/类型逐位一致）。</summary>
+    public static string CreateS1LowercaseTableSql(Dialect dialect, string table = S1LowercaseTableName)
+        => dialect switch
+        {
+            Dialect.PostgreSql => $"CREATE TABLE {table} (id BIGINT PRIMARY KEY, name TEXT NOT NULL, "
+                + "qty INTEGER NOT NULL, price NUMERIC(18,4) NOT NULL, marker BIGINT NOT NULL)",
+            _ => throw new NotSupportedException($"小写列变体表只用于 PostgreSQL（收到 {dialect}）")
+        };
+
+    /// <summary>小写列枚举表名（与 <see cref="S1LowercaseTableName"/> 同源理由）。</summary>
+    public const string EnumLowercaseTableName = "perf_enum_lc";
+
+    public static string CreateEnumLowercaseTableSql(Dialect dialect, string table = EnumLowercaseTableName)
+        => dialect switch
+        {
+            Dialect.PostgreSql => $"CREATE TABLE {table} (id BIGINT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL)",
+            _ => throw new NotSupportedException($"小写列变体表只用于 PostgreSQL（收到 {dialect}）")
+        };
+
     /// <summary>引用标识符——三方言各自规则。</summary>
     public static string Q(Dialect dialect, string identifier)
         => dialect == Dialect.MySql ? $"`{identifier}`" : $"\"{identifier}\"";
@@ -93,6 +121,59 @@ internal static class Dataset
         => string.Join(", ", ColumnNames.Select(c => Q(dialect, c)));
 
     public static string Table(Dialect dialect) => Q(dialect, "perf_s1");
+
+    // ── 软删生命周期表（2026-11-06：SoftDelete / Restore / HardDelete 的对照表）──
+
+    /// <summary>软删基准表（perf_soft）——id / name / deleted_at 三列，全小写且无租户。
+    /// <para><b>为什么列名全小写</b>：PostgreSQL 的标识符引用后大小写敏感（"Qty" ≠ qty），
+    /// 三臂手写 SQL 若带 PascalCase 列名就必须按方言加引号，而 PalORM 的 Where 收
+    /// FormattableString、列名不能进插值。全小写列名让三臂写同一段不带引号的 SQL，
+    /// 测量差异只剩"谁生成 SQL/绑定参数"这一层。</para></summary>
+    public static string SoftTable(Dialect dialect) => Q(dialect, "perf_soft");
+
+    public static string CreateSoftTableSql(Dialect dialect) => dialect switch
+    {
+        Dialect.Sqlite => "CREATE TABLE IF NOT EXISTS perf_soft (\"id\" INTEGER PRIMARY KEY, \"name\" TEXT NOT NULL, \"deleted_at\" TEXT NULL)",
+        Dialect.MySql => "CREATE TABLE IF NOT EXISTS perf_soft (`id` BIGINT PRIMARY KEY, `name` TEXT NOT NULL, `deleted_at` TEXT NULL)",
+        Dialect.PostgreSql => "CREATE TABLE IF NOT EXISTS perf_soft (\"id\" BIGINT PRIMARY KEY, \"name\" TEXT NOT NULL, \"deleted_at\" TEXT NULL)",
+        _ => throw new ArgumentOutOfRangeException(nameof(dialect))
+    };
+
+    /// <summary>中性播种（不依赖任何 ORM 臂）：建表（IF NOT EXISTS）后清表并按批多值 INSERT
+    /// 重建 rows 行。<paramref name="deleted"/> 决定 deleted_at 初值——Restore 需要"全部已删"的起点。</summary>
+    public static async Task SeedSoftAsync(
+        DbConnection conn, Dialect dialect, int rows, bool deleted, CancellationToken ct)
+    {
+        string table = SoftTable(dialect);
+        await using (DbCommand create = conn.CreateCommand())
+        {
+            create.CommandText = CreateSoftTableSql(dialect);
+            await create.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        await using (DbCommand clear = conn.CreateCommand())
+        {
+            clear.CommandText = $"DELETE FROM {table}";
+            await clear.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        const int batch = 500;
+        for (int start = 0; start < rows; start += batch)
+        {
+            int count = Math.Min(batch, rows - start);
+            var sb = new StringBuilder($"INSERT INTO {table} (id, name, deleted_at) VALUES ");
+            for (int k = 0; k < count; k++)
+            {
+                long i = start + k;
+                if (k > 0) sb.Append(',');
+                sb.Append('(').Append(i + 1).Append(",'soft-").Append(i).Append("',")
+                    .Append(deleted ? "'2026-01-01T00:00:00Z'" : "NULL").Append(')');
+            }
+
+            await using DbCommand ins = conn.CreateCommand();
+            ins.CommandText = sb.ToString();
+            await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
 
     // ── 枚举列形态（2026-10-04 全量复读落地轮：N2 枚举写路径零分配化的量化臂）──
 
@@ -359,7 +440,7 @@ internal static class Dataset
 
     /// <summary>OwnedJson 列的存储形态——经 BenchTenantJsonContext 的 STJ 源生成路径
     /// 序列化为 JSON 文本（与产品 SourceGen OwnedJson emit 的序列化形态同源，
-    /// 零反射形态；地板/Dapper 臂显式走同一 context）。</summary>
+    /// 零反射形态；基准/Dapper 臂显式走同一 context）。</summary>
     public static string? TenantPayloadJson(BenchTenantPost row)
         => row.Payload is null ? null : JsonSerializer.Serialize(
             row.Payload, BenchTenantJsonContext.Default.BenchTenantPayloadInfo);
@@ -521,9 +602,30 @@ internal sealed partial class S1Row
     public long Marker { get; set; }
 }
 
+/// <summary>软删生命周期实体——<c>[SoftDelete]</c> 单特性，无租户，对应 perf_soft。
+/// 用于 SoftDelete / Restore / HardDelete 三项：只有这一层特性能把"逻辑删除改写"
+/// 与"物理清除"的差异隔离出来。</summary>
+[Table("perf_soft")]
+[SoftDelete]
+internal sealed partial class SoftRow
+{
+    /// <inheritdoc/>
+    [Key(AutoIncrement = false)]
+    [Column("id")]
+    public long Id { get; set; }
+
+    /// <summary>名称列——DeleteWhere 的等值条件列（小写，三方言手写 SQL 无需引号）。</summary>
+    [Column("name")]
+    public string Name { get; set; } = "";
+
+    /// <summary>软删列——[SoftDelete] 契约列（null = 未删）。</summary>
+    [Column("deleted_at")]
+    public string? DeletedAt { get; set; }
+}
+
 /// <summary>枚举列形态的列值枚举——6 个成员，字符串（TEXT）存储（默认 StoreAs）。
 /// 测量的是写路径的枚举→字符串转换：PalORM 走 EnumStr 生成式 switch（驻留常量零分配），
-/// ADO/Dapper 地板走行业常规的逐行 ToString()。</summary>
+/// ADO/Dapper 基准走行业常规的逐行 ToString()。</summary>
 internal enum OrderStatus
 {
     Pending,
@@ -575,7 +677,7 @@ internal static class MySqlConnString
 }
 
 /// <summary>批量写路径的三臂共用 SQL 真源（PerfHub v2 三臂契约）。
-/// <para>ADO 地板与 Dapper 臂必须发与 PalORM 同构的方言最优 SQL，此处集中生成，
+/// <para>ADO 基准与 Dapper 臂必须发与 PalORM 同构的方言最优 SQL，此处集中生成，
 /// 杜绝两臂各拼各的漂移。参数顺序统一为 [Name, Qty, Price, Marker, Id]——Id 在行尾，
 /// 与产品 <c>BatchUpdateSqlBuilder</c> 的 BindUpdate 序一致。</para>
 /// <para><b>SQLite 不走集合式</b>：CASE WHEN 在 SQLite 实测比逐条慢 6.4×（产品既有结论），
@@ -718,7 +820,7 @@ internal sealed class DialectInfo
         new()
         {
             Dialect = Dialect.MySql, DisplayName = "MySQL",
-            // AllowLoadLocalInfile=true：MySqlBulkCopy（LOAD DATA 协议）的前提——地板与
+            // AllowLoadLocalInfile=true：MySqlBulkCopy（LOAD DATA 协议）的前提——基准与
             // PalORM 的 MySQL 批量天花板路径都依赖它。基准环境统一追加，三臂同等生效。
             OpenConnection = cs => new MySqlConnector.MySqlConnection(MySqlConnString.WithLocalInfile(cs))
         },
@@ -747,11 +849,84 @@ internal static class Connections
         _ => throw new ArgumentOutOfRangeException(nameof(info), info, null)
     };
 
+    /// <summary>临时库目录（%TEMP%/palorm-perfhub）。每次进程一个库，正常结束删除，崩溃残留按年龄回收。</summary>
+    internal static string SqliteDirectory => Path.Combine(Path.GetTempPath(), "palorm-perfhub");
+
+    /// <summary>本进程的临时库路径（供退出清理）。</summary>
+    private static string? _sqlitePath;
+
     private static string SqlitePath()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "palorm-perfhub");
+        string dir = SqliteDirectory;
         Directory.CreateDirectory(dir);
-        return $"Data Source={Path.Combine(dir, $"perf-{Environment.ProcessId}.db")}";
+        string path = Path.Combine(dir, $"perf-{Environment.ProcessId}.db");
+        _sqlitePath = path;
+        return $"Data Source={path}";
+    }
+
+    /// <summary>删除本进程的临时库（含 -wal/-shm）。正常结束调用；崩溃残留由
+    /// <see cref="SweepStaleSqliteDatabases"/> 按年龄兜底。
+    /// <para><b>必须先清连接池</b>：Microsoft.Data.Sqlite 默认池化连接，池里未归还的连接持有文件句柄，
+    /// 直接删会抛 IOException（2026-11-01 实测：75 个库 1.2 GB 从未清理，见
+    /// docs/性能测试耗时分析与优化方案-2026-11-01.md 同批发现）。</para></summary>
+    internal static void DeleteCurrentSqliteDatabase()
+    {
+        string? path = _sqlitePath;
+        if (path is null)
+        {
+            return;
+        }
+        _sqlitePath = null;
+        try
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            DeleteWithSiblings(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"[PerfHub] 临时库清理跳过（{Path.GetFileName(path)}）：{ex.Message}");
+        }
+    }
+
+    /// <summary>启动扫描：删除超过 <paramref name="maxAge"/> 的 perf-*.db（崩溃或强杀残留）。
+    /// 并发进程的库是新建的，不受影响。返回删除个数。</summary>
+    internal static int SweepStaleSqliteDatabases(TimeSpan maxAge)
+    {
+        string dir = SqliteDirectory;
+        if (!Directory.Exists(dir))
+        {
+            return 0;
+        }
+        DateTime cutoff = DateTime.UtcNow - maxAge;
+        int removed = 0;
+        foreach (string file in Directory.EnumerateFiles(dir, "perf-*.db"))
+        {
+            try
+            {
+                if (File.GetLastWriteTimeUtc(file) >= cutoff)
+                {
+                    continue;
+                }
+                DeleteWithSiblings(file);
+                removed++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"[PerfHub] 陈旧库删除跳过（{Path.GetFileName(file)}）：{ex.Message}");
+            }
+        }
+        return removed;
+    }
+
+    private static void DeleteWithSiblings(string path)
+    {
+        foreach (string file in new[] { path, path + "-wal", path + "-shm" })
+        {
+            if (File.Exists(file))
+            {
+                File.Delete(file);
+            }
+        }
     }
 }
 

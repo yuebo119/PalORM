@@ -9,11 +9,6 @@ internal interface IPgNotificationConnection : IAsyncDisposable
 {
     event Action<string, string>? Notification;
     Task OpenAsync(CancellationToken cancellationToken);
-    /// <summary>ITM-843（r23 登记）：B7 重构后生产侧零调用（仅 <see cref="ListenAllAsync"/>）。
-    /// 保留为单通道便捷形态；若 6.x 周期仍无调用方，随破坏性窗口移除。</summary>
-    [System.Obsolete("Use ListenAllAsync (single round-trip for N channels); this member has no production callers since B7.")]
-    Task ListenAsync(string quotedChannel, CancellationToken cancellationToken);
-
     /// <summary>B7：一次往返执行多条 LISTEN——N 个 channel 的启动/重连延迟从 N × RTT
     /// 降为 1 × RTT。</summary>
     Task ListenAllAsync(IReadOnlyList<string> quotedChannels, CancellationToken cancellationToken);
@@ -21,13 +16,23 @@ internal interface IPgNotificationConnection : IAsyncDisposable
     /// <summary>A2：保活探测——LISTEN 连接绝大部分时间静默，是 dead-peer 检测的最典型受害者。</summary>
     Task ProbeAsync(CancellationToken cancellationToken);
     Task WaitAsync(CancellationToken cancellationToken);
+
+    /// <summary>C8（2026-12-03）：带原生读超时的等待——超时返回 false 且不破坏底层连接。</summary>
+    Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken);
 }
 
 /// <summary>Npgsql 的 IPgNotificationConnection 实现——Open/Listen/Wait 统一包装 NpgsqlException
 /// 为带 PalORM.IsTransient 标记的 InvalidOperationException（与 DataSession 重试链路对齐）。</summary>
-internal sealed class NpgsqlNotificationConnection(string connectionString) : IPgNotificationConnection
+internal sealed class NpgsqlNotificationConnection : IPgNotificationConnection
 {
-    private readonly NpgsqlConnection _connection = new(connectionString);
+    private readonly NpgsqlConnection _connection;
+
+    internal NpgsqlNotificationConnection(string connectionString)
+    {
+        // H22（2026-12-03）：LISTEN 专属连接强制禁用连接池，防止归还池时在 NoResetOnClose=true 下泄漏幽灵通知
+        var builder = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false };
+        _connection = new NpgsqlConnection(builder.ConnectionString);
+    }
 
     public event Action<string, string>? Notification;
 
@@ -88,10 +93,6 @@ internal sealed class NpgsqlNotificationConnection(string connectionString) : IP
     /// <c>ExecuteNonQueryAsync</c>（各建一个 NpgsqlCommand），N 个 channel 的启动/重连
     /// 延迟 = N × RTT。PG 的 LISTEN 是工具语句，可在一条命令里用 <c>;</c> 拼接多条，
     /// N 个 RTT 压成 1 个（跨地域部署 RTT 50ms+ 时，8 channel 省 350ms）。</para></summary>
-    [System.Obsolete("Use ListenAllAsync; see interface declaration.")]
-    public async Task ListenAsync(string quotedChannel, CancellationToken cancellationToken)
-        => await ListenAllAsync([quotedChannel], cancellationToken).ConfigureAwait(false);
-
     /// <summary>B7：一次往返执行多条 LISTEN（分号拼接的多语句命令）。</summary>
     public async Task ListenAllAsync(IReadOnlyList<string> quotedChannels, CancellationToken cancellationToken)
     {
@@ -156,11 +157,26 @@ internal sealed class NpgsqlNotificationConnection(string connectionString) : IP
         {
             throw WrapConnectionException(exception);
         }
-        // ITM-840（v6.1）：空闲期连接被切断时，Npgsql 除 NpgsqlException 外还可能向上抛
-        // 未包装的 IOException / EndOfStreamException / ObjectDisposedException（形态随
-        // 断线阶段与驱动版本变化）。监听器的重连判定只认 PalORM.IsTransient 标记——裸异常
-        // 直达外层 catch 即"监听器永久终止不重连"，与 A2 断线重连意图相反。同标记包装，
-        // IO 族一律按 transient 处理（断线本就是瞬时故障的典型形态）。
+        catch (System.IO.IOException exception)
+        {
+            throw WrapTransientIoException(exception);
+        }
+        catch (ObjectDisposedException exception)
+        {
+            throw WrapTransientIoException(exception);
+        }
+    }
+
+    public async Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _connection.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (NpgsqlException exception)
+        {
+            throw WrapConnectionException(exception);
+        }
         catch (System.IO.IOException exception)
         {
             throw WrapTransientIoException(exception);
@@ -179,10 +195,15 @@ internal sealed class NpgsqlNotificationConnection(string connectionString) : IP
         return wrapped;
     }
 
-    private static InvalidOperationException WrapConnectionException(NpgsqlException exception)
+    /// <summary>S-06（2026-12-04）：瞬态判定改走 <see cref="PostgreSqlProvider.IsConnectionFailure"/>——
+    /// <c>NpgsqlException.IsTransient</c> 只覆盖驱动标记的少数瞬态（如连接超时），服务端
+    /// 57P01/57P02/57P03（管理关闭/崩溃/启动中）与 08003/08006 断连都由 SQLSTATE 表达，
+    /// 驱动不置 IsTransient；旧判定会把可重连的断线当永久失败，使监听器直接判死。
+    /// internal 供 Core.Tests 直接构造 PostgresException 验证标记（PG 项目 IVT）。</summary>
+    internal static InvalidOperationException WrapConnectionException(NpgsqlException exception)
     {
         var wrapped = new InvalidOperationException("PostgreSQL notification connection failed.", exception);
-        wrapped.Data["PalORM.IsTransient"] = exception.IsTransient;
+        wrapped.Data["PalORM.IsTransient"] = PostgreSqlProvider.IsConnectionFailure(exception);
         return wrapped;
     }
 

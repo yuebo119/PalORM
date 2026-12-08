@@ -12,6 +12,11 @@
     <IsTrimmable>false</IsTrimmable>
     <!-- Dapper.AOT 拦截器需要启用命名空间 -->
     <InterceptorsNamespaces>$(InterceptorsNamespaces);Dapper.AOT</InterceptorsNamespaces>
+    <!-- NET10 分支：BDN fork 显式要求 Microsoft.CodeAnalysis.CSharp >= 5.12 与
+         Microsoft.Bcl.AsyncInterfaces >= 11（net11 时代的上游），与本仓 CPM 的 net10 线
+         钉版（5.9.0 / 10.0.15）冲突（NU1109）。基准夹具独立于产品依赖面，本工程退出 CPM，
+         由下方显式版本与 BDN fork 自身声明决定。 -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
 
   <ItemGroup>
@@ -38,11 +43,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Dapper 对照 -->
-    <PackageReference Include="Dapper" />
-    <PackageReference Include="Dapper.AOT" />
+    <!-- Dapper 对照（版本与根 Directory.Packages.props 同值；本工程退出 CPM 后须显式） -->
+    <PackageReference Include="Dapper" Version="2.1.100" />
+    <PackageReference Include="Dapper.AOT" Version="1.1.0" />
     <!-- 同类 micro-ORM 对照——Dapper 官方 benchmarks/ 同样多 ORM 对照 -->
-    <PackageReference Include="RepoDb" />
-    <PackageReference Include="RepoDb.Sqlite.Microsoft" />
+    <PackageReference Include="RepoDb" Version="1.17.1" />
+    <PackageReference Include="RepoDb.Sqlite.Microsoft" Version="1.17.0" />
   </ItemGroup>
 </Project>

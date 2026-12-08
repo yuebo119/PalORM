@@ -37,6 +37,10 @@ public static class VectorText
             span[pos++] = '[';
             for (int i = 0; i < values.Length; i++)
             {
+                // H22（2026-12-03）：pgvector 拒绝 NaN / Infinity，前置拦截避免送库报错或污染文本
+                if (!float.IsFinite(values[i]))
+                    throw new ArgumentException(
+                        $"向量分量 [{i}] 不是有限数值（{values[i]}），pgvector 不支持 NaN 或 Infinity。", nameof(values));
                 if (i > 0) span[pos++] = ',';
                 if (!values[i].TryFormat(span[pos..], out int written, "R", CultureInfo.InvariantCulture))
                     throw new InvalidOperationException(
@@ -62,7 +66,8 @@ public static class VectorText
     {
         values = [];
         ArgumentNullException.ThrowIfNull(text);
-        if (expectedDim <= 0 || text.Length < 2 || text[0] != '[' || text[^1] != ']')
+        // H22：最小长度前置校验（expectedDim 个至少 1 字符数字 + expectedDim-1 个逗号 + 2 个括号）
+        if (expectedDim <= 0 || text.Length < (expectedDim * 2) + 1 || text[0] != '[' || text[^1] != ']')
             return false;
 
         ReadOnlySpan<char> body = text.AsSpan(1, text.Length - 2);
@@ -74,8 +79,10 @@ public static class VectorText
             if (i < body.Length && body[i] != ',') continue;
             if (index >= expectedDim)
                 return false;
-            if (!float.TryParse(body[segmentStart..i], NumberStyles.Float, CultureInfo.InvariantCulture, out result[index]))
+            if (!float.TryParse(body[segmentStart..i], NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed)
+                || !float.IsFinite(parsed))
                 return false;
+            result[index] = parsed;
             index++;
             segmentStart = i + 1;
         }

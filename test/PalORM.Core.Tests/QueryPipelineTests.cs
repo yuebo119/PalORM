@@ -142,14 +142,44 @@ public sealed class QueryPipelineTests
     }
 
     [Test]
+    public async Task Pipeline_InsideParallelReadScope_IsRejected()
+    {
+        // 2026-11-03 补：并行读作用域内创建管道必须响亮拒绝——管道自己会租一条读连接，
+        // 与作用域的租约模型冲突。该分支此前零覆盖（QueryPipeline.cs:111-113）。
+        await using Fixture fixture = await Fixture.CreateAsync("parallel");
+        await using (fixture.Session.ForParallelReads())
+        {
+            var pipeline = fixture.Session.CreatePipeline();
+            _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>());
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await pipeline.ExecuteAsync());
+            pipeline.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task Pipeline_DisposeTwice_IsIdempotent()
+    {
+        // Dispose 的幂等分支（QueryPipeline.cs:127-128 的 `if (_disposed) return;`）此前零覆盖
+        await using Fixture fixture = await Fixture.CreateAsync("dispose2");
+        var pipeline = fixture.Session.CreatePipeline();
+        _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>());
+        pipeline.Dispose();
+        pipeline.Dispose();   // 第二次必须是 no-op，不抛
+        // 行为断言（2026-11-04 补）：幂等不能只是"没抛"——释放后的执行必须被响亮拒绝，
+        // 这是 _disposed 真的置位的唯一可观测量（ExecuteAsync 首行 ThrowIf）。
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await pipeline.ExecuteAsync());
+    }
+
+    [Test]
     public async Task Pipeline_RejectsCacheAndTracing()
     {
         await using Fixture fixture = await Fixture.CreateAsync("reject");
         var pipeline = fixture.Session.CreatePipeline();
         Assert.Throws<NotSupportedException>(() =>
             _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>().WithCache("pipeline-key")));
-        Assert.Throws<NotSupportedException>(() =>
-            _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>().WithTracing()));
+        // P1-6（2026-12-06）：WithTracing/WithMetrics 不再拒绝——各入队 builder 的开关合并为
+        // 批级开关，由统一内核发射一份批级观测（原实现与单查询入口响应相反）。
+        _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>().WithTracing().WithMetrics("pipeline"));
         // 2026-10-22 终审 P2-1：Select 少列 SQL 与完整实体 RowFactory 不匹配，常规路径
         // 已拒绝；管道此前漏守卫，执行期抛 ArgumentOutOfRangeException。
         Assert.Throws<NotSupportedException>(() =>

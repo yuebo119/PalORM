@@ -41,7 +41,7 @@ public sealed class QueryFeatureSmokeTests
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
         await db.InsertAsync(new Product { Name = "S", Price = 1m, Stock = 0 });
-        var r = await db.From<Product>().AsSplitQuery().ToListAsync();
+        var r = await db.From<Product>().SplitJoinQuery().ToListAsync();
         await Assert.That(r.Count).IsEqualTo(1);
     }
 }

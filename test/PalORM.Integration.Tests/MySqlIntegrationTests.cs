@@ -103,6 +103,11 @@ public sealed class MySqlIntegrationTests
         {
             savedLocalInfile = await db.ScalarAsync<long>($"SELECT @@local_infile");
             await db.ExecuteAsync($"SET GLOBAL local_infile=ON");
+            // 2026-11-04：置 ON 之后、插入之前必须清探测缓存。原实现只在 finally 清，
+            // 缓存按连接串键控且 TTL 60s——前序 OFF 用例写入的结论若在本用例插入前命中，
+            // 整批静默回退多值，本用例要锁的 BulkCopy 分块路径一行不覆盖
+            //（CI mysql 行覆盖 66.85% vs 本地 68.80% 的 7 行差即此；同 B195）。
+            MySqlProvider.ResetLocalInfileProbeCache();
             await Assert.That(await db.ScalarAsync<long>($"SELECT @@local_infile")).IsEqualTo(1L);
 
             await db.ExecuteAsync($"DROP TABLE IF EXISTS mysql_bulk_chunks");
@@ -135,6 +140,50 @@ public sealed class MySqlIntegrationTests
             LocalInfileTestGate.Gate.Release();
         }
     }
+    /// <summary>A4：事务内迁移守卫——MySQL DDL 隐式提交，在调用方事务内迁移会静默提交
+    /// 前置写入；守卫必须显式拒绝且事务保持可回滚。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_Migrate_InsideTransaction_ThrowsAndKeepsTransactionRollbackable()
+    {
+        await using var db = await DataSession<MySqlProvider>.CreateAsync(Opts);
+        await db.ExecuteAsync($"DROP TABLE IF EXISTS mysql_tx_guard_rows");
+        await db.ExecuteAsync($"CREATE TABLE mysql_tx_guard_rows (id BIGINT PRIMARY KEY)");
+        try
+        {
+            await using var tx = await db.BeginTransactionAsync();
+            await db.ExecuteAsync($"INSERT INTO mysql_tx_guard_rows (id) VALUES ({1L})");
+
+            Exception? ex = await Assert.ThrowsAsync<NotSupportedException>(
+                async () => await db.MigrateAsync());
+
+            await Assert.That(ex!.Message).Contains("inside an active transaction");
+            await tx.RollbackAsync();
+            long remaining = await db.ScalarAsync<long>($"SELECT COUNT(*) FROM mysql_tx_guard_rows");
+            await Assert.That(remaining).IsEqualTo(0L);
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS mysql_tx_guard_rows");
+        }
+    }
+
+    /// <summary>MySQL 迁移幂等：MySQL 不支持 CREATE TABLE IF NOT EXISTS 的可选形态，
+    /// DDL 靠 IsDuplicateSchemaObject 兜底逐条回退。连续两次全量迁移，第二次全部撞已存在
+    /// → 回退路径（批量批失败后逐条忽略重名）；迁移后关键表可查、漂移为空。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_MigrateTwice_FallsBackToPerStatementDdl_AndStaysIdempotent()
+    {
+        await using var db = await DataSession<MySqlProvider>.CreateAsync(Opts);
+
+        await db.MigrateAsync();
+        await db.MigrateAsync();
+
+        List<string> drift = await db.ValidateSchemaAsync<MySqlEntity>();
+        await Assert.That(drift.Count).IsEqualTo(0);
+    }
+
 }
 
 #region Test Entities

@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // IQueryInterceptor/DbOptions.Interceptors 自 7.2.0 标 Obsolete（v9 删除）；框架内部保留既有覆盖面
 using System.Data.Common;
 
 namespace PalORM;
@@ -23,6 +24,9 @@ public sealed partial class DataSession<TProvider>
     /// <summary>管道执行的操作租约（只读租约，与现有查询入口同语义）。</summary>
     internal SessionOperationState.SessionOperationLease EnterPipelineRead()
         => _operationState.EnterReadOnly();
+
+    /// <summary>会话拦截器列表——供 QueryPipeline.QueryStructs 接入拦截器三段式（M6）。</summary>
+    internal List<IQueryInterceptor> PipelineInterceptors => _interceptors;
 
     /// <summary>管道顺序回退路径的命令工厂（超时/事务由 CreateCommand 统一设置）。</summary>
     internal DbCommand CreatePipelineCommand() => CreateCommand();

@@ -5,7 +5,9 @@ namespace PalORM.Scaffold;
 
 /// <summary>SQLite schema 提供者——通过 sqlite_master + PRAGMA table_info 获取表结构。
 /// <para>SQLite 是弱类型——PRAGMA table_info 返回的 type 列是"声明类型"（如 INTEGER/TEXT），
-/// 非真实存储类型。由 <see cref="TypeMapper.MapSqlite"/> 按亲和性映射。</para></summary>
+/// 非真实存储类型。由 <see cref="TypeMapper.MapSqlite"/> 按亲和性映射。</para>
+/// <para><b>AUTOINCREMENT</b>：PRAGMA 不暴露该标记，从 sqlite_master.sql 文本判定
+/// （关键字大小写不敏感；一张表最多一个 AUTOINCREMENT 列，故按表级 + PK 列匹配足够精确）。</para></summary>
 internal sealed class SqliteSchemaProvider : ISchemaProvider
 {
     public SchemaDialect Dialect => SchemaDialect.Sqlite;
@@ -13,20 +15,24 @@ internal sealed class SqliteSchemaProvider : ISchemaProvider
     public async Task<IReadOnlyList<SchemaTable>> GetTablesAsync(
         DbConnection connection, CancellationToken ct = default)
     {
-        var tables = new List<SchemaTable>();
-
-        // 获取所有用户表（排除 sqlite_% 系统表）
+        // 表名 + 建表 DDL 一次取回：DDL 用于判定 AUTOINCREMENT（PRAGMA table_info 无此列）
         using DbCommand tablesCmd = connection.CreateCommand();
         tablesCmd.CommandText =
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name";
+            "SELECT name, COALESCE(sql, '') FROM sqlite_master "
+            + "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name";
         using DbDataReader tablesReader = await tablesCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
 
-        var tableNames = new List<string>();
+        var tableNames = new List<(string Name, bool HasAutoIncrement)>();
         while (await tablesReader.ReadAsync(ct).ConfigureAwait(false))
-            tableNames.Add(tablesReader.GetString(0));
+        {
+            string name = tablesReader.GetString(0);
+            string ddl = tablesReader.GetString(1);
+            tableNames.Add((name, ddl.Contains("AUTOINCREMENT", StringComparison.OrdinalIgnoreCase)));
+        }
         await tablesReader.DisposeAsync().ConfigureAwait(false);
 
-        foreach (string tableName in tableNames)
+        var tables = new List<SchemaTable>(tableNames.Count);
+        foreach ((string tableName, bool hasAutoIncrement) in tableNames)
         {
             var columns = new List<SchemaColumn>();
             using DbCommand colCmd = connection.CreateCommand();
@@ -48,12 +54,16 @@ internal sealed class SqliteSchemaProvider : ISchemaProvider
                 int pk = colReader.GetInt32(5);  // pk=0 非主键；>0 主键序号
                 bool isNullable = !notNull;
 
-                // SQLite 自增：INTEGER PRIMARY KEY AUTOINCREMENT——PRAGMA 不暴露 autoincrement 标记。
-                // 检测：PK + 类型 INTEGER + notnull（自增隐含 not null）。
-                bool isAutoIncrement = pk > 0
+                // SQLite 自增：INTEGER PRIMARY KEY 未赋值时由 ROWID 分配（无论是否 AUTOINCREMENT）。
+                // PRAGMA 不暴露 autoincrement 标记，表级 DDL 关键字 + INTEGER PK 组合是精确判据。
+                bool isIntegerPk = pk > 0
                     && string.Equals(dbType, "INTEGER", StringComparison.OrdinalIgnoreCase);
+                bool isAutoIncrement = isIntegerPk;
+                // AUTOINCREMENT 语义 = ROWID 永不复用（对应 PreventIdReuse）
+                bool preventIdReuse = isIntegerPk && hasAutoIncrement;
 
-                columns.Add(new SchemaColumn(colName, dbType, pk > 0, isAutoIncrement, isNullable));
+                columns.Add(new SchemaColumn(
+                    colName, dbType, pk > 0, isAutoIncrement, isNullable, preventIdReuse));
             }
             await colReader.DisposeAsync().ConfigureAwait(false);
 

@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 
 namespace PalORM;
 
@@ -21,13 +22,37 @@ public sealed class StoredProcBuilder
     private readonly List<DbParameter> _outputParams = [];
     private bool _executed;
     private readonly bool _validateColumnOrder;
+    /// <summary>M4.2（2026-10-31）：reader 打开与逐行读的同步叶子门——进程内引擎每查询/每行
+    /// 免驱动异步外壳（网络 Provider 保持真异步）。</summary>
+    private readonly bool _syncIo;
+    private readonly bool _syncRowRead;
 
     private readonly Func<string, object?, DbParameter> _paramFactory;
+    /// <summary>FLT4-4（2026-11-09）：连接判死回调——由 DataSession 注入
+    /// <see cref="DataSession{TProvider}.MarkConnectionPoisoned"/>，执行失败时通知会话置位。</summary>
+    private readonly Action<Exception>? _connectionFailureHandler;
+    /// <summary>E9-01（2026-11-24）：会话现值连接提供器。builder 在 StoredProc() 时构造、执行可能跨多个
+    /// 操作；其间会话若因判死重建整体替换了连接（FLT-5），构造期快照 _conn 已释放。执行前取现值，
+    /// 与 LINQ 栈经 IQuerySessionResilience.GetPrimaryConnectionForExecution 同源。未提供时回退快照
+    /// （保持旧形态兼容）。</summary>
+    private readonly Func<DbConnection>? _connectionProvider;
+    /// <summary>S2b：命令执行委托（会话内核）。null = 无会话直执行（测试/裸构造形态）。</summary>
+    private readonly Func<DbCommand, CancellationToken, ValueTask<int>>? _rowsExecutor;
+    private readonly Func<DbCommand, CancellationToken, ValueTask<CommandReader>>? _readerExecutor;
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S107:Constructor should not have more than 7 parameters",
+        Justification = "能力位与执行委托均由 DataSession 注入（单一构造点）；拆聚合会把参数列表问题转移回调用方。")]
     internal StoredProcBuilder(DbConnection conn, string name, TimeSpan timeout,
         Func<string, object?, DbParameter> paramFactory,
         SessionOperationState operationState,
-        bool validateColumnOrder = false)
+        bool validateColumnOrder = false,
+        bool syncIo = false,
+        bool syncRowRead = false,
+        Action<Exception>? connectionFailureHandler = null,
+        Func<DbConnection>? connectionProvider = null,
+        Func<DbCommand, CancellationToken, ValueTask<int>>? rowsExecutor = null,
+        Func<DbCommand, CancellationToken, ValueTask<CommandReader>>? readerExecutor = null)
     {
         _validateColumnOrder = validateColumnOrder;
         _conn = conn;
@@ -35,7 +60,16 @@ public sealed class StoredProcBuilder
         _timeout = timeout;
         _paramFactory = paramFactory;
         _operationState = operationState;
+        _syncIo = syncIo;
+        _syncRowRead = syncRowRead;
+        _connectionFailureHandler = connectionFailureHandler;
+        _connectionProvider = connectionProvider;
+        _rowsExecutor = rowsExecutor;
+        _readerExecutor = readerExecutor;
     }
+
+    /// <summary>执行时取会话现值连接——判死重建后不再指向已释放的构造期快照。</summary>
+    private DbConnection CurrentConnection => _connectionProvider?.Invoke() ?? _conn;
 
     /// <summary>过程名白名单：字母/下划线开头，仅含字母数字、下划线和点分限定符。
     /// 过程名直接进入 CommandText（CommandType.StoredProcedure），纵深防御拒绝特殊字符。
@@ -43,7 +77,7 @@ public sealed class StoredProcBuilder
     /// 原实现每次 <c>StoredProc()</c> 构造 1 个分段数组 + 每段一个 LINQ 委托/迭代器。
     /// 分段与首字符/余下字符判定语义与原实现逐位一致（首字符已由前判定保证合法，
     /// 全段 Any 等价于索引 1 起扫描）。</para></summary>
-    private static string ValidateProcedureName(string name)
+    internal static string ValidateProcedureName(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ReadOnlySpan<char> span = name.AsSpan();
@@ -65,6 +99,7 @@ public sealed class StoredProcBuilder
     }
 
     /// <summary>绑定输入参数。</summary>
+    [MustUseReturnValue]
     public StoredProcBuilder WithParam(string name, object? value)
     {
         _parameters.Add(_paramFactory(name, value ?? DBNull.Value));
@@ -72,6 +107,7 @@ public sealed class StoredProcBuilder
     }
 
     /// <summary>声明输出参数。执行后通过 GetOutputValue&lt;T&gt;(name) 读取。</summary>
+    [MustUseReturnValue]
     public StoredProcBuilder WithOutputParam<T>(string name)
     {
         DbParameter p = _paramFactory(name, DBNull.Value);
@@ -82,24 +118,39 @@ public sealed class StoredProcBuilder
         // GetOutputValue<T> 支持可空泛型，
         // 声明侧 typeof(T)== 链不识别 int?/long? 等会静默不设 DbType（两侧能力不对称）。
         Type effectiveType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
-        // ITM-893（r24）：补全数值/时间偏移/二进制六类型——原链静默不设 DbType，部分驱动
-        //（如 MySQL Connector）对 Output 参数需要显式类型才能正确回填。
-        if (effectiveType == typeof(int)) p.DbType = DbType.Int32;
-        else if (effectiveType == typeof(long)) p.DbType = DbType.Int64;
-        else if (effectiveType == typeof(short)) p.DbType = DbType.Int16;
-        else if (effectiveType == typeof(byte)) p.DbType = DbType.Byte;
-        else if (effectiveType == typeof(string)) p.DbType = DbType.String;
-        else if (effectiveType == typeof(decimal)) p.DbType = DbType.Decimal;
-        else if (effectiveType == typeof(double)) p.DbType = DbType.Double;
-        else if (effectiveType == typeof(float)) p.DbType = DbType.Single;
-        else if (effectiveType == typeof(bool)) p.DbType = DbType.Boolean;
-        else if (effectiveType == typeof(DateTime)) p.DbType = DbType.DateTime;
-        else if (effectiveType == typeof(DateTimeOffset)) p.DbType = DbType.DateTimeOffset;
-        else if (effectiveType == typeof(Guid)) p.DbType = DbType.Guid;
-        else if (effectiveType == typeof(byte[])) p.DbType = DbType.Binary;
+        ConfigureOutputParamType(p, effectiveType);
         _outputParams.Add(p);
         _parameters.Add(p);
         return this;
+    }
+
+    private static readonly Dictionary<Type, DbType> OutputDbTypes = new()
+    {
+        [typeof(int)] = DbType.Int32,
+        [typeof(long)] = DbType.Int64,
+        [typeof(short)] = DbType.Int16,
+        [typeof(byte)] = DbType.Byte,
+        [typeof(string)] = DbType.String,
+        [typeof(decimal)] = DbType.Decimal,
+        [typeof(double)] = DbType.Double,
+        [typeof(float)] = DbType.Single,
+        [typeof(bool)] = DbType.Boolean,
+        [typeof(DateTime)] = DbType.DateTime,
+        [typeof(DateTimeOffset)] = DbType.DateTimeOffset,
+        [typeof(DateOnly)] = DbType.Date,
+        [typeof(TimeOnly)] = DbType.Time,
+        [typeof(Guid)] = DbType.Guid,
+        [typeof(byte[])] = DbType.Binary,
+    };
+
+    private static void ConfigureOutputParamType(DbParameter p, Type effectiveType)
+    {
+        if (OutputDbTypes.TryGetValue(effectiveType, out DbType dbType))
+        {
+            p.DbType = dbType;
+            if (dbType is DbType.String or DbType.Binary && p.Size == 0)
+                p.Size = 4000;
+        }
     }
 
     /// <summary>执行后读取输出参数值。
@@ -131,14 +182,40 @@ public sealed class StoredProcBuilder
         if (p.Value is null or DBNull) return default;
         if (p.Value is T t) return t;
         Type target = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
-        // ITM-729(r20)：Convert.ChangeType 不支持 Guid（string 回填 Guid 输出参数会抛
-        // InvalidCastException）——显式补 Guid 分支，与"宽容拆箱"文档承诺一致。
+        return (T?)ConvertOutputValue(p.Value, target);
+    }
+
+    private static object ConvertOutputValue(object value, Type target)
+    {
         if (target == typeof(Guid))
-        {
-            object guid = p.Value is Guid g ? g : Guid.Parse(p.Value.ToString()!);
-            return (T)guid;
-        }
-        return (T?)Convert.ChangeType(p.Value, target, System.Globalization.CultureInfo.InvariantCulture);
+            return value is Guid g ? g : Guid.Parse(value.ToString()!);
+        if (target == typeof(DateTimeOffset))
+            return value switch
+            {
+                DateTimeOffset v => v,
+                DateTime dt => new DateTimeOffset(dt),
+                _ => DateTimeOffset.Parse(value.ToString()!, System.Globalization.CultureInfo.InvariantCulture)
+            };
+        if (target == typeof(DateOnly))
+            return value switch
+            {
+                DateOnly v => v,
+                DateTime dt => DateOnly.FromDateTime(dt),
+                _ => DateOnly.Parse(value.ToString()!, System.Globalization.CultureInfo.InvariantCulture)
+            };
+        if (target == typeof(TimeOnly))
+            return value switch
+            {
+                TimeOnly v => v,
+                TimeSpan ts => TimeOnly.FromTimeSpan(ts),
+                DateTime dt => TimeOnly.FromDateTime(dt),
+                _ => TimeOnly.Parse(value.ToString()!, System.Globalization.CultureInfo.InvariantCulture)
+            };
+        if (target.IsEnum)
+            return value is string s
+                ? Enum.Parse(target, s, ignoreCase: true)
+                : Enum.ToObject(target, Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture));
+        return Convert.ChangeType(value, target, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>执行并返回结果集。</summary>
@@ -148,21 +225,54 @@ public sealed class StoredProcBuilder
         // 未注册类型失败都不得永久消耗 single-use builder。
         using SessionOperationState.SessionOperationLease operation =
             _operationState.Enter();
-        if (!PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? factory))
-            throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered.");
+        // L2（2026-12-06）：优先复用 EntityInfoCache 统一强类型槽（命中零字典查找、零 castclass）；
+        // 无会话入口首次调用（缓存未预热）回退注册表字典，行为不变。
+        Func<DbDataReader, T> factory = EntityInfoCache.GetTyped<T>()?.RowFactory
+            ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
+                ? (Func<DbDataReader, T>)rawFactory
+                : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
         MarkExecuted();
 
-        await using DbCommand cmd = _conn.CreateCommand();
+        await using DbCommand cmd = CurrentConnection.CreateCommand();
         cmd.CommandText = _name;
         cmd.CommandType = CommandType.StoredProcedure;
         cmd.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(_timeout);
         cmd.Transaction = _operationState.GetActiveTransaction();
         foreach (var p in _parameters) cmd.Parameters.Add(p);
 
-        await using DbDataReader reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        ColumnOrderValidator.Validate<T>(reader, _validateColumnOrder);
-        return await ResultListReader.ReadAllAsync(
-            reader, (Func<DbDataReader, T>)factory, 16, ct).ConfigureAwait(false);
+        CommandReader execution;
+        if (_readerExecutor is { } readerExecutor)
+        {
+            execution = await readerExecutor(cmd, ct).ConfigureAwait(false);
+        }
+        else if (_syncIo)
+        {
+            try { execution = new CommandReader { Reader = OpenReaderSynchronously(cmd, ct) }; }
+            catch (Exception ex) { _connectionFailureHandler?.Invoke(ex); throw; }
+        }
+        else
+        {
+            try { execution = new CommandReader { Reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false) }; }
+            catch (Exception ex) { _connectionFailureHandler?.Invoke(ex); throw; }
+        }
+        await using (execution.Reader)
+        {
+            try
+            {
+                ColumnOrderValidator.Validate<T>(execution.Reader, _validateColumnOrder);
+                List<T> list = await ResultListReader.ReadAllAsync(
+                    execution.Reader, factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+                execution.Completion.Complete(list.Count);
+                return list;
+            }
+            catch (Exception ex)
+            {
+                // M12（2026-12-03）：补齐读阶段断连判死
+                execution.Completion.Fail(ex);
+                _connectionFailureHandler?.Invoke(ex);
+                throw;
+            }
+        }
     }
 
     /// <summary>执行不返回结果集。</summary>
@@ -171,14 +281,29 @@ public sealed class StoredProcBuilder
         using SessionOperationState.SessionOperationLease operation =
             _operationState.Enter();
         MarkExecuted();
-        await using DbCommand cmd = _conn.CreateCommand();
+        await using DbCommand cmd = CurrentConnection.CreateCommand();
         cmd.CommandText = _name;
         cmd.CommandType = CommandType.StoredProcedure;
         cmd.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(_timeout);
         cmd.Transaction = _operationState.GetActiveTransaction();
         foreach (var p in _parameters) cmd.Parameters.Add(p);
-        int result = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        int result;
+        try
+        {
+            result = _rowsExecutor is { } rowsExecutor
+                ? await rowsExecutor(cmd, ct).ConfigureAwait(false)
+                : await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) { _connectionFailureHandler?.Invoke(ex); throw; }
         return result;
+    }
+
+    /// <summary>同步 reader 打开叶子（M4.2）——独立非 async 方法承载，避免 CA1849/S6966；
+    /// 仅 Provider 声明 PreferSynchronousIo（进程内引擎）时进入。</summary>
+    private static DbDataReader OpenReaderSynchronously(DbCommand command, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return command.ExecuteReader();
     }
 
     /// <summary>builder 一次性契约：DbParameter 实例归属首个执行命令（provider 跟踪归属），

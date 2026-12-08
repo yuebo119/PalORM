@@ -57,9 +57,11 @@ public sealed class BulkDataTests
         await Assert.That(deleted.All(entity => entity.DeletedAt is not null)).IsTrue();
     }
 
-    // v5.0 阶段 4.3b：BulkUpdateBatchAsync 测试——验证批量 UPDATE 单次 RTT 完成多行更新。
+    // v5.0 阶段 4.3b：BulkUpdateBatchAsync 测试——验证批量 UPDATE 按主键逐行写正确。
+    // 注意：本用例跑在 SQLite 上，SQLite 按设计回退逐条路径（DataSession_Bulk 的方言排除），
+    // 单语句形态不会出现；单语句形态由 BulkUpdateBatchDialectTests 的 PG/MySQL 臂覆盖。
     [Test]
-    public async Task BulkUpdateBatch_UpdatesMultipleRowsInSingleStatement()
+    public async Task BulkUpdateBatch_UpdatesMultipleRowsCorrectly()
     {
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
@@ -73,7 +75,7 @@ public sealed class BulkDataTests
         List<Product> inserted = await db.From<Product>().ToListAsync();
 
         foreach (Product p in inserted) p.Price *= 100;
-        long affected = await db.BulkUpdateBatchAsync(inserted);
+        long affected = await db.BulkUpdateSetBasedAsync(inserted);
         await Assert.That(affected).IsEqualTo(3);
 
         List<Product> updated = await db.From<Product>().ToListAsync();
@@ -92,7 +94,7 @@ public sealed class BulkDataTests
         List<Product> list = await db.From<Product>().ToListAsync();
         list[0].Price = 999m;
 
-        long affected = await db.BulkUpdateBatchAsync([list[0]]);
+        long affected = await db.BulkUpdateSetBasedAsync([list[0]]);
         await Assert.That(affected).IsEqualTo(1);
         Product loaded = (await db.From<Product>().ToListAsync())[0];
         await Assert.That(loaded.Price).IsEqualTo(999m);
@@ -103,7 +105,7 @@ public sealed class BulkDataTests
     {
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
-        long affected = await db.BulkUpdateBatchAsync<Product>([]);
+        long affected = await db.BulkUpdateSetBasedAsync<Product>([]);
         await Assert.That(affected).IsEqualTo(0);
     }
 

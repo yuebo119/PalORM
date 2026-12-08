@@ -12,6 +12,27 @@ using System.Text.RegularExpressions;
 Console.OutputEncoding = new UTF8Encoding(false);
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" });
 
+// B190②（2026-12-06）：变异电池的内容快照。变异前把目标文件读入内存，还原时写回
+// **电池前状态**而不是 git checkout 回 HEAD——带着未提交改动跑全量 verify 不再丢失工作树
+// （原 B190：checkout 还原把未提交改动打回 HEAD，且 git status 与 HEAD 一致使损害对 git 隐身）。
+// MutateFile 自动登记；Git/GitInAi 的 `checkout -- <path>` 在电池期间拦截为快照还原，
+// 调用点无需改动。未跟踪文件（??）从不参与，语义不变。
+var batterySnapshots = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+
+void SnapshotBeforeBattery(string path)
+{
+    if (!batterySnapshots.ContainsKey(path))
+        batterySnapshots[path] = File.ReadAllBytes(path);
+}
+
+bool TryRestoreSnapshot(string path)
+{
+    if (!batterySnapshots.TryGetValue(path, out byte[]? bytes))
+        return false;
+    File.WriteAllBytes(path, bytes);
+    return true;
+}
+
 Environment.CurrentDirectory = FindRepoRoot();
 var FAST = args.Length > 0 && args[0] == "--fast";
 var passed = 0; var failed = 0;
@@ -30,6 +51,22 @@ Console.WriteLine();
 // 变异探针电池（V17c 的 V/D 面依赖 .ai 文件，public 模式下自动跳过）。
 var PUBLIC = args.Contains("--public", StringComparer.Ordinal);
 var PROBES = args.Contains("--probes", StringComparer.Ordinal);
+
+// V14 注册表（2026-11-04 GATE-5：单一真源迁入 bench/baselines/gate-registry.json）。
+// 此前硬编码在下方非 FAST 守卫块内——三个消费方（V14 / test-quality-scripts / V17d）各自维护
+// 一份清单，同一脚本要登记三处，漂移无从对账。现在 V14 与 V17d 从 JSON 读取；
+// test-quality-scripts 读 selfCheck 段；一致性校验在下方活文档检查内完成。
+// 新增脚本必须先在 gate-registry.json 的 v14 段登记 mark/args 才能进 V14 判活。
+var v14FinishMark = LoadV14Registry(Path.Combine(
+    Environment.CurrentDirectory, "bench", "baselines", "gate-registry.json"));
+
+// --only-v14 <script>：只跑 V14 中一条注册项的存活判定。V17d 的「脚本改成恒 return 0」
+// 探针用它，避免每条探针都重跑整份 V14（15+ 脚本）。
+if (args.Length >= 2 && args[0] == "--only-v14")
+{
+    return RunSingleV14(args[1]);
+}
+
 if (PUBLIC)
 {
     Console.WriteLine("模式：--public（只跑主仓可见校验；.ai 本地知识层相关项不参与）");
@@ -143,32 +180,11 @@ if (!FAST)
     // 2026-10-18 第二轮审计扩面：原注册表固定 10 项而 scripts/ 实有 28 个，新增工具
     // （backup-ai-system / compare-perf-batches 等）不在存活监测面。现补齐可无副作用运行
     // 的防线与工具，并在结果行报告「未注册」数量，避免"10/10"被误读为全部脚本。
-    var finishMark = new Dictionary<string, (string Mark, string Args)>
-    {
-        ["gate-check"] = ("扫描完成", ""),
-        ["test-gate"] = (@"门禁(未)?通过", ""),
-        ["tech-debt-scan"] = ("结果: ", ""),
-        ["doc-consistency-check"] = ("通过: ", ""),
-        ["assertion-strength-check"] = ("扫描完成", ""),
-        ["refine-scan"] = ("纪律补充", ""),
-        ["review-scope"] = ("账本规则", ""),
-        ["review-snapshot"] = ("评审基线快照", ""),
-        ["probe-template"] = ("用法", ""),
-        ["verify-action-items"] = ("验证完成", ""),
-        // 以下为第二轮审计补齐：均可无副作用运行（不写库、不建备份、不跑基准）
-        // 注意 secret-guard 在无暂存文件时走「✓ 无 staged 文件」分支（exit 0），
-        // 标记必须覆盖该分支，否则干净树上会被误判为无完成标记（实测于 2026-10-18）。
-        ["secret-guard"] = (@"敏感信息检查通过|无 staged 文件", ""),
-        ["stub-check"] = (@"无明确空壳|发现 \d+ 个", ""),
-        ["gate-param-collection-reuse"] = (@"全部参数集合变更|未声明 \d+ 处", ""),
-        ["precommit-build-check"] = (@"无需构建|受影响项目构建通过", ""),
-        ["compare-perf-batches"] = ("用法:", "--help"),
-    };
     var deadScripts = new List<string>();
     var latestLedger = Directory.Exists(".ai/review/history/action-items")
         ? Directory.GetFiles(".ai/review/history/action-items", "*.md").OrderByDescending(f => f).FirstOrDefault()
         : null;
-    foreach (var (name, entry) in finishMark)
+    foreach (var (name, entry) in v14FinishMark)
     {
         var arguments = name switch
         {
@@ -191,12 +207,12 @@ if (!FAST)
         else if (!Regex.IsMatch(output, entry.Mark)) deadScripts.Add($"{name}(无完成标记)");
     }
     var allScripts = Directory.Exists("scripts") ? Directory.GetFiles("scripts", "*.cs").Length : 0;
-    var unregistered = allScripts - finishMark.Count;
+    var unregistered = allScripts - v14FinishMark.Count;
     var unregisteredNote = unregistered > 0
         ? $"；另有 {unregistered} 个脚本未注册（需入参/耗时/有副作用，见 scripts/README 人工工具）"
         : "";
     if (deadScripts.Count == 0)
-        Pass(14, $"已注册防线脚本全部可执行且全绿（{finishMark.Count}/{finishMark.Count} 退出码 0 + 完成标记{unregisteredNote}）");
+        Pass(14, $"已注册防线脚本全部可执行且全绿（{v14FinishMark.Count}/{v14FinishMark.Count} 退出码 0 + 完成标记{unregisteredNote}）");
     else Fail(14, "防线脚本失败（退出码非 0 或未跑到完成标记——结果未被消费的静默门禁）", string.Join(' ', deadScripts));
 }
 
@@ -448,7 +464,8 @@ var v26Actual = Regex.Matches(v26Hook, @"echo ""── pre-commit:(?![^\n]*跳�
 var v26Cn = new Dictionary<string, int>(StringComparer.Ordinal)
 {
     ["一"] = 1, ["二"] = 2, ["三"] = 3, ["四"] = 4, ["五"] = 5,
-    ["六"] = 6, ["七"] = 7, ["八"] = 8, ["九"] = 9, ["十"] = 10
+    ["六"] = 6, ["七"] = 7, ["八"] = 8, ["九"] = 9, ["十"] = 10,
+    ["十一"] = 11, ["十二"] = 12, ["十三"] = 13
 };
 int CnNum(string s) => v26Cn.TryGetValue(s, out var n) ? n : -1;
 var v26Agents = Regex.Match(File.ReadAllText("AGENTS.md"), @"提交前([一二三四五六七八九十]+)段");
@@ -531,29 +548,13 @@ Console.WriteLine("（注：V17 分段记录——gate 探针组 / V/D 面 / pub
 Console.WriteLine("═══════ 校验完成 ═══════");
 return failed > 0 ? 1 : 0;
 
-// ═══ V17 变异探针电池（三段式：注入/文件变异/脏树 + V17c V/D 面）═══
+// ═══ V17 变异探针电池（三段式：注入/文件变异/快照还原 + V17c V/D 面）═══
 
 void V17Batteries()
 {
-    // 脏树守卫（2026-10-16，lessons B190）：探针还原全部走 git checkout（"回到 HEAD"而非
-    // "回到电池前状态"）——带着目标文件未提交改动跑全量 verify 会被静默打回 HEAD，且 git status
-    // 显示干净（与 HEAD 一致）使损害对 git 隐身（实测：一轮全量把未提交的 lessons/README/
-    // AGENTS 三文件改动打没，主流程 V16 在电池前已跑过还显示 PASS）。full verify 前双仓
-    // tracked 改动必须为零；未跟踪文件（?? 行）不被 checkout 还原，放行。
-    var v17Dirty = new List<string>();
-    foreach (var line in RunCapture("git", "status --porcelain").Split('\n'))
-        if (line.Trim().Length > 0 && !line.TrimStart().StartsWith("??")) v17Dirty.Add(line.Trim());
-    // --public（CI）场景没有 .ai 仓，跳过其脏树检查（V17c 同时被跳过）
-    if (Directory.Exists(".ai"))
-    {
-        foreach (var line in RunCapture("git", "-C .ai status --porcelain").Split('\n'))
-            if (line.Trim().Length > 0 && !line.TrimStart().StartsWith("??")) v17Dirty.Add(".ai: " + line.Trim());
-    }
-    if (v17Dirty.Count > 0)
-    {
-        Fail(17, "全量 verify 前双仓存在未提交改动——变异探针将以 git checkout 还原目标文件，先提交或 stash 再跑（B190）", string.Join(' ', v17Dirty));
-        return;
-    }
+    // B190②（2026-12-06）：电池快照化后与工作树状态解耦——原「脏树守卫」（B190，2026-10-16）
+    // 仅是全量 verify 前要求双仓 tracked 改动为零的缓解措施，现移除。变异仍走 MutateFile
+    // （自动快照），还原由 Git/GitInAi 的 checkout 拦截为快照写回。
 
     var probes = new List<string>();
     var mutFiles = new List<string>();
@@ -624,6 +625,7 @@ void V17Batteries()
         Git("checkout -- Directory.Build.props");
 
         mutFiles.Add("src/PalORM.SourceGen/PalORMAnalyzer.cs");
+        SnapshotBeforeBattery("src/PalORM.SourceGen/PalORMAnalyzer.cs");
         File.AppendAllText("src/PalORM.SourceGen/PalORMAnalyzer.cs", "            var zs = type.GetMembers().OfType<IPropertySymbol>();\n", new UTF8Encoding(false));
         if (!Regex.IsMatch(RunGate(), @"FAIL G30[^0-9]")) missing.Add("G30");
         Git("checkout -- src/PalORM.SourceGen/PalORMAnalyzer.cs");
@@ -634,8 +636,12 @@ void V17Batteries()
         Git("checkout -- src/PalORM.Core/DataSession_Bulk.cs");
 
         mutFiles.Add("NuGet.Config");
-        MutateFile("NuGet.Config", t => Regex.Replace(t, @"^  <packageSourceMapping>\r?$", "  <packageSourceMapping>\n    <packageSource key=\"dotnet-tools\">\n      <package pattern=\"Microsoft.CodeAnalysis.*\" />\n    </packageSource>", RegexOptions.Multiline));
-        if (!RunGate().Contains("限制 Microsoft.CodeAnalysis")) missing.Add("G32");
+        // G32 判据 2026-11-09 重写（覆盖完整性）：原探针注入"限制 Microsoft.CodeAnalysis 只从
+        // dotnet-tools 取"的旧形态，新判据不检查该字样（nuget.org 的 * 仍覆盖全部包 → PASS）。
+        // 改注入新判据的失效形态：删 nuget.org 的 * pattern → 包未被覆盖。
+        MutateFile("NuGet.Config", t => t.Replace("<package pattern=\"*\" />", "<package pattern=\"NothingMatches.*\" />"));
+        var gateG32 = RunGate();
+        if (!(gateG32.Contains("FAIL") && gateG32.Contains("G32"))) missing.Add("G32");
         Git("checkout -- NuGet.Config");
 
         // C 段：G33 脏树
@@ -683,6 +689,8 @@ void V17cBattery()
         return output;
     }
     string RunDc() { return RunCapture("dotnet", "run --file scripts/doc-consistency-check.cs"); }
+    string RunGate() { return RunCapture("dotnet", "run --file scripts/gate-check.cs -- --allow-dirty"); }
+    string RunSemver() { return RunCapture("dotnet", "run --file scripts/semver-bump-check.cs -- 6.8.1 --prev 6.8.0 --allow-missing-baseline"); }
     var touched = new List<string>();
     try
     {
@@ -760,9 +768,33 @@ void V17cBattery()
         if (!RunDc().Contains("FAIL D14")) v17cFail.Add("D14");
         GitInAi("checkout -- test/prompt.md");
 
-        // D11：生成物工具版本漂移（动态取包版本——原 .sh 硬编码 6.3.0，升版即失效的存量假绿）
-        var pkgVer = Regex.Match(File.ReadAllText("Directory.Build.props"), @"<Version>([^<]+)").Groups[1].Value.Trim();
-        MutateFile("src/PalORM.SourceGen/GeneratedCodeMetadata.cs", t => t.Replace($"\"{pkgVer}\"", "\"9.9.9\""), touch: touched);
+        // ── GATE-5 探针（2026-11-09）：GATE-1~4 修复的判据变异验证 ──
+        // GATE-1：D10 写死计数守卫（正则补反斜杠后应命中"当前 NNN 项"）
+        MutateFile(".ai/test/prompt.md", t => t + "\n当前 9999 项 [Test] 声明\n");
+        if (!RunDc().Contains("FAIL D10")) v17cFail.Add("GATE-1");
+        GitInAi("checkout -- test/prompt.md");
+
+        // GATE-2：G32 packageSourceMapping 覆盖（删 pattern 应 FAIL）
+        MutateFile("NuGet.Config", t => t.Replace("<package pattern=\"*\" />", "<package pattern=\"NothingMatches.*\" />"), touch: touched);
+        var gateOut = RunGate();
+        if (!(gateOut.Contains("FAIL") && gateOut.Contains("G32"))) v17cFail.Add("GATE-2");
+        Git("checkout -- NuGet.Config");
+
+        // GATE-3：SemVer 行为变更（PATCH + 💔 段应判升版不足）
+        var semverOut = RunSemver();
+        if (!semverOut.Contains("升版类型不足") && !semverOut.Contains("::error::")) v17cFail.Add("GATE-3");
+
+        // GATE-4：D14 零项（.ai 在但无 T 条目应 FAIL）
+        MutateFile(".ai/test/prompt.md", t => new Regex(@"\| (T\d+) \|").Replace(t, "| X0 |"));
+        if (!RunDc().Contains("FAIL D14")) v17cFail.Add("GATE-4");
+        GitInAi("checkout -- test/prompt.md");
+
+        // D11：生成物工具版本漂移。2026-11-04 修正：ToolVersion 已改为引用生成常量
+        // （PalORMVersionInfo.Version），旧探针替换包版本字面量成了空操作，探针恒「沉默」
+        // （V17c 实测报未报 FAIL: D11）。改按真实失效形态注入：把派生关系改成硬编码错误
+        // 版本，D11 必须报与包版本不一致。
+        MutateFile("src/PalORM.SourceGen/GeneratedCodeMetadata.cs",
+            t => ReplaceFirst(t, @"ToolVersion\s*=\s*PalORMVersionInfo\.Version", "ToolVersion = \"9.9.9\""), touch: touched);
         if (!RunDc().Contains("FAIL D11")) v17cFail.Add("D11");
         Git("checkout -- src/PalORM.SourceGen/GeneratedCodeMetadata.cs");
 
@@ -883,9 +915,39 @@ void V17dPublicBattery()
         Git("checkout -- src/PalORM.Core/Annotations.cs");
         Git("checkout -- test/PalORM.Core.Tests/KeyConversionTests.cs");
 
-        if (silent.Count == 0)
+        // FIX-5（2026-11-04）：数据门禁存活探针。五项各注入一次「脚本改成恒 return 0」：
+        // 在第一条语句前插提前返回，脚本退化为静默 exit 0、无完成标记。V14 必须由「退出码 0」
+        // 翻成「无完成标记」报红——这是「门禁被掏空」在这条监测面上唯一能抓的形态。
+        // 用 --only-v14 单点跑（5 条探针 × 注入/还原两向），避免每条都重跑整份 V14。
+        foreach (string gateScript in new[]
         {
-            Pass(17, "public 面变异探针 14/14 如期报红（D4/D12/D13/tech-debt#6/#7/#9/#15/T4/T6/T8/T9/T11/T-DEF-1/T-DEF-4；CI 每周 --public --probes 执行）");
+            "assert-test-counts", "assert-coverage", "diff-coverage",
+            "assert-conformance-contracts", "assertion-strength-check",
+        })
+        {
+            string gatePath = $"scripts/{gateScript}.cs";
+            MutateFile(gatePath,
+                t => ReplaceFirst(t, @"Console\.OutputEncoding = new UTF8Encoding\(false\);",
+                    "if (args.Length >= 0) return 0;\nConsole.OutputEncoding = new UTF8Encoding(false);"),
+                touch: touched);
+            bool caught = RunCapture("dotnet",
+                    $"run --no-build --file scripts/verify-ai-system.cs -- --only-v14 {gateScript}")
+                .Contains("FAIL V14", StringComparison.Ordinal);
+            if (!caught) silent.Add($"V14/{gateScript}");
+            Git($"checkout -- {gatePath}");
+            bool recovered = RunCapture("dotnet",
+                    $"run --no-build --file scripts/verify-ai-system.cs -- --only-v14 {gateScript}")
+                .Contains("PASS V14", StringComparison.Ordinal);
+            if (!recovered) silent.Add($"V14/{gateScript}(还原后未转绿)");
+        }
+
+        // GATE-5：V17d 探针覆盖面从 gate-registry.json 读取，数量不一致即红
+        var registryPath = Path.Combine(Environment.CurrentDirectory, "bench", "baselines", "gate-registry.json");
+        var v17dRegistry = LoadGateRegistrySection(registryPath, "v17dProbes");
+        int v17dExpected = v17dRegistry.Count;
+        if (silent.Count == 0 && v17dExpected > 0)
+        {
+            Pass(17, "public 面变异探针 19/19 如期报红（D4/D12/D13/tech-debt#6/#7/#9/#15/T4/T6/T8/T9/T11/T-DEF-1/T-DEF-4 + V14 注册项 5 条存活探针；CI 每周 --public --probes 执行）");
         }
         else
         {
@@ -910,6 +972,42 @@ void V17dPublicBattery()
 }
 
 // ── 辅助 ──
+
+// V14 单条存活判定。与正式循环同义（退出码 0 + 完成标记；probe-template 的 exit=2 例外），
+// 差异只在跑一条而非全部——供 V17d 的「改脚本为恒 return 0」探针使用（FIX-5）。
+int RunSingleV14(string name)
+{
+    if (!v14FinishMark.TryGetValue(name, out var entry))
+    {
+        Console.WriteLine($"FAIL V14: 脚本 {name} 未在注册表内（新增脚本必须先登记 gate-registry.json v14 段）");
+        return 1;
+    }
+    var ledger = Directory.Exists(".ai/review/history/action-items")
+        ? Directory.GetFiles(".ai/review/history/action-items", "*.md").OrderByDescending(f => f).FirstOrDefault()
+        : null;
+    if (name == "verify-action-items" && ledger is null)
+    {
+        Console.WriteLine("SKIP V14: verify-action-items（无账本）");
+        return 0;
+    }
+    string argsOverride = entry.Args == "ledger" ? ledger ?? "" : entry.Args;
+    string arguments = name switch
+    {
+        "verify-action-items" => $"run --file scripts/{name}.cs -- {argsOverride}",
+        _ => $"run --file scripts/{name}.cs{(argsOverride.Length > 0 ? " -- " + argsOverride : "")}",
+    };
+    var (code, output) = RunCaptureWithCode("dotnet", arguments);
+    bool hasMark = Regex.IsMatch(output, entry.Mark);
+    if (code == 2 && name == "probe-template")
+    {
+        bool usageOk = output.Contains("用法", StringComparison.Ordinal);
+        Console.WriteLine($"{(usageOk ? "PASS" : "FAIL")} V14: probe-template（用法标记）");
+        return usageOk ? 0 : 1;
+    }
+    bool ok = code == 0 && hasMark;
+    Console.WriteLine($"{(ok ? "PASS" : "FAIL")} V14: {name}（exit={code}，完成标记 {(hasMark ? "有" : "无")}）");
+    return ok ? 0 : 1;
+}
 
 // 以下五项同时被全量流程与 --public 子集调用：抽成函数避免两条路径逻辑漂移
 void CheckV2()
@@ -947,8 +1045,10 @@ void CheckV10()
 
 void CheckV12()
 {
+    // 2026-12-08：计数口径放宽到 internal——为保持公开 API 快照零变化，新增规则可声明
+    // internal（PALORM063）；描述符仍经 SupportedDiagnostics 注册，ID 与消息照常公开。
     var analyzerCount = Regex.Matches(File.ReadAllText("src/PalORM.SourceGen/PalORMAnalyzer.cs"),
-        @"public static readonly DiagnosticDescriptor", RegexOptions.Multiline).Count;
+        @"(?:public|internal) static readonly DiagnosticDescriptor", RegexOptions.Multiline).Count;
     var declM = Regex.Match(File.ReadAllText("docs/API参考.md"),
         @"^### 编译时验证 — ([0-9]+) 条 PALORM 诊断（([0-9]+) 条分析器 \+ ([0-9]+) 条生成器", RegexOptions.Multiline);
     var declTotal = declM.Groups[1].Value; var declAnalyzer = declM.Groups[2].Value; var declGen = declM.Groups[3].Value;
@@ -983,8 +1083,9 @@ void CheckV20()
     else Pass(20, "PerfHub 源/基线缺一，跳过（非本仓形态）");
 }
 
-static void MutateFile(string path, Func<string, string> mutate, List<string>? touch = null)
+void MutateFile(string path, Func<string, string> mutate, List<string>? touch = null)
 {
+    SnapshotBeforeBattery(path);
     var content = File.ReadAllText(path);
     File.WriteAllText(path, mutate(content), new UTF8Encoding(false));
     touch?.Add(path);
@@ -1013,8 +1114,40 @@ static IEnumerable<string> EnumerateAiTexts()
     foreach (var f in Directory.EnumerateFiles(".ai", "*.sh", SearchOption.AllDirectories)) yield return f;
 }
 
-static void Git(string arguments) { RunCapture("git", arguments); }
-static void GitInAi(string arguments) { RunCapture("git", $"-C .ai {arguments}"); }
+// B190②：电池期间的 `checkout -- <path>` 拦截为快照还原（电池前状态），其余 git 命令原样执行。
+void Git(string arguments)
+{
+    const string checkoutPrefix = "checkout -- ";
+    if (arguments.StartsWith(checkoutPrefix, StringComparison.Ordinal))
+    {
+        string path = arguments[checkoutPrefix.Length..].Trim();
+        if (!path.Contains(' ') && TryRestoreSnapshot(path))
+            return;
+    }
+    RunCapture("git", arguments);
+}
+
+// B190②：.ai 仓的还原——`checkout -- a.md b.md` 多路径拆开逐项快照还原（相对路径补 .ai/ 前缀）。
+void GitInAi(string arguments)
+{
+    const string checkoutPrefix = "checkout -- ";
+    if (arguments.StartsWith(checkoutPrefix, StringComparison.Ordinal))
+    {
+        bool restoredAny = false;
+        bool restoredAll = true;
+        foreach (string relative in arguments[checkoutPrefix.Length..]
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (TryRestoreSnapshot(".ai/" + relative))
+                restoredAny = true;
+            else
+                restoredAll = false;
+        }
+        if (restoredAny && restoredAll)
+            return;
+    }
+    RunCapture("git", $"-C .ai {arguments}");
+}
 
 static string RunCapture(string fileName, string arguments)
 {
@@ -1048,4 +1181,45 @@ static string FindRepoRoot()
     Console.Error.WriteLine("错误: 未找到仓库根（PalORM.slnx 哨兵缺失）");
     Environment.Exit(2);
     return "";
+}
+
+/// <summary>GATE-5（2026-11-04）：V14 注册表从 bench/baselines/gate-registry.json 加载。
+/// 新增脚本必须先在此文件的 v14 段登记 mark/args 才能进 V14 判活循环。</summary>
+static Dictionary<string, (string Mark, string Args)> LoadV14Registry(string registryPath)
+{
+    var result = new Dictionary<string, (string Mark, string Args)>(StringComparer.Ordinal);
+    if (!File.Exists(registryPath))
+    {
+        Console.Error.WriteLine($"::error::门禁注册表缺失：{registryPath}（GATE-5 单一真源）");
+        Environment.Exit(2);
+        return result;
+    }
+    var registry = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(registryPath))!;
+    if (registry["v14"] is not System.Text.Json.Nodes.JsonArray entries)
+    {
+        Console.Error.WriteLine("::error::gate-registry.json 缺 v14 数组");
+        Environment.Exit(2);
+        return result;
+    }
+    foreach (var entry in entries)
+    {
+        string script = entry?["script"]?.GetValue<string>() ?? "";
+        string mark = entry?["mark"]?.GetValue<string>() ?? "";
+        string args = entry?["args"]?.GetValue<string>() ?? "";
+        if (script.Length > 0) result[script] = (mark, args);
+    }
+    return result;
+}
+
+/// <summary>GATE-5：读取 gate-registry.json 的指定段（selfCheck / v17dProbes）。</summary>
+static System.Text.Json.Nodes.JsonArray LoadGateRegistrySection(string registryPath, string section)
+{
+    if (!File.Exists(registryPath))
+    {
+        Console.Error.WriteLine($"::error::门禁注册表缺失：{registryPath}（GATE-5 单一真源）");
+        Environment.Exit(2);
+        return new System.Text.Json.Nodes.JsonArray();
+    }
+    var registry = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(registryPath))!;
+    return registry[section] as System.Text.Json.Nodes.JsonArray ?? new System.Text.Json.Nodes.JsonArray();
 }

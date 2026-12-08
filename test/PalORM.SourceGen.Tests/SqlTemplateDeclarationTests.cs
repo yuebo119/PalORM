@@ -30,8 +30,11 @@ public sealed class SqlTemplateDeclarationTests
         // 位置）——撤本修复此断言变红
         Diagnostic? diagnostic = result.Diagnostics.FirstOrDefault(d => d.Id == "PALORM046");
         await Assert.That(diagnostic).IsNotNull();
+        // H25（2026-12-03）：SqlTemplateModel 使用值相等的 LocationInfo（不强引用 SyntaxTree）
+        // 以保增量缓存健康；Location.Create 返回 ExternalFileLocation，校验其行列跨度非空即可。
         await Assert.That(diagnostic!.Location != Location.None
-            && diagnostic.Location.SourceTree is not null).IsTrue();
+            && diagnostic.Location.GetLineSpan().StartLinePosition.Line >= 0
+            && diagnostic.Location.SourceSpan.Length > 0).IsTrue();
     }
 
     [Test]

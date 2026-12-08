@@ -12,33 +12,141 @@ public sealed class OwnerReentryFastPathTests
     public async Task OwnerReentry_UnderForeignTransactionFlow_StillThrows()
     {
         SessionOperationState state = new();
-        // v4.6:_activeOperationOwner 恒为状态机实例——重入 owner 的真实值就是 state 本身
-        using SessionOperationState.SessionOperationLease leaseA = state.Enter(state);
-        object flowOwner = await Task.Run(async () =>
+        // 合法前置（C6 修复后普通活动操作期间不允许异流开启事务流）：
+        // 异流先开启事务流并在该流内进入操作，本流尝试以该 owner 重入必须被异流事务守卫拒绝。
+        var flowReady = new TaskCompletionSource<(object FlowOwner, object OpOwner)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFlow = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task foreignFlow = Task.Run(async () =>
         {
-            // 异流开启事务流:EC 隔离使本流的 _currentTransactionOwner 恒 null
-            object owner = state.EnterTransactionFlow();
-            await Task.Yield();
-            return owner;
+            object flowOwner = state.EnterTransactionFlow();
+            try
+            {
+                using SessionOperationState.SessionOperationLease lease = state.EnterTransactionOperation();
+                flowReady.TrySetResult((flowOwner, lease.Owner!));
+                await releaseFlow.Task;
+            }
+            finally
+            {
+                state.ExitTransactionFlow(flowOwner);
+            }
         });
 
-        // 本流 owner 重入:快路径第三条件不满足(_transactionOwner 非 null 且与本流
-        // AsyncLocal 不匹配)→ 落锁路径 → 锁路径抛异流事务归属
+        (_, object opOwner) = await flowReady.Task;
         InvalidOperationException? thrown = null;
         try
         {
-            _ = state.Enter(state);
+            _ = state.Enter(opOwner);
         }
         catch (InvalidOperationException exception)
         {
             thrown = exception;
         }
+        finally
+        {
+            releaseFlow.TrySetResult();
+            await foreignFlow;
+        }
+
         await Assert.That(thrown).IsNotNull();
         await Assert.That(thrown!.Message.Contains(
             "belongs to another asynchronous flow", StringComparison.Ordinal)).IsTrue();
+    }
 
-        // 清场:异流退出事务流,租约释放
-        await Task.Run(() => state.ExitTransactionFlow(flowOwner));
+    [Test]
+    public async Task EnterTransactionFlow_WhileExclusiveOperationActive_Throws()
+    {
+        // C6（2026-12-03）：普通独占操作在飞时，不得开启事务流
+        SessionOperationState state = new();
+        using SessionOperationState.SessionOperationLease lease = state.Enter();
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            _ = state.EnterTransactionFlow();
+            await Task.CompletedTask;
+        });
+    }
+
+    [Test]
+    public async Task PackedState_HighConcurrencyStress_EnterExitParkDispose_NoRaces()
+    {
+        // C6 / OPT-2 并发压力测试：多线程交替 Enter/Exit + Park/Unpark + DisposeAsync
+        for (int round = 0; round < 50; round++)
+        {
+            var state = new SessionOperationState();
+            int activeCount = 0;
+            int maxObservedActive = 0;
+
+            Task[] workers = new Task[4];
+            for (int w = 0; w < workers.Length; w++)
+                workers[w] = Task.Run(() => RunEnterExitWorker(state, ref activeCount, ref maxObservedActive));
+
+            Task parker = Task.Run(() => RunParkUnparkWorker(state));
+
+            await Task.Delay(1);
+            ValueTask disposeTask = state.DisposeAsync(() => Task.CompletedTask, allowFastPath: true);
+            await Task.WhenAll(workers);
+            await parker;
+            await disposeTask;
+
+            await Assert.That(maxObservedActive).IsLessThanOrEqualTo(1);
+            await Assert.That(activeCount).IsEqualTo(0);
+        }
+    }
+
+    private static void RunEnterExitWorker(
+        SessionOperationState state, ref int activeCount, ref int maxObservedActive)
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            try
+            {
+                using SessionOperationState.SessionOperationLease lease = state.Enter();
+                int current = Interlocked.Increment(ref activeCount);
+                RecordMax(ref maxObservedActive, current);
+                Thread.SpinWait(10);
+                Interlocked.Decrement(ref activeCount);
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (InvalidOperationException)
+            {
+                // 预期并发互斥拒绝
+            }
+        }
+    }
+
+    private static void RecordMax(ref int target, int candidate)
+    {
+        int prev;
+        do
+        {
+            prev = Volatile.Read(ref target);
+            if (candidate <= prev) return;
+        }
+        while (Interlocked.CompareExchange(ref target, candidate, prev) != prev);
+    }
+
+    private static void RunParkUnparkWorker(SessionOperationState state)
+    {
+        for (int i = 0; i < 50; i++)
+        {
+            try
+            {
+                if (state.Park() == SessionOperationState.ParkResult.Parked)
+                {
+                    Thread.SpinWait(20);
+                    state.Unpark();
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // 操作在飞时 Park 合法拒绝
+            }
+        }
     }
 
     [Test]

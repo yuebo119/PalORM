@@ -2,8 +2,10 @@
 // 验证最终 NuGet 包的依赖契约，而不是源码 ProjectReference 假象。
 // 仅验证公开发布的包（PalORM.Testing 是内部测试库，IsPackable=false，不在验证范围）。
 // 版本从 Directory.Build.props 动态读取（与包版本同源，避免硬编码漂移）。
+using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 
 // 输出统一 UTF-8 无 BOM + LF（bash 对拍字节兼容，跨平台一致）
 Console.OutputEncoding = new UTF8Encoding(false);
@@ -24,7 +26,11 @@ if (!versionMatch.Success)
 var version = versionMatch.Groups[1].Value;
 Console.WriteLine($"INFO 检测到版本 {version}");
 
-var tmp = Path.Combine(Path.GetTempPath(), "pk-contract-" + Guid.NewGuid().ToString("N")[..8]);
+// 临时目录解析到物理路径再使用：macOS 的 /var 是指向 /private/var 的符号链接，
+// SourceGen 用完整路径精确比较 ProjectDir 与 AdditionalFiles，两侧取到不同形态时
+// [SqlFile] 报 "SQL file not found"（2026-12-08 osx-x64 CI 实测）。放在仓库内会继承
+// 仓库 .editorconfig 使临时项目被 CA1515/IDE0161 判错，故仍在系统临时目录，只做路径解析。
+var tmp = ResolvePhysicalPath(Path.Combine(Path.GetTempPath(), "pk-contract-" + Guid.NewGuid().ToString("N")[..8]));
 try
 {
     var packages = Path.Combine(tmp, "packages");
@@ -41,6 +47,13 @@ try
         {
             return code;
         }
+    }
+
+    // 2026-12-06 增：nuspec 依赖版本与 CPM 对账。此前只验证包能加载，第三方依赖
+    // 版本漂移（Npgsql/MySqlConnector/SQLite）要到发布后消费者侧才暴露。
+    if (!VerifyNuspecDependencies(packages))
+    {
+        return 1;
     }
 
     File.WriteAllText(Path.Combine(consumerDir, "AnalyzerConsumer.csproj"), $"""
@@ -200,6 +213,31 @@ static string FindRepoRoot()
     return "";
 }
 
+/// <summary>逐段解析路径中的符号链接，返回物理路径。macOS 的 /var → /private/var 会让
+/// MSBuild 的 ProjectDir 与 AdditionalFiles 取到不同形态，SourceGen 的完整路径比较因此失败。
+/// netstandard2.0 的生成器无法调用 File.ResolveLinkTarget，故在测试脚本侧规避；非 macOS 原样返回。</summary>
+static string ResolvePhysicalPath(string path)
+{
+    string full = Path.GetFullPath(path);
+    if (!OperatingSystem.IsMacOS())
+    {
+        return full;
+    }
+    string current = full.StartsWith('/') ? "/" : "";
+    foreach (string part in full.Split('/', StringSplitOptions.RemoveEmptyEntries))
+    {
+        current = current == "/" ? "/" + part : Path.Combine(current, part);
+        string? target = new DirectoryInfo(current).LinkTarget;
+        if (target is not null)
+        {
+            current = target.StartsWith('/')
+                ? target
+                : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(current)!, target));
+        }
+    }
+    return current;
+}
+
 static int RunDotnet(string arguments, bool inheritStdout, bool inheritStderr)
 {
     var psi = new System.Diagnostics.ProcessStartInfo("dotnet", arguments)
@@ -223,4 +261,73 @@ static int RunDotnet(string arguments, bool inheritStdout, bool inheritStderr)
         Console.Error.Write(stderrTask.Result);
     }
     return p.ExitCode;
+}
+
+// nuspec 第三方依赖版本必须与 Directory.Packages.props 的 CPM 声明一致。
+// 包间依赖（PalORM.*）跳过：其版本由本次 pack 统一派生。nuspec 版本可能是
+// 精确值或范围（"[3.0.0, )" / "[3.0.0]"），统一取下限后精确比对。
+static bool VerifyNuspecDependencies(string packagesDir)
+{
+    var cpm = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    var propsPath = Path.Combine(Environment.CurrentDirectory, "Directory.Packages.props");
+    foreach (var pv in XDocument.Load(propsPath).Descendants()
+                 .Where(e => e.Name.LocalName == "PackageVersion"))
+    {
+        var include = pv.Attribute("Include")?.Value;
+        var ver = pv.Attribute("Version")?.Value;
+        if (include is not null && ver is not null)
+        {
+            cpm[include] = ver;
+        }
+    }
+
+    var problems = new List<string>();
+    var packageCount = 0;
+    var checkedDeps = 0;
+    foreach (var nupkg in Directory.GetFiles(packagesDir, "*.nupkg"))
+    {
+        packageCount++;
+        using var zip = ZipFile.OpenRead(nupkg);
+        var entry = zip.Entries.FirstOrDefault(
+            e => e.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase));
+        if (entry is null)
+        {
+            problems.Add($"{Path.GetFileName(nupkg)} 内缺 .nuspec");
+            continue;
+        }
+        using var stream = entry.Open();
+        var nuspec = XDocument.Load(stream);
+        foreach (var dep in nuspec.Descendants().Where(e => e.Name.LocalName == "dependency"))
+        {
+            var id = dep.Attribute("id")?.Value ?? "";
+            var raw = dep.Attribute("version")?.Value ?? "";
+            if (id.Length == 0 || id.StartsWith("PalORM.", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            checkedDeps++;
+            var lower = raw.Trim().TrimStart('[').TrimStart('(').TrimEnd(']').TrimEnd(')')
+                .Split(',')[0].Trim();
+            if (!cpm.TryGetValue(id, out var cpmVersion))
+            {
+                problems.Add($"{Path.GetFileName(nupkg)}: {id} {raw}（CPM 未登记）");
+            }
+            else if (!string.Equals(lower, cpmVersion, StringComparison.OrdinalIgnoreCase))
+            {
+                problems.Add($"{Path.GetFileName(nupkg)}: {id} {raw} ≠ CPM {cpmVersion}");
+            }
+        }
+    }
+
+    if (problems.Count == 0)
+    {
+        Console.WriteLine($"PASS nuspec 依赖与 CPM 版本一致（{packageCount} 包 / {checkedDeps} 条第三方依赖）");
+        return true;
+    }
+    foreach (var p in problems)
+    {
+        Console.Error.WriteLine($"::error::nuspec 依赖不符：{p}");
+    }
+    Console.Error.WriteLine($"FAIL nuspec 依赖对账 {problems.Count} 项（改 CPM 或项目 PackageReference）");
+    return false;
 }

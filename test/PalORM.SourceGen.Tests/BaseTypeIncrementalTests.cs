@@ -53,18 +53,18 @@ internal sealed class BaseTypeIncrementalTests
         // 一类一语法树:基类与派生类分属两棵树(真实工程布局),基类树变化不触碰派生树
         CSharpCompilation compilation = GeneratorTestHost.CreateCompilation(
             [BaseSource, DerivedSource], "BaseTypeIncrementalConsumer");
-        var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
 
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            [new PalORMGenerator().AsSourceGenerator()],
-            parseOptions: parseOptions);
+        GeneratorDriver driver = GeneratorTestHost.CreateDriver(
+            compilation, additionalTexts: null, TestConfigOptionsProvider.Create(new Dictionary<string, string>()));
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out _);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
         string derivedAfterFirstRun = DerivedOutputs(driver);
 
         // 第二轮:只替换基类树(加 audit_note 列),派生树原样
         CSharpCompilation changed = GeneratorTestHost.CreateCompilation(
             [BaseSourceWithExtraColumn, DerivedSource], "BaseTypeIncrementalConsumer");
         driver = driver.RunGeneratorsAndUpdateCompilation(changed, out _, out _);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
         string derivedAfterBaseEdit = DerivedOutputs(driver);
 
         // 判定断言:派生实体产物必须反映基类新列(增量语义正确性)

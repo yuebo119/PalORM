@@ -3,7 +3,7 @@
 
 namespace PalORM.Generated;
 
-[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "6.8.0")]
+[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "7.3.0")]
 internal static class CommandFactory_global__AllTypesEntity_7f6c8145
 {
 
@@ -341,14 +341,26 @@ internal static class CommandFactory_global__AllTypesEntity_7f6c8145
                 {
                     column15[i] = v15;
                 }
+                else
+                {
+                    column15[i] = default;
+                }
                 column16[i] = entity.NullableString!;
                 if (entity.NullableGuid is { } v17)
                 {
                     column17[i] = v17;
                 }
+                else
+                {
+                    column17[i] = default;
+                }
                 if (entity.NullableTimeOnly is { } v18)
                 {
                     column18[i] = v18;
+                }
+                else
+                {
+                    column18[i] = default;
                 }
                 column19[i] = entity.NullableBytes!;
                 column20[i] = entity.Id;
@@ -435,14 +447,26 @@ internal static class CommandFactory_global__AllTypesEntity_7f6c8145
                 {
                     column16[i] = v16;
                 }
+                else
+                {
+                    column16[i] = default;
+                }
                 column17[i] = entity.NullableString!;
                 if (entity.NullableGuid is { } v18)
                 {
                     column18[i] = v18;
                 }
+                else
+                {
+                    column18[i] = default;
+                }
                 if (entity.NullableTimeOnly is { } v19)
                 {
                     column19[i] = v19;
+                }
+                else
+                {
+                    column19[i] = default;
                 }
                 column20[i] = entity.NullableBytes!;
             }
@@ -547,6 +571,6 @@ internal static class CommandFactory_global__AllTypesEntity_7f6c8145
 
     internal static bool HasDefaultKey(global::AllTypesEntity entity)
     {
-        return global::System.Collections.Generic.EqualityComparer<long>.Default.Equals(entity.Id, default);
+        return entity.Id == 0 || entity.Id == long.MinValue;
     }
 }

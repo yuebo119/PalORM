@@ -19,9 +19,10 @@ namespace PalORM;
 /// <b>脱敏边界</b>：<c>Where(FormattableString)</c> 等手写 SQL 片段的洞值与列无映射关系，
 /// 无法自动脱敏——在 SQL 文本中内联敏感值的场景由调用方自行负责。
 /// 异常消息（OnError）在 logParameters=false 时也仅记录异常类型名，不记录可能含参数值的 Message。</para>
-/// <para><b>性能影响</b>：每次查询多一次 OnBefore + OnAfter 调用（含 Stopwatch.StartNew/Stop）。
-/// 无日志订阅者时（ILogger.IsEnabled=false），仍构造 QueryContext 字符串——不适用于超高频场景。
-/// 超高频场景请用 OpenTelemetry WithTracing（采样控制）。</para></summary>
+/// <para><b>7.2.0 起标 <c>[Obsolete]</c></b>（ADR-M v9 删除）：改用 <see cref="AuditCommandInterceptor"/>
+/// （覆盖全部执行路径，含敏感列掩码脱敏）。</para></summary>
+[Obsolete("AuditInterceptor covers builder paths only; use AuditCommandInterceptor (full execution "
+    + "paths, with sensitive-column masking). Removed in v9.")]
 public sealed class AuditInterceptor : IQueryInterceptor
 {
     private readonly ILogger _logger;
@@ -65,6 +66,7 @@ public sealed class AuditInterceptor : IQueryInterceptor
     /// 不记录 exception.Message，与参数脱敏承诺一致。</para></summary>
     public void OnError(QueryContext context, Exception exception)
     {
+        ArgumentNullException.ThrowIfNull(exception);
         if (!_logger.IsEnabled(LogLevel.Error)) return;
         if (_logParameters)
             _logger.LogError(exception, "PalORM Audit [Error]: {ExceptionType}: {Message} | {Sql}",

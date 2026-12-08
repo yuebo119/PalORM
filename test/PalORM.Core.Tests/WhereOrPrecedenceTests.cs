@@ -36,10 +36,26 @@ public sealed class WhereOrPrecedenceTests
     }
 
     [Test]
-    public async Task TwoOrRuns_GroupsEachAndSegment_NoUnbalancedParens()
+    public async Task Where_Where_Or_SequentialSemantics()
     {
-        // 2026-10-22 终审 P1-2：两次「OR 后接 AND」——旧实现只开一次括号却闭两次，
-        // 产出多一个右括号的非法 SQL。
+        // H18③（2026-12-06 复核）：Where(A).Where(B).OrWhere(C) 的左结合形态
+        // ((A AND B) OR C)——AND 优先级高于 OR，输出 (A) AND (B) OR (C) 的 SQL 求值即左结合；
+        // OR 不开新段，故不加外层括号（与 Where_OrWhere_Where 的显式分组互补）。
+        await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = "Data Source=:memory:" });
+#pragma warning disable PALORM005
+        string sql = session.From<WhereOrProbeRow>()
+            .Where($"qty > {5}").Where($"name = {"x"}").OrWhere($"id < {100}").ToSql();
+#pragma warning restore PALORM005
+
+        await Assert.That(sql).Contains("((qty > @p0) AND (name = @p1)) OR (id < @p2)");
+    }
+
+    [Test]
+    public async Task TwoOrRuns_SequentialLeftAssociative_NoUnbalancedParens()
+    {
+        // H18③（2026-12-06）：AND/OR 混排改为标准左结合序列化——
+        // ((((A) OR (B)) AND (C)) OR (D)) AND (E)，括号成对且与链式调用语义一致。
         await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
             new DbOptions { ConnectionString = "Data Source=:memory:" });
 #pragma warning disable PALORM005
@@ -53,7 +69,7 @@ public sealed class WhereOrPrecedenceTests
 #pragma warning restore PALORM005
 
         await Assert.That(sql).Contains(
-            "((qty > @p0) OR (name = @p1)) AND ((id < @p2) OR (name = @p3)) AND (id > @p4)");
+            "((((qty > @p0) OR (name = @p1)) AND (id < @p2)) OR (name = @p3)) AND (id > @p4)");
         await Assert.That(sql.Count(c => c == '(')).IsEqualTo(sql.Count(c => c == ')'));
     }
 

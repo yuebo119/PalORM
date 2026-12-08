@@ -244,7 +244,7 @@ public sealed class BulkUpdateBatchReuseTests
         for (int i = 1; i <= 3; i++)
             rows.Add(new TbReuseEntity { Id = i, Qty = i * 10, Label = "upd-" + i });
 
-        long affected = await session.BulkUpdateBatchAsync(rows);
+        long affected = await session.BulkUpdateSetBasedAsync(rows);
 
         await Assert.That(affected).IsEqualTo(3L);
         var after = (await session.From<TbReuseEntity>().OrderBy(x => x.Id).ToListAsync())
@@ -272,7 +272,7 @@ public sealed class BulkUpdateBatchReuseTests
         session.WithTenant("t1");
         List<TbReuseTenantEntity> rows = [new() { Id = 1, Qty = 99 }];
 
-        long affected = await session.BulkUpdateBatchAsync(rows);
+        long affected = await session.BulkUpdateSetBasedAsync(rows);
 
         await Assert.That(affected).IsEqualTo(1L);
         var after = (await session.From<TbReuseTenantEntity>().ToListAsync())

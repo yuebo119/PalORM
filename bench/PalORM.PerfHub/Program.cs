@@ -35,25 +35,41 @@ internal static class Program
     private static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
-        if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
-        {
-            PrintUsage();
-            return 0;
-        }
-
         try
         {
-            return args[0].ToUpperInvariant() switch
+            // 崩溃残留兜底（2026-11-01）：删掉超过 3 天的临时库；并发进程的库是新建的，不受影响。
+            int swept = Connections.SweepStaleSqliteDatabases(TimeSpan.FromDays(3));
+            if (swept > 0)
             {
-                "RUN" => await RunAsync(args[1..]).ConfigureAwait(false),
-                "REPORT" => Report.Build(),
-                _ => Fail($"未知命令 '{args[0]}'")
-            };
+                Console.WriteLine($"[PerfHub] 清理陈旧临时库 {swept} 个（超过 3 天）");
+            }
+
+            if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
+            {
+                PrintUsage();
+                return 0;
+            }
+
+            try
+            {
+                return args[0].ToUpperInvariant() switch
+                {
+                    "RUN" => await RunAsync(args[1..]).ConfigureAwait(false),
+                    "PREFLIGHT" => await PreflightCommandAsync(args[1..]).ConfigureAwait(false),
+                    "REPORT" => Report.Build(),
+                    _ => Fail($"未知命令 '{args[0]}'")
+                };
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"PerfHub 失败: {ex}");
+                return 1;
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            Console.Error.WriteLine($"PerfHub 失败: {ex}");
-            return 1;
+            // 正常结束即删本进程的库（异常路径也走到这里）；删不掉时留给启动扫描。
+            Connections.DeleteCurrentSqliteDatabase();
         }
     }
 
@@ -62,6 +78,7 @@ internal static class Program
 
             命令:
               run       执行测试（三方言 × 三实现 × 统一数据集）
+              preflight 环境预检（认证级连通 + 容器自愈 + MySQL local_infile），不可用即退出 1
               report    仅从历史数据重新生成报告
 
             run 选项:
@@ -95,6 +112,30 @@ internal static class Program
     {
         Console.Error.WriteLine($"PerfHub: {message}");
         return 1;
+    }
+
+    /// <summary>环境预检命令：跑测前验证三方言的认证级连通、容器自愈与 local_infile。
+    /// 任一方言不可用返回 1，调用方（PerfCli 的 full 第 0 步）据此在花掉 BDN 的时间之前中止。
+    /// <para><c>--no-fix</c> 关闭容器自愈与 local_infile 置位，只做只读检查。</para></summary>
+    private static async Task<int> PreflightCommandAsync(string[] args)
+    {
+        string[] dialectFilter = [];
+        int filterIndex = Array.IndexOf(args, "--dialects");
+        if (filterIndex >= 0 && filterIndex + 1 < args.Length)
+        {
+            dialectFilter = args[filterIndex + 1].Split(',', StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        bool autoFix = Array.IndexOf(args, "--no-fix") < 0;
+        List<DialectInfo> dialects = dialectFilter.Length == 0
+            ? [.. DialectInfo.All]
+            : [.. dialectFilter.Select(static d => DialectInfo.Of(ParseDialect(d)))];
+
+        bool ok = await Preflight.CheckAllAsync(dialects, autoFix, Console.Out).ConfigureAwait(false);
+        Console.WriteLine(ok
+            ? $"[预检] 全部 {dialects.Count} 个方言可用"
+            : "[预检] 存在不可用方言——先修环境再跑测");
+        return ok ? 0 : 1;
     }
 
     private static async Task<int> RunAsync(string[] args)
@@ -195,21 +236,16 @@ internal static class Program
             label = "verify-discard-all-" + label;
         }
 
-        // 探测可用方言（PG/MySQL 需连接串）
+        // 探测可用方言（PG/MySQL 需连接串）——认证级验证，失败时自愈容器并重试一次。
+        // 2026-11-02 修正：原实现只调 Connections.Resolve 解析连接串（不建连接），容器全掉时
+        // 仍打印"三方言可用"，跑完 4 分半 BDN 与 2 分半 SQLite 段才整段失败（B193 同族陷阱）。
         var available = new List<DialectInfo>();
         foreach (Dialect d in dialects)
         {
-            var info = DialectInfo.Of(d);
-            try
+            DialectInfo info = DialectInfo.Of(d);
+            if (await Preflight.CheckAsync(info, autoFix: true, Console.Out).ConfigureAwait(false))
             {
-                _ = Connections.Resolve(info);
                 available.Add(info);
-                Console.WriteLine($"[PerfHub] {info.DisplayName} 可用");
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or FileNotFoundException
-                or JsonException or ArgumentException)
-            {
-                Console.WriteLine($"[PerfHub] {info.DisplayName} 跳过 — {ex.Message}");
             }
         }
         if (available.Count == 0)
@@ -377,6 +413,15 @@ internal static class Program
             var setupSw = System.Diagnostics.Stopwatch.StartNew();
             await SetupV2TablesAsync(info, conn, rows, ct).ConfigureAwait(false);
             TimingSink.Phase("setup-tables", info.DisplayName, rows, setupSw.Elapsed.TotalSeconds);
+
+            // 读一致性守卫（每方言首档一次，不计入测量，2026-11-02 与 CrossBench 同步）：
+            // 期望值由 Dataset 公式推导，不依赖任一臂当参照系；覆盖 S1 族与宽表七个读操作。
+            // 写效果守卫同批执行：逐操作断言行数/键集/回滚/枚举列/自增表的净效果。
+            if (rows == tiers[0])
+            {
+                await ValidateReadsAsync(info, rows, conn, impls, ct).ConfigureAwait(false);
+                await ValidateWritesAsync(info, rows, conn, impls, ct).ConfigureAwait(false);
+            }
 
             // 物化重的只读项先做三臂交错（同一操作内 ADO→Dapper→PalORM 连续测）：
             // 消除按实现分阶段带来的早/晚段状态偏差，详见 RunInterleavedReadsAsync 注释。
@@ -628,6 +673,371 @@ internal static class Program
         }
     }
 
+    /// <summary>读一致性守卫（每方言首档一次，不计入测量）：期望值由 <see cref="Dataset"/> 的
+    /// 确定性公式推导，不依赖任一臂当参照系——同一份种子数据、同一批逻辑操作，任何臂返回不同
+    /// 结果都说明它的 SQL 或映射与协议不符。
+    /// <para>覆盖 GetByKey（3 键逐字段）/ QueryAll（行数 + 主键集合 1..rows + 逐行五字段）/
+    /// StreamAll（推流行数）/ KeysetPage（1..100 逐位）/ WhereIn（100 键精确）/ Count /
+    /// WideQueryAll（19 列宽表行数）。租户族与 IncludeJoin 的等价断言已在各自 MeasAsync 内
+    /// （期望值同样在测量窗口外算一次），此处不重复。</para></summary>
+    private static async Task ValidateReadsAsync(
+        DialectInfo info, int rows, DbConnection conn, IPerfImplementation[] impls, CancellationToken ct)
+    {
+        // S1 表复位到种子态（各读项都要求「恰好 rows 行」）
+        await new AdoNetImpl(info).SetupPerfS1Async(conn, rows, ct).ConfigureAwait(false);
+
+        long[] whereInIds = BuildWhereInIds(rows);
+        long[] expectedWhereIn = [.. whereInIds.Order()];
+        List<string> failures = [];
+
+        foreach (IPerfImplementation impl in impls)
+        {
+            List<string> problems = [];
+
+            foreach (int id in new[] { 1, rows / 2, rows }.Distinct())
+            {
+                if (id <= 0)
+                {
+                    continue;
+                }
+
+                S1Row? got = await impl.GetByKeyAsync(conn, id, ct).ConfigureAwait(false);
+                S1Row expected = Dataset.Seed(id - 1);
+                if (!SameRow(got, expected))
+                {
+                    problems.Add($"GetByKey({id}) 得到 {DescribeRow(got)}，期望 {DescribeRow(expected)}");
+                }
+            }
+
+            List<S1Row> all = await impl.QueryAllAsync(conn, ct).ConfigureAwait(false);
+            if (all.Count != rows)
+            {
+                problems.Add($"QueryAll 返回 {all.Count} 行，期望 {rows}");
+            }
+            else
+            {
+                HashSet<long> seen = new(all.Count);
+                int mismatched = 0;
+                string? firstMismatch = null;
+                foreach (S1Row row in all)
+                {
+                    if (!seen.Add(row.Id))
+                    {
+                        problems.Add($"QueryAll 主键重复 {row.Id}");
+                        break;
+                    }
+
+                    S1Row expected = Dataset.Seed(row.Id - 1);
+                    if (!SameRow(row, expected))
+                    {
+                        mismatched++;
+                        firstMismatch ??= $"Id={row.Id} 得到 {DescribeRow(row)}，期望 {DescribeRow(expected)}";
+                    }
+                }
+
+                if (seen.Count == rows && (seen.Min() != 1 || seen.Max() != rows))
+                {
+                    problems.Add($"QueryAll 主键范围 {seen.Min()}..{seen.Max()}，期望 1..{rows}");
+                }
+
+                if (mismatched > 0)
+                {
+                    problems.Add($"QueryAll 有 {mismatched} 行字段不符（首个：{firstMismatch}）");
+                }
+            }
+
+            int streamed = 0;
+            _ = await impl.StreamAllAsync(
+                conn,
+                _ =>
+                {
+                    streamed++;
+                    return default;
+                },
+                ct).ConfigureAwait(false);
+            if (streamed != rows)
+            {
+                problems.Add($"StreamAll 推出 {streamed} 行，期望 {rows}");
+            }
+
+            List<S1Row> page = await impl.KeysetPageAsync(conn, 0, 100, ct).ConfigureAwait(false);
+            bool pageOk = page.Count == 100
+                && page[0].Id == 1
+                && page[^1].Id == 100
+                && page.Select(r => r.Id).SequenceEqual(Enumerable.Range(1, 100).Select(i => (long)i));
+            if (!pageOk)
+            {
+                problems.Add(
+                    $"KeysetPage 返回 {page.Count} 行 "
+                    + $"[{(page.Count > 0 ? page[0].Id : 0)}..{(page.Count > 0 ? page[^1].Id : 0)}]，期望 100 行 [1..100]");
+            }
+
+            List<S1Row> inRows = await impl.WhereInAsync(conn, whereInIds, ct).ConfigureAwait(false);
+            long[] gotIds = [.. inRows.Select(r => r.Id).Order()];
+            if (!gotIds.SequenceEqual(expectedWhereIn))
+            {
+                problems.Add(
+                    $"WhereIn 命中 {gotIds.Length} 键（期望 {expectedWhereIn.Length}）；"
+                    + $"首差 {FirstDiff(gotIds, expectedWhereIn)}");
+            }
+
+            long count = await impl.CountAsync(conn, ct).ConfigureAwait(false);
+            if (count != rows)
+            {
+                problems.Add($"Count={count}，期望 {rows}");
+            }
+
+            int wide = await impl.WideQueryAllAsync(conn, ct).ConfigureAwait(false);
+            if (wide != rows)
+            {
+                problems.Add($"WideQueryAll 返回 {wide} 行，期望 {rows}");
+            }
+
+            if (problems.Count == 0)
+            {
+                Console.WriteLine(
+                    $"    {impl.Name,-9} 读一致校验 OK（GetByKey/QueryAll/StreamAll/KeysetPage/WhereIn/Count/WideQueryAll）");
+            }
+            else
+            {
+                failures.Add($"{impl.Name}: {string.Join("; ", problems)}");
+            }
+        }
+
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException(string.Join(" | ", failures));
+        }
+
+        static string FirstDiff(long[] got, long[] expected)
+        {
+            int n = Math.Min(got.Length, expected.Length);
+            for (int i = 0; i < n; i++)
+            {
+                if (got[i] != expected[i])
+                {
+                    return $"位置 {i}：{got[i]} vs {expected[i]}";
+                }
+            }
+
+            return got.Length == expected.Length ? "无（长度相同）" : $"长度 {got.Length} vs {expected.Length}";
+        }
+    }
+
+    /// <summary>写效果校验（每方言首档一次，不计入测量，2026-11-02 与 CrossBench 同步）：
+    /// 断言每个写操作对表状态的净效果——影响行数、键集增减、回滚不变、枚举列、自增回填、
+    /// 租户会话批入行数。仅值回读不够：写路径若生成错 SQL（多删、少插、回滚失效、键位错），
+    /// 读守卫看不见，测量照常出数。
+    /// <para>覆盖 Insert / Update / BulkInsert / BulkDelete / BulkUpdate / UpsertBatch /
+    /// TxSingleInsert / TxHundredInserts / TxBulkInsert / TxRollback / EnumInserts /
+    /// InsertReturningId / SessionBatchInserts 共十三个写操作。</para></summary>
+    private static async Task ValidateWritesAsync(
+        DialectInfo info, int rows, DbConnection conn, IPerfImplementation[] impls, CancellationToken ct)
+    {
+        Dialect dialect = info.Dialect;
+        int probeRows = Math.Min(rows, 200);
+        List<string> failures = [];
+
+        foreach (IPerfImplementation arm in impls)
+        {
+            List<string> problems = [];
+
+            // 各臂的 SetupAsync 播 perf_s1 与 bench_tenant（布局随臂），写前复位用它
+            async Task ResetAsync() => await arm.SetupAsync(conn, rows, ct).ConfigureAwait(false);
+            async Task<long> S1CountAsync() => await arm.CountAsync(conn, ct).ConfigureAwait(false);
+
+            async Task CheckCountAsync(string op, Task<long> actualTask, long expected)
+            {
+                long actual = await actualTask.ConfigureAwait(false);
+                if (actual != expected)
+                {
+                    problems.Add($"{op} 后 perf_s1 行数 {actual}，期望 {expected}");
+                }
+            }
+
+            async Task CheckRowAsync(string op, S1Row expected)
+            {
+                S1Row? actual = await arm.GetByKeyAsync(conn, expected.Id, ct).ConfigureAwait(false);
+                if (!SameRow(actual, expected))
+                {
+                    problems.Add($"{op} 值不符：得到 {DescribeRow(actual)}，期望 {DescribeRow(expected)}");
+                }
+            }
+
+            await ResetAsync().ConfigureAwait(false);
+            S1Row inserted = Dataset.Seed(rows);
+            await arm.InsertAsync(conn, inserted, ct).ConfigureAwait(false);
+            await CheckCountAsync("Insert", S1CountAsync(), rows + 1).ConfigureAwait(false);
+            await CheckRowAsync("Insert", inserted).ConfigureAwait(false);
+
+            await ResetAsync().ConfigureAwait(false);
+            S1Row updated = Dataset.Seed(rows / 2);
+            updated.Name = "audit-upd";
+            updated.Qty = 42;
+            updated.Price = 42.5m;
+            updated.Marker = 4242;
+            await arm.UpdateAsync(conn, updated, ct).ConfigureAwait(false);
+            await CheckCountAsync("Update", S1CountAsync(), rows).ConfigureAwait(false);
+            await CheckRowAsync("Update", updated).ConfigureAwait(false);
+
+            await ResetAsync().ConfigureAwait(false);
+            List<S1Row> bulkInserted = Dataset.SeedRows(probeRows, 1_000_000);
+            await arm.BulkInsertAsync(conn, bulkInserted, ct).ConfigureAwait(false);
+            await CheckCountAsync("BulkInsert", S1CountAsync(), rows + probeRows).ConfigureAwait(false);
+            await CheckRowAsync("BulkInsert 首行", bulkInserted[0]).ConfigureAwait(false);
+            await CheckRowAsync("BulkInsert 末行", bulkInserted[^1]).ConfigureAwait(false);
+
+            await ResetAsync().ConfigureAwait(false);
+            long[] victims = [.. new long[] { 1, 2, rows / 2, rows - 1, rows }.Distinct()];
+            long survivor = victims.Contains(3) ? 4 : 3;
+            await arm.BulkDeleteAsync(conn, [.. victims.Cast<object>()], ct).ConfigureAwait(false);
+            await CheckCountAsync("BulkDelete", S1CountAsync(), rows - victims.Length).ConfigureAwait(false);
+            foreach (long victim in victims)
+            {
+                if (await arm.GetByKeyAsync(conn, victim, ct).ConfigureAwait(false) is not null)
+                {
+                    problems.Add($"BulkDelete 未删除键 {victim}");
+                }
+            }
+
+            await CheckRowAsync($"BulkDelete 存活行 {survivor}", Dataset.Seed(survivor - 1)).ConfigureAwait(false);
+
+            await ResetAsync().ConfigureAwait(false);
+            List<S1Row> modified = AuditRows(probeRows);
+            await arm.BulkUpdateAsync(conn, modified, ct).ConfigureAwait(false);
+            await CheckCountAsync("BulkUpdate", S1CountAsync(), rows).ConfigureAwait(false);
+            await CheckRowAsync("BulkUpdate", modified[0]).ConfigureAwait(false);
+
+            await ResetAsync().ConfigureAwait(false);
+            await arm.UpsertBatchAsync(conn, modified, ct).ConfigureAwait(false);
+            await CheckCountAsync("UpsertBatch", S1CountAsync(), rows).ConfigureAwait(false);
+            await CheckRowAsync("UpsertBatch", modified[0]).ConfigureAwait(false);
+
+            await ResetAsync().ConfigureAwait(false);
+            await arm.TxSingleInsertAsync(conn, Dataset.Seed(rows), ct).ConfigureAwait(false);
+            await CheckCountAsync("TxSingleInsert", S1CountAsync(), rows + 1).ConfigureAwait(false);
+
+            await ResetAsync().ConfigureAwait(false);
+            await arm.TxHundredInsertsAsync(conn, Dataset.SeedRows(100, 1_000_000), ct).ConfigureAwait(false);
+            await CheckCountAsync("TxHundredInserts", S1CountAsync(), rows + 100).ConfigureAwait(false);
+
+            await ResetAsync().ConfigureAwait(false);
+            await arm.TxBulkInsertAsync(conn, Dataset.SeedRows(probeRows, 1_000_000), ct).ConfigureAwait(false);
+            await CheckCountAsync("TxBulkInsert", S1CountAsync(), rows + probeRows).ConfigureAwait(false);
+
+            await ResetAsync().ConfigureAwait(false);
+            await arm.TxRollbackAsync(conn, Dataset.SeedRows(Math.Min(rows, 500), 0), ct).ConfigureAwait(false);
+            await CheckCountAsync("TxRollback", S1CountAsync(), rows).ConfigureAwait(false);
+
+            // 枚举列：恰好 100 行且 Status 字符串多重集正确
+            await AdoNetImpl.SetupPerfEnumTableAsync(dialect, conn, ct).ConfigureAwait(false);
+            await arm.EnumInsertsAsync(conn, Dataset.SeedEnumRows(100, 0), ct).ConfigureAwait(false);
+            Dictionary<string, int> actualStatus = [];
+            await using (DbCommand enumCmd = conn.CreateCommand())
+            {
+                enumCmd.CommandText = $"SELECT {Dataset.Q(dialect, "Status")} FROM {Dataset.EnumTable(dialect)}";
+                await using DbDataReader reader = await enumCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    string status = reader.GetString(0);
+                    actualStatus[status] = actualStatus.GetValueOrDefault(status) + 1;
+                }
+            }
+
+            Dictionary<string, int> expectedStatus = [];
+            for (int i = 0; i < 100; i++)
+            {
+                string name = ((OrderStatus)(i % 6)).ToString();
+                expectedStatus[name] = expectedStatus.GetValueOrDefault(name) + 1;
+            }
+
+            if (actualStatus.Count != expectedStatus.Count
+                || expectedStatus.Any(kv => actualStatus.GetValueOrDefault(kv.Key) != kv.Value))
+            {
+                problems.Add(
+                    $"EnumInserts 枚举列不符：实得 [{string.Join(',', actualStatus.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key}={kv.Value}"))}]，"
+                    + $"期望 [{string.Join(',', expectedStatus.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key}={kv.Value}"))}]");
+            }
+
+            // 自增回填：清空后插一行 —— 断言「回填值 = 表内实际主键」且表内恰 1 行。
+            // 不能断言回填值等于 1：DELETE 不复位自增计数（SQLite sqlite_sequence / MySQL
+            // AUTO_INCREMENT / PG sequence 三库一致），同一批里 ADO→Dapper→PalORM 依次拿到 1/2/3。
+            await ResetAsync().ConfigureAwait(false);
+            await AdoNetImpl.ExecAsync(
+                conn, "DELETE FROM " + Dataset.AutoIncTable(dialect), ct).ConfigureAwait(false);
+            long newId = await arm.InsertReturningIdAsync(conn, "probe", 7, ct).ConfigureAwait(false);
+            long autoRows = await ScalarCountAsync(conn, Dataset.AutoIncTable(dialect), ct).ConfigureAwait(false);
+            long autoKey = await ScalarAsync(
+                conn, $"SELECT {Dataset.Q(dialect, "Id")} FROM {Dataset.AutoIncTable(dialect)}", ct)
+                .ConfigureAwait(false);
+            if (autoRows != 1 || newId != autoKey || newId <= 0)
+            {
+                problems.Add(
+                    $"InsertReturningId 回填 Id={newId}、自增表 {autoRows} 行且主键 {autoKey}，期望 1 行且两者相等");
+            }
+
+            // 租户会话批入：每轮插 SessionBatchRows 行
+            await ResetAsync().ConfigureAwait(false);
+            long tenantBefore = await ScalarCountAsync(conn, Dataset.TenantTable(dialect), ct).ConfigureAwait(false);
+            _ = await arm.SessionBatchInsertsAsync(conn, rows + 1, ct).ConfigureAwait(false);
+            long tenantAfter = await ScalarCountAsync(conn, Dataset.TenantTable(dialect), ct).ConfigureAwait(false);
+            if (tenantAfter - tenantBefore != Dataset.SessionBatchRows)
+            {
+                problems.Add(
+                    $"SessionBatchInserts 增行 {tenantAfter - tenantBefore}，期望 {Dataset.SessionBatchRows}");
+            }
+
+            if (problems.Count == 0)
+            {
+                Console.WriteLine(
+                    $"    {arm.Name,-9} 写效果校验 OK（13 个写操作：行数/键集/回滚/枚举列/自增/租户批入）");
+            }
+            else
+            {
+                failures.Add($"{arm.Name}: {string.Join("; ", problems)}");
+            }
+        }
+
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException(string.Join(" | ", failures));
+        }
+    }
+
+    /// <summary>审计行——前 probeRows 行的值改成可识别的审计值（BulkUpdate 与 UpsertBatch 共用）。</summary>
+    private static List<S1Row> AuditRows(int probeRows)
+    {
+        List<S1Row> modified = Dataset.SeedRows(probeRows, 0);
+        foreach (S1Row row in modified)
+        {
+            row.Name = "audit-" + row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            row.Qty = (int)(row.Id % 97);
+            row.Price = row.Id * 0.75m;
+            row.Marker = row.Id * 3;
+        }
+
+        return modified;
+    }
+
+    private static async Task<long> ScalarCountAsync(DbConnection conn, string table, CancellationToken ct)
+        => await ScalarAsync(conn, $"SELECT COUNT(*) FROM {table}", ct).ConfigureAwait(false);
+
+    private static async Task<long> ScalarAsync(DbConnection conn, string sql, CancellationToken ct)
+    {
+        await using DbCommand cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        object? value = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static bool SameRow(S1Row? actual, S1Row expected)
+        => actual is not null && actual.Id == expected.Id && actual.Name == expected.Name
+            && actual.Qty == expected.Qty && actual.Price == expected.Price
+            && actual.Marker == expected.Marker;
+
+    private static string DescribeRow(S1Row? row)
+        => row is null ? "null" : $"Id={row.Id}/{row.Name}/{row.Qty}/{row.Price}/{row.Marker}";
+
     /// <summary>对一个 (方言, 实现, 行数) 组合跑全部单操作测量。
     /// <para>顺序即状态依赖：Build/单行读先跑（要求表内恰好 <paramref name="rows"/> 行），
     /// 写类后跑（每轮用不同主键段，表会增长，但已不影响后续查询类——
@@ -745,6 +1155,37 @@ internal static class Program
                 _ = await im.BulkDeleteAsync(c, batch, ct).ConfigureAwait(false);
             }, ct).ConfigureAwait(false);
 
+        // DeleteWhere：单语句条件删除（DELETE … WHERE name = @p），与 BulkDelete 的主键集合
+        // 形态互补（2026-11-06 新增 ExecuteDeleteAsync 的对照面）。每轮删一个不同 name，
+        // 避开"已删空再删"的空操作轮；条件列取 perf_soft 的小写 name。
+        await MeasAsync(info, impl, "DeleteWhere", "CRUD", rows, conn, results, scale, softDeleteReset,
+            async (im, c, i) => _ = await im.DeleteWhereAsync(c, $"soft-{i % rows}", ct).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
+
+        // ── 软删生命周期三项（2026-11-06）──
+        // 每轮处理一行（Id = (i % rows) + 1）；prepare 只在预热前与计时前各播种一次（不是每轮），
+        // 迭代上限 200 远小于最小档 2000 行，因此每轮都是真实命中，不会退化成空操作。
+        Task softDeleteReset(DbConnection c)
+            => Dataset.SeedSoftAsync(c, info.Dialect, rows, deleted: false, ct);
+        Task restoreReset(DbConnection c)
+            => Dataset.SeedSoftAsync(c, info.Dialect, rows, deleted: true, ct);
+        Task hardDeleteReset(DbConnection c)
+            => Dataset.SeedSoftAsync(c, info.Dialect, rows, deleted: false, ct);
+
+        await MeasAsync(info, impl, "SoftDelete", "CRUD", rows, conn, results, scale, softDeleteReset,
+            async (im, c, i) => _ = await im.SoftDeleteAsync(c, (i % rows) + 1, ct).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
+
+        // Restore 的对照面：同样的单行 UPDATE，方向相反（deleted_at 置 NULL）
+        await MeasAsync(info, impl, "Restore", "CRUD", rows, conn, results, scale, restoreReset,
+            async (im, c, i) => _ = await im.RestoreAsync(c, (i % rows) + 1, ct).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
+
+        // HardDelete：绕过软删改写的物理删除，与 SoftDelete 同表同行、只差语句形态
+        await MeasAsync(info, impl, "HardDelete", "CRUD", rows, conn, results, scale, hardDeleteReset,
+            async (im, c, i) => _ = await im.HardDeleteAsync(c, (i % rows) + 1, ct).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
+
         // ── Query ──（三项都带 reset：前一项 BulkDelete 会把 perf_s1 删到接近空表，
         // 不带 reset 就在空表上测分页/IN/计数，而空的程度取决于 BulkDelete 消费了多少轮）
         await MeasAsync(info, impl, "KeysetPage", "Query", rows, conn, results, scale, reset,
@@ -757,6 +1198,12 @@ internal static class Program
 
         await MeasAsync(info, impl, "Count", "Query", rows, conn, results, scale, reset,
             async (im, c, i) => _ = await im.CountAsync(c, ct).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
+
+        // Any：与 Count 同过滤语义，但 SELECT 1 … LIMIT 1 命中即短路，不做聚合计数
+        //（2026-11-06 新增 API 的对照面；判据：分配应低于 Count，时延不高于 Count）
+        await MeasAsync(info, impl, "Any", "Query", rows, conn, results, scale, reset,
+            async (im, c, i) => _ = await im.AnyAsync(c, ct).ConfigureAwait(false),
             ct).ConfigureAwait(false);
 
         // ── 阶段 2 新增测项 ──
@@ -917,6 +1364,23 @@ internal static class Program
                     throw new InvalidOperationException(
                         $"PooledGetByKey 结果不等价：命中 {found}（期望 {SessionLoopCount}）");
             }, ct).ConfigureAwait(false);
+
+        // ── 写路径池化租还组（PERF-5.2，2026-11-05）──
+        // 与上面三项读路径池化同段：全是"高吞吐逐行写"的真实形态（一请求一会话）。
+        // Insert/Update 的主键段策略与 per-op 版本一致（Insert 用 rows + i 错开、Update 打散
+        // 已有行）；PooledBulkInsert 用 reset + 独立偏移段，避免与 BulkInsert 的主键相撞。
+        await MeasAsync(info, impl, "PooledInsert", "CRUD", rows, conn, results, scale, reset,
+            async (im, c, i) => await im.PooledInsertAsync(c, Dataset.Seed(rows + i), ct)
+                .ConfigureAwait(false), ct).ConfigureAwait(false);
+
+        await MeasAsync(info, impl, "PooledUpdate", "CRUD", rows, conn, results, scale, null,
+            async (im, c, i) => await im.PooledUpdateAsync(c, Dataset.Seed(i * 7919 % rows), ct)
+                .ConfigureAwait(false), ct).ConfigureAwait(false);
+
+        await MeasAsync(info, impl, "PooledBulkInsert", "CRUD", rows, conn, results, scale, reset,
+            async (im, c, i) => _ = await im.PooledBulkInsertAsync(
+                c, Dataset.SeedRows(rows, rows * 1000L + (long)rows * (i + 1)), ct).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>带操作名上下文的测量包装——失败时报出是哪个操作，便于定位。
@@ -1063,6 +1527,8 @@ internal static class Program
         or "Insert" or "Update" or "KeysetPage" or "WhereIn" or "GetByKeySession"
         // PooledGetByKey：固定 32 键循环（同 GetByKeySession 判据——行数不进测量）
         or "PooledGetByKey"
+        // PooledInsert / PooledUpdate：每轮固定 1 行（同 Insert/Update 判据）
+        or "PooledInsert" or "PooledUpdate"
         // EnumInserts：事务内固定 100 行/轮（与 TxHundredInserts 同判据——行数不进测量）
         or "EnumInserts");
 
@@ -1082,7 +1548,10 @@ internal static class Program
         "UpsertBatch", "InsertReturningId", "WideQueryAll", "IncludeJoin",
         "TxSingleInsert", "TxHundredInserts", "TxBulkInsert", "TxRollback",
         "TenantCount", "TenantCountWhere", "TenantGetAll", "OwnedJsonQuery", "SessionBatchInserts",
-        "EnumInserts", "GetAllAsync", "PooledGetByKey"
+        "EnumInserts", "GetAllAsync", "PooledGetByKey",
+        "PooledInsert", "PooledUpdate", "PooledBulkInsert",
+        // 2026-11-06：生命周期与存在性四项 API 的对照面
+        "Any", "DeleteWhere", "SoftDelete", "Restore", "HardDelete"
     ];
 
     /// <summary>PL-4：比值不计比的项。地板这两项直接返回插值字面量（见
@@ -1153,13 +1622,16 @@ internal static class Program
     /// <para><b>2026-10-24 全面减半</b>（阶段 2 T2）：同时段 A/B 证据（0.5 倍 vs 1.0 倍
     /// 逐项中位偏差 7.6% / p95 28.8%，环境漂移本身 8.1% / 34.4%；0.25 倍出现 9 项迭代下限）
     /// 支持 0.5 倍作为默认。Build 不缩（亚微秒级、受 2000 次上限约束，缩预算无收益）；
-    /// 并发仍取 1.5 s（比探针的 1.0 s 保守一档，p95/p99 只记录不门禁但仍要样本量）。</para></summary>
+    /// 并发仍取 1.5 s（比探针的 1.0 s 保守一档，p95/p99 只记录不门禁但仍要样本量）。</para>
+    /// <para><b>2026-11-02 批量族 2.0 → 0.75 s</b>：同一批操作在 CrossBench 侧用 0.6 s 且
+    /// 2026-10-25 的 A/A 通过逐格噪声带比对，2.0 s 是两套夹具之间遗留的不一致。
+    /// 该族每操作中位 8~104 ms，0.75 s 仍有 7~90 次采样，引擎下限 3 次兜底。</para></summary>
     private static double BudgetSeconds(string operation) => operation switch
     {
         // 纯 CPU 构建——亚微秒级，1s 预算自然收敛到数千次迭代（上限 2000）
         "BuildGetByKeySql" or "BuildComplexQuerySql" => 1.0,
-        // 批量为档位行数——每次成本高，给足 2s 让中位数有足够样本（原 4s）
-        "BulkInsert" or "BulkUpdate" or "BulkDelete" or "TxBulkInsert" or "UpsertBatch" => 2.0,
+        // 批量族为档位行数——每次成本高，0.75s 窗产出 7~90 次采样
+        "BulkInsert" or "BulkUpdate" or "BulkDelete" or "TxBulkInsert" or "UpsertBatch" => 0.75,
         "TxRollback" or "WideQueryAll" => 1.0,
         _ => 0.75
     };
@@ -1425,8 +1897,12 @@ internal static class Program
 
         foreach (Measurement m in results)
         {
+            // 地板必须同线程档（2026-11-01）：并发项在同一 (操作, 方言, 档位) 下有 1/4/8 三行，
+            // 漏掉 ConcurrencyThreads 会让 Find 取到首个匹配即 t1 行，t4/t8 全部除以 t1 地板
+            // （实测 MySQL t8 速览报 1.73，按同档地板实际 1.05）。
             Measurement? floor = results.Find(b => b.Implementation == "ADO_NET"
-                && b.Dialect == m.Dialect && b.Operation == m.Operation && b.Rows == m.Rows);
+                && b.Dialect == m.Dialect && b.Operation == m.Operation && b.Rows == m.Rows
+                && b.ConcurrencyThreads == m.ConcurrencyThreads);
             // PL-4：Build* 两项的比值记 0（"不计比"）——地板实现（Implementations.cs:588-593）
             // 直接 return 插值字面量，不构造任何 SQL；拿它当分母量的是"生成一条 SQL 文本"
             // 这件事本身，而那是产品相对裸 ADO.NET 的价值而不是税。绝对值与分配仍照登。
@@ -1480,6 +1956,19 @@ internal static class Program
                     ["rows"] = rows
                 }
             });
+        }
+
+        // 地板唯一性自检（2026-11-01）：ADO 臂的比值除以的就是它自己，必须恒为 1——
+        // 任何偏离都说明地板查找用错了行（实测缺陷：并发地板键漏掉线程档，t4/t8 除以 t1 地板，
+        // ADO t4 比值 0.983、MySQL t8 报 1.73 而实际 1.05）。宁可本批失败，也不产出错比值的信封。
+        foreach (PerfResultItem item in envelope.Items)
+        {
+            if (item.Arm == "ADO_NET" && item.Ratio > 0 && Math.Abs(item.Ratio - 1) > 1e-9)
+            {
+                throw new InvalidOperationException(
+                    $"地板唯一性自检失败：{item.Name}/{item.Dialect}/{item.Tier} ADO 臂比值 {item.Ratio:R}（应恒为 1）"
+                    + "——地板查找键未唯一确定一行");
+            }
         }
 
         string? path = PerfResultWriter.Write(envelope);

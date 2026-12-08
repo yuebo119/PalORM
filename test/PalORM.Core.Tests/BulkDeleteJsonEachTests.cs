@@ -47,6 +47,55 @@ internal sealed class BulkDeleteJsonEachTests
     }
 
     [Test]
+    public async Task MismatchedKeyType_StringKeysForLongPk_FallsBackToInAndDeletes()
+    {
+        // F03 锁定（2026-12-04，P0-03）：主键 long、调用方传 string 键——修复前 typed
+        // json_each 把键序列化成 JSON 字符串（TEXT），与 INTEGER 列属不同存储类恒不相等，
+        // 批量删除静默返回 0 行。类型探针不匹配后回退 IN 形态（BindDelete 转换器归一），
+        // 正确删除。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await session.BulkInsertAsync(SeedRows(10));
+
+        long deleted = await session.BulkDeleteAsync<JsonDelRow, string>(new List<string> { "3", "7" });
+
+        await Assert.That(deleted).IsEqualTo(2);
+        List<JsonDelRow> rest = await session.GetAllAsync<JsonDelRow>();
+        await Assert.That(rest.Count).IsEqualTo(8);
+        await Assert.That(rest.Any(static r => r.Id is 3 or 7)).IsFalse();
+    }
+
+    [Test]
+    public async Task MismatchedKeyType_ObjectPath_StringKeysForLongPk_Deletes()
+    {
+        // F03 对象重载同型：IReadOnlyList<object> 里的 string 键同样必须回退 IN。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await session.BulkInsertAsync(SeedRows(10));
+
+        long deleted = await session.BulkDeleteAsync<JsonDelRow>(new List<object> { "4", "5" });
+
+        await Assert.That(deleted).IsEqualTo(2);
+        await Assert.That((await session.GetAllAsync<JsonDelRow>()).Count).IsEqualTo(8);
+    }
+
+    [Test]
+    public async Task MismatchedKeyType_ReadPath_StringKeysForLongPk_ReturnsRows()
+    {
+        // F03 读侧同型：GetByKeyManyAsync 的 typed json_each 与对象 IN 两条路径都必须正确命中。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await session.BulkInsertAsync(SeedRows(10));
+
+        List<JsonDelRow> typed = await session.GetByKeyManyAsync<JsonDelRow, string>(
+            new List<string> { "2", "6" });
+        List<JsonDelRow> boxed = await session.GetByKeyManyAsync<JsonDelRow>(
+            new List<object> { "8" });
+
+        await Assert.That(typed.Count).IsEqualTo(2);
+        await Assert.That(typed.Any(static r => r.Id is 2 or 6)).IsTrue();
+        await Assert.That(boxed.Count).IsEqualTo(1);
+        await Assert.That(boxed[0].Id).IsEqualTo(8L);
+    }
+
+    [Test]
     public async Task NumericKeys_PartialOverlap_DeletesOnlyMatching()
     {
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
@@ -210,6 +259,27 @@ internal sealed class BulkDeleteJsonEachTests
         await Assert.That(await session.BulkDeleteAsync<JsonDelRow>(new List<object> { 777_777L, 888_888L }))
             .IsEqualTo(0);
         await Assert.That((await session.GetAllAsync<JsonDelRow>()).Count).IsEqualTo(10);
+    }
+
+    [Test]
+    public async Task NullKeyInList_ThrowsArgumentNullException_AndPreservesZeroIdRow()
+    {
+        // C3（2026-12-03）：BulkDeleteAsync 必须拦截集合中的 null 键，
+        // 防止 json_each 路径 Convert.ToInt64(null) == 0L 静默误删 id = 0 行。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await session.BulkInsertAsync(new List<JsonDelRow>
+        {
+            new() { Id = 0, V = 100 },
+            new() { Id = 1, V = 200 },
+        });
+
+        await Assert.ThrowsAsync<ArgumentNullException>(async () =>
+            await session.BulkDeleteAsync<JsonDelRow>(new object[] { 1L, null! }));
+
+        List<JsonDelRow> remaining = await session.From<JsonDelRow>().OrderBy(r => r.Id).ToListAsync();
+        await Assert.That(remaining.Count).IsEqualTo(2);
+        await Assert.That(remaining[0].Id).IsEqualTo(0L);
+        await Assert.That(remaining[1].Id).IsEqualTo(1L);
     }
 }
 

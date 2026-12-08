@@ -2,7 +2,7 @@
 
 ## 开发环境
 
-- .NET 10 SDK——版本由 `global.json` 钉住（当前 `10.0.401`，`rollForward: latestFeature`）；本机 SDK 版本不符时构建直接失败，需用官方 `dotnet-install` 脚本安装同一版本。钉版的目的是让本地与 CI 的代码分析规则集完全一致（曾因 SDK 小版本差异出现"本地过、CI 红"）
+- .NET 10 SDK——版本由 `global.json` 精确钉住（当前 `10.0.401`，`rollForward: latestFeature`）；提交前 `pre-commit` 首段会校验本机 SDK 是否匹配（`.githooks/pre-commit` 的 bash 前置段 + `scripts/check-sdk.cs`），不匹配时打印官方 `dotnet-install` 命令。钉版的目的是让本地与 CI 的代码分析规则集完全一致（曾因 SDK 小版本差异出现"本地过、CI 红"）
 - Git
 - 本地 SQLite（内置，无需安装）
 - 可选：本地 PostgreSQL 17 / MySQL 8.4（集成测试需要）
@@ -79,7 +79,9 @@ cp .env.test.example .env.test
 2. 实现变更 + 测试
 3. 验证 `dotnet build -c Release --no-incremental -warnaserror` 通过
 4. 运行测试
-5. 检查 `.github/PULL_REQUEST_TEMPLATE.md` 清单
+5. 自查两条机械门禁覆盖不到的人工判断项：
+   - 新增/变更公开 API 时同步扩展 `test/PalORM.AotTest.Pg` / `test/PalORM.AotTest.MySql` 覆盖（AOT 兼容是运行时验证属性，未进 AotTest 的 API 均为未验证声明）
+   - 跨方言 API 已验证三方言（SQLite / PG / MySQL）行为一致，或明确标注差异
 6. 提交 PR
 
 ## 版本发布
@@ -118,3 +120,5 @@ scripts/                — 通用脚本（基准/测试环境/包验证）
 ## 许可证
 
 Apache-2.0 — 见 [LICENSE](LICENSE)
+
+本项目的全部代码以 Apache-2.0 授权。提交 PR 即表示你同意该贡献以 Apache-2.0 授权并入本项目。

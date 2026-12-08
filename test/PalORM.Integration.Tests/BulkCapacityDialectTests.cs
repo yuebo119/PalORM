@@ -43,6 +43,11 @@ public sealed class BulkCapacityDialectTests
             await using var session = await TestDb.MySqlAsync();
             // 数据准备强制多值插入（见类注释）；finally 恢复实例默认
             await session.ExecuteAsync($"SET GLOBAL local_infile=OFF");
+            // 2026-11-05：探测结论按连接串缓存 60s，前序 BulkCopy 用例已把 ON 写进缓存——
+            // 不清则本次 BulkInsert 仍按 Enabled 走 BulkCopy（服务端已 OFF → 失败重探测 → 回退），
+            // 注释声明的"强制多值插入"不成立，多值回退执行段（MySqlProvider.BulkInsertAsync
+            // 直连回退分支）在 CI 长期 0%。清缓存后探测读到的就是 OFF。
+            MySqlProvider.ResetLocalInfileProbeCache();
             try
             {
             // 探针自建自清（B171 惯例）：DDL 硬编码（表名/列名进插值会成为绑定参数）；
@@ -103,8 +108,12 @@ public sealed class BulkCapacityDialectTests
             await using var session = await TestDb.MySqlAsync();
 #pragma warning disable S2077, CA2100
             await session.ExecuteAsync($"DROP TABLE IF EXISTS itm892_fallback_probe");
+            // IF NOT EXISTS 是并发防线：别的 MySQL 用例调 MigrateAsync 时会按 registry 建全量
+            // 探针表（含本表，CREATE TABLE IF NOT EXISTS），落在上面 DROP 与本句之间就会让
+            // 裸 CREATE 报 "already exists"（CI 2026-10-30 实测撞上）。两种结构对后续
+            // 插入与计数断言等价（name 为 TEXT 或 VARCHAR(100) 均可承 "first"/"second"）。
             await session.ExecuteAsync(
-                $"CREATE TABLE itm892_fallback_probe (id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL, value INT NOT NULL)");
+                $"CREATE TABLE IF NOT EXISTS itm892_fallback_probe (id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL, value INT NOT NULL)");
 #pragma warning restore S2077, CA2100
             try
             {

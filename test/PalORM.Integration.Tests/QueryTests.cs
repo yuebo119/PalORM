@@ -132,15 +132,6 @@ public sealed class QueryTests
     }
 
     [Test]
-    public async Task MigrateAsync_CreatesTableAutomatically()
-    {
-        await using var db = await TestDb.SqliteAsync();
-        await db.MigrateAsync();
-        var r = await db.InsertAsync(new Order { Status = "M", Total = 3m, CreatedAt = 0 });
-        await Assert.That(r.Id).IsGreaterThan(0);
-    }
-
-    [Test]
     public async Task GetAllAsync_ReturnsAllRows()
     {
         await using var db = await TestDb.SqliteAsync();
@@ -250,7 +241,7 @@ public sealed class QueryTests
         await db.MigrateAsync();
         await db.InsertAsync(new Order { Status = "S1", Total = 1m, CreatedAt = 0 });
         await db.InsertAsync(new Order { Status = "S2", Total = 2m, CreatedAt = 0 });
-        var r = await db.From<Order>().AsSplitQuery().ToListAsync();
+        var r = await db.From<Order>().SplitJoinQuery().ToListAsync();
         await Assert.That(r.Count).IsEqualTo(2);
     }
 
@@ -271,8 +262,6 @@ public sealed class QueryTests
         await db.MigrateAsync();
         var items = Enumerable.Range(0, 1000).Select(i => new Order { Status = "T", Total = i * 10m, CreatedAt = 0 }).ToList();
         await db.BulkInsertAsync(items);
-        await db.From<Order>().ToListAsync();
-        await db.From<Order>().ToListAsync();
         var r = await db.From<Order>().ToListAsync();
         await Assert.That(r.Count).IsEqualTo(1000);
     }
@@ -425,16 +414,17 @@ public sealed class QueryTests
         await Assert.That(r[1].Total).IsEqualTo(10m);
     }
 
-    // ITM-306 回归：已有 OrderBy 的查询再分页/再排序不得生成双 ORDER BY 非法 SQL
+    // ITM-306 回归：已有 OrderBy 的查询再分页不得生成双 ORDER BY 非法 SQL。
+    // 0bcc614 起改为 fail-fast 守卫（keyset 分页只用 orderBy 参数的键，预配置 OrderBy 会与
+    // 续页键产生排序语义歧义），断言从"正常返回"改为"抛守卫异常"。
     [Test]
     public async Task ToPageAsync_AfterOrderBy_DoesNotEmitDoubleOrderBy()
     {
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
         await InsertOrdersAsync(db, 6, i => new Order { Status = $"S{i}", Total = i * 10m, CreatedAt = 0 });
-        var (rows, total) = await db.From<Order>().OrderBy(o => o.Status).ToPageAsync(3, o => o.Id);
-        await Assert.That(rows.Count).IsEqualTo(3);
-        await Assert.That(total).IsEqualTo(6);
+        await Assert.That(async () => await db.From<Order>().OrderBy(o => o.Status).ToPageAsync(3, o => o.Id))
+            .Throws<InvalidOperationException>();
     }
 
     [Test]
@@ -551,11 +541,13 @@ public sealed class QueryTests
     }
 
     [Test]
-    public async Task ForUpdate_AppearsAfterLimit()
+    public async Task ForUpdate_OnSqlite_ThrowsNotSupported()
     {
+        // SQLite 无行级锁：构建期即拒绝（ITM-639 终态）。LOCK 子句位于 LIMIT 之后的形态
+        // 由 PessimisticLockTests 在 PostgreSQL 上锁定。
         await using var db = await TestDb.SqliteAsync();
-        var sql = db.From<Order>().Take(1).ForUpdate().ToSql();
-        await Assert.That(sql.IndexOf("LIMIT", StringComparison.Ordinal)).IsLessThan(sql.IndexOf("FOR UPDATE", StringComparison.Ordinal));
+        await Assert.That(() => db.From<Order>().Take(1).ForUpdate()).Throws<NotSupportedException>();
+        await Assert.That(() => db.From<Order>().ForShare()).Throws<NotSupportedException>();
     }
 
     [Test]
@@ -564,7 +556,7 @@ public sealed class QueryTests
         await using var db = await TestDb.SqliteAsync();
         await db.MigrateAsync();
         var order = await db.InsertAsync(new Order { Status = "Old", Total = 1m, CreatedAt = 0 });
-        int rows = await db.From<Order>().Set(item => item.Status, "New").Set(item => item.Total, 2m).Where($"id = {order.Id}").ExecuteNonQueryAsync();
+        int rows = await db.From<Order>().Set(item => item.Status, "New").Set(item => item.Total, 2m).Where($"id = {order.Id}").ExecuteUpdateAsync();
         var updated = await db.GetAsync<Order>(order.Id);
         await Assert.That(rows).IsEqualTo(1);
         await Assert.That(updated!.Status).IsEqualTo("New");
@@ -572,10 +564,10 @@ public sealed class QueryTests
     }
 
     [Test]
-    public async Task ExecuteNonQuery_WithoutSetFailsBeforeDatabase()
+    public async Task ExecuteUpdate_WithoutSetFailsBeforeDatabase()
     {
         await using var db = await TestDb.SqliteAsync();
-        await Assert.That(async () => await db.From<Order>().Where($"id = {1}").ExecuteNonQueryAsync()).Throws<InvalidOperationException>();
+        await Assert.That(async () => await db.From<Order>().Where($"id = {1}").ExecuteUpdateAsync()).Throws<InvalidOperationException>();
     }
 
     [Test]

@@ -5,9 +5,20 @@ public sealed class AnnotationsTests
     [Test]
     public async Task TableAttribute_SetsName()
     {
-        var attr = new TableAttribute("users") { Schema = "public" };
+        var attr = new TableAttribute("users");
         await Assert.That(attr.Name).IsEqualTo("users");
-        await Assert.That(attr.Schema).IsEqualTo("public");
+    }
+
+    [Test]
+    public async Task SchemaAndDatabaseTypes_AreRemoved()
+    {
+        // API-04 终态（7.2.0）：限定名配置已从公共面删除——属性与特性都不存在，
+        // 用户代码写 [Table("t", Schema = "s")] 直接在编译期失败（CS0117）。
+        System.Reflection.Assembly core = typeof(TableAttribute).Assembly;
+        await Assert.That(core.GetType("PalORM.SchemaAttribute", throwOnError: false)).IsNull();
+        await Assert.That(core.GetType("PalORM.DatabaseAttribute", throwOnError: false)).IsNull();
+        await Assert.That(typeof(TableAttribute).GetProperty("Schema")).IsNull();
+        await Assert.That(typeof(TableAttribute).GetProperty("Database")).IsNull();
     }
 
     [Test]
@@ -91,11 +102,8 @@ public sealed class AnnotationsTests
         var sqlFile = new SqlFileAttribute("queries/get_user.sql");
         await Assert.That(sqlFile.Path).IsEqualTo("queries/get_user.sql");
 
-        var schema = new SchemaAttribute("public");
-        await Assert.That(schema.Name).IsEqualTo("public");
-
-        var database = new DatabaseAttribute("analytics");
-        await Assert.That(database.Name).IsEqualTo("analytics");
+        // API-04：[Schema]/[Database] 已标 Obsolete(error:true)，实例化会 CS0619，
+        // 契约由 SchemaAndDatabaseSurface_IsObsoleteError 反射锁定。
 
         var sqlTemplate = new SqlTemplateAttribute("GetById");
         await Assert.That(sqlTemplate.Name).IsEqualTo("GetById");

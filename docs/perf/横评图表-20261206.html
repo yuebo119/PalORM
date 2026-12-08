@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>PalORM 性能图表 2026-12-06</title>
+<style>
+body{font-family:"Segoe UI",system-ui,sans-serif;margin:24px;max-width:900px;color:#222}
+h1{font-size:20px} .note{color:#666;font-size:13px;margin:6px 0 20px}
+figure{margin:28px 0} figcaption{color:#555;font-size:13px;margin-top:6px}
+svg{max-width:100%;height:auto;border:1px solid #eee;border-radius:6px}
+</style></head><body>
+<h1>PalORM 性能图表（2026-12-06 批）</h1>
+<p class="note">数据源：CrossBench <code>crossbench-20261206-152602.json</code>（9 组同批同轮，783/783 测量点）与 PerfHub <code>history-20261206-152558.json</code>（542 项）。比值分母 = 同批 ADO 基准；跨机绝对值不可比，同批比值可比。</p>
+<figure><svg viewBox="0 0 760 300" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI,sans-serif" font-size="12">
+<text x="150" y="20" font-size="14" font-weight="600">图 A · 各组的时延倍数中位（相对同批 ADO 基准，1.00 = 与 ADO 持平）</text>
+<line x1="150.0" y1="34" x2="150.0" y2="254" stroke="#e5e5e5"/>
+<text x="150.0" y="270" text-anchor="middle" fill="#666">0.00</text>
+<line x1="296.5" y1="34" x2="296.5" y2="254" stroke="#e5e5e5"/>
+<text x="296.5" y="270" text-anchor="middle" fill="#666">2.96</text>
+<line x1="443.0" y1="34" x2="443.0" y2="254" stroke="#e5e5e5"/>
+<text x="443.0" y="270" text-anchor="middle" fill="#666">5.92</text>
+<line x1="589.5" y1="34" x2="589.5" y2="254" stroke="#e5e5e5"/>
+<text x="589.5" y="270" text-anchor="middle" fill="#666">8.89</text>
+<line x1="736.0" y1="34" x2="736.0" y2="254" stroke="#e5e5e5"/>
+<text x="736.0" y="270" text-anchor="middle" fill="#666">11.85</text>
+<text x="142" y="50.22222222222222" text-anchor="end">ADO</text>
+<rect x="177.9" y="48.2" width="139.5" height="0.8" fill="#4C78A8" rx="2"/>
+<text x="247.7" y="46.7" text-anchor="middle" font-size="10" fill="#333">1.00</text>
+<rect x="373.2" y="48.2" width="139.5" height="0.8" fill="#F58518" rx="2"/>
+<text x="443.0" y="46.7" text-anchor="middle" font-size="10" fill="#333">1.00</text>
+<rect x="568.6" y="48.2" width="139.5" height="0.8" fill="#54A24B" rx="2"/>
+<text x="638.3" y="46.7" text-anchor="middle" font-size="10" fill="#333">1.00</text>
+<text x="142" y="74.66666666666666" text-anchor="end">Dapper</text>
+<rect x="177.9" y="72.6" width="139.5" height="1.2" fill="#4C78A8" rx="2"/>
+<text x="247.7" y="71.2" text-anchor="middle" font-size="10" fill="#333">1.47</text>
+<rect x="373.2" y="72.6" width="139.5" height="0.8" fill="#F58518" rx="2"/>
+<text x="443.0" y="71.2" text-anchor="middle" font-size="10" fill="#333">1.07</text>
+<rect x="568.6" y="72.6" width="139.5" height="0.8" fill="#54A24B" rx="2"/>
+<text x="638.3" y="71.2" text-anchor="middle" font-size="10" fill="#333">1.08</text>
+<text x="142" y="99.11111111111111" text-anchor="end">Dapper.AOT</text>
+<rect x="177.9" y="97.1" width="139.5" height="1.0" fill="#4C78A8" rx="2"/>
+<text x="247.7" y="95.6" text-anchor="middle" font-size="10" fill="#333">1.22</text>
+<rect x="373.2" y="97.1" width="139.5" height="0.8" fill="#F58518" rx="2"/>
+<text x="443.0" y="95.6" text-anchor="middle" font-size="10" fill="#333">1.04</text>
+<rect x="568.6" y="97.1" width="139.5" height="0.8" fill="#54A24B" rx="2"/>
+<text x="638.3" y="95.6" text-anchor="middle" font-size="10" fill="#333">1.03</text>
+<text x="142" y="123.55555555555554" text-anchor="end">EF Core</text>
+<rect x="177.9" y="121.5" width="139.5" height="8.1" fill="#4C78A8" rx="2"/>
+<text x="247.7" y="120.0" text-anchor="middle" font-size="10" fill="#333">10.30</text>
+<rect x="373.2" y="121.5" width="139.5" height="2.7" fill="#F58518" rx="2"/>
+<text x="443.0" y="120.0" text-anchor="middle" font-size="10" fill="#333">3.42</text>
+<rect x="568.6" y="121.5" width="139.5" height="1.0" fill="#54A24B" rx="2"/>
+<text x="638.3" y="120.0" text-anchor="middle" font-size="10" fill="#333">1.25</text>
+<text x="142" y="148.0" text-anchor="end">FreeSql</text>
+<rect x="177.9" y="146.0" width="139.5" height="1.7" fill="#4C78A8" rx="2"/>
+<text x="247.7" y="144.5" text-anchor="middle" font-size="10" fill="#333">2.15</text>
+<rect x="373.2" y="146.0" width="139.5" height="1.0" fill="#F58518" rx="2"/>
+<text x="443.0" y="144.5" text-anchor="middle" font-size="10" fill="#333">1.28</text>
+<rect x="568.6" y="146.0" width="139.5" height="0.9" fill="#54A24B" rx="2"/>
+<text x="638.3" y="144.5" text-anchor="middle" font-size="10" fill="#333">1.21</text>
+<text x="142" y="172.44444444444446" text-anchor="end">linq2db</text>
+<rect x="177.9" y="170.4" width="139.5" height="1.5" fill="#4C78A8" rx="2"/>
+<text x="247.7" y="168.9" text-anchor="middle" font-size="10" fill="#333">1.95</text>
+<rect x="373.2" y="170.4" width="139.5" height="1.1" fill="#F58518" rx="2"/>
+<text x="443.0" y="168.9" text-anchor="middle" font-size="10" fill="#333">1.44</text>
+<rect x="568.6" y="170.4" width="139.5" height="0.9" fill="#54A24B" rx="2"/>
+<text x="638.3" y="168.9" text-anchor="middle" font-size="10" fill="#333">1.14</text>
+<text x="142" y="196.88888888888889" text-anchor="end">PalORM</text>
+<rect x="177.9" y="194.8" width="139.5" height="0.8" fill="#4C78A8" rx="2"/>
+<text x="247.7" y="193.4" text-anchor="middle" font-size="10" fill="#333">1.00</text>
+<rect x="373.2" y="194.8" width="139.5" height="0.8" fill="#F58518" rx="2"/>
+<text x="443.0" y="193.4" text-anchor="middle" font-size="10" fill="#333">1.00</text>
+<rect x="568.6" y="194.8" width="139.5" height="0.8" fill="#54A24B" rx="2"/>
+<text x="638.3" y="193.4" text-anchor="middle" font-size="10" fill="#333">1.01</text>
+<text x="142" y="221.33333333333331" text-anchor="end">RepoDb</text>
+<rect x="177.9" y="219.3" width="139.5" height="1.5" fill="#4C78A8" rx="2"/>
+<text x="247.7" y="217.8" text-anchor="middle" font-size="10" fill="#333">1.97</text>
+<rect x="373.2" y="219.3" width="139.5" height="0.8" fill="#F58518" rx="2"/>
+<text x="443.0" y="217.8" text-anchor="middle" font-size="10" fill="#333">1.08</text>
+<rect x="568.6" y="219.3" width="139.5" height="0.8" fill="#54A24B" rx="2"/>
+<text x="638.3" y="217.8" text-anchor="middle" font-size="10" fill="#333">1.08</text>
+<text x="142" y="245.77777777777777" text-anchor="end">SqlSugar</text>
+<rect x="177.9" y="243.7" width="139.5" height="3.4" fill="#4C78A8" rx="2"/>
+<text x="247.7" y="242.3" text-anchor="middle" font-size="10" fill="#333">4.37</text>
+<rect x="373.2" y="243.7" width="139.5" height="1.1" fill="#F58518" rx="2"/>
+<text x="443.0" y="242.3" text-anchor="middle" font-size="10" fill="#333">1.41</text>
+<rect x="568.6" y="243.7" width="139.5" height="1.1" fill="#54A24B" rx="2"/>
+<text x="638.3" y="242.3" text-anchor="middle" font-size="10" fill="#333">1.41</text>
+<rect x="150" y="284" width="10" height="10" fill="#4C78A8" rx="2"/>
+<text x="164" y="293" font-size="11">SQLite</text>
+<rect x="234" y="284" width="10" height="10" fill="#F58518" rx="2"/>
+<text x="248" y="293" font-size="11">MySQL</text>
+<rect x="309" y="284" width="10" height="10" fill="#54A24B" rx="2"/>
+<text x="323" y="293" font-size="11">PostgreSQL</text>
+</svg><figcaption>图 A：PalORM 与各库相对 ADO 的时延中位倍数。ADO 恒为 1.00。</figcaption></figure>
+<figure><svg viewBox="0 0 760 440" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI,sans-serif" font-size="11">
+<text x="120" y="18" font-size="14" font-weight="600">图 B · PalORM 时延倍数热力（相对 ADO；绿 = 更快，红 = 更慢）</text>
+<text x="151.0" y="38" text-anchor="middle" font-size="10">SQ 2k</text>
+<text x="213.0" y="38" text-anchor="middle" font-size="10">SQ 20k</text>
+<text x="275.0" y="38" text-anchor="middle" font-size="10">My 2k</text>
+<text x="337.0" y="38" text-anchor="middle" font-size="10">My 20k</text>
+<text x="399.0" y="38" text-anchor="middle" font-size="10">Po 2k</text>
+<text x="461.0" y="38" text-anchor="middle" font-size="10">Po 20k</text>
+<text x="112" y="59" text-anchor="end">BulkDelete</text>
+<rect x="121" y="45" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="59" text-anchor="middle" fill="#222">1.00</text>
+<rect x="183" y="45" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="59" text-anchor="middle" fill="#222">0.99</text>
+<rect x="245" y="45" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="59" text-anchor="middle" fill="#222">1.02</text>
+<rect x="307" y="45" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="59" text-anchor="middle" fill="#222">0.95</text>
+<rect x="369" y="45" width="60" height="20" fill="#2E7D32" rx="2"/>
+<text x="399.0" y="59" text-anchor="middle" fill="#fff">0.69</text>
+<rect x="431" y="45" width="60" height="20" fill="#2E7D32" rx="2"/>
+<text x="461.0" y="59" text-anchor="middle" fill="#fff">0.45</text>
+<text x="112" y="81" text-anchor="end">BulkInsert</text>
+<rect x="121" y="67" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="81" text-anchor="middle" fill="#222">0.99</text>
+<rect x="183" y="67" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="81" text-anchor="middle" fill="#222">1.00</text>
+<rect x="245" y="67" width="60" height="20" fill="#2E7D32" rx="2"/>
+<text x="275.0" y="81" text-anchor="middle" fill="#fff">0.49</text>
+<rect x="307" y="67" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="81" text-anchor="middle" fill="#222">0.99</text>
+<rect x="369" y="67" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="81" text-anchor="middle" fill="#222">1.02</text>
+<rect x="431" y="67" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="461.0" y="81" text-anchor="middle" fill="#222">1.00</text>
+<text x="112" y="103" text-anchor="end">BulkUpdate</text>
+<rect x="121" y="89" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="103" text-anchor="middle" fill="#222">1.05</text>
+<rect x="183" y="89" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="103" text-anchor="middle" fill="#222">1.04</text>
+<rect x="245" y="89" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="103" text-anchor="middle" fill="#222">0.98</text>
+<rect x="307" y="89" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="103" text-anchor="middle" fill="#222">1.03</text>
+<rect x="369" y="89" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="103" text-anchor="middle" fill="#222">0.96</text>
+<rect x="431" y="89" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="461.0" y="103" text-anchor="middle" fill="#222">1.08</text>
+<text x="112" y="125" text-anchor="end">Count</text>
+<rect x="121" y="111" width="60" height="20" fill="#FFB74D" rx="2"/>
+<text x="151.0" y="125" text-anchor="middle" fill="#222">1.16</text>
+<rect x="183" y="111" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="125" text-anchor="middle" fill="#222">1.05</text>
+<rect x="245" y="111" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="125" text-anchor="middle" fill="#222">1.00</text>
+<rect x="307" y="111" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="125" text-anchor="middle" fill="#222">1.01</text>
+<rect x="369" y="111" width="60" height="20" fill="#FFB74D" rx="2"/>
+<text x="399.0" y="125" text-anchor="middle" fill="#222">1.11</text>
+<rect x="431" y="111" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="461.0" y="125" text-anchor="middle" fill="#222">1.02</text>
+<text x="112" y="147" text-anchor="end">EnumInserts</text>
+<rect x="121" y="133" width="60" height="20" fill="#FFB74D" rx="2"/>
+<text x="151.0" y="147" text-anchor="middle" fill="#222">1.16</text>
+<rect x="183" y="133" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="213.0" y="147" text-anchor="middle" fill="#222">—</text>
+<rect x="245" y="133" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="147" text-anchor="middle" fill="#222">1.01</text>
+<rect x="307" y="133" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="337.0" y="147" text-anchor="middle" fill="#222">—</text>
+<rect x="369" y="133" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="147" text-anchor="middle" fill="#222">1.02</text>
+<rect x="431" y="133" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="461.0" y="147" text-anchor="middle" fill="#222">—</text>
+<text x="112" y="169" text-anchor="end">GetAllAsync</text>
+<rect x="121" y="155" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="169" text-anchor="middle" fill="#222">0.91</text>
+<rect x="183" y="155" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="169" text-anchor="middle" fill="#222">0.99</text>
+<rect x="245" y="155" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="169" text-anchor="middle" fill="#222">0.96</text>
+<rect x="307" y="155" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="169" text-anchor="middle" fill="#222">0.99</text>
+<rect x="369" y="155" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="169" text-anchor="middle" fill="#222">1.01</text>
+<rect x="431" y="155" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="461.0" y="169" text-anchor="middle" fill="#222">1.02</text>
+<text x="112" y="191" text-anchor="end">GetByKey</text>
+<rect x="121" y="177" width="60" height="20" fill="#66BB6A" rx="2"/>
+<text x="151.0" y="191" text-anchor="middle" fill="#222">0.81</text>
+<rect x="183" y="177" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="191" text-anchor="middle" fill="#222">1.00</text>
+<rect x="245" y="177" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="191" text-anchor="middle" fill="#222">1.01</text>
+<rect x="307" y="177" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="191" text-anchor="middle" fill="#222">1.02</text>
+<rect x="369" y="177" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="191" text-anchor="middle" fill="#222">0.95</text>
+<rect x="431" y="177" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="461.0" y="191" text-anchor="middle" fill="#222">1.07</text>
+<text x="112" y="213" text-anchor="end">Insert</text>
+<rect x="121" y="199" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="213" text-anchor="middle" fill="#222">1.07</text>
+<rect x="183" y="199" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="213" text-anchor="middle" fill="#222">1.00</text>
+<rect x="245" y="199" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="213" text-anchor="middle" fill="#222">0.98</text>
+<rect x="307" y="199" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="213" text-anchor="middle" fill="#222">1.01</text>
+<rect x="369" y="199" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="213" text-anchor="middle" fill="#222">1.03</text>
+<rect x="431" y="199" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="461.0" y="213" text-anchor="middle" fill="#222">1.06</text>
+<text x="112" y="235" text-anchor="end">KeysetPage</text>
+<rect x="121" y="221" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="235" text-anchor="middle" fill="#222">1.08</text>
+<rect x="183" y="221" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="235" text-anchor="middle" fill="#222">1.08</text>
+<rect x="245" y="221" width="60" height="20" fill="#FFB74D" rx="2"/>
+<text x="275.0" y="235" text-anchor="middle" fill="#222">1.10</text>
+<rect x="307" y="221" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="235" text-anchor="middle" fill="#222">1.06</text>
+<rect x="369" y="221" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="235" text-anchor="middle" fill="#222">1.03</text>
+<rect x="431" y="221" width="60" height="20" fill="#FFB74D" rx="2"/>
+<text x="461.0" y="235" text-anchor="middle" fill="#222">1.12</text>
+<text x="112" y="257" text-anchor="end">QueryAll</text>
+<rect x="121" y="243" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="257" text-anchor="middle" fill="#222">1.01</text>
+<rect x="183" y="243" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="257" text-anchor="middle" fill="#222">0.99</text>
+<rect x="245" y="243" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="257" text-anchor="middle" fill="#222">0.99</text>
+<rect x="307" y="243" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="257" text-anchor="middle" fill="#222">1.00</text>
+<rect x="369" y="243" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="257" text-anchor="middle" fill="#222">0.96</text>
+<rect x="431" y="243" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="461.0" y="257" text-anchor="middle" fill="#222">0.96</text>
+<text x="112" y="279" text-anchor="end">TxBulkInsert</text>
+<rect x="121" y="265" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="279" text-anchor="middle" fill="#222">1.00</text>
+<rect x="183" y="265" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="213.0" y="279" text-anchor="middle" fill="#222">—</text>
+<rect x="245" y="265" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="279" text-anchor="middle" fill="#222">1.02</text>
+<rect x="307" y="265" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="337.0" y="279" text-anchor="middle" fill="#222">—</text>
+<rect x="369" y="265" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="279" text-anchor="middle" fill="#222">1.01</text>
+<rect x="431" y="265" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="461.0" y="279" text-anchor="middle" fill="#222">—</text>
+<text x="112" y="301" text-anchor="end">TxHundredInserts</text>
+<rect x="121" y="287" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="301" text-anchor="middle" fill="#222">1.00</text>
+<rect x="183" y="287" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="213.0" y="301" text-anchor="middle" fill="#222">—</text>
+<rect x="245" y="287" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="301" text-anchor="middle" fill="#222">1.07</text>
+<rect x="307" y="287" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="337.0" y="301" text-anchor="middle" fill="#222">—</text>
+<rect x="369" y="287" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="301" text-anchor="middle" fill="#222">1.00</text>
+<rect x="431" y="287" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="461.0" y="301" text-anchor="middle" fill="#222">—</text>
+<text x="112" y="323" text-anchor="end">TxRollback</text>
+<rect x="121" y="309" width="60" height="20" fill="#FFB74D" rx="2"/>
+<text x="151.0" y="323" text-anchor="middle" fill="#222">1.14</text>
+<rect x="183" y="309" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="213.0" y="323" text-anchor="middle" fill="#222">—</text>
+<rect x="245" y="309" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="323" text-anchor="middle" fill="#222">1.01</text>
+<rect x="307" y="309" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="337.0" y="323" text-anchor="middle" fill="#222">—</text>
+<rect x="369" y="309" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="323" text-anchor="middle" fill="#222">1.04</text>
+<rect x="431" y="309" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="461.0" y="323" text-anchor="middle" fill="#222">—</text>
+<text x="112" y="345" text-anchor="end">TxSingleInsert</text>
+<rect x="121" y="331" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="345" text-anchor="middle" fill="#222">1.02</text>
+<rect x="183" y="331" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="213.0" y="345" text-anchor="middle" fill="#222">—</text>
+<rect x="245" y="331" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="345" text-anchor="middle" fill="#222">0.98</text>
+<rect x="307" y="331" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="337.0" y="345" text-anchor="middle" fill="#222">—</text>
+<rect x="369" y="331" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="345" text-anchor="middle" fill="#222">0.99</text>
+<rect x="431" y="331" width="60" height="20" fill="#f0f0f0" rx="2"/>
+<text x="461.0" y="345" text-anchor="middle" fill="#222">—</text>
+<text x="112" y="367" text-anchor="end">Update</text>
+<rect x="121" y="353" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="367" text-anchor="middle" fill="#222">1.00</text>
+<rect x="183" y="353" width="60" height="20" fill="#66BB6A" rx="2"/>
+<text x="213.0" y="367" text-anchor="middle" fill="#222">0.89</text>
+<rect x="245" y="353" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="367" text-anchor="middle" fill="#222">0.99</text>
+<rect x="307" y="353" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="367" text-anchor="middle" fill="#222">0.99</text>
+<rect x="369" y="353" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="399.0" y="367" text-anchor="middle" fill="#222">1.04</text>
+<rect x="431" y="353" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="461.0" y="367" text-anchor="middle" fill="#222">1.03</text>
+<text x="112" y="389" text-anchor="end">UpsertBatch</text>
+<rect x="121" y="375" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="389" text-anchor="middle" fill="#222">1.07</text>
+<rect x="183" y="375" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="389" text-anchor="middle" fill="#222">1.09</text>
+<rect x="245" y="375" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="389" text-anchor="middle" fill="#222">0.98</text>
+<rect x="307" y="375" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="389" text-anchor="middle" fill="#222">0.99</text>
+<rect x="369" y="375" width="60" height="20" fill="#2E7D32" rx="2"/>
+<text x="399.0" y="389" text-anchor="middle" fill="#fff">0.52</text>
+<rect x="431" y="375" width="60" height="20" fill="#2E7D32" rx="2"/>
+<text x="461.0" y="389" text-anchor="middle" fill="#fff">0.67</text>
+<text x="112" y="411" text-anchor="end">WhereIn</text>
+<rect x="121" y="397" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="151.0" y="411" text-anchor="middle" fill="#222">0.98</text>
+<rect x="183" y="397" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="213.0" y="411" text-anchor="middle" fill="#222">0.99</text>
+<rect x="245" y="397" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="275.0" y="411" text-anchor="middle" fill="#222">1.02</text>
+<rect x="307" y="397" width="60" height="20" fill="#ECEFF1" rx="2"/>
+<text x="337.0" y="411" text-anchor="middle" fill="#222">0.98</text>
+<rect x="369" y="397" width="60" height="20" fill="#66BB6A" rx="2"/>
+<text x="399.0" y="411" text-anchor="middle" fill="#222">0.83</text>
+<rect x="431" y="397" width="60" height="20" fill="#66BB6A" rx="2"/>
+<text x="461.0" y="411" text-anchor="middle" fill="#222">0.87</text>
+</svg><figcaption>图 B：PalORM 在 17 操作 × 三方言 × 两档上的时延倍数。绿 ≤0.90，红 ≥1.30。</figcaption></figure>
+<figure><svg viewBox="0 0 760 300" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI,sans-serif" font-size="12">
+<text x="120" y="20" font-size="14" font-weight="600">图 C · 并发扩展曲线（线程数 vs 每秒操作数，PalORM 三方言）</text>
+<line x1="120" y1="254.0" x2="736" y2="254.0" stroke="#e5e5e5"/>
+<text x="112" y="258.0" text-anchor="end" fill="#666">0k</text>
+<line x1="120" y1="199.0" x2="736" y2="199.0" stroke="#e5e5e5"/>
+<text x="112" y="203.0" text-anchor="end" fill="#666">35k</text>
+<line x1="120" y1="144.0" x2="736" y2="144.0" stroke="#e5e5e5"/>
+<text x="112" y="148.0" text-anchor="end" fill="#666">71k</text>
+<line x1="120" y1="89.0" x2="736" y2="89.0" stroke="#e5e5e5"/>
+<text x="112" y="93.0" text-anchor="end" fill="#666">106k</text>
+<line x1="120" y1="34.0" x2="736" y2="34.0" stroke="#e5e5e5"/>
+<text x="112" y="38.0" text-anchor="end" fill="#666">141k</text>
+<text x="120.0" y="270" text-anchor="middle" fill="#666">4T</text>
+<text x="736.0" y="270" text-anchor="middle" fill="#666">8T</text>
+<polyline points="120.0,62.7 736.0,107.8" fill="none" stroke="#4C78A8" stroke-width="2"/>
+<circle cx="120.0" cy="62.7" r="2.5" fill="#4C78A8"/>
+<circle cx="736.0" cy="107.8" r="2.5" fill="#4C78A8"/>
+<text x="128" y="48" fill="#4C78A8" font-size="11">● SQLite / PalORM</text>
+<polyline points="120.0,230.0 736.0,222.6" fill="none" stroke="#F58518" stroke-width="2"/>
+<circle cx="120.0" cy="230.0" r="2.5" fill="#F58518"/>
+<circle cx="736.0" cy="222.6" r="2.5" fill="#F58518"/>
+<text x="128" y="64" fill="#F58518" font-size="11">● MySQL / PalORM</text>
+<polyline points="120.0,244.1 736.0,236.3" fill="none" stroke="#54A24B" stroke-width="2"/>
+<circle cx="120.0" cy="244.1" r="2.5" fill="#54A24B"/>
+<circle cx="736.0" cy="236.3" r="2.5" fill="#54A24B"/>
+<text x="128" y="80" fill="#54A24B" font-size="11">● PostgreSQL / PalORM</text>
+</svg><figcaption>图 C：PerfHub 并发档（2/4/8/16/32 线程）的吞吐扩展。</figcaption></figure>
+</body></html>

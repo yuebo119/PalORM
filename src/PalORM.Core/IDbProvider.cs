@@ -49,6 +49,51 @@ public interface IDbProvider
     /// <summary>创建 DbParameter。避免 QueryBuilder.Where() 中 CreateCommand() 资源泄漏。</summary>
     static abstract DbParameter CreateParameter(string name, object? value);
 
+    /// <summary>OPT-9（2026-12-03）：强类型泛型参数工厂——默认返回 null（由调用方回退
+    /// <see cref="CreateParameter(string, object?)"/>），PostgreSQL 等强类型驱动覆写为
+    /// <c>new NpgsqlParameter&lt;T&gt;(name, value)</c> 实现零装箱参数创建。</summary>
+    static virtual DbParameter? CreateTypedParameter<T>(string name, T value)
+        => null;
+
+    /// <summary>OPT-9（2026-12-03）：强类型就地赋值——若驱动参数支持泛型 <c>TypedValue</c> 则零装箱写入，
+    /// 否则回退 <see cref="DbParameter.Value"/>。</summary>
+    static virtual void SetParameterValue<T>(DbParameter parameter, T value)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        parameter.Value = (object?)value ?? DBNull.Value;
+    }
+
+    /// <summary>H11（2026-12-03）：把参数池中的源参数复制到 <see cref="DbBatchCommand"/> 的目标参数，
+    /// 允许 Provider 保留扩展类型（如 PG 的 <c>NpgsqlDbType</c>）。默认复制 Name/DbType/Value。</summary>
+    static virtual void CopyParameterValue(DbParameter source, DbParameter target)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(target);
+        target.ParameterName = source.ParameterName;
+        target.DbType = source.DbType;
+        target.Value = source.Value;
+    }
+
+    /// <summary>执行前对<b>已绑定</b>参数做方言归一（值级）。默认无操作。
+    /// <para><b>为什么需要它</b>：<see cref="CreateParameter"/> 的归一只在「创建参数时值已知」才生效。
+    /// 写入路径有两类情形绕过它：①生成 binder 用 <c>cmd.CreateParameter()</c>（驱动工厂）建参后
+    /// 再逐个写 <c>Value</c>（单条 Insert/Update/Delete）；②参数池先建对象（值为
+    /// <see cref="DBNull"/>），值由 binder 在逐行循环里填（批量 UPDATE/UPSERT）。PostgreSQL 的
+    /// DateTime→UTC 归一（ADR-X DEC-4）因此对这两类通路失效，<c>Kind=Local</c> 会被
+    /// <c>timestamptz</c> 拒绝并抛 <c>InvalidCastException</c>。</para>
+    /// <para>把归一挂到执行叶子，覆盖全部写入口且不依赖生成物新增元数据；重复归一必须幂等。</para></summary>
+    static virtual void NormalizeCommandParameters(DbCommand command) { }
+
+    /// <summary>执行前对 <see cref="DbBatch"/> 中<b>单条子命令</b>的已绑定参数做方言归一（值级）。
+    /// 默认无操作。
+    /// <para><b>为什么需要独立成员</b>：<see cref="DbBatchCommand"/> 不是 <see cref="DbCommand"/>，
+    /// 无法传给 <see cref="NormalizeCommandParameters(DbCommand)"/>；而批量路径（<c>SessionBatch</c>、
+    /// <c>QueryPipeline</c>、批分页）的参数全部挂在子命令上，外层 batch 无参数集合。缺这一支会让
+    /// 批路径成为归一的盲区（与 2026-11-24 发现的 reader/scalar 叶子缺口同族）。</para>
+    /// <para><b>与 <see cref="NormalizeCommandParameters(DbCommand)"/> 的关系</b>：两者共用同一份
+    /// 值级归一逻辑，Provider 实现应让后者委托前者或共用私有方法，避免两套判据漂移。</para></summary>
+    static virtual void NormalizeBatchCommandParameters(DbBatchCommand command) { }
+
     /// <summary>创建<b>数组</b>参数（2026-10-02，UNNEST 形态用）。
     /// <para><b>元素类型由 <paramref name="values"/> 的运行时元素类型推断</b>——生成物构造的是
     /// 类型化数组（<c>long[]</c>/<c>string[]</c>/…），数组元素类型即参数类型；调用方无需另传
@@ -72,6 +117,18 @@ public interface IDbProvider
     /// <summary>判断数据库异常是否属于可安全重试的瞬时故障。</summary>
     static virtual bool IsTransient(Exception exception)
         => exception is DbException { IsTransient: true };
+
+    /// <summary>连接被判死的判定（外部终止、socket 断开）。<b>与 <see cref="IsTransient"/> 分开</b>：
+    /// 瞬时故障重试原操作即可，连接判死必须先重建物理连接——重试一条注定失败的命令没有意义。
+    /// 命中后会话在下次建命令前重建连接，配合 <c>WithRetry()</c> 即为调用方透明的自愈。
+    /// 默认只认传输层异常；各 Provider 按自己的驱动异常补全。</summary>
+    static virtual bool IsConnectionFailure(Exception exception)
+        => exception is IOException or System.Net.Sockets.SocketException;
+
+    /// <summary>连接打开后的<b>同步</b>初始化钩子；默认无操作。
+    /// 与 <see cref="InitializeConnectionAsync"/> 内容等价，供「连接判死重建」的同步路径使用
+    /// （FLT-4，2026-11-04）：重建发生在建命令之前，无法 await。<b>两处必须同步维护。</b></summary>
+    static virtual void InitializeConnection(DbConnection connection) { }
 
     /// <summary>连接打开后的初始化钩子（如 SQLite 的 PRAGMA 配置）。默认无操作。
     /// 主连接由 DataSession.CreateAsync 在连接打开后、会话可用前调用；
@@ -152,7 +209,9 @@ public interface IDbProvider
     /// 不使用本开关。</para></summary>
     static virtual bool SupportsSynchronousRowRead => false;
 
-    /// <summary>批量插入默认实现。由 DataSession.BulkInsertAsync 直接处理，各 Provider 可覆盖为高效实现。
+    /// <summary>批量插入默认实现：<b>必须覆写</b>（P3-16，API 设计规范 Provider 扩展点层）。
+    /// 默认实现直接抛 <see cref="NotSupportedException"/>，第三方 Provider 漏覆写时在首次
+    /// 批量插入运行期失败；各 Provider 应覆盖为驱动级高效实现。
     /// <para>ITM-557: <paramref name="commandTimeoutSeconds"/> 为会话 CommandTimeout——
     /// 批量命令必须应用，否则慢库上按驱动默认（约 30s）超时，与配置意图相反。</para>
     /// <para>r6-N2: <paramref name="isolationLevel"/> 为会话 WithIsolationLevel 值——自开事务遵从（原裸驱动默认）。</para>

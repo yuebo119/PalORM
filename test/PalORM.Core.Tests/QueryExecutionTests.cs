@@ -54,10 +54,24 @@ public sealed class QueryExecutionTests
             "{{json}} {{{0:N1}}} = {0} AND value = {10}",
             arguments);
 
-        string formatted = QueryBuilder<object>.FormatFormattableSql(sql, 3);
+        string formatted = QueryBuilder<object>.FormatFormattableSql(sql, 3, SqlDialect.Sqlite);
 
         await Assert.That(formatted)
             .IsEqualTo("{json} {@p3} = @p3 AND value = @p13");
+    }
+
+    [Test]
+    public async Task CloseParenthesisSuffix_TrailingLineComment_InsertsNewlineBeforeClosingParen()
+    {
+        // H18①（2026-12-03）：尾随行注释无换行时必须补 \n)，防止闭括号被注释吞掉
+        await Assert.That(QueryBuilder<object>.CloseParenthesisSuffix("a = 1 -- note", SqlDialect.Sqlite))
+            .IsEqualTo("\n)");
+        await Assert.That(QueryBuilder<object>.CloseParenthesisSuffix("a = 1 # note", SqlDialect.MySql))
+            .IsEqualTo("\n)");
+        await Assert.That(QueryBuilder<object>.CloseParenthesisSuffix("a = 1 -- note\n", SqlDialect.PostgreSql))
+            .IsEqualTo(")");
+        await Assert.That(QueryBuilder<object>.CloseParenthesisSuffix("a = 1", SqlDialect.Sqlite))
+            .IsEqualTo(")");
     }
 
     // ITM-546：SQL 文本中的字面 @p<n>（邮箱/LIKE 模式等）不得被误拒——原样透传。
@@ -69,7 +83,7 @@ public sealed class QueryExecutionTests
     {
         FormattableString sql = FormattableStringFactory.Create(format);
 
-        string formatted = QueryBuilder<object>.FormatFormattableSql(sql, 0);
+        string formatted = QueryBuilder<object>.FormatFormattableSql(sql, 0, SqlDialect.Sqlite);
 
         // 无插值项 → 原样返回，字面 @pN 保留
         await Assert.That(formatted).IsEqualTo(format);
@@ -85,7 +99,7 @@ public sealed class QueryExecutionTests
     {
         FormattableString sql = FormattableStringFactory.Create(format, 1);
 
-        await Assert.That(() => QueryBuilder<object>.FormatFormattableSql(sql, 0))
+        await Assert.That(() => QueryBuilder<object>.FormatFormattableSql(sql, 0, SqlDialect.Sqlite))
             .Throws<FormatException>();
     }
 }

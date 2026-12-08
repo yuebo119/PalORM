@@ -111,6 +111,60 @@ public sealed class ExternalDatabaseBulkTests
         }
     }
 
+    /// <summary>S6 扩展（2026-11-03）：1 参重载在 MySQL 上也按整段行数走单次 LOAD DATA
+    /// （<c>local_infile=ON</c> 时）；服务端关闭时回退多值路径并按 1000 行/语句钳制。
+    /// 两条路径都必须完整落库——批宽只影响往返数，不影响行数、首尾值与计数。
+    /// <para>本用例锁定的是<b>默认重载</b>（不带 batchSize）的实际行为：基准臂长期显式传整段
+    /// 批宽，默认路径不在门禁覆盖内，2026-11-03 前产品默认停在 1000，与报告数字不一致。</para></summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    // 多键（TUnit 官方支持 NotInParallel(new[]{...})，方法级优先但不覆盖其他键）：
+    // ExtBulkTable 保住类级串行（否则本类的 DROP ext_bulk_entities 与
+    // BulkAtomicityTests 的 MigrateAsync 并行，撞"表不存在"——2026-11-03 实测）；
+    // LocalInfileGlobal 保住与 SET GLOBAL local_infile=OFF 用例互斥（否则落在 OFF 窗口
+    // 静默降级多值回退，BulkCopy 路径覆盖率归零）。
+    // 原写法只挂 LocalInfileGlobal，丢了 ExtBulkTable——LocalInfileTestGate 类注释称
+    // "只能挂一个键"是 TUnit 旧版限制，1.76 已支持多键。
+    [NotInParallel(new[] { "ExtBulkTable", "LocalInfileGlobal" })]
+    public async Task MySql_BulkInsert_DefaultOverload_LargeBatchPersistsEveryRow()
+    {
+        await using var db = await DataSession<MySqlProvider>.CreateAsync(MySqlOpts);
+        await db.ExecuteAsync($"DROP TABLE IF EXISTS ext_bulk_entities");
+        await db.MigrateAsync();
+        try
+        {
+            const int rows = 2500;
+            var seed = new List<ExtBulkEntity>(rows);
+            for (int i = 1; i <= rows; i++)
+            {
+                seed.Add(new ExtBulkEntity
+                {
+                    Code = $"BULK{i:D4}",
+                    Note = i % 7 == 0 ? null : $"note-{i}",
+                    Amount = i * 0.25m,
+                    CreatedAt = new DateTime(2026, 7, 18, 0, 0, 0, DateTimeKind.Utc).AddSeconds(i),
+                    OptionalCount = i % 5 == 0 ? null : i,
+                    Payload = null
+                });
+            }
+
+            long inserted = await db.BulkInsertAsync(seed);
+            await Assert.That(inserted).IsEqualTo(rows);
+            await Assert.That(await db.CountAsync<ExtBulkEntity>()).IsEqualTo(rows);
+
+            List<ExtBulkEntity> read = [.. (await db.GetAllAsync<ExtBulkEntity>()).OrderBy(r => r.Code)];
+            await Assert.That(read[0].Code).IsEqualTo("BULK0001");
+            await Assert.That(read[0].Note).IsEqualTo("note-1");
+            await Assert.That(read[0].Amount).IsEqualTo(0.25m);
+            await Assert.That(read[^1].Code).IsEqualTo("BULK2500");
+            await Assert.That(read[^1].Amount).IsEqualTo(625m);
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS ext_bulk_entities");
+        }
+    }
+
     /// <summary>可空列「首行为 null、后续行非 null」的 COPY 参数复用回归。
     /// <para><b>为什么单列一条</b>：v5.6 把 COPY 的参数对象改为每批建一次、逐行只写 Value，
     /// 参数类型由<b>首个</b>绑定行的值推断。现有 <c>PG_MigrateAndBinaryCopy_...</c> 的行序是
@@ -171,17 +225,31 @@ public sealed class ExternalDatabaseBulkTests
     /// 但这是一条**新代码路径**：bool/Guid/DateTimeOffset/DateOnly/TimeOnly/float 等类型
     /// 一旦被驱动按错误格式写出，就是静默的数据损坏（列值看起来"有值"）。
     /// 既有 BulkCopy 用例只覆盖 string/decimal/DateTime/byte[]/可空。</para>
-    /// <para><b>覆盖率自述</b>：服务端 <c>local_infile=OFF</c> 时 provider 会静默回退多值 INSERT，
-    /// 本用例就不经过读取器（值往返仍被验证）。读取器自身的契约由 Core.Tests 的
-    /// <c>EntityDataReaderTests</c> 确定性覆盖，不依赖服务端能力。</para></summary>
+    /// <para><b>覆盖率自述（2026-11-04 收紧）</b>：原实现依赖服务端 ambient <c>local_infile</c> 状态——
+    /// OFF 时 provider 静默回退多值，本用例就不经过读取器（值往返仍被验证，但 BulkCopy 路径的
+    /// 覆盖率由调度决定）。CI 的 <c>mysql:8.4</c> 镜像该变量默认 OFF，串行键调整后本用例落入
+    /// OFF 窗口、MySql 模块行覆盖 68.80%→66.85%（run 41676178297 实测），故改为显式置 ON 并断言，
+    /// 走 <c>MySqlIntegrationTests.MySql_BulkCopy_MultiChunkBatch</c> 的「路径确定性三条件」同款写法：
+    /// 置 ON → 断言 <c>@@local_infile=1</c> → finally 还原 + 清探测缓存。服务端拒绝时直接失败，
+    /// 避免"以为在测 BulkCopy 实际走多值回退"的假覆盖。</para></summary>
     [Test]
     [Property("Category", "ExternalDatabase")]
-    // 与 SET GLOBAL local_infile=OFF 的用例串行：否则全量跑时本用例可能落在 OFF 窗口内
-    // 被静默降级为多值回退，BulkCopy 路径覆盖率归零（2026-10-18 审计实测）
-    [NotInParallel("LocalInfileGlobal")]
+    // 同上：多键保住类级 ExtBulkTable + 方法级 LocalInfileGlobal（原只挂后者会丢前者）
+    [NotInParallel(new[] { "ExtBulkTable", "LocalInfileGlobal" })]
     public async Task MySql_BulkCopy_AllWhitelistedTypes_RoundTripPreservesValues()
     {
         await using var db = await DataSession<MySqlProvider>.CreateAsync(MySqlOpts);
+        await LocalInfileTestGate.Gate.WaitAsync();
+        long savedLocalInfile = 1;
+        try
+        {
+        savedLocalInfile = await db.ScalarAsync<long>($"SELECT @@local_infile");
+        await db.ExecuteAsync($"SET GLOBAL local_infile=ON");
+        // 置 ON 后必须清探测缓存：本用例的前序用例可能已把本连接串的 OFF 结论缓存到 TTL 到期，
+        // 缓存命中会让本次仍走多值回退（B195 同型），覆盖率又变成调度决定。
+        MySqlProvider.ResetLocalInfileProbeCache();
+        // 服务端拒绝时直接失败，避免"以为在测 BulkCopy 实际走多值回退"的假覆盖
+        await Assert.That(await db.ScalarAsync<long>($"SELECT @@local_infile")).IsEqualTo(1L);
         await db.ExecuteAsync($"DROP TABLE IF EXISTS all_types_entities");
         await db.MigrateAsync();
         try
@@ -235,6 +303,15 @@ public sealed class ExternalDatabaseBulkTests
         finally
         {
             await db.ExecuteAsync($"DROP TABLE IF EXISTS all_types_entities");
+        }
+        }
+        finally
+        {
+            await db.ExecuteAsync($"SET GLOBAL local_infile={(savedLocalInfile == 0 ? "OFF" : "ON")}");
+            // 恢复全局值后清探测缓存：否则本用例设的 ON 会按连接串键残留到 TTL 到期，
+            // 使期间运行的回退用例静默走 BulkCopy（2026-10-18 审计同源根因）。
+            MySqlProvider.ResetLocalInfileProbeCache();
+            LocalInfileTestGate.Gate.Release();
         }
     }
 

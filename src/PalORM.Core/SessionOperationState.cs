@@ -26,10 +26,9 @@ internal sealed class SessionOperationState
     private TaskCompletionSource? _activeOperation;
     private TaskCompletionSource? _activeTransaction;
     private object? _activeOperationOwner;
-    // v4.5：bool 标志 -- 替代 _activeOperation is not null 做活动状态判断
-    // Enter 设 true，Exit 设 false；TCS 仅在需要等待时才从 null 创建
-    private bool _isActive;
     private Task? _disposeTask;
+    private bool _fastDisposeRunning;
+    private TaskCompletionSource? _fastDisposeReady;
     private DbTransaction? _transaction;
     private object? _transactionOperationOwner;
     // ITM-640 收口（评审 P1-2）：外部 UseTransaction 设入的事务被外部 Dispose 后，
@@ -45,31 +44,64 @@ internal sealed class SessionOperationState
     private object? _transactionOwner;
     private List<IAsyncDisposable>? _transactionResources;
     private bool _transactionCompleting;
-    private int _state;
 
-    /// <summary>独占活动标志的无锁镜像（0 = 静默，1 = 有独占操作）。快速进入经
-    /// <see cref="Interlocked.CompareExchange(ref int, int, int)"/> 抢占；慢路径（锁内）
-    /// 进入时同样置 1。所有离开路径经 <see cref="Exit"/> 的锁内段复位。</summary>
-    private int _fastState;
+    // ─── C6 / OPT-2（2026-12-03）：单字原子门禁状态机 ──
+    // Bit 0       : Active（独占操作在飞）
+    // Bit 1       : HasWaiter（DisposeAsync 或事务收口正在等待活动操作排空）
+    // Bit 2..3    : Lifecycle（0=Active, 1=Disposing, 2=Disposed, 3=Parked）
+    // Bit 4       : HasTxFlow（活动事务流）
+    // Bit 8..15   : ParallelReadScopes（并行读作用域深度，0..255）
+    // Bit 16..23  : ActiveReadLeases（在飞并行读租约计数，0..255）
+    // 所有写入路径（含锁内路径）统一经 Interlocked.CompareExchange 原子流转，
+    // 热路径 Enter/EnterReadOnly/Exit 各 1 条 CAS 零锁，彻底消除 Dekker Store-Load 重排与跨字段撕裂。
+    private const int ActiveBit = 1 << 0;
+    private const int HasWaiterBit = 1 << 1;
+    private const int LifecycleShift = 2;
+    private const int LifecycleMask = 0b11 << LifecycleShift;
+    private const int LifecycleActive = 0 << LifecycleShift;
+    private const int LifecycleDisposing = 1 << LifecycleShift;
+    private const int LifecycleDisposed = 2 << LifecycleShift;
+    private const int LifecycleParked = 3 << LifecycleShift;
+    private const int HasTxFlowBit = 1 << 4;
+    private const int ParallelScopeShift = 8;
+    private const int ParallelScopeMask = 0xFF << ParallelScopeShift;
+    private const int ParallelScopeUnit = 1 << ParallelScopeShift;
+    private const int ReadLeaseShift = 16;
+    private const int ReadLeaseMask = 0xFF << ReadLeaseShift;
+    private const int ReadLeaseUnit = 1 << ReadLeaseShift;
 
-    /// <summary><c>_state != 0</c> 的 volatile 镜像（0 = 可进入，1 = 释放中/已释放/已驻留）。
-    /// <see cref="DisposeAsync"/> 与 <see cref="Park"/> 在取锁之前先置位，快速进入在 CAS
-    /// 前后各复读一次：这是"快速进入与 Dispose 快照"之间唯一的竞态窗口，协议说明见
-    /// <see cref="TryEnterFast"/>。</summary>
-    private int _disposing;
+    private int _packedState;
 
-    // ─── 池化驻留（2026-10-13 二轮方案）：_state 第 4 态 ──
-    // 0=活动 1=释放中 2=已释放 3=已驻留(归还池中,租出经 Unpark 复位回 0)。
-    // Park 在锁内校验"无在飞操作/读租约/事务流/并行作用域"后置位——与 Enter 的互斥
-    // 由同一把 _sync 保证(驻留后 Enter 拒绝,租出前无人可进入)。
+    /// <summary>供测试观察生命周期状态（0=Active, 1=Disposing, 2=Disposed, 3=Parked）。</summary>
+    internal int LifecycleStateForTests => (Volatile.Read(ref _packedState) & LifecycleMask) >> LifecycleShift;
 
-    /// <summary>驻留（归还连接池前的门禁收口）的返回态。
-    /// <see cref="Parked"/> = 本次成功驻留（调用方继续瞬态复位与入队）；
-    /// <see cref="AlreadyParked"/> = 已驻留（重复 Dispose 的幂等路径，调用方直接返回）；
-    /// <see cref="TornDown"/> = 已释放/释放中（池丢弃后又被 Dispose，调用方直接返回）。
-    /// 存在在飞操作、只读租约、事务流、并行读作用域或存活事务时抛
-    /// <see cref="InvalidOperationException"/>（调用方契约违反：池化会话必须在无飞行工作时归还）。
-    /// 死残留事务（外部已释放）静默清空（与 GetActiveTransaction 的静默清理同口径）。</summary>
+    private static int GetLifecycle(int packed) => packed & LifecycleMask;
+    private static int GetParallelScopes(int packed) => (packed & ParallelScopeMask) >>> ParallelScopeShift;
+    private static int GetReadLeases(int packed) => (packed & ReadLeaseMask) >>> ReadLeaseShift;
+
+    /// <summary>原子更新 _packedState：循环 CAS 直至成功，返回更新前的快照值。</summary>
+    private int AtomicTransformState(Func<int, int> transform)
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref _packedState);
+            int next = transform(current);
+            if (next == current || Interlocked.CompareExchange(ref _packedState, next, current) == current)
+                return current;
+        }
+    }
+
+    private void SetLifecycleAtomic(int targetLifecycle)
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref _packedState);
+            int next = (current & ~LifecycleMask) | targetLifecycle;
+            if (next == current || Interlocked.CompareExchange(ref _packedState, next, current) == current)
+                return;
+        }
+    }
+
     internal enum ParkResult
     {
         Parked,
@@ -79,46 +111,59 @@ internal sealed class SessionOperationState
 
     internal ParkResult Park()
     {
-        // 发布点先于锁：无锁进入在 CAS 后复读本标志，任一交错下至少一方看见对方
-        // （协议说明见 TryEnterFast）。
-        Volatile.Write(ref _disposing, 1);
-        try
+        lock (_sync)
         {
-            lock (_sync)
+            while (true)
             {
-                if (_state == 3)
-                    return ParkResult.AlreadyParked;
-                if (_state is 1 or 2)
-                    return ParkResult.TornDown;
-                if (_isActive || _activeReadLeases > 0)
-                    throw new InvalidOperationException(
-                        "Cannot return this DataSession to its pool while an operation is still in flight; " +
-                        "always consume enumerators with 'await foreach' and complete operations before disposing.");
-                if (_parallelReadScopes > 0)
-                    throw new InvalidOperationException(
-                        "Cannot return this DataSession to its pool while a parallel-read scope is active; " +
-                        "dispose the scope first.");
-                if (_transactionOwner is not null)
-                    throw new InvalidOperationException(
-                        "Cannot return this DataSession to its pool while a transaction flow is active.");
-                if (IsTransactionAlive(_transaction))
-                    throw new InvalidOperationException(
-                        "Cannot return this DataSession to its pool with an active transaction; " +
-                        "commit or roll it back first.");
+                int current = Volatile.Read(ref _packedState);
+                if (TryGetTerminalParkResult(current, out ParkResult terminal))
+                    return terminal;
+                ThrowIfParkBlocked(current);
+                int next = (current & ~LifecycleMask) | LifecycleParked;
+                if (Interlocked.CompareExchange(ref _packedState, next, current) != current)
+                    continue;
                 _transaction = null;
                 _transactionOperationOwner = null;
                 _externalTransaction = false;
-                _state = 3;
                 return ParkResult.Parked;
             }
         }
-        catch
+    }
+
+    private static bool TryGetTerminalParkResult(int packed, out ParkResult result)
+    {
+        int lifecycle = GetLifecycle(packed);
+        if (lifecycle == LifecycleParked)
         {
-            // P3-19：门禁拒绝时回滚预置的 _disposing——否则会话永久停留在"释放中"，
-            // 此后每次 TryEnterFast 都退化为锁路径（归还失败一次即全局降速）。
-            Volatile.Write(ref _disposing, 0);
-            throw;
+            result = ParkResult.AlreadyParked;
+            return true;
         }
+        if (lifecycle is LifecycleDisposing or LifecycleDisposed)
+        {
+            result = ParkResult.TornDown;
+            return true;
+        }
+        result = default;
+        return false;
+    }
+
+    private void ThrowIfParkBlocked(int current)
+    {
+        if ((current & ActiveBit) != 0 || GetReadLeases(current) > 0)
+            throw new InvalidOperationException(
+                "Cannot return this DataSession to its pool while an operation is still in flight; " +
+                "always consume enumerators with 'await foreach' and complete operations before disposing.");
+        if (GetParallelScopes(current) > 0)
+            throw new InvalidOperationException(
+                "Cannot return this DataSession to its pool while a parallel-read scope is active; " +
+                "dispose the scope first.");
+        if ((current & HasTxFlowBit) != 0 || _transactionOwner is not null)
+            throw new InvalidOperationException(
+                "Cannot return this DataSession to its pool while a transaction flow is active.");
+        if (IsTransactionAlive(_transaction))
+            throw new InvalidOperationException(
+                "Cannot return this DataSession to its pool with an active transaction; " +
+                "commit or roll it back first.");
     }
 
     /// <summary>租出（从池中取出时复位驻留态）。</summary>
@@ -126,10 +171,14 @@ internal sealed class SessionOperationState
     {
         lock (_sync)
         {
-            if (_state == 3)
+            while (true)
             {
-                _state = 0;
-                Volatile.Write(ref _disposing, 0);
+                int current = Volatile.Read(ref _packedState);
+                if (GetLifecycle(current) != LifecycleParked)
+                    break;
+                int next = (current & ~LifecycleMask) | LifecycleActive;
+                if (Interlocked.CompareExchange(ref _packedState, next, current) == current)
+                    break;
             }
             // 池化会话跨租期：新租期可能在另一条异步流上开始，AsyncLocal 的原值不随本实例
             // 迁移——必须让首次预热重新写槽（否则每次操作都要在 Enter 内回落到写入路径）。
@@ -139,15 +188,13 @@ internal sealed class SessionOperationState
 
     internal SessionOperationLease Enter(object? owner = null)
     {
-        // R2-#9（2026-10-13 微项，原 A3 安全子集）：owner 重入快路径——事务/编排循环内
-        // 每行一次的 Enter 免锁。判定抽 CanFastReenterOwner（降 S3776），只读不改状态。
+        // R2-#9：owner 重入快路径——事务/编排循环内每行一次的 Enter 免锁。
         if (owner is not null && CanFastReenterOwner(owner))
             return default;
 
-        // 无事务流、无并行读、无读租约、未释放时的无锁快路径。绝大多数单行 CRUD 命中，
-        // 省掉 Enter 与 GetActiveTransaction 两处锁（Exit 仍持锁，见其注释）。
-        if (owner is null && TryEnterFast(out SessionOperationLease fastLease))
-            return fastLease;
+        // C6 / OPT-2：单条 CAS 原子判定空闲并独占占位（零锁、零 Store-Load 重排窗口）。
+        if (owner is null && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
+            return CompleteFastEnter();
 
         lock (_sync)
         {
@@ -155,139 +202,82 @@ internal sealed class SessionOperationState
         }
     }
 
-    /// <summary>Enter 的锁内主体——<see cref="Enter"/> 慢路径与 <see cref="EnterReadOnly"/>
-    /// （作用域外）共用，后者借此避免"锁内再调 Enter"的嵌套取锁。</summary>
-    private SessionOperationLease EnterLocked(object? owner)
+    private SessionOperationLease CompleteFastEnter()
     {
-        bool ownedOperation = owner is not null
-            && ReferenceEquals(owner, _activeOperationOwner);
-        ThrowIfEnterBlocked(ownedOperation);
-        // ARCH-001（2026-09-23）：并行读作用域内只读租约在飞时，独占操作（写/事务/Bulk）
-        // 同样被拒绝——"只读并行、写与事务串行"的非对称语义由本检查兜住。
-        if (_isActive || _activeReadLeases > 0)
-        {
-            if (ownedOperation)
-            {
-                return default;
-            }
-            throw new InvalidOperationException(
-                "DataSession already has an active database operation.");
-        }
-
-        // 无锁进入可能在本线程读完 _isActive 之后抢占 _fastState：以 CAS 作为唯一席位
-        // 认领（锁内不代表独占，快速进入不取锁）。认领失败即视为已有活动操作。
-        if (Interlocked.CompareExchange(ref _fastState, 1, 0) != 0)
-        {
-            throw new InvalidOperationException(
-                "DataSession already has an active database operation.");
-        }
-
-        // v4.6：用 this 替代 new object() -- 常驻引用，第2次 AsyncLocal.Value=this 与旧值相等时 EC 短路不 COW
-        _activeOperationOwner = this;
-        // step16-P1：同值守卫——公共入口预热后（调用方 EC 值持久流动进来）命中即免写；
-        // 未预热的路径（内部互调/旧入口）miss 时照写，语义不变（见 PrewarmCurrentOperationOwner）
-        //
-        // ⚠ EC 包含绊线（2026-10-14 G2 证伪轮）：本 AsyncLocal 写只允许发生在 async 方法
-        // 体内（builder 同步完成路径会还原 EC）——非 async 调用使写逃逸调用方活 EC，
-        // per-op 会话 = 新 AsyncLocal 实例键 → EC map 无界增长 → O(N²)（SQLite 并发 20×
-        // 塌方实测）。同步上下文需要门禁时用 <see cref="EnterConfigGate"/>（无 AsyncLocal 写）；
-        // ArchitectureInvariantTests.EnterLeaseCalls_MustBeInsideAsyncMethods_EcContainment
-        // 机械守卫本纪律。
-        if (!ReferenceEquals(_currentOperationOwner.Value, _activeOperationOwner))
-            _currentOperationOwner.Value = _activeOperationOwner;
-        CompletedOps++;
-        _isActive = true;
-        // v4.5：不创建 TCS -- 仅在 Dispose/WaitForActive 需要等待时才延迟创建
-        _activeOperation = null;
-        return new SessionOperationLease(
-            this, _activeOperationOwner);
-    }
-
-    /// <summary>无锁独占进入（owner 为 null 的常规 CRUD 路径）。
-    /// <para><b>竞态闭合协议</b>：进入端先读 <see cref="_disposing"/>，再 CAS
-    /// <see cref="_fastState"/> 0→1，随后置 <c>_isActive</c> 并复读全部互斥面
-    /// （<see cref="_disposing"/><see cref="_transactionOwner"/><see cref="_activeReadLeases"/>/
-    /// <see cref="_parallelReadScopes"/>）。Dispose/Park 端在取锁前先置 <see cref="_disposing"/>，
-    /// 再在锁内读 <c>_isActive</c>；读租约端在锁内先查 <see cref="_fastState"/> 再增计数。
-    /// 两侧都是"先写自己的标志再读对方"，任一交错下至少一方看见对方：进入端退让时在锁内
-    /// 清状态并唤醒可能已创建的 Dispose 等待信号，Dispose 端口若后到则看到 <c>_isActive=false</c>
-    /// 不创建等待。故不存在"进入成功但 Dispose 未等待"或"Dispose 等待但进入已退让"的窗口。</para></summary>
-    private bool TryEnterFast(out SessionOperationLease lease)
-    {
-        lease = default;
-        if (Volatile.Read(ref _disposing) != 0
-            || Volatile.Read(ref _transactionOwner) is not null
-            || Volatile.Read(ref _parallelReadScopes) != 0
-            || Volatile.Read(ref _activeReadLeases) != 0)
-        {
-            return false;
-        }
-        if (Interlocked.CompareExchange(ref _fastState, 1, 0) != 0)
-            return false;
-
-        Volatile.Write(ref _isActive, true);
-        // 复读：CAS 与首次读之间可能发生 Dispose/读租约/事务流。任一项成立即退让。
-        if (Volatile.Read(ref _disposing) != 0
-            || Volatile.Read(ref _transactionOwner) is not null
-            || Volatile.Read(ref _parallelReadScopes) != 0
-            || Volatile.Read(ref _activeReadLeases) != 0)
-        {
-            lock (_sync)
-            {
-                Volatile.Write(ref _isActive, false);
-                Volatile.Write(ref _fastState, 0);
-                TaskCompletionSource? waiter = _activeOperation;
-                _activeOperation = null;
-                waiter?.TrySetResult();
-            }
-            return false;
-        }
-
         _activeOperationOwner = this;
         if (!ReferenceEquals(_currentOperationOwner.Value, this))
             _currentOperationOwner.Value = this;
         CompletedOps++;
-        lease = new SessionOperationLease(this, this);
-        return true;
+        return new SessionOperationLease(this, this);
     }
 
-    /// <summary>配置门（EC 包含绊线轮，2026-10-14）：同步配置方法（IgnoreFilters/WithTenant/
-    /// AddInterceptor/WithIsolationLevel/UpdateResilience）的互斥门禁——守卫与 <see cref="Enter"/>
-    /// 逐位一致，<b>但不做 AsyncLocal owner 写</b>：这些方法是同步签名（链式 API），写会逃逸
-    /// 调用方活 ExecutionContext（G2 根因的静态面：per-op 会话 + WithTenant 的长循环同样累积
-    /// EC map）。owner 仍置 <c>_activeOperationOwner=this</c> 使 <c>Exit(owner)</c> 配对。
-    /// 安全性来源：租约释放在同步方法 using 内即取即还，无需跨 await 追踪 owner。</summary>
-    internal SessionOperationLease EnterConfigGate()
+    /// <summary>Enter 的锁内主体——<see cref="Enter"/> 慢路径与 <see cref="EnterReadOnly"/>
+    /// （作用域外）共用，后者借此避免"锁内再调 Enter"的嵌套取锁。</summary>
+    private SessionOperationLease EnterLocked(object? owner)
     {
-        lock (_sync)
+        while (true)
         {
-            ThrowIfEnterBlocked(false);
-            // 2026-10-22 终审：补 _fastState 读——TryEnterFast 的 CAS 与 _isActive=true 之间
-            // 存在窗口，旧条件看不到快速进入方；不查会让配置门与快速操作同时进入（配置变更
-            // 与查询启动重叠，租户/拦截器状态可错配）。
-            if (_isActive || _activeReadLeases > 0 || Volatile.Read(ref _fastState) != 0)
+            int current = Volatile.Read(ref _packedState);
+            bool active = (current & ActiveBit) != 0;
+            bool ownedOperation = active
+                && owner is not null
+                && ReferenceEquals(owner, _activeOperationOwner);
+            ThrowIfEnterBlocked(current, ownedOperation);
+            if (active || GetReadLeases(current) > 0)
             {
+                if (ownedOperation)
+                    return default;
                 throw new InvalidOperationException(
                     "DataSession already has an active database operation.");
             }
+
+            // 原子认领 ActiveBit（防止与并发无锁 Enter 争抢）
+            if (Interlocked.CompareExchange(ref _packedState, current | ActiveBit, current) != current)
+                continue;
+
             _activeOperationOwner = this;
-            _isActive = true;
-            Volatile.Write(ref _fastState, 1);
+            if (!ReferenceEquals(_currentOperationOwner.Value, _activeOperationOwner))
+                _currentOperationOwner.Value = _activeOperationOwner;
+            CompletedOps++;
             _activeOperation = null;
             return new SessionOperationLease(this, _activeOperationOwner);
         }
     }
 
-    /// <summary>Enter 的前两段守卫（R2-#9 从 Enter 抽出，降 S3776）：终态/释放中拒绝与
-    /// 事务流归属校验。锁内调用；ownedOperation 由调用方按 owner 判定后传入。</summary>
-    private void ThrowIfEnterBlocked(bool ownedOperation)
+    /// <summary>配置门（EC 包含绊线轮，2026-10-14）：同步配置方法（IgnoreFilters/WithTenant/
+    /// AddInterceptor/WithIsolationLevel/UpdateResilience）的互斥门禁——守卫与 <see cref="Enter"/>
+    /// 逐位一致，但不做 AsyncLocal owner 写。</summary>
+    internal SessionOperationLease EnterConfigGate()
     {
+        lock (_sync)
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref _packedState);
+                ThrowIfEnterBlocked(current, false);
+                if ((current & ActiveBit) != 0 || GetReadLeases(current) > 0)
+                {
+                    throw new InvalidOperationException(
+                        "DataSession already has an active database operation.");
+                }
+                if (Interlocked.CompareExchange(ref _packedState, current | ActiveBit, current) != current)
+                    continue;
+                _activeOperationOwner = this;
+                _activeOperation = null;
+                return new SessionOperationLease(this, _activeOperationOwner);
+            }
+        }
+    }
+
+    /// <summary>Enter 的前两段守卫：终态/释放中拒绝与事务流归属校验（锁内调用）。</summary>
+    private void ThrowIfEnterBlocked(int packedState, bool ownedOperation)
+    {
+        int lifecycle = GetLifecycle(packedState);
         bool currentTransaction = _transactionOwner is not null
-            && ReferenceEquals(
-                _transactionOwner, _currentTransactionOwner.Value);
+            && ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value);
         ObjectDisposedException.ThrowIf(
-            _state is 2 or 3
-            || (_state == 1 && !ownedOperation && !currentTransaction),
+            lifecycle is LifecycleDisposed or LifecycleParked
+            || (lifecycle == LifecycleDisposing && !ownedOperation && !currentTransaction),
             this);
         if (_transactionCompleting && currentTransaction && !ownedOperation)
         {
@@ -295,100 +285,115 @@ internal sealed class SessionOperationState
                 "The active transaction flow is completing.");
         }
         if (_transactionOwner is not null
-            && !ReferenceEquals(
-                _transactionOwner, _currentTransactionOwner.Value))
+            && !ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value))
         {
             throw new InvalidOperationException(
                 "The active transaction belongs to another asynchronous flow.");
         }
     }
 
-    /// <summary>R2-#9：owner 重入快路径的只读判定。漏读两方向均安全：假阴性（volatile
-    /// 读到旧值）落入锁路径走完整判定；假阳性所需的条件组合在锁路径逐条对照同样放行——
-    /// state==2 蕴含 !_isActive（Dispose 排空后才置终态）读不到；_transactionCompleting
-    /// 守卫只对 !ownedOperation 抛（owner 非 null 恒过）；异流事务由第三条件显式挡下
-    /// （不匹配即落锁路径，由锁路径抛 "belongs to another asynchronous flow"）。</summary>
+    /// <summary>R2-#9：owner 重入快路径的只读判定。</summary>
     private bool CanFastReenterOwner(object owner)
-        => Volatile.Read(ref _isActive)
+    {
+        int packed = Volatile.Read(ref _packedState);
+        return (packed & ActiveBit) != 0
             && ReferenceEquals(Volatile.Read(ref _activeOperationOwner), owner)
-            && (Volatile.Read(ref _transactionOwner) is null
+            && ((packed & HasTxFlowBit) == 0
                 || ReferenceEquals(Volatile.Read(ref _transactionOwner), _currentTransactionOwner.Value));
+    }
 
     /// <summary>并行只读租约上限（ARCH-001，2026-09-23）——作用域内允许的并发只读操作数。</summary>
     internal const int MaxParallelReads = 8;
 
-    /// <summary>并行只读作用域深度与在飞只读租约计数（ARCH-001）。作用域外两者恒为 0，
-    /// 门禁行为与既有逐位一致。</summary>
-    private int _parallelReadScopes;
-    private int _activeReadLeases;
-    // ITM-863（r23）：Dispose 等待面纳入在飞读租约——计数归零时完成该 TCS（等待方为
-    // DisposeAsync；创建点见其锁内段）。ExitReadOnly 归零时 TrySetResult 并清引用。
+    // ITM-863（r23）：Dispose 等待面纳入在飞读租约——计数归零时完成该 TCS。
     private TaskCompletionSource? _readLeasesDrained;
-    // ITM-875（r23）：当前异步流是否已持读租约（深度恒 0/1——外层唯一计数，内层重入
-    // 不双计）。读 AsyncLocal 无 EC 拷贝；写只发生在租约取得/释放各一次（并行读路径
-    // 本身是 ms 级重负载操作，一次 ~300B EC 写入可接受）。
     private readonly AsyncLocal<int> _readLeaseDepth = new();
 
-    /// <summary>是否处于并行读作用域（供 DataSession 的读连接池判断）。
-    /// F6（2026-10-13 全量重读微项包）：读侧降级 Volatile.Read——计数只在锁内增减
-    /// （<see cref="EnterParallelReadScope"/>/<see cref="ExitParallelReadScope"/>），读为 int 原子且
-    /// 漏读两方向都安全（假阴性=下一查询再读到；假阳性所需的"读 true 后作用域已退"窗口内，
-    /// 池连接的释放由作用域退出方负责，读方最多多走一次池查询）。原 getter 持锁在每条查询的
-    /// 执行路径上被读 1~2 次（AcquireExecutionConnectionAsync/CreateReadRoutedCommandAsync/
-    /// TryAcquireReusable*），是纯无竞争锁开销；镜像纪律同 <see cref="CircuitBreaker"/> 的
-    /// _isOpenFlag（C1 先例）。写点仍在锁内，与全部状态变迁的锁纪律不冲突。</summary>
-    internal bool ParallelReadsEnabled
-    {
-        get => Volatile.Read(ref _parallelReadScopes) > 0;
-    }
+    /// <summary>是否处于并行读作用域（供 DataSession 的读连接池判断）。</summary>
+    internal bool ParallelReadsEnabled => GetParallelScopes(Volatile.Read(ref _packedState)) > 0;
 
-    /// <summary>进入并行读作用域（ARCH-001）——可嵌套，深度归零即恢复单活动门禁。</summary>
+    /// <summary>进入并行读作用域（ARCH-001）——可嵌套，深度归零即恢复单活动门禁。
+    /// <para><b>F05（2026-12-04，P1-01）</b>：活动事务与并行读作用域互斥——原实现只在
+    /// 作用域内的读操作进入时才发现冲突，错误信息是泛化的"已有活动操作"；先 Begin 再
+    /// ForParallelReads 会静默建作用域并在首个读上失败。入口显式拒绝给出可定位的错误。</para></summary>
     internal void EnterParallelReadScope()
     {
-        lock (_sync) Interlocked.Increment(ref _parallelReadScopes);
+        lock (_sync)
+        {
+            if (_transactionOwner is not null)
+            {
+                throw new InvalidOperationException(
+                    "Cannot enter a parallel read scope while a transaction is active on this DataSession. "
+                    + "Complete or dispose the transaction before using ForParallelReads.");
+            }
+            // P1-6（2026-12-05）：手动 BeginTransactionAsync 发布的事务只设 _transaction，
+            // 不设 _transactionOwner——上面的守卫看不见它，并行读会走池连接在事务外执行，
+            // 与同一会话内的写入形成读写不一致。事务是否"活动"以句柄存活为准。
+            if (_transaction is not null && IsTransactionAlive(_transaction))
+            {
+                throw new InvalidOperationException(
+                    "Cannot enter a parallel read scope while a transaction is active on this DataSession. "
+                    + "Complete or dispose the transaction before using ForParallelReads.");
+            }
+            AtomicTransformState(static s =>
+            {
+                int depth = GetParallelScopes(s);
+                if (depth >= 255)
+                    throw new InvalidOperationException("Parallel read scope nesting limit (255) exceeded.");
+                return s + ParallelScopeUnit;
+            });
+        }
     }
 
     internal void ExitParallelReadScope()
     {
         lock (_sync)
         {
-            if (_parallelReadScopes > 0) Interlocked.Decrement(ref _parallelReadScopes);
+            AtomicTransformState(static s => GetParallelScopes(s) > 0 ? s - ParallelScopeUnit : s);
         }
     }
 
-    /// <summary>只读操作租约（ARCH-001）：并行读作用域内允许 N 个并发只读操作（各自持读连接）；
-    /// 作用域外与既有单活动操作门禁逐位一致（含 owner 重入）。
-    /// <para>写/事务/Bulk 不经此入口——它们走 <see cref="Enter"/>，在只读租约在飞时被拒绝
-    /// （见其 <c>_activeReadLeases</c> 检查），即"只读并行、写与事务串行"的非对称语义。</para></summary>
+    /// <summary>只读操作租约（ARCH-001）：并行读作用域内允许 N 个并发只读操作；
+    /// 作用域外走与 <see cref="Enter"/> 同款的无锁单 CAS 快路径。</summary>
     internal SessionOperationLease EnterReadOnly(object? owner = null)
     {
+        if (owner is not null && CanFastReenterOwner(owner))
+            return default;
+
+        // 作用域外、无事务流、空闲时与 Enter() 等价，单 CAS 零锁进入
+        if (owner is null && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
+            return CompleteFastEnter();
+
         lock (_sync)
         {
-            if (_parallelReadScopes == 0)
+            return EnterReadOnlyLocked(owner);
+        }
+    }
+
+    private SessionOperationLease EnterReadOnlyLocked(object? owner)
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref _packedState);
+            if (GetParallelScopes(current) == 0)
                 return EnterLocked(owner);
-            // ITM-875（r23）：内层执行核心（带 owner）在同一异步流已持读租约时不双计——
-            // 外层公共入口（无 owner）恒为真租约，租约上限检查对它保持有效。
-            // 同时使 ForEachAsync 作用域内的内层租约与 ToListAsync 族同型（ITM-811 配套）。
             if (owner is not null && _readLeaseDepth.Value > 0)
                 return default;
-            // ITM-863（r23）：disposing 中不放行新读租约（对照 Enter 的 _state==1 分支）；
-            // 本流重入已在上方短路。
-            ObjectDisposedException.ThrowIf(_state != 0, this);
-            // 无锁独占进入可能与读租约交错：读侧在锁内先查 _fastState 再增计数（进入侧
-            // 先 CAS 再复读 _activeReadLeases，两侧先后写读，见 TryEnterFast 协议）。
-            if (_isActive || Volatile.Read(ref _fastState) != 0 || _transactionOwner is not null)
+            ObjectDisposedException.ThrowIf(GetLifecycle(current) != LifecycleActive, this);
+            if ((current & (ActiveBit | HasTxFlowBit)) != 0 || _transactionOwner is not null)
             {
                 throw new InvalidOperationException(
                     "DataSession already has an active database operation.");
             }
-            if (_activeReadLeases >= MaxParallelReads)
+            if (GetReadLeases(current) >= MaxParallelReads)
             {
                 throw new InvalidOperationException(
                     $"Parallel read lease limit ({MaxParallelReads}) reached for this DataSession.");
             }
-            Interlocked.Increment(ref _activeReadLeases);
+            if (Interlocked.CompareExchange(ref _packedState, current + ReadLeaseUnit, current) != current)
+                continue;
             _readLeaseDepth.Value = 1;
-            return new SessionOperationLease(this, owner: null, readOnly: true);
+            return new SessionOperationLease(this, owner, readOnly: true);
         }
     }
 
@@ -398,9 +403,9 @@ internal sealed class SessionOperationState
         lock (_sync)
         {
             _readLeaseDepth.Value = 0;
-            if (_activeReadLeases > 0) Interlocked.Decrement(ref _activeReadLeases);
-            // ITM-863（r23）：归零时唤醒 Dispose 等待方（有等待者才创建过 TCS）
-            drained = _activeReadLeases == 0 ? _readLeasesDrained : null;
+            int prev = AtomicTransformState(static s => GetReadLeases(s) > 0 ? s - ReadLeaseUnit : s);
+            int remaining = GetReadLeases(prev) > 0 ? GetReadLeases(prev) - 1 : 0;
+            drained = remaining == 0 ? _readLeasesDrained : null;
             if (drained is not null) _readLeasesDrained = null;
         }
         drained?.TrySetResult();
@@ -410,36 +415,31 @@ internal sealed class SessionOperationState
     {
         lock (_sync)
         {
-            ObjectDisposedException.ThrowIf(_state == 2, this);
-            // 无活动事务流/事务归属其他异步流是调用序错误，不是释放后使用（ITM-431）
-            if (_transactionOwner is null
-                || !ReferenceEquals(
-                    _transactionOwner, _currentTransactionOwner.Value))
+            while (true)
             {
-                throw new InvalidOperationException(
-                    "EnterTransactionOperation requires an active transaction flow owned by the current asynchronous flow.");
-            }
-            if (_isActive || _activeReadLeases > 0)
-            {
-                throw new InvalidOperationException(
-                    "DataSession already has an active database operation.");
-            }
-            // 与 EnterLocked 同宗：席位由 CAS 认领（快速进入不取锁）。
-            if (Interlocked.CompareExchange(ref _fastState, 1, 0) != 0)
-            {
-                throw new InvalidOperationException(
-                    "DataSession already has an active database operation.");
-            }
+                int current = Volatile.Read(ref _packedState);
+                ObjectDisposedException.ThrowIf(GetLifecycle(current) == LifecycleDisposed, this);
+                if (_transactionOwner is null
+                    || !ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value))
+                {
+                    throw new InvalidOperationException(
+                        "EnterTransactionOperation requires an active transaction flow owned by the current asynchronous flow.");
+                }
+                if ((current & ActiveBit) != 0 || GetReadLeases(current) > 0)
+                {
+                    throw new InvalidOperationException(
+                        "DataSession already has an active database operation.");
+                }
+                if (Interlocked.CompareExchange(ref _packedState, current | ActiveBit, current) != current)
+                    continue;
 
-            // v4.6：用 this 替代 new object() -- 常驻引用，第2次 AsyncLocal.Value=this 与旧值相等时 EC 短路不 COW
-            _activeOperationOwner = this;
-            if (!ReferenceEquals(_currentOperationOwner.Value, _activeOperationOwner))
-                _currentOperationOwner.Value = _activeOperationOwner;
-            CompletedOps++;
-            _isActive = true;
-            _activeOperation = null;
-            return new SessionOperationLease(
-                this, _activeOperationOwner);
+                _activeOperationOwner = this;
+                if (!ReferenceEquals(_currentOperationOwner.Value, _activeOperationOwner))
+                    _currentOperationOwner.Value = _activeOperationOwner;
+                CompletedOps++;
+                _activeOperation = null;
+                return new SessionOperationLease(this, _activeOperationOwner);
+            }
         }
     }
 
@@ -493,38 +493,138 @@ internal sealed class SessionOperationState
     /// 依据与二次型签名见 <see cref="PrewarmCurrentOperationOwner"/> 的门槛 1→2 段。</summary>
     internal const int PrewarmThreshold = 2;
 
+    // ─── 物化容量启发（M4.6，2026-10-31：从 DataSession 移入，LINQ 与直查族共享；
+    //     2026-11-01 改内联单槽 + 惰性字典）──
+    // 每操作一会话形态下字典建一次、用一次就随会话丢弃（实测每次物化 +1.5 KB，见
+    // docs/性能对照分析-优化前后-2026-11-01.md §3.1）。改为先只记一个内联槽：同类型
+    // 再次物化直接命中；出现第二种类型才升级为字典，复用会话的收益不变。
+    // 代价：会话对象多两个字段（Type 8B + int 4B，对齐后 +16B/会话，BDN 单行项实测 +0.7%），
+    // 与每次物化省下的 1.5 KB 相比是两个数量级。
+    private Type? _materializedType;
+    private int _materializedCount;
+    private System.Collections.Concurrent.ConcurrentDictionary<Type, int>? _materializedCapacity;
+
+    /// <summary>容量提示的下限——与「无记录」时的取值一致，也是小结果集与未记录共用的值。</summary>
+    private const int MinCapacityHint = 16;
+
+    /// <summary>收缩阈值：当前提示超过本次规模的 4 倍（槽位空置超 75%）即下调到本次规模。
+    /// 取 4 而非 2，是为了让行数的正常波动（例如 20 行与 40 行之间）不触发反复改写。</summary>
+    private const int ShrinkFactor = 4;
+
+    /// <summary>由「当前提示 + 本次行数」算出下一次应记录的提示（纯函数，内联槽与字典两条
+    /// 存储路径共用）。三种结果：上调（本次超过当前）、下调（当前远大于本次）、保持不动
+    /// （避免同规模重复查询每次都写一次）。
+    /// <para><b>为什么必须能下调</b>（P1-1，2026-11-26）：原实现只上调、且小结果集不记录，
+    /// 于是一次 2000 行的查询会把提示永久钉住——同实体后续的单行查询按 2000 分配，实测
+    /// 分配从 1.2 KB 涨到 16.7 KB，且池化会话跨租期保留该记录。按查询形状分键不能解决
+    /// 该问题（同一形状的行数方差可以很大，例如 <c>WHERE status = @p0</c>），故判据放在
+    /// 「本次行数相对当前提示」上，与形状无关。</para></summary>
+    private static int NextCapacityHint(int current, int target)
+    {
+        if (target > current)
+            return target;
+        int floor = Math.Max(target, MinCapacityHint);
+        return current > floor * ShrinkFactor ? floor : current;
+    }
+
+    /// <summary>取会话内上次同实体物化行数（无记录 16）。</summary>
+    internal int GetMaterializedCapacity<T>() where T : class, new()
+    {
+        System.Collections.Concurrent.ConcurrentDictionary<Type, int>? dict = _materializedCapacity;
+        if (dict is not null && dict.TryGetValue(typeof(T), out int cap))
+            return cap;
+        return ReferenceEquals(Volatile.Read(ref _materializedType), typeof(T))
+            ? _materializedCount
+            : MinCapacityHint;
+    }
+
+    /// <summary>记录物化行数并按需上调/下调容量提示（上界内 hint）。同值不写，避免同规模
+    /// 重复查询每次付一条字典写。内联槽路径零分配：先写值再发布类型，读侧先读类型。
+    /// <para>下调规则见 <see cref="NextCapacityHint"/>；首次记录时与默认取值（16）相同的规模
+    /// 不占内联槽，保持「小查询零写入」的既有成本。</para></summary>
+    internal void RecordMaterializedCount<T>(int count) where T : class, new()
+    {
+        int target = Math.Clamp(count, MinCapacityHint, SqlLimits.MaxMaterializedCapacityHint);
+        Type type = typeof(T);
+
+        System.Collections.Concurrent.ConcurrentDictionary<Type, int>? dict = _materializedCapacity;
+        if (dict is not null)
+        {
+            int previous = dict.TryGetValue(type, out int stored) ? stored : MinCapacityHint;
+            int next = NextCapacityHint(previous, target);
+            if (next != previous)
+                dict[type] = next;
+            return;
+        }
+
+        Type? inlineType = Volatile.Read(ref _materializedType);
+        if (inlineType is null)
+        {
+            if (target == MinCapacityHint)
+                return;
+            _materializedCount = target;
+            Volatile.Write(ref _materializedType, type);
+            return;
+        }
+        if (ReferenceEquals(inlineType, type))
+        {
+            int next = NextCapacityHint(_materializedCount, target);
+            if (next != _materializedCount)
+                _materializedCount = next;
+            return;
+        }
+
+        // 第二种类型：升级为字典并把内联项迁入；并发升级时并入胜出的字典（丢提示无害）。
+        int inlineCount = _materializedCount;
+        var created = new System.Collections.Concurrent.ConcurrentDictionary<Type, int>
+        {
+            [type] = target,
+            [inlineType] = inlineCount
+        };
+        Interlocked.CompareExchange(ref _materializedType, null, inlineType);
+        System.Collections.Concurrent.ConcurrentDictionary<Type, int> live =
+            Interlocked.CompareExchange(ref _materializedCapacity, created, null) ?? created;
+        if (!ReferenceEquals(live, created))
+        {
+            live[type] = target;
+            live.TryAdd(inlineType, inlineCount);
+        }
+    }
+
     internal object EnterTransactionFlow()
     {
         lock (_sync)
         {
-            ObjectDisposedException.ThrowIf(_state != 0, this);
-            // ITM-798（r22 登记，r23 实修）：事务流开启不得与在飞只读租约并存——
-            // "只读并行、写与事务串行"的非对称语义（Enter 的 ARCH-001 检查）同样约束
-            // 事务入口；否则同一会话读写重叠、读快照不一致。
-            if (_activeReadLeases > 0)
+            while (true)
             {
-                throw new InvalidOperationException(
-                    "DataSession has in-flight parallel read leases; " +
-                    "complete them before starting a transaction.");
-            }
-            if (_transactionOwner is not null)
-            {
-                throw new InvalidOperationException(
-                    ReferenceEquals(
-                        _transactionOwner, _currentTransactionOwner.Value)
-                        ? "DataSession does not support nested transactions."
-                        : "The active transaction belongs to another asynchronous flow.");
-            }
+                int current = Volatile.Read(ref _packedState);
+                ObjectDisposedException.ThrowIf(GetLifecycle(current) != LifecycleActive, this);
+                if ((current & ActiveBit) != 0)
+                {
+                    throw new InvalidOperationException(
+                        "DataSession already has an active database operation.");
+                }
+                if (GetReadLeases(current) > 0)
+                {
+                    throw new InvalidOperationException(
+                        "DataSession has in-flight parallel read leases; " +
+                        "complete them before starting a transaction.");
+                }
+                if ((current & HasTxFlowBit) != 0 || _transactionOwner is not null)
+                {
+                    throw new InvalidOperationException(
+                        ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value)
+                            ? "DataSession does not support nested transactions."
+                            : "The active transaction belongs to another asynchronous flow.");
+                }
+                if (Interlocked.CompareExchange(ref _packedState, current | HasTxFlowBit, current) != current)
+                    continue;
 
-            // O4（2026-10-01）三处收口：① owner 复用 this（v4.6 操作租约同款先例，
-            // AsyncLocal 短路语义同源）；② 完成信号 TCS 惰性化——唯一等待方 DisposeAsync
-            // 在锁内按需创建（与 _activeOperation/_readLeasesDrained 同模式），正常路径
-            // 每事务省 1 个 TCS；③ 资源列表惰性化——无 RegisterTransactionResource 的
-            // 事务（绝大多数）不再付 List 分配，_transactionCompleting 单独承担收口标志。
-            Volatile.Write(ref _transactionOwner, this);
-            _currentTransactionOwner.Value = _transactionOwner;
-            _transactionCompleting = false;
-            return _transactionOwner;
+                Volatile.Write(ref _transactionOwner, this);
+                _currentTransactionOwner.Value = _transactionOwner;
+                _transactionCompleting = false;
+                return _transactionOwner;
+            }
         }
     }
 
@@ -578,6 +678,28 @@ internal sealed class SessionOperationState
             cleanupException;
     }
 
+    /// <summary>F22（2026-12-04，P2-14）：轻量排空——只取走并释放事务资源，不置
+    /// <c>_transactionCompleting</c>、不等待在飞操作（那两项属于 EnterTransactionFlow/
+    /// ExitTransactionFlow 的生命周期，非事务流路径使用会让标记永久滞留、后续操作全部
+    /// 报"transaction flow is completing"）。供 RunInTransactionScopeAsync 的收口使用。</summary>
+    internal async ValueTask DrainTransactionResourcesAsync(Exception? primaryException)
+    {
+        List<IAsyncDisposable>? resources;
+        lock (_sync)
+        {
+            resources = _transactionResources;
+            _transactionResources = null;
+        }
+        if (resources is null)
+            return;
+        Exception? cleanupException = await DisposeAllPreservingAsync(resources).ConfigureAwait(false);
+        if (cleanupException is null)
+            return;
+        if (primaryException is null)
+            throw cleanupException;
+        primaryException.Data["PalORM.TransactionResourceCleanupException"] = cleanupException;
+    }
+
     /// <summary>顺序释放全部事务资源，首异常保留为主异常，后续异常挂 Data 不丢弃
     /// （与 GridReader 清理约定一致）。</summary>
     private static async ValueTask<Exception?> DisposeAllPreservingAsync(
@@ -601,14 +723,22 @@ internal sealed class SessionOperationState
     /// 会让此等待永久挂起，事务收口死锁。</summary>
     private async ValueTask<Exception?> WaitForActiveOperationPreservingAsync(Exception? cleanupException)
     {
-        // v4.5：TCS 延迟创建 -- 如果操作仍活动，创建 TCS 并等待 Exit 唤醒
+        if ((Volatile.Read(ref _packedState) & ActiveBit) == 0)
+            return cleanupException;
         Task activeOperation;
         lock (_sync)
         {
-            if (_isActive && _activeOperation is null)
+            if ((Volatile.Read(ref _packedState) & ActiveBit) != 0)
             {
-                _activeOperation = new TaskCompletionSource(
+                _activeOperation ??= new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously);
+                AtomicTransformState(static s => (s & ActiveBit) != 0 ? (s | HasWaiterBit) : s);
+                // 再次确认：若 Exit 在置 HasWaiterBit 前已完成，清空 waiter 位并立即返回
+                if ((Volatile.Read(ref _packedState) & ActiveBit) == 0)
+                {
+                    AtomicTransformState(static s => s & ~HasWaiterBit);
+                    _activeOperation = null;
+                }
             }
             activeOperation = _activeOperation?.Task ?? Task.CompletedTask;
         }
@@ -640,29 +770,38 @@ internal sealed class SessionOperationState
             if (ReferenceEquals(_transactionOwner, owner))
             {
                 Volatile.Write(ref _transactionOwner, null);
+                AtomicTransformState(static s => s & ~HasTxFlowBit);
                 _transactionResources = null;
                 _transactionCompleting = false;
                 completion = _activeTransaction;
                 _activeTransaction = null;
             }
         }
-        // v4.6：不清 _currentTransactionOwner.Value -- _transactionOwner=null 已让所有读取方判定 false
-        // stale AsyncLocal 值永不被咨询（下次 EnterTransactionFlow 先查 _transactionOwner is not null）
-        // 省一次 EC 拷贝 ~300B/事务收口
         completion?.TrySetResult();
     }
 
+    /// <summary>当前异步流是否处于本会话的操作作用域内——单活动操作（ActiveBit + owner 匹配）
+    /// 或并行读租约（<b>F06，2026-12-04，P2-17</b>）。
+    /// <para><b>为什么读租约也要算</b>：<see cref="DataSession{TProvider}.DisposeAsync"/> 依此
+    /// 拒绝"在作用域内释放会话"。读租约不写 <c>_activeOperationOwner</c>，原实现只看 ActiveBit——
+    /// 作用域内 Dispose 不进拒绝分支，转而进入 slow dispose 等待在飞读租约（等待自己持有的
+    /// 租约排空，必然超时），表现为延迟而非明确错误。判据用当前流自己的
+    /// <c>_readLeaseDepth</c>：租约 by-flow 归属，别流的在飞读不应阻止本流 Dispose 的
+    /// "作用域内"判定（那种情况交给 slow dispose 等待是正确的）。</para></summary>
     internal bool IsCurrentOperationScope
     {
         get
         {
             lock (_sync)
             {
-                // v4.5：_isActive 替代 _activeOperationOwner is not null 做第一道判断
-                return _isActive
+                int packed = Volatile.Read(ref _packedState);
+                if ((packed & ActiveBit) != 0
                     && _activeOperationOwner is not null
-                    && ReferenceEquals(
-                        _activeOperationOwner, _currentOperationOwner.Value);
+                    && ReferenceEquals(_activeOperationOwner, _currentOperationOwner.Value))
+                {
+                    return true;
+                }
+                return GetReadLeases(packed) > 0 && _readLeaseDepth.Value > 0;
             }
         }
     }
@@ -674,21 +813,23 @@ internal sealed class SessionOperationState
             lock (_sync)
             {
                 return _transactionOwner is not null
-                    && ReferenceEquals(
-                        _transactionOwner, _currentTransactionOwner.Value);
+                    && ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value);
             }
         }
     }
 
     internal void EnsureAvailable()
     {
+        if (GetLifecycle(Volatile.Read(ref _packedState)) == LifecycleActive)
+            return;
         lock (_sync)
         {
+            int lifecycle = GetLifecycle(Volatile.Read(ref _packedState));
             bool currentTransaction = _transactionOwner is not null
-                && ReferenceEquals(
-                    _transactionOwner, _currentTransactionOwner.Value);
+                && ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value);
             ObjectDisposedException.ThrowIf(
-                _state is 2 or 3 || (_state == 1 && !currentTransaction), this);
+                lifecycle is LifecycleDisposed or LifecycleParked
+                || (lifecycle == LifecycleDisposing && !currentTransaction), this);
         }
     }
 
@@ -758,12 +899,17 @@ internal sealed class SessionOperationState
     internal DbTransaction? GetActiveTransaction()
     {
         // 无事务热路径：两个字段都是 null（绝大多数单行 CRUD）时直接返回，不入锁。
-        // 事务存在时仍走锁路径——失效判定与静默清理的语义逐位保留。
-        if (Volatile.Read(ref _transaction) is null
+        // B07（2026-12-04，P2-11）：存活事务同样免锁返回——事务内逐行写的每次调用都进
+        // _sync 是纯开销；IsTransactionAlive 是单属性读（try/catch ODE），无副作用。
+        // 失效分支（外部释放的事务）仍走锁，保持 ITM-640 的静默清理与响亮抛错语义。
+        DbTransaction? liveTransaction = Volatile.Read(ref _transaction);
+        if (liveTransaction is null
             && Volatile.Read(ref _transactionOperationOwner) is null)
         {
             return null;
         }
+        if (liveTransaction is not null && IsTransactionAlive(liveTransaction))
+            return liveTransaction;
         lock (_sync)
         {
             if (IsTransactionAlive(_transaction))
@@ -795,20 +941,13 @@ internal sealed class SessionOperationState
     {
         lock (_sync)
         {
-            ObjectDisposedException.ThrowIf(_state != 0, this);
-            // v4.5：_isActive 替代 _activeOperationOwner is not null
-            // ITM-798（r23）：UseTransaction 同受在飞读租约门禁（与 Enter/事务流入口对称）
-            // O4：WithTransaction 流活跃的真源是 _transactionOwner（TCS 已惰性化，
-            // 原 "_activeTransaction is not null" 代理判定在正常路径恒 false 会放进飞行事务）。
-            if (_isActive || _transactionOwner is not null || _activeReadLeases > 0
-                || Volatile.Read(ref _fastState) != 0)
+            int current = Volatile.Read(ref _packedState);
+            ObjectDisposedException.ThrowIf(GetLifecycle(current) != LifecycleActive, this);
+            if ((current & (ActiveBit | HasTxFlowBit)) != 0 || _transactionOwner is not null || GetReadLeases(current) > 0)
             {
                 throw new InvalidOperationException(
                     "DataSession already has an active database operation or transaction flow.");
             }
-            // ITM-596: 传入已 dispose 的事务（Connection == null）会让 GetActiveTransaction
-            // 静默清空 _transaction--调用方"我设了事务"的期望与实际"命令不带事务执行"不符，
-            // 数据可能在非事务上下文写入。明确拒绝并提示正确用法。
             if (transaction is not null && !IsTransactionAlive(transaction))
                 throw new ArgumentException(
                     "Cannot use a disposed transaction (its Connection is null). " +
@@ -816,7 +955,6 @@ internal sealed class SessionOperationState
                     nameof(transaction));
             _transaction = transaction;
             _transactionOperationOwner = null;
-            // ITM-640：外部设入 → 失效时响亮失败；显式清场（null）→ 回归自动提交语义
             _externalTransaction = transaction is not null;
         }
     }
@@ -827,23 +965,25 @@ internal sealed class SessionOperationState
     {
         lock (_sync)
         {
+            int lifecycle = GetLifecycle(Volatile.Read(ref _packedState));
             bool ownedOperation = operationOwner is not null
-                && ReferenceEquals(
-                    operationOwner, _activeOperationOwner);
+                && ReferenceEquals(operationOwner, _activeOperationOwner);
             bool currentTransaction = _transactionOwner is not null
-                && ReferenceEquals(
-                    _transactionOwner, _currentTransactionOwner.Value);
+                && ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value);
             ObjectDisposedException.ThrowIf(
-                _state is 2 or 3
-                || (_state == 1 && !ownedOperation && !currentTransaction),
+                lifecycle is LifecycleDisposed or LifecycleParked
+                || (lifecycle == LifecycleDisposing && !ownedOperation && !currentTransaction),
                 this);
-            // ITM-640：内部发布的事务失效走静默清理（正常生命周期）；
-            // 外部事务不会被内部流程覆盖（嵌套守卫），此处恒复位为内部语义
+            // P1-6（2026-12-05）：手动 Begin 也必须与并行读作用域互斥；作用域内的读走池连接，
+            // 事务内写走主连接，两者不一致。
+            if (GetParallelScopes(Volatile.Read(ref _packedState)) > 0)
+            {
+                throw new InvalidOperationException(
+                    "Cannot begin a transaction inside a parallel read scope; complete the scope first.");
+            }
             _externalTransaction = false;
             _transaction = transaction;
-            _transactionOperationOwner = ownedOperation
-                ? operationOwner
-                : null;
+            _transactionOperationOwner = ownedOperation ? operationOwner : null;
         }
     }
 
@@ -869,78 +1009,102 @@ internal sealed class SessionOperationState
 
     internal ValueTask DisposeAsync(Func<Task> disposeCore, bool allowFastPath = false)
     {
-        TaskCompletionSource? completion;
-        Task activeOperation;
-        Task activeTransaction;
-        // 发布点先于锁：无锁进入在 CAS 后复读本标志（同 Park / TryEnterFast 的协议）。
-        Volatile.Write(ref _disposing, 1);
+        Task? pendingTask;
+        bool runFastDispose;
         lock (_sync)
         {
-            if (_disposeTask is not null)
-                return new ValueTask(_disposeTask);
-            bool operationOwnsTransaction =
-                _transactionOperationOwner is not null
-                && ReferenceEquals(
-                    _transactionOperationOwner, _activeOperationOwner);
-            // R4/T1（v5.6.0）：已释放事务（IsTransactionAlive=false，含 Npgsql 取值抛 ODE 的
-            // 形态）不触发"先完成事务"警告——会话释放不能因调用方先行释放事务而崩溃。
-            // O4：WithTransaction 流活跃的判定改用真源 _transactionOwner（TCS 惰性化后
-            // 原 _activeTransaction 代理在流开始后、首个等待者出现前为 null）。
-            if (IsTransactionAlive(_transaction)
-                && _transactionOwner is null
-                && !operationOwnsTransaction)
-            {
-                throw new InvalidOperationException(
-                    "Complete or dispose the active transaction before disposing DataSession.");
-            }
-
-            _state = 1;
-            // P1 快速释放（2026-10-22）：无在飞操作/事务流/读租约且无拦截器回调时，
-            // 直接启动 disposeCore 并把它当作完成信号，省掉 TCS + 完成 Task 两次分配。
-            if (TryCompleteFastDispose(disposeCore, allowFastPath, out ValueTask fastDispose))
-                return fastDispose;
-            // v4.5：TCS 延迟创建 -- 如果操作仍活动，创建 TCS 并等待 Exit 唤醒
-            if (_isActive && _activeOperation is null)
-            {
-                _activeOperation = new TaskCompletionSource(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
-            }
-            // O4：事务完成信号同款惰性创建——有在飞事务流（owner 非 null）且首个等待者
-            // 出现时才建，ExitTransactionFlow 完成并置 null。
-            if (_transactionOwner is not null && _activeTransaction is null)
-            {
-                _activeTransaction = new TaskCompletionSource(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
-            }
-            // ITM-863（r23）：在飞读租约纳入等待面——归零时由 ExitReadOnly 完成。
-            // 不等待则 DisposeCoreAsync 清池会与飞行查询的连接使用竞态。
-            if (_activeReadLeases > 0 && _readLeasesDrained is null)
-            {
-                _readLeasesDrained = new TaskCompletionSource(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
-            }
-            activeOperation = _activeOperation?.Task ?? Task.CompletedTask;
-            activeTransaction = _activeTransaction?.Task ?? Task.CompletedTask;
-            Task readLeases = _readLeasesDrained?.Task ?? Task.CompletedTask;
-            completion = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            _disposeTask = completion.Task;
-
-            _ = DisposeAndCompleteAsync(
-                activeOperation, activeTransaction, readLeases, disposeCore, completion);
+            runFastDispose = TryStartDisposeLocked(disposeCore, allowFastPath, out pendingTask);
         }
 
-        return new ValueTask(completion.Task);
+        if (pendingTask is not null)
+            return new ValueTask(pendingTask);
+        return runFastDispose
+            ? RunFastDisposeOutsideLock(disposeCore)
+            : ValueTask.CompletedTask;
     }
 
-    /// <summary>P1：无可等待资源的释放快路（锁内调用）。成功返回 true 并给出完成信号；
-    /// false 表示应走 TCS 等待路径。拦截器存在时由调用方传 allowFastPath=false（其 Dispose
-    /// 可能回呼会话，保持锁外执行的原路径）。</summary>
-    private bool TryCompleteFastDispose(Func<Task> disposeCore, bool allowFastPath, out ValueTask result)
+    private bool TryStartDisposeLocked(
+        Func<Task> disposeCore, bool allowFastPath, out Task? pendingTask)
     {
-        result = default;
-        if (!allowFastPath || _isActive || _transactionOwner is not null || _activeReadLeases != 0)
+        if (_disposeTask is not null)
+        {
+            pendingTask = _disposeTask;
             return false;
+        }
+        if (_fastDisposeRunning)
+        {
+            _fastDisposeReady ??= new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            pendingTask = _fastDisposeReady.Task;
+            return false;
+        }
+
+        ThrowIfExplicitTransactionBlocksDispose();
+
+        int before = AtomicTransformState(static s => (s & ~LifecycleMask) | LifecycleDisposing);
+        bool hasActiveOp = (before & ActiveBit) != 0;
+        bool hasTxFlow = (before & HasTxFlowBit) != 0 || _transactionOwner is not null;
+        bool hasReadLeases = GetReadLeases(before) > 0;
+
+        if (allowFastPath && !hasActiveOp && !hasTxFlow && !hasReadLeases)
+        {
+            // H3（2026-12-03）：锁内仅抢占释放权，退出 lock (_sync) 后再调用 disposeCore()
+            _fastDisposeRunning = true;
+            pendingTask = null;
+            return true;
+        }
+
+        pendingTask = StartSlowDisposeLocked(disposeCore, hasActiveOp, hasTxFlow, hasReadLeases);
+        return false;
+    }
+
+    private void ThrowIfExplicitTransactionBlocksDispose()
+    {
+        bool operationOwnsTransaction =
+            _transactionOperationOwner is not null
+            && ReferenceEquals(_transactionOperationOwner, _activeOperationOwner);
+        if (IsTransactionAlive(_transaction)
+            && _transactionOwner is null
+            && !operationOwnsTransaction)
+        {
+            throw new InvalidOperationException(
+                "Complete or dispose the active transaction before disposing DataSession.");
+        }
+    }
+
+    private Task StartSlowDisposeLocked(
+        Func<Task> disposeCore, bool hasActiveOp, bool hasTxFlow, bool hasReadLeases)
+    {
+        if (hasActiveOp)
+            ArmActiveOperationWaiterLocked();
+        if (hasTxFlow && _activeTransaction is null)
+            _activeTransaction = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (hasReadLeases && _readLeasesDrained is null)
+            _readLeasesDrained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task activeOperation = _activeOperation?.Task ?? Task.CompletedTask;
+        Task activeTransaction = _activeTransaction?.Task ?? Task.CompletedTask;
+        Task readLeases = _readLeasesDrained?.Task ?? Task.CompletedTask;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _disposeTask = completion.Task;
+        _ = DisposeAndCompleteAsync(activeOperation, activeTransaction, readLeases, disposeCore, completion);
+        return completion.Task;
+    }
+
+    private void ArmActiveOperationWaiterLocked()
+    {
+        _activeOperation ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        AtomicTransformState(static s => (s & ActiveBit) != 0 ? (s | HasWaiterBit) : s);
+        if ((Volatile.Read(ref _packedState) & ActiveBit) == 0)
+        {
+            AtomicTransformState(static s => s & ~HasWaiterBit);
+            _activeOperation = null;
+        }
+    }
+
+    /// <summary>H3：锁外启动快路径 disposeCore()，避免持 _sync 嵌套获取连接池或驱动锁。</summary>
+    private ValueTask RunFastDisposeOutsideLock(Func<Task> disposeCore)
+    {
         Task coreTask;
         try
         {
@@ -948,27 +1112,47 @@ internal sealed class SessionOperationState
         }
         catch (Exception exception)
         {
-            _state = 2;
-            result = ValueTask.FromException(exception);
-            return true;
+            CompleteFastDisposeState(Task.FromException(exception), exception);
+            return ValueTask.FromException(exception);
         }
-        _disposeTask = coreTask;
+
         if (coreTask.IsCompleted)
         {
-            _state = 2;
-            result = new ValueTask(coreTask);
-            return true;
+            CompleteFastDisposeState(coreTask, coreTask.IsFaulted ? coreTask.Exception.InnerException : null);
+            return new ValueTask(coreTask);
+        }
+
+        lock (_sync)
+        {
+            _disposeTask = coreTask;
         }
         _ = coreTask.ContinueWith(
-            static (_, state) =>
+            static (t, state) =>
             {
-                var operationState = (SessionOperationState)state!;
-                lock (operationState._sync) operationState._state = 2;
+                var opState = (SessionOperationState)state!;
+                opState.CompleteFastDisposeState(t, t.IsFaulted ? t.Exception.InnerException : null);
             },
             this, CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        result = new ValueTask(coreTask);
-        return true;
+        return new ValueTask(coreTask);
+    }
+
+    private void CompleteFastDisposeState(Task finalTask, Exception? failure)
+    {
+        TaskCompletionSource? waiting;
+        lock (_sync)
+        {
+            _disposeTask = finalTask;
+            _fastDisposeRunning = false;
+            SetLifecycleAtomic(LifecycleDisposed);
+            waiting = _fastDisposeReady;
+            _fastDisposeReady = null;
+        }
+        if (waiting is not null)
+        {
+            if (failure is not null) waiting.TrySetException(failure);
+            else waiting.TrySetResult();
+        }
     }
 
     private async Task DisposeAndCompleteAsync(
@@ -978,13 +1162,8 @@ internal sealed class SessionOperationState
         Func<Task> disposeCore,
         TaskCompletionSource completion)
     {
-        // 有界等待：被放弃的 QueryAsyncEnumerable 枚举器（未 DisposeAsync）会让操作租约
-        // 永不完成--无诊断的无限挂起改为明确失败，指向泄漏原因。
-        // ITM-581：读一次入局部（评审 2026-09-02 起为防御习惯——实例值在首个操作前固定）
         TimeSpan disposeWaitTimeout = DisposeWaitTimeout;
         Exception? primaryException = null;
-        // R3（2026-10-12）：三个等待信号全部已完成（无飞行操作/事务/读租约，每操作一会话的
-        // 常态）时短路——免 WhenAll 的参数数组与 promise 分配及 WaitAsync 包装
         if (!activeOperation.IsCompleted || !activeTransaction.IsCompleted || !readLeases.IsCompleted)
         {
             try
@@ -1003,9 +1182,6 @@ internal sealed class SessionOperationState
             }
         }
 
-        // ITM-665: 超时路径也必须执行 disposeCore（关闭/释放主连接）——此前 throw 先于
-        // disposeCore，超时后连接保持 Open 且 _disposeTask 已 faulted 无法重试。
-        // 主异常保留：超时异常为 primary，清理失败挂 Data 不替换；无超时则清理失败为主。
         try
         {
             await disposeCore().ConfigureAwait(false);
@@ -1013,50 +1189,62 @@ internal sealed class SessionOperationState
         catch (Exception cleanupException)
         {
             if (primaryException is null)
-            {
                 primaryException = cleanupException;
-            }
             else
-            {
                 primaryException.Data["PalORM.DisposeTimeoutCleanupException"] = cleanupException;
-            }
         }
 
-        lock (_sync) _state = 2;
+        lock (_sync) SetLifecycleAtomic(LifecycleDisposed);
         if (primaryException is not null)
             completion.TrySetException(primaryException);
         else
             completion.TrySetResult();
     }
 
-    /// <summary>v4.5：Exit 不再写 AsyncLocal（省一次 EC 拷贝 ~300B）。
-    /// _isActive = false 已让 IsCurrentOperationScope 返回 false。
-    /// 如果 Dispose/WaitForActive 已延迟创建了 TCS，则 TrySetResult 唤醒等待者。</summary>
+    /// <summary>C6 / OPT-2（2026-12-03）：热路径单条 CAS 释放 ActiveBit（零锁）；
+    /// 仅当存在等待者（HasWaiterBit）或非零并发位时回落锁路径唤醒 TCS。
+    /// <para><b>PT-2（2026-12-03）</b>：快路径按位 CAS 的保留集加入 HasTxFlowBit——事务流内
+    /// 逐行操作（TxHundredInserts/TxRollback 等）此前因 HasTxFlowBit 常驻而每行必经锁路径。
+    /// HasTxFlowBit 不参与 Exit 语义（事务收口由 <see cref="ExitTransactionFlow"/> 完成），
+    /// 原位保留即可；等待者、读租约、并行作用域与生命周期迁移仍交慢路径（TCS 唤醒与收口不可跳过）。</para></summary>
     private void Exit(object owner)
     {
-        TaskCompletionSource? tcs;
+        if (ReferenceEquals(Volatile.Read(ref _activeOperationOwner), owner))
+        {
+            // 先清空 owner 引用再释放 ActiveBit，避免并发新进入后被旧释放误清空
+            _activeOperationOwner = null;
+            // 快路径：仅 ActiveBit 与 HasTxFlowBit 可同时存在（无等待者/读租约/并行作用域/
+            // 生命周期迁移）时按位 CAS 清 ActiveBit，事务流位原位保留。
+            int observed = Volatile.Read(ref _packedState);
+            if ((observed & ~(ActiveBit | HasTxFlowBit)) == 0
+                && Interlocked.CompareExchange(ref _packedState, observed & ~ActiveBit, observed) == observed)
+            {
+                return;
+            }
+            // 慢路径：存在等待者/读租约/并行作用域/释放中，走锁内收口并恢复 owner 校验语义
+            TaskCompletionSource? tcs;
+            lock (_sync)
+            {
+                AtomicTransformState(static s => s & ~(ActiveBit | HasWaiterBit));
+                tcs = _activeOperation;
+                _activeOperation = null;
+            }
+            tcs?.TrySetResult();
+            return;
+        }
+
+        TaskCompletionSource? lockedTcs = null;
         lock (_sync)
         {
             if (ReferenceEquals(_activeOperationOwner, owner))
             {
                 _activeOperationOwner = null;
-                _isActive = false;
-                // 快速进入的镜像与锁内状态必须同步复位；锁内写已具发布语义，
-                // 无锁进入在 CAS 前会读到 0（失败后转慢路径复核完整状态）。
-                Volatile.Write(ref _fastState, 0);
-                tcs = _activeOperation;
-                // 完成即摘除：无锁进入不再像旧 Enter 那样每操作清空该槽，残留的已完成 TCS
-                // 会让后续 Dispose 误判"已有等待信号"而跳过创建，从而不等在飞操作。
+                AtomicTransformState(static s => s & ~(ActiveBit | HasWaiterBit));
+                lockedTcs = _activeOperation;
                 _activeOperation = null;
             }
-            else
-            {
-                tcs = null;
-            }
         }
-        // v4.5：不再写 _currentOperationOwner.Value = null（省 EC 拷贝）
-        // _isActive = false 已足够让 IsCurrentOperationScope 返回 false
-        tcs?.TrySetResult();
+        lockedTcs?.TrySetResult();
     }
 
     /// <summary>ITM-830（r23 实修）：清理异常挂 Data 的键名去重——原以 Data.Count 推导索引，

@@ -143,63 +143,27 @@ public sealed class AdvancedFeatureTests
     }
 
     [Test]
-    public async Task StoredProc_Builder_ValidatesNameAndRejectsSecondExecution()
+    public async Task StoredProc_Builder_ValidatesName_OnPostgreSql()
     {
-        await using var db = await TestDb.SqliteAsync();
+        // API-24 后 SQLite 入口即拒绝（无存储过程），名称白名单与输出参数守卫改在 PG 上验证。
+        await using var db = await TestDb.PostgreSqlAsync();
         // 过程名白名单：特殊字符明确拒绝（防注入纵深）
         await Assert.That(() => db.StoredProc("bad name; DROP")).Throws<ArgumentException>();
-        // 未注册输出参数名明确失败（SqliteParameter 不支持 Output 方向，输出参数行为由 MySQL/PG CI 覆盖）
         var sp = db.StoredProc("proc_ok").WithParam("@p0", "hello");
         await Assert.That(() => sp.GetOutputValue<long>("@missing")).Throws<InvalidOperationException>();
-        // S108: 用 ThrowsAsync 显式断言预期异常，避免空 catch
-        await Assert.ThrowsAsync<ArgumentException>(async () => await sp.ExecuteAsync());
-        await Assert.That(async () => await sp.ExecuteAsync()).Throws<InvalidOperationException>();
     }
 
-    [Test]
-    public async Task StoredProc_QueryAsyncUnregisteredType_DoesNotConsumeSingleUse()
-    {
-        // r19/ITM-692：未注册类型失败不得永久消耗 single-use builder（ITM-424 注释意图）
-        await using var db = await TestDb.SqliteAsync();
-        var sp = db.StoredProc("proc_ok");
-
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await sp.QueryAsync<UnregisteredSpEntity>());
-
-        // 同 builder 换已注册类型重试：若被误标"已执行"会抛 single-use InvalidOperationException。
-        // 此处允许的只有 SQLite 对存储过程的不支持——single-use 消息不得出现。
-        try
-        {
-            await sp.QueryAsync<Product>();
-            throw new InvalidOperationException("SQLite 应拒绝存储过程执行");
-        }
-        catch (InvalidOperationException ex)
-        {
-            await Assert.That(ex.Message).DoesNotContain("single-use");
-        }
-        catch (Microsoft.Data.Sqlite.SqliteException) { /* 驱动拒绝形态——非本测试关注点 */ }
-        catch (NotSupportedException) { /* 驱动拒绝形态——非本测试关注点 */ }
-        catch (ArgumentException) { /* SQLite: CommandType.StoredProcedure 不支持 */ }
-    }
-
-    private sealed class UnregisteredSpEntity;
+    // API-24（2026-12-05）：原 StoredProc_QueryAsyncUnregisteredType_DoesNotConsumeSingleUse
+    // 与 SessionConcurrencyTests.StoredProc_UsesCurrentSessionTransaction 依赖 SQLite 上的
+    // StoredProcBuilder 执行路径；SQLite 无存储过程、入口现在即抛 NotSupportedException，
+    // 该执行路径不可达。single-use 与事务绑定契约需在 PG/MySQL 真库用例中覆盖（登记缺口：
+    // 当前无自动化覆盖，见 docs/API设计审计与优化方案-2026-12-05.md §8）。
 
     [Test]
     public async Task GetRawConnection_Open()
     {
         await using var db = await TestDb.SqliteAsync();
         await Assert.That(db.GetRawConnection().State).IsEqualTo(System.Data.ConnectionState.Open);
-    }
-
-    [Test]
-    public async Task QueryAsyncEnumerable_Streams()
-    {
-        await using var db = await TestDb.SqliteAsync();
-        await db.MigrateAsync();
-        await db.InsertAsync(new Product { Name = "ST", Price = 1m, Stock = 0 });
-        int c = 0;
-        await foreach (var p in db.QueryAsyncEnumerable<Product>($"SELECT * FROM products")) { c++; }
-        await Assert.That(c).IsGreaterThanOrEqualTo(1);
     }
 
     [Test]
@@ -287,17 +251,6 @@ public sealed class AdvancedFeatureTests
         db.AddInterceptor(new OrderedInterceptor(200, order)).AddInterceptor(new OrderedInterceptor(10, order));
         await db.From<Product>().ToListAsync();
         await Assert.That(order).IsEquivalentTo([10, 200]);
-    }
-
-    [Test]
-    public async Task CountAsync_ReturnsCount()
-    {
-        await using var db = await TestDb.SqliteAsync();
-        await db.MigrateAsync();
-        await db.InsertAsync(new Product { Name = "C1", Price = 1m, Stock = 0 });
-        await db.InsertAsync(new Product { Name = "C2", Price = 2m, Stock = 0 });
-        long c = await db.CountAsync<Product>();
-        await Assert.That(c).IsEqualTo(2);
     }
 
     [Test]

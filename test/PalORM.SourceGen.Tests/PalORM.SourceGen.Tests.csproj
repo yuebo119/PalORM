@@ -10,6 +10,9 @@
     <ProjectReference Include="..\..\src\PalORM.SourceGen\PalORM.SourceGen.csproj"
                       OutputItemType="Analyzer" />
     <ProjectReference Include="..\..\src\PalORM.Core\PalORM.Core.csproj" />
+    <!-- PALORM063：Compile<T> 字面量检查按 DataSession<TProvider> 的类型实参推断方言，
+         分析器夹具需要真实的 SqliteProvider 类型（自定义 IDbProvider 按 fail-open 跳过）。 -->
+    <ProjectReference Include="..\..\src\PalORM.Sqlite\PalORM.Sqlite.csproj" />
     <!-- Scaffold 反向工程端到端回归：消费 internal 的 TypeMapper/EntityGenerator（配合其 InternalsVisibleTo） -->
     <ProjectReference Include="..\..\tools\PalORM.Scaffold\PalORM.Scaffold.csproj" />
   </ItemGroup>

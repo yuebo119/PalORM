@@ -21,24 +21,33 @@ internal static class PooledCts
 {
     private const int MaxIdle = 64;
     private static readonly ConcurrentQueue<CancellationTokenSource> Idle = new();
+    // OPT-13（2026-12-03）：Interlocked 近似计数替代 ConcurrentQueue.Count 的分段遍历
+    private static int _idleCount;
 
     /// <summary>租一个未取消的 CTS——优先复用,池空时新建。</summary>
     internal static CancellationTokenSource Rent()
-        => Idle.TryDequeue(out CancellationTokenSource? reused) ? reused : new CancellationTokenSource();
+    {
+        if (Idle.TryDequeue(out CancellationTokenSource? reused))
+        {
+            Interlocked.Decrement(ref _idleCount);
+            return reused;
+        }
+        return new CancellationTokenSource();
+    }
 
-    /// <summary>归还:未取消且 TryReset 成功则入池,否则 Dispose(已取消的不可复用)。
-    /// 池满亦 Dispose(空闲上限纪律,不放大驻留)。
-    /// <para><b>双检硬化</b>:TryReset 与迟发 CancelAfter 回调存在文档化竞态(极罕见时
-    /// TryReset 返回 true 但取消已在途)——TryReset 后二次 IsCancellationRequested 复核,
-    /// 命中即丢弃;此时 TryReset 已解除定时器,复核之后不可能再出现新的取消来源。</para></summary>
     internal static void Return(CancellationTokenSource cts)
     {
         if (!cts.IsCancellationRequested
             && cts.TryReset()
             && !cts.IsCancellationRequested
-            && Idle.Count < MaxIdle)
+            && Volatile.Read(ref _idleCount) < MaxIdle)
+        {
+            Interlocked.Increment(ref _idleCount);
             Idle.Enqueue(cts);
+        }
         else
+        {
             cts.Dispose();
+        }
     }
 }

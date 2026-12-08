@@ -15,9 +15,6 @@ namespace PalORM;
 /// build-then-tostring 单段使用即可。</para></summary>
 internal ref struct ValueStringBuilder
 {
-    /// <summary><see cref="Append(string)"/> 的倍增封顶——超过它的增量按需增长（见 Append 注释）。</summary>
-    private const int MaxDoublingCap = 4096;
-
     private char[]? _pooled;
     private Span<char> _buffer;
     private int _pos;
@@ -37,15 +34,25 @@ internal ref struct ValueStringBuilder
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Append(scoped ReadOnlySpan<char> s)
+    {
+        if (s.IsEmpty) return;
+        int required = _pos + s.Length;
+        if (required > _buffer.Length)
+            Grow(Math.Max(_buffer.Length < 1024 * 1024 ? _buffer.Length * 2 : _buffer.Length + (_buffer.Length >> 1), required));
+        s.CopyTo(_buffer.Slice(_pos));
+        _pos += s.Length;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Append(string? s)
     {
         if (s is null) return;
         int required = _pos + s.Length;
         if (required > _buffer.Length)
-            // M8：目标只需 520 字符时不要翻倍到 1024——"至少 2 倍"封顶在 MaxDoublingCap，
-            // 超过它的增量按需增长。大批量 SQL（数百 KB）由 ArrayPool 兜底，不受封顶限制
-            // （封顶只压小目标，required 本身仍是保底）。
-            Grow(Math.Max(Math.Min(_buffer.Length * 2, MaxDoublingCap), required));
+            // L2（2026-12-03）：超过 4096 后仍保持至少 2 倍增长（防 >1MB SQL 退化为 O(N²)），
+            // 仅在超过 1MB 时改为按 1.5 倍步进控制峰值内存。
+            Grow(Math.Max(_buffer.Length < 1024 * 1024 ? _buffer.Length * 2 : _buffer.Length + (_buffer.Length >> 1), required));
         s.AsSpan().CopyTo(_buffer.Slice(_pos));
         _pos += s.Length;
     }

@@ -1,8 +1,9 @@
+using System.ComponentModel;
 using System.Data.Common;
 
 namespace PalORM;
 
-/// <summary>行预编译批量 INSERT 骨架——SQLite 专属（A 方案，2026-10-25 立项）。
+/// <summary>Internal contract: not a public API. 行预编译批量 INSERT 骨架——SQLite 专属（A 方案，2026-10-25 立项）。
 /// <para>形态：单行 INSERT 语句 + columnCount 个参数一次建立挂命令，事务内逐行只写
 /// <c>Value</c> 执行。命令文本恒定命中 Microsoft.Data.Sqlite 的连接级语句缓存，
 /// 每行成本从"巨型多值语句解析"（多值路径，探针实测 8.6~9.4µs/行）降到
@@ -16,7 +17,10 @@ namespace PalORM;
 /// 单行 SQL 构建缓存 → 事务生命周期（R1 提交裁决/T3 异常保留清理）→ 逐行执行。
 /// 参数池形态复用 v4.6 契约：<c>InitInsertParameters</c> 一次建立 DbType，
 /// <c>BindInsertValues</c> 每行只写 Value；旧生成器程序集（无值 binder）回退
-/// 每行 Clear + <c>BindInsert</c> 的整建形态。</para></summary>
+/// 每行 Clear + <c>BindInsert</c> 的整建形态。</para>
+/// <para><b>可见性</b>：Provider 内部 API。当前 public 仅为跨程序集访问；7.0 改 internal，
+/// 消费方不要依赖本类型。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
 public static class RowPreparedBulkInsert
 {
     /// <summary>单行 INSERT 文本缓存——键 (实体类型, quotedTable)，值恒定
@@ -100,24 +104,31 @@ public static class RowPreparedBulkInsert
         try
         {
             total = await ExecuteRowsAsync(conn, tran, entities, sql, binder, valuesBinder,
-                metadata.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct).ConfigureAwait(false);
+                metadata.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct,
+                ctx.NormalizeParameters).ConfigureAwait(false);
             if (ownsTransaction)
             {
                 commitAttempted = true;
-                await TransactionCleanup.CommitWithTimeoutAsync(tran, ctx.CommandTimeoutSeconds, ct)
+                await TransactionCleanup.CommitWithTimeoutAsync(tran, ctx.CommandTimeoutSeconds, ct: ct)
                     .ConfigureAwait(false);
             }
         }
         catch (Exception exception)
         {
             primaryException = exception;
-            // R1 同族：批执行失败一律回滚；仅 CommitAsync 自身失败走"跳过回滚"裁决
+            // R1 同族：批执行失败一律回滚；仅 CommitAsync 自身失败走"跳过回滚"裁决。
+            // A3（2026-11-24）：裁决按方言分派。本骨架是 SQLite 专用（行预编译形态，仅
+            // SqliteProvider.BulkInsertAsync 调用），无方言版会把 SQLITE_BUSY 的提交失败
+            // 误判为"服务端已终止事务"而跳过回滚，使事务悬置、写锁持有到连接释放。
             if (ownsTransaction
                 && (!commitAttempted
-                    || !TransactionCleanup.TrySkipRollbackAfterCommitFailureForException(exception)))
+                    || !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
+                        SqlDialect.Sqlite, exception)))
             {
+                // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
+                // H1 修复同口径）——调用方取消时不得让回滚自身被取消，否则事务悬置到连接归还。
                 await TransactionCleanup.RollbackPreservingAsync(
-                    tran, exception, ctx.CommandTimeoutSeconds, ct).ConfigureAwait(false);
+                    tran, exception, ctx.CommandTimeoutSeconds, ct: CancellationToken.None).ConfigureAwait(false);
             }
             throw;
         }
@@ -147,7 +158,8 @@ public static class RowPreparedBulkInsert
         Action<DbParameter[], int>? initInsertParameters,
         int columnCount,
         int commandTimeoutSeconds,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct,
+        Action<DbCommand>? normalizeParameters = null) where T : class, new()
     {
         long total = 0;
         // 不用 await using：释放统一走 finally 的 DisposePreservingAsync（附加到主异常
@@ -181,6 +193,8 @@ public static class RowPreparedBulkInsert
                 foreach (T entity in entities)
                 {
                     valuesBinder(pool, entity, 0);
+                    // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）
+                    normalizeParameters?.Invoke(cmd);
                     total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
             }
@@ -193,6 +207,7 @@ public static class RowPreparedBulkInsert
                     // PARAM-REUSE-OK[legacy] 仅旧版生成器模型程序集可达（无 BindInsertValues），命令复用 + 每行整建参数
                     cmd.Parameters.Clear();
                     binder(cmd, entity, 0);
+                    normalizeParameters?.Invoke(cmd);
                     total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
             }

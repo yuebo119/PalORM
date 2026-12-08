@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // 本文件同时声明 Obsolete 的 Interceptors 属性并读取自身 copy ctor
 namespace PalORM;
 
 /// <summary>数据库配置——record 类型(值相等+with 表达式)。
@@ -9,6 +10,57 @@ namespace PalORM;
 /// 这些路径会输出 ConnectionString/ReadConnectionString 明文。日志请使用 <c>{Options}</c>（走 ToString）。</para></summary>
 public sealed record DbOptions
 {
+    /// <summary>F2b（2026-11-06）：本实例已通过 <see cref="Validate"/> 的标志。
+    /// <c>CreateAsync</c> 每会话调用一次 <see cref="Validate"/>（约 24 项纯数值比较），
+    /// 同一 <c>DbOptions</c> 实例反复建会话时短路跳过。<see cref="DbOptions"/> 是 init-only
+    /// record，实例属性构造后不可变，故一次通过即恒通过。</summary>
+    private bool _validated;
+
+    /// <summary>F2b：显式 copy constructor——<c>with</c> 表达式产生的新实例必须重新校验。
+    /// <para>C# 默认生成的 copy ctor 会复制<b>全部字段</b>（含 <see cref="_validated"/>），
+    /// 实测 <c>a with { ... }</c> 后新实例的 <c>_validated</c> 仍为 true——若沿用默认实现，
+    /// <c>WithPool</c> / 环境变量覆盖 / 用户 <c>with</c> 改出非法配置后会被静默跳过校验
+    ///（ITM-517 守护失效）。故显式定义副本构造：复制全部状态，唯独把标志归零。</para>
+    /// <para><b>维护契约</b>：本类新增 init 属性时必须同步在此复制一条，否则 <c>with</c>
+    /// 会静默丢值（编译器不报「漏复制」）。由 <c>test/PalORM.Core.Tests/DbOptionsTests.cs</c> 的
+    /// <c>ValidatedOptions_WithExpression_ResetsFlag_AndPreservesAllProperties</c> 逐属性锁定。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S1144",
+        Justification = "record 的 copy constructor 由 with 表达式隐式调用，不构成「未使用的私有构造器」；删除它会导致 _validated 被 with 复制、非法配置校验失效。")]
+    private DbOptions(DbOptions original)
+    {
+        ConnectionString = original.ConnectionString;
+        ReadConnectionString = original.ReadConnectionString;
+        ConnectionTimeout = original.ConnectionTimeout;
+        PoolConnectionValidationInterval = original.PoolConnectionValidationInterval;
+        CommandTimeout = original.CommandTimeout;
+        MaxRetries = original.MaxRetries;
+        RetryBackoff = original.RetryBackoff;
+        OverallDeadline = original.OverallDeadline;
+        MaxPoolSize = original.MaxPoolSize;
+        MinPoolSize = original.MinPoolSize;
+        PoolIdleTimeoutSeconds = original.PoolIdleTimeoutSeconds;
+        PoolLifetimeMinutes = original.PoolLifetimeMinutes;
+        CircuitBreakerThreshold = original.CircuitBreakerThreshold;
+        CircuitBreakerResetAfter = original.CircuitBreakerResetAfter;
+        CircuitBreakerScope = original.CircuitBreakerScope;
+        Interceptors = original.Interceptors;
+        CommandInterceptors = original.CommandInterceptors;
+        InterceptInternalCommands = original.InterceptInternalCommands;
+        EnableCommandTracing = original.EnableCommandTracing;
+        EnableCommandMetrics = original.EnableCommandMetrics;
+        ValidateQueryColumnOrder = original.ValidateQueryColumnOrder;
+        ValidateMigrationDrift = original.ValidateMigrationDrift;
+        IgnoreSoftDeleteOnUpdate = original.IgnoreSoftDeleteOnUpdate;
+        UseSynchronousRowRead = original.UseSynchronousRowRead;
+        PrepareCacheSize = original.PrepareCacheSize;
+        PrepareThreshold = original.PrepareThreshold;
+        QueryCache = original.QueryCache;
+        SessionSetupSql = original.SessionSetupSql;
+        ReadSessionSetupSql = original.ReadSessionSetupSql;
+        LoggerFactory = original.LoggerFactory;
+        _validated = false;
+    }
+
     /// <summary>主库连接串（必需）。支持环境变量引用：$ENV:VAR_NAME。</summary>
     public required string ConnectionString { get; init; }
 
@@ -116,8 +168,32 @@ public sealed record DbOptions
     /// <para>RES-002（2026-09-23）。</para></summary>
     public CircuitBreakerScope CircuitBreakerScope { get; init; } = CircuitBreakerScope.Session;
 
-    /// <summary>查询拦截器列表。</summary>
+    /// <summary>查询拦截器列表（7.2.0 起随 <see cref="IQueryInterceptor"/> 标 Obsolete，v9 删除）。
+    /// <para>迁移：改用 <see cref="CommandInterceptors"/>（覆盖全部执行路径）。</para></summary>
+    [Obsolete("DbOptions.Interceptors is deprecated with IQueryInterceptor; use CommandInterceptors "
+        + "(full execution paths). Removed in v9.")]
     public IReadOnlyList<IQueryInterceptor>? Interceptors { get; init; }
+
+    /// <summary>命令拦截器列表（S2，2026-12-05）——覆盖全部执行路径（读/写/批量/存储过程/原始 SQL）。
+    /// <para>与 <see cref="Interceptors"/> 分工：本项是命令审计入口，<see cref="Interceptors"/> 是
+    /// 查询语义钩子（覆盖 builder 读/写等既有面）。两者同时注册会产生两份事件，不要叠加。</para></summary>
+    public IReadOnlyList<ICommandInterceptor>? CommandInterceptors { get; init; }
+
+    /// <summary>框架内部命令（迁移 DDL、会话 setup SQL、健康检查探针）是否也触发命令拦截器（默认 false）。
+    /// 打开后内部命令以 <see cref="CommandKind.Ddl"/> / <see cref="CommandKind.Setup"/> /
+    /// <see cref="CommandKind.HealthCheck"/> 出现在事件流中。</summary>
+    public bool InterceptInternalCommands { get; init; }
+
+    /// <summary>命令级 Activity 观测（默认 false）——开启后每个公共执行入口产生一个
+    /// <c>PalORM.Query</c> Activity（含 db.system.name / db.operation.name / palorm.outcome 标签）。
+    /// <para>builder 面的 <c>WithTracing()</c> 是逐查询开关；本项是会话级默认，两者互不冲突
+    /// （同一命令可能产生两个 Activity：命令级与会话级开关同时开启时）。</para></summary>
+    public bool EnableCommandTracing { get; init; }
+
+    /// <summary>命令级 Meter 观测（默认 false）——开启后每个公共执行入口记录
+    /// <c>palorm.query.executions</c> / <c>palorm.query.duration</c>（tag = provider/operation/outcome）。
+    /// 无 <see cref="System.Diagnostics.Metrics.MeterListener"/> 监听时指标上报自身短路，开销仅一次开关判断。</summary>
+    public bool EnableCommandMetrics { get; init; }
 
     /// <summary>原生 SQL 查询（QueryAsync 家族）首行列名校验（默认开启，ADR-A）。
     /// 结果集按 ordinal 映射实体，列序错位会静默交换同型列数据；开启后首行比对
@@ -125,6 +201,28 @@ public sealed record DbOptions
     /// GetName 比较（亚微秒级，远低于一次数据库往返），不是严格零开销。
     /// 使用列别名/表达式列的查询需关闭此项并自行保证列序。</summary>
     public bool ValidateQueryColumnOrder { get; init; } = true;
+
+    /// <summary>迁移后检测 schema 漂移（默认开启）。开启时
+    /// <c>MigrateWithResultAsync</c> 比对实体声明列与库内实际列，把"实体已加列、库里没有"的
+    /// 项填入 <see cref="MigrationResult.SchemaDrift"/> 并以 Warning 记录（配置了 LoggerFactory 时）。
+    /// <para><b>默认开启的成本</b>：PostgreSQL/MySQL 一次 <c>information_schema</c> 查询取全部表列
+    /// （常量 SQL、零参数），SQLite 逐表 <c>PRAGMA table_xinfo</c>（本地无网络往返）。
+    /// 一次往返对启动路径可忽略，换来"迁移返回成功但少列"在调用点暴露，而不是推迟到首次写入。
+    /// 确认不需要的部署（例如迁移只在离线 DBA 流程中执行）可显式关闭。</para></summary>
+    public bool ValidateMigrationDrift { get; init; } = true;
+
+    /// <summary>M15（2026-12-03，2026-12-04 扩至批量与 UPSERT 面）：跳过 <c>[SoftDelete]</c>
+    /// 实体的 <c>deleted_at IS NULL</c> 护栏（默认 false = 禁止改已软删行）。覆盖
+    /// <c>UpdateAsync</c> / <c>UpdateColumnsAsync</c> / <c>BulkUpdateAsync</c> /
+    /// <c>SaveAsync</c> / <c>BulkMergeAsync</c>。
+    /// <para><b>为什么默认禁止</b>：软删后再普通更新会把已删行写活（数据在查询面不可见但被改写），
+    /// 属静默数据损坏。默认 false 时 UPDATE 追加 <c>deleted_at IS NULL</c>，UPSERT 的冲突更新
+    /// 在 PG/SQLite 追加同条件 WHERE、MySQL 用逐赋值项 <c>IF(...)</c>；命中 0 行按现有更新
+    /// 结果语义返回（无并发令牌返回 0；有并发令牌的 0 行仍抛并发冲突）。
+    /// <b>逃生口</b>：确需改写已软删行（如离线数据修复）时置 true——恢复软删行请优先用
+    /// <c>RestoreAsync</c>；本开关不恢复行，只放行更新。</para>
+    /// <para>该标志参与 UPDATE / UPSERT SQL 形状缓存键（租户位/软删位同键），会话态变化不会复用错误 SQL。</para></summary>
+    public bool IgnoreSoftDeleteOnUpdate { get; init; }
 
     /// <summary>全量物化的逐行读取使用同步 <see cref="System.Data.Common.DbDataReader.Read"/>
     /// （默认 false）。当前由 MySQL 消费（Provider 声明 <see cref="IDbProvider.SupportsSynchronousRowRead"/>）；
@@ -172,9 +270,12 @@ public sealed record DbOptions
 
     /// <summary>校验配置数值合法性（ITM-517）——init 属性可绕过 WithPool 的构造校验直接设非法值，
     /// 在会话创建入口统一兜底。CommandTimeout=Zero 是合法的"无限等待"，此处不拒绝。
-    /// <para><b>v4.6 公开化</b>：用户可在 CreateAsync 前主动调用，实现 fail-fast。</para></summary>
+    /// <para><b>v4.6 公开化</b>：用户可在 CreateAsync 前主动调用，实现 fail-fast。</para>
+    /// <para><b>F2b（2026-11-06）</b>：本实例已通过校验则短路（record 属性 init-only 不可变，
+    /// 一次通过即恒通过）。<c>with</c> 新实例经显式 copy ctor 把标志归零，非法配置仍会抛。</para></summary>
     public void Validate()
     {
+        if (_validated) return;
         ArgumentOutOfRangeException.ThrowIfNegative(CommandTimeout.Ticks, nameof(CommandTimeout));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(
             CommandTimeout.TotalMilliseconds, MaxCancelAfterMilliseconds, nameof(CommandTimeout));
@@ -219,6 +320,7 @@ public sealed record DbOptions
         // 与熔断段；自定义 RetryBackoff 的 Task.Delay 上界由 ResilienceExecutor 构造期守卫承担。
         ArgumentOutOfRangeException.ThrowIfGreaterThan(
             ConnectionTimeout.TotalMilliseconds, MaxCancelAfterMilliseconds, nameof(ConnectionTimeout));
+        _validated = true;
     }
 
     /// <summary>CancellationTokenSource.CancelAfter / Task.Delay 的 delay 上限（uint.MaxValue-1 毫秒）。
@@ -308,25 +410,37 @@ public sealed record DbOptions
         if (readCs is not null)
             options = options with { ReadConnectionString = readCs };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_COMMAND_TIMEOUT"), out int cmdTimeout))
+        if (TryParseEnvInt("PALORM_COMMAND_TIMEOUT") is { } cmdTimeout)
             options = options with { CommandTimeout = TimeSpan.FromSeconds(cmdTimeout) };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_CONNECTION_TIMEOUT"), out int connTimeout))
+        if (TryParseEnvInt("PALORM_CONNECTION_TIMEOUT") is { } connTimeout)
             options = options with { ConnectionTimeout = TimeSpan.FromSeconds(connTimeout) };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_MAX_RETRIES"), out int retries))
+        if (TryParseEnvInt("PALORM_MAX_RETRIES") is { } retries)
             options = options with { MaxRetries = retries };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_CIRCUIT_BREAKER_THRESHOLD"), out int cbThreshold))
+        if (TryParseEnvInt("PALORM_CIRCUIT_BREAKER_THRESHOLD") is { } cbThreshold)
             options = options with { CircuitBreakerThreshold = cbThreshold };
 
-        if (int.TryParse(Environment.GetEnvironmentVariable("PALORM_MAX_POOL_SIZE"), out int poolSize))
+        if (TryParseEnvInt("PALORM_MAX_POOL_SIZE") is { } poolSize)
             options = options with { MaxPoolSize = poolSize };
 
         // ITM-636：环境变量是用户输入面——组装完立即 Validate（非法值在此报，
         // 而非延迟到 CreateAsync）。预设方法为编译期字面量，正确性由代码审查保证。
         options.Validate();
         return options;
+    }
+
+    /// <summary>M5（2026-12-03）：显式解析环境变量整数（InvariantCulture），非法值直接抛出而非静默回退默认。</summary>
+    private static int? TryParseEnvInt(string name)
+    {
+        string? raw = Environment.GetEnvironmentVariable(name);
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (int.TryParse(raw, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out int parsed))
+            return parsed;
+        throw new FormatException($"Environment variable '{name}' must be a valid integer.");
     }
 
     /// <summary>日志工厂。设置后 DataSession 经其创建 ILogger。

@@ -3,7 +3,7 @@
 
 namespace PalORM.Generated;
 
-[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "6.8.0")]
+[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "7.3.0")]
 internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
 {
 
@@ -160,6 +160,10 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
                 {
                     column3[i] = EnumStr_FallbackStatus((global::SnapshotOrderStatus)v3);
                 }
+                else
+                {
+                    column3[i] = default!;
+                }
                 column4[i] = entity.Id;
             }
         }
@@ -199,6 +203,10 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
                 if (entity.FallbackStatus is { } v4)
                 {
                     column4[i] = EnumStr_FallbackStatus((global::SnapshotOrderStatus)v4);
+                }
+                else
+                {
+                    column4[i] = default!;
                 }
             }
         }
@@ -254,7 +262,7 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
 
     internal static bool HasDefaultKey(global::EnumStorageEntity entity)
     {
-        return global::System.Collections.Generic.EqualityComparer<long>.Default.Equals(entity.Id, default);
+        return entity.Id == 0 || entity.Id == long.MinValue;
     }
 
     private static string EnumStr_Status(global::SnapshotOrderStatus value)

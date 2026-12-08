@@ -7,6 +7,16 @@ namespace PalORM.MySql;
 /// <summary>MySQL Provider —— MySqlConnector 适配。</summary>
 public sealed class MySqlProvider : IDbProvider
 {
+    /// <summary>连接判死（2026-11-04，FLT-4；M13 2026-12-03 补 1053 ServerShutdown）：
+    /// 1053 服务端关闭、2006 连接已断、2013 查询中丢失连接、2055 服务器端连接丢失。</summary>
+    public static bool IsConnectionFailure(Exception exception)
+        => (exception is MySqlException { Number: 1053 or 2006 or 2013 or 2055 })
+            // 连接被杀后驱动抛的是普通 InvalidOperationException（状态 Broken）
+            // 连接被杀后读结果集：驱动抛 Number=0 的 MySqlException（无服务端错误码）
+            || (exception is MySqlException mysql && mysql.Number == 0
+                && mysql.Message.Contains("Failed to read the result set", System.StringComparison.Ordinal))
+            || (exception is InvalidOperationException invalid && invalid.Message.Contains("current state is Broken", System.StringComparison.Ordinal));
+
     /// <summary>Provider 名称:MySql。</summary>
     public static string Name => "MySql";
 
@@ -14,13 +24,33 @@ public sealed class MySqlProvider : IDbProvider
     public static SqlDialect Dialect => SqlDialect.MySql;
 
     /// <summary>2026-10-22 终审 P1-8：COM_RESET_CONNECTION 清会话变量（sql_mode/用户变量等）。
-    /// 连接串 ConnectionReset=false 只跳过自动归还复位，显式调用不受影响。</summary>
+    /// 连接串 ConnectionReset=false 只跳过自动归还复位，显式调用不受影响。
+    /// <para><b>F21（2026-12-04，P1-17）</b>：复位加超时——原实现忽略 <paramref name="commandTimeoutSeconds"/>
+    /// 且只吃调用方 ct，黑洞/半开连接上 COM_RESET_CONNECTION 可无界挂起。超时归一为
+    /// <see cref="TimeoutException"/> 并打基础设施标记（与命令超时同口径）。</para></summary>
     public static async Task ResetConnectionStateAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
     {
-        _ = commandTimeoutSeconds;
-        if (connection is MySqlConnection mySqlConnection)
+        if (connection is not MySqlConnection mySqlConnection)
+            return;
+        if (commandTimeoutSeconds <= 0)
+        {
             await mySqlConnection.ResetConnectionAsync(ct).ConfigureAwait(false);
+            return;
+        }
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
+        try
+        {
+            await mySqlConnection.ResetConnectionAsync(timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            var timeout = new TimeoutException(
+                $"Connection reset exceeded its {commandTimeoutSeconds}s timeout.", ex);
+            timeout.Data["PalORM.InfrastructureTimeout"] = true;
+            throw timeout;
+        }
     }
 
     /// <summary>P2-2：池化空闲会话租出前的轻量探活。</summary>
@@ -68,13 +98,16 @@ public sealed class MySqlProvider : IDbProvider
         // 全额支付。缓存命中后只剩字典查询 + new MySqlConnection（0.04µs）。逻辑零变更。
         // MySQL-6/D21（2026-10-12 审读修复）：多租户逐租户连接串使键空间不再"个位数"——
         // 上限封顶 + 满清自愈（PG-6 同构，值含凭据副本常驻量随之封顶）。工厂失败不缓存。
-        if (RewrittenConnectionStringCache.Count >= RewrittenCacheCapacity)
-            RewrittenConnectionStringCache.Clear();
-        string rewritten = RewrittenConnectionStringCache.GetOrAdd(
-            (connectionString, options.MaxPoolSize, options.MinPoolSize,
-                options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes),
-            static (key, opts) => RewriteConnectionString(key.ConnectionString, opts),
-            options);
+        var cacheKey = (ConnectionStringFingerprint.Compute(connectionString), options.MaxPoolSize, options.MinPoolSize,
+            options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes);
+        // OPT-3（2026-12-03）：无锁 TryGetValue 快路径，仅未命中时检查容量，消除每次建连的 Count 全桶锁
+        if (!RewrittenConnectionStringCache.TryGetValue(cacheKey, out string? rewritten))
+        {
+            rewritten = RewriteConnectionString(connectionString, options);
+            if (RewrittenConnectionStringCache.Count >= RewrittenCacheCapacity)
+                RewrittenConnectionStringCache.Clear();
+            RewrittenConnectionStringCache.TryAdd(cacheKey, rewritten);
+        }
         return new MySqlConnection(rewritten);
     }
 
@@ -82,8 +115,10 @@ public sealed class MySqlProvider : IDbProvider
     /// 键空间上限 = 连接串变体数 × 池参数组合数（应用内通常个位数），与
     /// PostgreSqlProvider 的同名缓存同族设计（跨程序集不可 cref）。工厂失败
     /// （非法连接串）不缓存，异常照旧传播。</summary>
+    /// <remarks>F19（2026-12-04，P1-15）：键用连接串指纹而非明文（含密码的连接串不得常驻堆，P0 凭据红线）。
+    /// 碰撞只表现为共享改写结果（纯函数），不产生错误连接串。</remarks>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (string ConnectionString, int MaxPoolSize, int MinPoolSize, int PoolIdleTimeoutSeconds, int PoolLifetimeMinutes), string>
+        (ulong ConnectionStringFingerprint, int MaxPoolSize, int MinPoolSize, int PoolIdleTimeoutSeconds, int PoolLifetimeMinutes), string>
         RewrittenConnectionStringCache = new();
 
     /// <summary>MySQL-6/D21：改写缓存容量上限（与 PostgreSqlProvider 同构纪律）。</summary>
@@ -134,14 +169,17 @@ public sealed class MySqlProvider : IDbProvider
         // 当前行为 = 不干预（用户设置优先），如需强制策略请在传入前构造连接串。
         if (!HasExplicitKey(builder, "Cancellation Timeout") && builder.CancellationTimeout == 2)
             builder.CancellationTimeout = 5;
-        // AllowLoadLocalInfile: false→true（v5.0 阶段 4.2 MySqlBulkCopy 前提）。
-        // ITM-612/EVAL-1：builder 层无法区分"未设置（驱动默认 false）"与"显式 false（安全加固，
-        // 规避恶意服务端读取客户端文件的攻击面）"——显式 false 会被此覆盖。
-        // ITM-666：ADR-G（2026-08-15）已裁决维持本现状——三层兜底（文档登记攻击面 /
-        // 服务端 local_infile=OFF 即禁 BulkCopy / 不做启发式检测），revisit 条件见 ADR-G。
-        // PROV-001（2026-09-23）：ContainsKey 现已可区分两者（ADR-G 的前提"builder 层无法区分"
-        // 被实测证伪）——但改写与否是安全策略裁决，仍按 ADR-G 维持现状，待用户裁决后再动。
-        if (!builder.AllowLoadLocalInfile)
+        // AllowLoadLocalInfile: 未设置时 false→true（v5.0 阶段 4.2 MySqlBulkCopy 前提）。
+        // ITM-612/EVAL-1：驱动默认 false 出于安全考虑（恶意/被攻陷服务端可借 LOAD DATA LOCAL
+        // 读取客户端本地文件）。PalORM 只在用户未表态时提升，否则 BulkCopy 永远不可用。
+        // ITM-666：ADR-G（2026-08-15）登记攻击面并保留兜底通道。
+        // PROV-001（2026-09-23）：HasExplicitKey 已可区分"未设置"与"显式 false"（ADR-G 原前提
+        // "builder 层无法区分"被实测证伪）。
+        // ADR-G 修订（2026-11-24）：采纳"连接串显式意图优先"（ADR-G 决策 2 的落地）——
+        // 用户显式写 AllowLoadLocalInfile=false 时不再改写；此时 local_infile 探测仍会返回
+        // Disabled 或 BulkCopy 抛错后回退多值 INSERT（BulkInsertAsync 的 fallback 分支），
+        // 安全加固意图生效，代价是该连接失去 LOAD DATA 加速。
+        if (!HasExplicitKey(builder, "Allow Load Local Infile") && !builder.AllowLoadLocalInfile)
             builder.AllowLoadLocalInfile = true;
         if (!HasExplicitKey(builder, "Server Redirection Mode")
             && builder.ServerRedirectionMode == MySqlServerRedirectionMode.Disabled)
@@ -178,6 +216,43 @@ public sealed class MySqlProvider : IDbProvider
         => string.IsNullOrWhiteSpace(schema)
             ? QuoteIdentifier(identifier)
             : $"{QuoteIdentifier(schema)}.{QuoteIdentifier(identifier)}";
+
+    /// <summary>PERF-2.2（2026-11-05）：BulkCopy 目标的引用表名与主键列缓存——键 = 实体类型，
+    /// 值附注册代际（注册表恢复/热重载后自动失效）。键空间 = 实体数，天然有限，与 PG 的
+    /// <c>QuotedInsertTargetCache</c> 同纪律。</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        Type, (int Generation, string QuotedTable, IReadOnlyList<string> PkColumns)> InsertTargetCache = new();
+
+    /// <summary>PERF-2.1（2026-11-05）：入口取值下传的载体——把 <c>(CrudMetadata, 表名)</c>
+    /// 包成单参，避免 <c>ExecuteBulkCopyAsync</c> 参数列表超长（S107）。</summary>
+    private readonly struct InsertMetadata(CrudMetadata crud, string tableName)
+    {
+        public readonly CrudMetadata Crud = crud;
+        public readonly string TableName = tableName;
+
+        public static InsertMetadata FromType(Type entityType)
+        {
+            (CrudMetadata crud, string tableName) = BulkOperationFramework.EnsureInsertMetadata(entityType);
+            return new InsertMetadata(crud, tableName);
+        }
+    }
+
+    /// <summary>取（或构建并缓存）BulkCopy 目标的引用表名与主键列。未注册主键 → 空列表
+    /// （AutoIncrement 缺省形态，读取器按无前缀列处理）。</summary>
+    private static (string QuotedTable, IReadOnlyList<string> PkColumns) GetInsertTarget(
+        Type entityType, string tableName)
+    {
+        int generation = PalORM_Runtime.RegistryGeneration;
+        if (InsertTargetCache.TryGetValue(entityType, out var cached) && cached.Generation == generation)
+        {
+            return (cached.QuotedTable, cached.PkColumns);
+        }
+        string quotedTable = QuoteIdentifier(tableName);
+        IReadOnlyList<string> pkColumns =
+            PalORM_Runtime.PkColumns.TryGetValue(entityType, out string? pk) ? [pk] : [];
+        InsertTargetCache[entityType] = (generation, quotedTable, pkColumns);
+        return (quotedTable, pkColumns);
+    }
 
     /// <summary>MySQL 不支持 RETURNING 子句(自增主键回读走 LAST_INSERT_ID 路径)。</summary>
     public static bool SupportsReturningClause => false;
@@ -243,7 +318,10 @@ public sealed class MySqlProvider : IDbProvider
     /// <para><b>无阈值</b>：不再用行数阈值（2000 是伪精确），改为环境能力检测——行为可预测。
     /// 检测开销：每次 BulkInsert 额外 1 次 SHOW VARIABLES RTT（&lt;1ms，批量场景占比可忽略）。</para>
     /// <para>MySQL 协议单语句占位符上限 65535（2 字节计数）；宽表大批次经骨架按列数钳制，
-    /// 避免超出 max_allowed_packet/预处理参数上限时的晚期运行时错误（ITM-304）。</para></summary>
+    /// 避免超出 max_allowed_packet/预处理参数上限时的晚期运行时错误（ITM-304）。</para>
+    /// <para><b>多值回退的批宽</b>：<c>local_infile=OFF</c> 时改走多值 INSERT，该路径把批宽收敛到
+    /// 1000 行/语句（<c>MySqlMultiValueMaxRowsPerBatch</c>）。默认重载对 MySQL 传整段行数
+    /// （与 BulkCopy 形态对齐），而多值语句文本随「行数 × 列数」增长，整段会生成数百 KB 单语句。</para></summary>
     public static async Task<long> BulkInsertAsync<T>(DbConnection conn, DbTransaction? transaction,
         IReadOnlyList<T> entities, int batchSize, int commandTimeoutSeconds, CancellationToken ct,
         System.Data.IsolationLevel isolationLevel = System.Data.IsolationLevel.ReadCommitted)
@@ -255,7 +333,9 @@ public sealed class MySqlProvider : IDbProvider
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(batchSize, 0);
         // ITM-637 同型面：元数据检查先于空列表短路——未注册类型与空/非空列表一致抛
         //（BulkCopy 与多值 fallback 两分支共用此前置；PROV-010：守卫收敛至单一实现点）
-        _ = BulkOperationFramework.EnsureInsertMetadata(typeof(T));
+        // PERF-2.1（2026-11-05）：取值一次并下传——原实现入口丢弃结果、ExecuteBulkCopyAsync
+        // 内再查一次（每调用两次 FrozenDictionary 查找 + 两次表名称查找）。
+        InsertMetadata entryMetadata = InsertMetadata.FromType(typeof(T));
         // ITM-740(r20)/778(r21)：包装/装饰事务（非 MySqlTransaction）在连接上挂起时，能力探测
         // 会因"命令未挂接事务"抛异常并被吞掉 → 静默降级多值路径。守卫置于**空列表短路之前**
         // （ITM-637 口径：契约校验先于短路）——原顺序下空列表+包装事务静默返 0、非空则抛，
@@ -268,7 +348,8 @@ public sealed class MySqlProvider : IDbProvider
         if (entities.Count == 0) return 0;
 
         // local_infile 能力检测：开启走 BulkCopy（对齐 PG 永远 COPY），关闭走多值 INSERT。
-        if (conn is MySqlConnection mySqlConnection)
+        // H19（2026-12-03）：先检查客户端连接串 AllowLoadLocalInfile，显式为 false 时零 RTT 直接走多值 INSERT。
+        if (conn is MySqlConnection mySqlConnection && IsClientLocalInfileAllowed(mySqlConnection.ConnectionString))
         {
             LocalInfileProbeResult probe = await ProbeLocalInfileAsync(
                 mySqlConnection, transaction as MySqlTransaction, ct).ConfigureAwait(false);
@@ -277,69 +358,110 @@ public sealed class MySqlProvider : IDbProvider
                 try
                 {
                     return await ExecuteBulkCopyAsync(
-                        mySqlConnection, transaction, entities, batchSize, commandTimeoutSeconds, isolationLevel, ct).ConfigureAwait(false);
+                        mySqlConnection, transaction, entities,
+                        new BulkExecutionSettings(batchSize, commandTimeoutSeconds, isolationLevel),
+                        entryMetadata, ct).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
-                    // ITM-892（r24，真库实证）：探测缓存 60s TTL 内服务端可被关闭——BulkCopy 抛
-                    // "Loading local data is disabled"（协议握手阶段拒绝，零行写入）整批硬失败。
-                    // 2026-10-22 终审 P2-5：重探测只有明确 Disabled **且本次失败零行写入**才回退；
-                    // Enabled（真故障）、ProbeFailed（能力未知）与已写部分行（前几批已落库/入事务）
-                    // 都透传，避免整批重插制造重复。
                     return await FallbackOrRethrowAsync(
                         mySqlConnection, transaction, entities,
-                        new BulkFailureFallbackSettings(batchSize, commandTimeoutSeconds, isolationLevel),
+                        new BulkExecutionSettings(batchSize, commandTimeoutSeconds, isolationLevel),
                         exception, ct).ConfigureAwait(false);
                 }
             }
         }
 
         // 回退路径：local_infile=OFF 或非 MySqlConnection，走多值 INSERT。
+        // 批宽钳制：默认重载（2026-11-03 起）对 MySQL 传整段行数，多值形态不适用——语句文本
+        // 随行数×列数增长，整段会生成数百 KB 单语句。回退路径固定 1000 行/语句（perf-ledger 表 1
+        // "多值回退保持 1000"），显式批宽大于该值时同样收敛到此值。
         return await MultiValueBulkInsert.ExecuteAsync(
             conn, transaction, entities,
             new BulkContext(
-                batchSize,
+                Math.Min(batchSize, MySqlMultiValueMaxRowsPerBatch),
                 MaxParametersPerStatement: SqlLimits.MaxBindParameters,
                 QuoteIdentifier, CreateParameter, commandTimeoutSeconds,
                 IsolationLevel: isolationLevel),  // r7-S1：回退分支同透传
             ct).ConfigureAwait(false);
     }
 
-    /// <summary>BulkCopy 失败后的回退判定（P2-5）——仅当本次失败<b>零行写入</b>且重探测明确
-    /// Disabled 时回退多值 INSERT；其余情况抛原始异常（包装层只承载行数，不对外暴露）。
-    /// <para>为什么要看已写行数：重探测 Disabled 只说明"现在服务端关了"，不说明失败发生在
-    /// 第一批。batchSize&gt;1 时前几批可能已写入（外部事务内待回滚，无事务时已提交），
-    /// 整批重插会重复已写行。</para></summary>
+    /// <remarks>F19（2026-12-04，P1-15）：键用连接串指纹而非明文（P0 凭据红线；碰撞只表现为
+    /// 两个连接串共享 allowLocalInfile 判定，判定只取决于连接串选项，不同选项不会碰撞到同值）。</remarks>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, bool>
+        ClientLocalInfileAllowedCache = new();
+
+    private static bool IsClientLocalInfileAllowed(string connectionString)
+    {
+        ulong fingerprint = ConnectionStringFingerprint.Compute(connectionString);
+        if (ClientLocalInfileAllowedCache.TryGetValue(fingerprint, out bool allowed))
+            return allowed;
+        try
+        {
+            allowed = new MySqlConnectionStringBuilder(connectionString).AllowLoadLocalInfile;
+        }
+        catch (ArgumentException)
+        {
+            allowed = false;
+        }
+        if (ClientLocalInfileAllowedCache.Count >= RewrittenCacheCapacity)
+            ClientLocalInfileAllowedCache.Clear();
+        ClientLocalInfileAllowedCache.TryAdd(fingerprint, allowed);
+        return allowed;
+    }
+
+    private static bool IsLocalInfileDisabledError(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is MySqlException mysql
+                && (mysql.Number == 1148
+                    || mysql.Number == 3948
+                    || mysql.ErrorCode == MySqlErrorCode.NotAllowedCommand))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>BulkCopy 失败后的回退判定（P2-5 + H19）：仅当零行写入且错误指向 local_infile 禁用
+    /// （如 MySQL 1148/3948）时才失效探测缓存并重探测回退；业务错误（如 1062 主键冲突）不失效全局缓存。</summary>
     private static async Task<long> FallbackOrRethrowAsync<T>(
         MySqlConnection conn, DbTransaction? transaction, IReadOnlyList<T> entities,
-        BulkFailureFallbackSettings settings, Exception exception, CancellationToken ct)
+        BulkExecutionSettings settings, Exception exception, CancellationToken ct)
         where T : class, new()
     {
         long rowsWritten = exception is MySqlBulkCopyInserter.BulkCopyPartialFailureException partial
             ? partial.RowsWritten
             : 0;
-        CapabilityProbeCache<LocalInfileProbe>.Invalidate(conn.ConnectionString);
-        LocalInfileProbeResult reprobe = await ProbeLocalInfileAsync(
-            conn, transaction as MySqlTransaction, ct).ConfigureAwait(false);
-        if (rowsWritten == 0 && reprobe == LocalInfileProbeResult.Disabled)
-        {
-            return await MultiValueBulkInsert.ExecuteAsync(
-                conn, transaction, entities,
-                new BulkContext(
-                    settings.BatchSize,
-                    MaxParametersPerStatement: SqlLimits.MaxBindParameters,
-                    QuoteIdentifier, CreateParameter, settings.CommandTimeoutSeconds,
-                    IsolationLevel: settings.IsolationLevel),
-                ct).ConfigureAwait(false);
-        }
         Exception original = exception is MySqlBulkCopyInserter.BulkCopyPartialFailureException partialFailure
             ? partialFailure.InnerException!
             : exception;
+        if (rowsWritten == 0 && IsLocalInfileDisabledError(original))
+        {
+            CapabilityProbeCache<LocalInfileProbe>.Invalidate(conn.ConnectionString);
+            LocalInfileProbeResult reprobe = await ProbeLocalInfileAsync(
+                conn, transaction as MySqlTransaction, ct).ConfigureAwait(false);
+            if (reprobe == LocalInfileProbeResult.Disabled)
+            {
+                return await MultiValueBulkInsert.ExecuteAsync(
+                    conn, transaction, entities,
+                    new BulkContext(
+                        Math.Min(settings.BatchSize, MySqlMultiValueMaxRowsPerBatch),
+                        MaxParametersPerStatement: SqlLimits.MaxBindParameters,
+                        QuoteIdentifier, CreateParameter, settings.CommandTimeoutSeconds,
+                        IsolationLevel: settings.IsolationLevel),
+                    ct).ConfigureAwait(false);
+            }
+        }
         System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(original).Throw();
         throw new InvalidOperationException("unreachable: ExceptionDispatchInfo.Throw always throws.");
     }
 
-    private readonly record struct BulkFailureFallbackSettings(
+    /// <summary>PERF-2.1/C2（2026-11-05）：批量执行的三个参数打包——既是回退路径的入参载体，
+    /// 也让 BulkCopy 主路径的参数列表留在 S107 线内（原 8 参）。</summary>
+    private readonly record struct BulkExecutionSettings(
         int BatchSize, int CommandTimeoutSeconds, System.Data.IsolationLevel IsolationLevel);
 
     /// <summary>检测服务端 local_infile 是否开启。
@@ -359,6 +481,12 @@ public sealed class MySqlProvider : IDbProvider
     /// 会抛 InvalidOperationException）；检测自身故障（网络抖动/超时）降级为 OFF 走多值
     /// INSERT——能力探测不应终止整批插入。</para></summary>
     private sealed record LocalInfileProbe(bool Enabled);
+
+    /// <summary>多值 INSERT 回退路径的单语句行数上限（2026-11-03）。<c>local_infile=OFF</c> 时
+    /// 批量插入降级为多值 VALUES，语句文本随「行数 × 列数」线性增长；默认重载对 MySQL 传整段
+    /// 行数（对齐 BulkCopy 形态），回退路径必须收敛到本值，否则 2 万行 × N 列会生成数百 KB
+    /// 单语句。与 perf-ledger 表 1「多值回退保持 1000」的既有裁决一致。</summary>
+    private const int MySqlMultiValueMaxRowsPerBatch = 1000;
 
     private const int LocalInfileProbeTtlMilliseconds = 60_000;
 
@@ -426,25 +554,22 @@ public sealed class MySqlProvider : IDbProvider
     /// <summary>v5.0 阶段 4.2：MySqlBulkCopy 路径。从 BulkInsertAsync 抽出以降低认知复杂度（S3776）。
     /// <para><b>事务语义</b>：调用方传入的 transaction 一并使用；未传时不开启事务
     /// （语句级原子，跨批回滚由调用方事务提供）。</para>
-    /// <para><b>分批</b>：ITM-710(r20)——<paramref name="batchSize"/> 透传到 Inserter 分块物化，
-    /// 与回退多值路径同口径（此前整表一次性灌入 DataTable，契约静默失效 + 内存峰值）。</para></summary>
+    /// <para><b>分批</b>：ITM-710(r20)——<c>settings.BatchSize</c> 透传到 Inserter 分块物化，
+    /// 与回退多值路径同口径（此前整表一次性灌入 DataTable，契约静默失效 + 内存峰值）。</para>
+    /// <para>PERF-2.1/2.2（2026-11-05）：入口已取的元数据与表名下传（删重复查找）；
+    /// 引用表名与主键列走 <see cref="InsertTargetCache"/>（每类型一次，注册代际失效）。</para></summary>
     private static async Task<long> ExecuteBulkCopyAsync<T>(
         MySqlConnection conn, DbTransaction? transaction,
-        IReadOnlyList<T> entities, int batchSize, int commandTimeoutSeconds,
-        System.Data.IsolationLevel isolationLevel, CancellationToken ct)  // r6-N2（CA1068 ct 末位）
+        IReadOnlyList<T> entities, BulkExecutionSettings settings,
+        InsertMetadata entryMetadata,
+        CancellationToken ct)  // r6-N2（CA1068 ct 末位）
         where T : class, new()
     {
-        // PROV-010：守卫收敛至单一实现点（唯一调用方 BulkInsertAsync 入口已检，此处经
-        // helper 取值而非复制实现——防御语义保留，重复实现消除）
-        (CrudMetadata metadata, string tableName) = BulkOperationFramework.EnsureInsertMetadata(typeof(T));
-
         // MySQL schema=database；当前会话已在连接串指定的库里，表名直接引用。
-        string quotedTable = QuoteIdentifier(tableName);
-        // 主键列——DataTable 中放首列填 NULL（AUTO_INCREMENT 自增）。
-        // L4：表名/主键列的引用只由 (Type, Provider) 决定，原实现每批重算一次
-        // （MySqlBulkCopyInserter 按 batchSize 分块调用本方法，千批 = 千次无谓分配）
-        string? pkColumn = PalORM_Runtime.PkColumns.TryGetValue(typeof(T), out string? pk) ? pk : null;
-        IReadOnlyList<string> pkColumns = pkColumn is not null ? [pkColumn] : [];
+        // PERF-2.2：引用形态与主键列每类型构建一次（原实现每调用一次 QuoteIdentifier +
+        // PkColumns 查找；批量重载会被分块调用，千批 = 千次无谓分配）。
+        (string quotedTable, IReadOnlyList<string> pkColumns) =
+            GetInsertTarget(typeof(T), entryMetadata.TableName);
 
         // 事务：BulkCopy 需在事务内执行；未传时内部开新事务保证原子性。
         MySqlTransaction? mySqlTransaction = transaction as MySqlTransaction;
@@ -453,7 +578,8 @@ public sealed class MySqlProvider : IDbProvider
         bool ownsTransaction = false;
         if (mySqlTransaction is null)
         {
-            mySqlTransaction = await conn.BeginTransactionAsync(isolationLevel, ct).ConfigureAwait(false);  // r6-N2
+            mySqlTransaction = await conn.BeginTransactionAsync(
+                settings.IsolationLevel, ct).ConfigureAwait(false);  // r6-N2
             ownsTransaction = true;
         }
         Exception? primaryException = null;
@@ -468,12 +594,12 @@ public sealed class MySqlProvider : IDbProvider
                 entities,
                 new MySqlBulkCopyContext(
                     quotedTable,
-                    metadata.InsertColumns,
+                    entryMetadata.Crud.InsertColumns,
                     pkColumns,
-                    metadata.BindInsert,
-                    commandTimeoutSeconds,
-                    batchSize,
-                    metadata.BindInsertValues),
+                    entryMetadata.Crud.BindInsert,
+                    settings.CommandTimeoutSeconds,
+                    settings.BatchSize,
+                    entryMetadata.Crud.BindInsertValues),
                 ct).ConfigureAwait(false);
             // R2/T2：自管事务的 COMMIT 纳入 commandTimeoutSeconds 超时窗口。
             // BulkCopyTimeout 只覆盖 LOAD DATA，不覆盖 COMMIT——此前 ct == default 时提交
@@ -483,7 +609,7 @@ public sealed class MySqlProvider : IDbProvider
             {
                 commitAttempted = true;
                 // ITM-910（r24）：收敛到 BulkOperationFramework 委派 Core 的单一实现
-                await BulkOperationFramework.CommitWithTimeoutAsync(mySqlTransaction, commandTimeoutSeconds, ct)
+                await BulkOperationFramework.CommitWithTimeoutAsync(mySqlTransaction, settings.CommandTimeoutSeconds, ct)
                     .ConfigureAwait(false);
             }
             return inserted;
@@ -501,8 +627,11 @@ public sealed class MySqlProvider : IDbProvider
                 && (!commitAttempted
                     || !BulkOperationFramework.TrySkipRollbackAfterCommitFailure(ex)))
             {
+                // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
+                // H1 修复同口径）——调用方取消触发的批失败不得让回滚自身被取消。
                 await BulkOperationFramework.RollbackPreservingAsync(
-                    mySqlTransaction, ex, commandTimeoutSeconds, ct).ConfigureAwait(false);
+                    mySqlTransaction, ex, settings.CommandTimeoutSeconds, CancellationToken.None)
+                    .ConfigureAwait(false);
             }
             throw;
         }

@@ -133,6 +133,8 @@ internal static class Program
 
             AotEntity first = await db.GetAsync<AotEntity>(inserted.Id).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("GET failed");
+            await VerifyCompiledQueryAndStringOverloadAsync(db, inserted.Id, first.Value)
+                .ConfigureAwait(false);
             await VerifyBinaryColumnAsync(db, inserted, first).ConfigureAwait(false);
             await VerifyProjectionAsync(db, inserted.Id).ConfigureAwait(false);
             AotEntity stale = await db.GetAsync<AotEntity>(inserted.Id).ConfigureAwait(false)
@@ -208,9 +210,10 @@ internal static class Program
     /// <c>UnsafeWindowOver</c>/<c>ForUpdate</c>/<c>ForShare</c>/<c>WithCache</c>/<c>AsPrepared</c>/<c>Tag</c>
     /// 从未被任何 AOT 程序调用——它们的 AOT 兼容性此前是**未验证的声明**。本方法在原生二进制里
     /// 执行这些路径并校验结果（与 JIT 侧 <c>ExpressionBuilderSmokeTests</c> 同一套断言）。</para>
-    /// <para>锁语句按 ITM-639 的登记契约**只验形态不执行**：SQLite 不支持 FOR UPDATE/SHARE，
-    /// 构建期故意不拒绝（既定契约允许在 SQLite 上预览面向 PG/MySQL 的锁语句形态），
-    /// 执行会报 <c>SQLite Error 1: near "FOR": syntax error</c>。</para></summary>
+    /// <para>锁语句按 ITM-639 的终态契约**在构建期拒绝**：SQLite 不支持 FOR UPDATE/SHARE，
+    /// 调用即抛 <c>NotSupportedException</c>（错误与调用点同帧，不等到执行期由数据库报
+    /// <c>SQLite Error 1: near "FOR": syntax error</c>）。PG/MySQL 上的真实执行由
+    /// <c>AotTest.Pg</c> / <c>AotTest.MySql</c> 的 <c>VerifyPessimisticLocksAsync</c> 覆盖。</para></summary>
     private static async Task VerifyExpressionBuildersAsync(DataSession<SqliteProvider> db)
     {
         AotParentEntity parent = await db.InsertAsync(new AotParentEntity { Name = "p0" }).ConfigureAwait(false);
@@ -248,7 +251,7 @@ internal static class Program
         int renamed = await db.From<AotChildEntity>()
             .Set(x => x.Label, "renamed")
             .Where($"label = {"c2"}")
-            .ExecuteNonQueryAsync().ConfigureAwait(false);
+            .ExecuteUpdateAsync().ConfigureAwait(false);
         if (renamed != 1)
             throw new InvalidOperationException("Set/ExecuteNonQueryAsync failed");
 
@@ -267,14 +270,14 @@ internal static class Program
     private static async Task VerifyJoinsAndCteAsync(DataSession<SqliteProvider> db)
     {
         var withInclude = db.From<AotChildEntity>()
-            .Include<AotParentEntity>(c => c.ParentId, p => p.Id)
+            .JoinRelated<AotParentEntity>(c => c.ParentId, p => p.Id)
             .Where($"label = {"c0"}");
         if (!withInclude.AsDryRun().Sql.Contains("aot_parent", StringComparison.Ordinal)
             || (await withInclude.ToListAsync().ConfigureAwait(false)).Count != 1)
             throw new InvalidOperationException("Include failed");
 
         var withThenInclude = db.From<AotChildEntity>()
-            .ThenInclude<AotParentEntity, AotChildEntity>(p => p.Id, c => c.ParentId);
+            .ThenJoinRelated<AotParentEntity, AotChildEntity>(p => p.Id, c => c.ParentId);
         if ((await withThenInclude.ToListAsync().ConfigureAwait(false)).Count == 0)
             throw new InvalidOperationException("ThenInclude failed");
 
@@ -291,14 +294,26 @@ internal static class Program
             throw new InvalidOperationException("UnsafeWindowOver failed");
     }
 
+    private static bool Throws<TException>(Action action) where TException : Exception
+    {
+        try
+        {
+            action();
+            return false;
+        }
+        catch (TException)
+        {
+            return true;
+        }
+    }
+
     private static async Task VerifyLocksCachingAndSplitQueryAsync(DataSession<SqliteProvider> db)
     {
-        // 锁语句：只验形态（ITM-639）——SQLite 执行期报语法错误是登记契约
-        if (!db.From<AotChildEntity>().ForUpdate().AsDryRun().Sql.Contains("FOR UPDATE", StringComparison.Ordinal)
-            || !db.From<AotChildEntity>().ForUpdate(skipLocked: true).AsDryRun().Sql
-                .Contains("SKIP LOCKED", StringComparison.Ordinal)
-            || !db.From<AotChildEntity>().ForShare().AsDryRun().Sql.Contains("FOR SHARE", StringComparison.Ordinal))
-            throw new InvalidOperationException("ForUpdate/ForShare SQL shape failed");
+        // 行锁：SQLite 无行级锁，ForUpdate/ForShare 必须在构建期拒绝（ITM-639 终态）
+        if (!Throws<NotSupportedException>(() => db.From<AotChildEntity>().ForUpdate())
+            || !Throws<NotSupportedException>(() => db.From<AotChildEntity>().ForUpdate(skipLocked: true))
+            || !Throws<NotSupportedException>(() => db.From<AotChildEntity>().ForShare()))
+            throw new InvalidOperationException("ForUpdate/ForShare should be rejected on SQLite at build time");
 
         var cached = db.From<AotChildEntity>()
             .WithCache("aot-cache", TimeSpan.FromSeconds(5)).Where($"label = {"c0"}");
@@ -316,12 +331,12 @@ internal static class Program
             throw new InvalidOperationException("Tag failed");
 
         var split = db.From<AotChildEntity>()
-            .Include<AotParentEntity>(c => c.ParentId, p => p.Id)
+            .JoinRelated<AotParentEntity>(c => c.ParentId, p => p.Id)
             .Where($"label = {"c0"}")
-            .AsSplitQuery();
+            .SplitJoinQuery();
         if (split.AsDryRun().Sql.Contains("JOIN", StringComparison.Ordinal)
             || (await split.ToListAsync().ConfigureAwait(false)).Count != 1)
-            throw new InvalidOperationException("AsSplitQuery failed");
+            throw new InvalidOperationException("SplitJoinQuery failed");
     }
 
     /// <summary>聚合、键集分页、流式物化、多结果集 GridReader、部分更新、更新形态 DryRun 的
@@ -350,9 +365,25 @@ internal static class Program
         if (streamed != 3)
             throw new InvalidOperationException("QueryAsyncEnumerable failed");
 
+        // ForEachAsync：AutoTagging 九终态里唯一"委托跨 AOT 边界"的形态
+        // （TerminalMethod 的 Params 含 Func<T, CancellationToken, ValueTask>）。
+        // 其余未覆盖终态（FirstAsync/SingleAsync/SingleOrDefaultAsync）与已覆盖的
+        // FirstOrDefaultAsync 同族（单值物化），AOT 面相同，不另设锚点。
+        int forEachCount = 0;
+        long forEachTotal = await db.From<AotChildEntity>()
+            .Where($"parent_id > {0}")
+            .ForEachAsync((AotChildEntity _, CancellationToken _) =>
+            {
+                forEachCount++;
+                return default;
+            }).ConfigureAwait(false);
+        if (forEachTotal != 3 || forEachCount != 3)
+            throw new InvalidOperationException(
+                $"ForEachAsync failed: total={forEachTotal}, visited={forEachCount}");
+
         // CA2007：await using 的隐式 Dispose await 无法挂 ConfigureAwait，改 try/finally 显式释放
-        GridReader grid = await db.From<AotChildEntity>()
-            .QueryMultipleAsync($"SELECT * FROM aot_child; SELECT * FROM aot_child WHERE label = {"c0"}")
+        GridReader grid = await db
+            .QueryMultipleAsync<AotChildEntity>($"SELECT * FROM aot_child; SELECT * FROM aot_child WHERE label = {"c0"}")
             .ConfigureAwait(false);
         try
         {
@@ -442,17 +473,17 @@ internal static class Program
         }
     }
 
-    /// <summary>会话池（S7）与查询拦截器的原生 AOT 执行验证：池租还/复用与
-    /// 拦截器委托分派此前均无 AOT 锚点（对账缺口 r25）。</summary>
+    /// <summary>会话池（S7）与命令拦截器的原生 AOT 执行验证：池租还/复用与
+    /// 拦截器委托分派此前均无 AOT 锚点（对账缺口 r25）。7.2.0 起旧查询拦截器退役，
+    /// 锚点迁到 ICommandInterceptor（v9 删除旧接口后本锚点仍有效）。</summary>
     private static async Task VerifyPoolAndInterceptorAsync(
         DataSession<SqliteProvider> db, DbOptions options)
     {
-        var interceptor = new CountingInterceptor();
-        db.AddInterceptor(interceptor);
-        // 拦截面在 builder 执行管线（ITM-582：COUNT 族不经过 IQueryInterceptor）
+        var interceptor = new CountingCommandInterceptor();
+        db.AddCommandInterceptor(interceptor);
         _ = await db.From<AotChildEntity>().ToListAsync().ConfigureAwait(false);
-        if (interceptor.BeforeCount == 0 || interceptor.AfterCount == 0)
-            throw new InvalidOperationException("interceptor callbacks not dispatched");
+        if (interceptor.ExecutingCount == 0 || interceptor.ExecutedCount == 0)
+            throw new InvalidOperationException("command interceptor callbacks not dispatched");
 
         DataSessionPool<SqliteProvider> pool = DataSessionPool<SqliteProvider>.Create(options, maxIdleSize: 1);
         try
@@ -474,6 +505,24 @@ internal static class Program
         {
             await pool.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    /// <summary>M3/M2.1（2026-10-31）：编译查询计划与字符串重载在 Native AOT 下可用——
+    /// 两者都不走反射/表达式编译（计划参数用 Provider 静态工厂，列名用注册期静态映射）。</summary>
+    private static async Task VerifyCompiledQueryAndStringOverloadAsync(
+        DataSession<SqliteProvider> db, long id, string expectedValue)
+    {
+        using (CompiledQuery<AotEntity, SqliteProvider> plan = db.Compile<AotEntity>(
+            "SELECT id, value, version, blob, preview FROM aot_test WHERE id = @p0", "@p0"))
+        {
+            List<AotEntity> planned = await plan.ExecuteAsync([id]).ConfigureAwait(false);
+            if (planned.Count != 1 || planned[0].Value != expectedValue)
+                throw new InvalidOperationException("Compiled query failed");
+        }
+        string orderedSql = db.From<AotEntity>()
+            .Where($"id = {id}").OrderBy("Id").ToSql();
+        if (!orderedSql.Contains("ORDER BY", StringComparison.Ordinal))
+            throw new InvalidOperationException("String OrderBy overload failed");
     }
 
     /// <summary>byte[] 列的 AOT 全链验证：参数化等值过滤（含 0x00 字节）+ 物化往返 + 可空列 NULL 守卫。</summary>
@@ -518,17 +567,17 @@ internal static class Program
             throw new InvalidOperationException("[Projection] materialization failed");
     }
 
-    // 拦截器委托分派的 AOT 载体：OnError 契约为不抛（本冒烟无错误路径，空体即契约）
-    private sealed class CountingInterceptor : IQueryInterceptor
+    // 拦截器委托分派的 AOT 载体：OnFailed 契约为不抛（本冒烟无错误路径，空体即契约）
+    private sealed class CountingCommandInterceptor : ICommandInterceptor
     {
-        internal int BeforeCount;
-        internal int AfterCount;
+        internal int ExecutingCount;
+        internal int ExecutedCount;
 
-        public void OnBefore(QueryContext context) => BeforeCount++;
+        public void OnExecuting(in CommandContext context) => ExecutingCount++;
 
-        public void OnAfter(QueryContext context, TimeSpan elapsed, int rowCount) => AfterCount++;
+        public void OnExecuted(in CommandContext context, in CommandResult result) => ExecutedCount++;
 
-        public void OnError(QueryContext context, Exception exception)
+        public void OnFailed(in CommandContext context, Exception exception)
         {
         }
     }

@@ -12,7 +12,7 @@ internal sealed class CircuitBreaker
     private readonly TimeSpan _resetAfter;
 
     private int _failureCount;
-    /// <summary>开闸截止时刻（Environment.TickCount64 毫秒）——单调时钟，不受 NTP 跳变影响。
+    /// <summary>开闸截止时刻（PalORMClock.Now 毫秒）——单调时钟，不受 NTP 跳变影响。
     /// 与 CacheStore TTL 的 A5 修正同源（2026-10-22 审计 C6）。</summary>
     private long _openUntilTick;
     private bool _isOpen;
@@ -22,7 +22,7 @@ internal sealed class CircuitBreaker
     private volatile bool _isOpenFlag;
     private bool _halfOpenProbeActive;
     private long _generation;
-    /// <summary>R5：半开探针的获取时刻（Environment.TickCount64 毫秒）——探针占用超过
+    /// <summary>R5：半开探针的获取时刻（PalORMClock.Now 毫秒）——探针占用超过
     /// halfOpenSlotStaleAfter 未终结时，<see cref="Enter"/> 回收槽位，防止"调用方忘了调
     /// ReleaseCancelledProbe → 熔断器永久 Open"。-1 = 无占用探针（0 是 TickCount64 的合法启动值）。</summary>
     private long _halfOpenProbeAcquiredAt = -1;
@@ -54,19 +54,6 @@ internal sealed class CircuitBreaker
     /// <summary>当前开闸代数（只读快照）——供直接首发失败路径在不经 Enter 的情况下
     /// 记录终结结果（ResilienceExecutor.RecordDirectFailure）。</summary>
     internal long CurrentGeneration => Volatile.Read(ref _generation);
-
-    /// <summary>当前开闸截止时刻（墙钟显示，仅供诊断；判定一律用单调 tick）。</summary>
-    internal DateTime OpenUntil
-    {
-        get
-        {
-            lock (_lock)
-            {
-                long remaining = _openUntilTick - Environment.TickCount64;
-                return remaining > 0 ? DateTime.UtcNow.AddMilliseconds(remaining) : default;
-            }
-        }
-    }
 
     /// <summary>尝试进入电路——Open 态非探针请求抛 CircuitBreakerOpenException。
     /// 返回 (isHalfOpenProbe, generation, probeToken) 记录，供后续 RecordSuccess/
@@ -108,14 +95,14 @@ internal sealed class CircuitBreaker
                 }
                 else
                 {
-                    rejected = Environment.TickCount64 < _openUntilTick;
+                    rejected = PalORMClock.Now < _openUntilTick;
                 }
             }
 
             if (!rejected)
             {
                 _halfOpenProbeActive = true;
-                _halfOpenProbeAcquiredAt = Environment.TickCount64;
+                _halfOpenProbeAcquiredAt = PalORMClock.Now;
                 _halfOpenProbeToken += 1;
                 return (true, _generation, _halfOpenProbeToken);
             }
@@ -134,7 +121,7 @@ internal sealed class CircuitBreaker
     {
         long acquiredAt = _halfOpenProbeAcquiredAt;
         if (acquiredAt < 0) return true;
-        long held = Environment.TickCount64 - acquiredAt;
+        long held = PalORMClock.Now - acquiredAt;
         return held > (long)_halfOpenSlotStaleAfter.TotalMilliseconds;
     }
 
@@ -222,7 +209,7 @@ internal sealed class CircuitBreaker
             if (isHalfOpenProbe)
             {
                 _failureCount = _threshold;
-                Open(Environment.TickCount64 + (long)_resetAfter.TotalMilliseconds);
+                Open(PalORMClock.Now + (long)_resetAfter.TotalMilliseconds);
                 return;
             }
 
@@ -233,7 +220,7 @@ internal sealed class CircuitBreaker
             _failureCount += 1;
 
             if (IsEnabled && _failureCount >= _threshold)
-                Open(Environment.TickCount64 + (long)_resetAfter.TotalMilliseconds);
+                Open(PalORMClock.Now + (long)_resetAfter.TotalMilliseconds);
         }
     }
 
@@ -252,19 +239,23 @@ internal sealed class CircuitBreaker
             if (generation != _generation) return;
             if (probeToken != _halfOpenProbeToken) return;  // ITM-895：槽位已易主（stale 回收）
             ReleaseProbeSlot();
-            _openUntilTick = Environment.TickCount64;
+            _openUntilTick = PalORMClock.Now;
         }
     }
 
     /// <summary>开闸——集中写 _isOpen / _isOpenFlag / _openUntilTick / 消息缓存，保证永不漂移。
-    /// 截止时刻用单调 tick（Environment.TickCount64），不受 NTP 跳变影响。</summary>
+    /// 截止时刻用单调 tick（PalORMClock.Now），不受 NTP 跳变影响。</summary>
     private void Open(long openUntilTick)
     {
-        // P3-5：先推进代际再开闸——旧顺序在 ARM64 弱内存下可能让读者读到新代际+旧 flag，
-        // 携旧代际的成功记录在开闸后被误判为当前探测而提前关闸。
-        Volatile.Write(ref _generation, _generation + 1);
+        // DIG-C1（2026-11-24）：恢复 RES-001 声明的写序——先开闸（flag），后推进代际。
+        // P3-5 曾反转为「先 gen 后 flag」，理由是避免读者拿到新 gen + 旧 flag；但 Enter 的
+        // 读序是先 gen 后 flag，配对的是「写 flag 先于写 gen」：若 Enter 读到 flag=false，
+        // 它先读到的 gen 必然早于本次 Open 的自增（自增在 flag 写之后），陈旧记录由
+        // RecordSuccess 的 gen 核对拦下。反转后 Enter 可读到新 gen + 仍为 false 的 flag，
+        // 非探针成功以新 gen 通过核对、把刚开的闸关掉，冷却期静默失效。
         _isOpen = true;
         _isOpenFlag = true;
+        Volatile.Write(ref _generation, _generation + 1);
         _openUntilTick = openUntilTick;
         _openMessage = FormatOpenMessage(_resetAfter);
     }

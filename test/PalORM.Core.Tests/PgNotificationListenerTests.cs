@@ -250,13 +250,6 @@ internal sealed class FakePgNotificationConnection : IPgNotificationConnection
         if (BlockOpen) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
     }
 
-    public Task ListenAsync(string quotedChannel, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        ListenedChannels.Add(quotedChannel);
-        return Task.CompletedTask;
-    }
-
     // B7：合并 LISTEN——Fake 记录全部 channel（契约与逐条版一致：都进 ListenedChannels）
     public Task ListenAllAsync(IReadOnlyList<string> quotedChannels, CancellationToken cancellationToken)
     {
@@ -290,8 +283,12 @@ internal sealed class FakePgNotificationConnection : IPgNotificationConnection
         if (ProbeException is not null) throw ProbeException;
     }
 
+    internal int InfiniteWaitCalls { get; private set; }
+    internal int TimeoutWaitCalls { get; private set; }
+
     public async Task WaitAsync(CancellationToken cancellationToken)
     {
+        InfiniteWaitCalls++;
         WaitEntered.TrySetResult();
         lock (_waitGate)
         {
@@ -306,6 +303,38 @@ internal sealed class FakePgNotificationConnection : IPgNotificationConnection
                 return;
             }
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+        finally
+        {
+            lock (_waitGate) _pendingWaits--;
+        }
+    }
+
+    public async Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        TimeoutWaitCalls++;
+        WaitEntered.TrySetResult();
+        lock (_waitGate)
+        {
+            _pendingWaits++;
+            if (_pendingWaits > _maxWaitConcurrency) _maxWaitConcurrency = _pendingWaits;
+        }
+        try
+        {
+            if (WaitSteps.Count > 0)
+            {
+                await WaitSteps.Dequeue()(cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            try
+            {
+                await Task.Delay(timeout, cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
         }
         finally
         {
@@ -424,10 +453,14 @@ public sealed class PgNotificationListenerHotPathTests
         await listener.StartAsync();
         await connection.WaitEntered.Task;
         // 心跳成功不应触发重连—— DisposeCount 恒为 1（StopAsync 释放的那次）
-        await Task.Delay(400);
+        // C8（2026-12-03）：心跳通过原生 WaitAsync(TimeSpan, ct) 超时返回 false，
+        // 不再取消无超时 WaitAsync(ct) 打断健康连接。
+        await Task.Delay(250);
         await listener.StopAsync();
 
         await Assert.That(connection.DisposeCount).IsEqualTo(1);
+        await Assert.That(connection.TimeoutWaitCalls).IsGreaterThanOrEqualTo(2);
+        await Assert.That(connection.InfiniteWaitCalls).IsEqualTo(0);
     }
 
     [Test]

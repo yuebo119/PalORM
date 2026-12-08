@@ -11,34 +11,55 @@ public sealed class GridReader : IAsyncDisposable
 {
     private readonly DbDataReader _reader;
     private readonly DbCommand _command;
+    private readonly DbConnection? _connection;
+    private readonly Func<DbConnection, bool, ValueTask>? _readConnReturner;
+    private readonly IQuerySessionResilience? _session;
     private readonly SessionOperationState.SessionOperationLease _operation;
     private readonly SessionOperationState? _operationState;
     private readonly QueryObservation? _observation;
     private readonly Lock _sync = new();
-    // R3（2026-10-12）：读活动布尔 + 惰性等待 TCS（仅 Dispose 需要等待时创建）——
-    // 原 _activeRead 每结果集 new 一个 TCS，顺序消费无人等待纯属白付。
     private bool _readActive;
     private TaskCompletionSource? _readDrained;
     private Task? _disposeTask;
     private int _state;
+    private bool _healthy = true;
     private readonly bool _validateColumnOrder;
-    /// <summary>ITM-748(r20)：是否还有可用结果集。初始为 true（首个结果集就绪），
-    /// 每次成功推进 <c>NextResultAsync</c> 后按其返回值更新——越界读取明确失败，
-    /// 不再静默返回空列表（与"类型未注册即抛"的既有口径一致）。</summary>
+    private readonly bool _syncRowRead;
     private bool _hasResultSet = true;
+
+    internal readonly record struct GridReaderContext(
+        QueryObservation? Observation = null,
+        SessionOperationState.SessionOperationLease Operation = default,
+        bool ValidateColumnOrder = false,
+        SessionOperationState? OperationState = null,
+        bool SyncRowRead = false,
+        DbConnection? Connection = null,
+        Func<DbConnection, bool, ValueTask>? ReadConnReturner = null,
+        IQuerySessionResilience? Session = null);
 
     internal GridReader(DbDataReader reader, DbCommand command,
         QueryObservation? observation = null,
         SessionOperationState.SessionOperationLease operation = default,
         bool validateColumnOrder = false,
-        SessionOperationState? operationState = null)
+        SessionOperationState? operationState = null,
+        bool syncRowRead = false)
+        : this(reader, command, new GridReaderContext(
+            observation, operation, validateColumnOrder, operationState, syncRowRead))
     {
-        _validateColumnOrder = validateColumnOrder;
+    }
+
+    internal GridReader(DbDataReader reader, DbCommand command, in GridReaderContext context)
+    {
         _reader = reader;
         _command = command;
-        _operation = operation;
-        _operationState = operationState;
-        _observation = observation;
+        _observation = context.Observation;
+        _operation = context.Operation;
+        _validateColumnOrder = context.ValidateColumnOrder;
+        _operationState = context.OperationState;
+        _syncRowRead = context.SyncRowRead;
+        _connection = context.Connection;
+        _readConnReturner = context.ReadConnReturner;
+        _session = context.Session;
     }
 
     /// <summary>读取当前结果集。</summary>
@@ -56,8 +77,12 @@ public sealed class GridReader : IAsyncDisposable
         {
             EnterRead();
             entered = true;
-            if (!PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? factory))
-                throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered.");
+            // L2（2026-12-06）：优先复用 EntityInfoCache 统一强类型槽（命中零字典查找、零
+            // castclass）；无会话预热路径（直接构造的 GridReader）回退注册表字典，行为不变。
+            Func<DbDataReader, T> factory = EntityInfoCache.GetTyped<T>()?.RowFactory
+                ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
+                    ? (Func<DbDataReader, T>)rawFactory
+                    : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
             // ITM-748：越界读取明确失败，避免调用方把"无更多结果集"当成"该集合为空"
             if (!_hasResultSet)
                 throw new InvalidOperationException(
@@ -66,13 +91,15 @@ public sealed class GridReader : IAsyncDisposable
 
             ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder);
             List<T> list = await ResultListReader.ReadAllAsync(
-                _reader, (Func<DbDataReader, T>)factory, 16, ct).ConfigureAwait(false);
+                _reader, factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
 
             _hasResultSet = await _reader.NextResultAsync(ct).ConfigureAwait(false);
             return list;
         }
         catch (Exception exception)
         {
+            _healthy = false;
+            _session?.MarkConnectionPoisoned(exception);
             _observation?.Complete(exception is OperationCanceledException && ct.IsCancellationRequested
                 ? "cancelled"
                 : "error");
@@ -94,8 +121,12 @@ public sealed class GridReader : IAsyncDisposable
         {
             EnterRead();
             entered = true;
-            if (!PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? factory))
-                throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered.");
+            // L2（2026-12-06）：优先复用 EntityInfoCache 统一强类型槽（命中零字典查找、零
+            // castclass）；无会话预热路径（直接构造的 GridReader）回退注册表字典，行为不变。
+            Func<DbDataReader, T> factory = EntityInfoCache.GetTyped<T>()?.RowFactory
+                ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
+                    ? (Func<DbDataReader, T>)rawFactory
+                    : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
             // ITM-748：越界读取明确失败（同 ReadAsync）
             if (!_hasResultSet)
                 throw new InvalidOperationException(
@@ -103,8 +134,15 @@ public sealed class GridReader : IAsyncDisposable
                     "sets than read. Check the number and order of ReadFirstAsync calls against the SQL.");
 
             ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder);
-            var typedFactory = (Func<DbDataReader, T>)factory;
-            if (await _reader.ReadAsync(ct).ConfigureAwait(false))
+            Func<DbDataReader, T> typedFactory = factory;
+            // DIG-E6（2026-11-24）：与 ReadAsync 的 syncRead 分流对齐——进程内引擎首行读
+            // 同样免除驱动异步外壳开销。
+            bool hasRow;
+            if (_syncRowRead)
+                hasRow = ReadRowSynchronously(_reader, ct);
+            else
+                hasRow = await _reader.ReadAsync(ct).ConfigureAwait(false);
+            if (hasRow)
             {
                 T result = typedFactory(_reader);
                 _hasResultSet = await _reader.NextResultAsync(ct).ConfigureAwait(false);
@@ -115,6 +153,8 @@ public sealed class GridReader : IAsyncDisposable
         }
         catch (Exception exception)
         {
+            _healthy = false;
+            _session?.MarkConnectionPoisoned(exception);
             _observation?.Complete(exception is OperationCanceledException && ct.IsCancellationRequested
                 ? "cancelled"
                 : "error");
@@ -209,22 +249,21 @@ public sealed class GridReader : IAsyncDisposable
             hangException = waitFailure;
         }
         Exception? cleanupException = null;
-        try { await _reader.DisposeAsync().ConfigureAwait(false); }
-        catch (Exception exception) { cleanupException = exception; }
-
-        try { await _command.DisposeAsync().ConfigureAwait(false); }
-        catch (Exception exception)
+        cleanupException = await DisposeStepAsync(static r => r._reader.DisposeAsync(), this, cleanupException, null)
+            .ConfigureAwait(false);
+        cleanupException = await DisposeStepAsync(
+            static r => r._command.DisposeAsync(), this, cleanupException, "PalORM.CommandCleanupException")
+            .ConfigureAwait(false);
+        if (_connection is not null && _readConnReturner is not null)
         {
-            if (cleanupException is null) cleanupException = exception;
-            else cleanupException.Data["PalORM.CommandCleanupException"] = exception;
+            bool connectionHealthy = _healthy && hangException is null && cleanupException is null;
+            cleanupException = await DisposeStepAsync(
+                r => r._readConnReturner!(r._connection!, connectionHealthy),
+                this, cleanupException, "PalORM.ConnectionReturnCleanupException").ConfigureAwait(false);
         }
-
-        try { await _operation.DisposeAsync().ConfigureAwait(false); }
-        catch (Exception exception)
-        {
-            if (cleanupException is null) cleanupException = exception;
-            else cleanupException.Data["PalORM.OperationCleanupException"] = exception;
-        }
+        cleanupException = await DisposeStepAsync(
+            static r => r._operation.DisposeAsync(), this, cleanupException, "PalORM.OperationCleanupException")
+            .ConfigureAwait(false);
 
         lock (_sync) _state = 2;
         // ITM-647(r4)：挂起（等待超时）优先于清理异常抛出——它是根因
@@ -236,6 +275,24 @@ public sealed class GridReader : IAsyncDisposable
         }
 
         _observation?.Complete("success");
+    }
+
+    private static async ValueTask<Exception?> DisposeStepAsync(
+        Func<GridReader, ValueTask> step, GridReader self, Exception? existing, string? dataKey)
+    {
+        try
+        {
+            await step(self).ConfigureAwait(false);
+            return existing;
+        }
+        catch (Exception exception)
+        {
+            if (existing is null)
+                return exception;
+            if (dataKey is not null)
+                existing.Data[dataKey] = exception;
+            return existing;
+        }
     }
 
     /// <summary>有界等待活动 ReadAsync（ITM-629 单读 + ITM-647 超时转挂起异常不前置抛）。
@@ -258,5 +315,12 @@ public sealed class GridReader : IAsyncDisposable
                 + "waiting for an active ReadAsync to complete. "
                 + "Ensure all ReadAsync calls complete before disposing the GridReader.");
         }
+    }
+
+    // DIG-E6：首行读的同步叶子——与 ResultListReader.ReadSync 同构。
+    private static bool ReadRowSynchronously(System.Data.Common.DbDataReader reader, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return reader.Read();
     }
 }

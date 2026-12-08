@@ -69,7 +69,7 @@ internal static class FullPerf
         // 不能依赖本脚本的进程内变量
         File.WriteAllText(Path.Combine(reportDir, "last-startup-status.txt"), startup, new UTF8Encoding(false));
 
-        Perf.Step("[4/6] BDN 微基准（维度 1，与门禁同参 1/3/5，约 5 分钟）");
+        Perf.Step("[4/6] BDN 微基准（维度 1，与门禁同参 1/2/3）");
         stepSw = System.Diagnostics.Stopwatch.StartNew();
         // 先清结果目录——混入陈旧报告会让门禁读到截断/异构 JSON（实测先例）
         var bdnArtifacts = Path.Combine(root, "BenchmarkDotNet.Artifacts");
@@ -82,10 +82,15 @@ internal static class FullPerf
         // 2026-09-30 全面性能轮实测（修复）：BDN filter 不能带 bash 单引号——ProcessStartInfo
         // 参数串不剥引号（bash 才剥），BDN 收到字面引号报 typo 且 filter 全空；退出码必须接住，
         // 否则 BDN 失败被吞、推迟到门禁 FATAL"结果目录不存在"才暴露（B104 家族）。
+        // 2026-11-02 降参 3/5 → 2/3：门禁三条阈值里，分配（+20%）与分配比（+10%）都是确定性量，
+        // 与迭代次数无关；耗时比（+30%）是同轮比值且容差宽。省约 40~60 秒。
+        // 2026-12-06 修：757f509（P-04 长期回归）把 PalORM_Format_LongColumns 登记进基线，
+        // 但 filter 未同步，导致每轮门禁必报「结果缺失」。按方法名精确补跑，不展开整个
+        // SqlBuildBenchmarks（其余 3 个方法无基线条目，跑也不参与判定）。
         int bdnExit = Perf.RunFiltered("dotnet",
             $"run --project \"{benchDir}\" -c Release --no-build -- " +
-            "--filter *CrudBenchmarks* *OrmComparisonBenchmarks* " +
-            "--launchCount 1 --warmupCount 3 --iterationCount 5 --exporters json",
+            "--filter *CrudBenchmarks* *OrmComparisonBenchmarks* *PalORM_Format_LongColumns* " +
+            "--launchCount 1 --warmupCount 2 --iterationCount 3 --exporters json",
             Path.Combine(logDir, "bdn.log"), "Global total");
         // B131（2026-10-04 实测）：BDN filter 失配（含 glob 展开形态）时进交互/打印清单后仍退 0——
         // RunFiltered 第四参是控制台过滤正则不是失败判据，只看退出码会把零执行报成 OK。
@@ -103,7 +108,7 @@ internal static class FullPerf
             Perf.Err($"=== BDN 零执行（filter 失配/交互模式退出/job 构建失败，见 {Path.Combine(logDir, "bdn.log")}）===");
             bdnExit = 1;
         }
-        RecordInner("BDN 微基准（门禁同参 1/3/5）", stepSw);
+        RecordInner("BDN 微基准（门禁同参 1/2/3）", stepSw);
 
         Perf.Step("[5/6] 门禁判定");
         stepSw = System.Diagnostics.Stopwatch.StartNew();
