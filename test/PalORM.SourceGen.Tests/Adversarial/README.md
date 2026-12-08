@@ -8,8 +8,8 @@
 
 | 层 | 文件 | 判据 |
 |---|---|---|
-| 矩阵单元 | `SqlLexicalMatrixTests` + `SqlLexicalMatrixCases` | 合法用例零误报；非法用例命中检查码且行列正确；每个必填 (方言, 特性) 格至少 3 条合法；每个 L1-L8 至少 3 条非法 |
-| 行为对抗 | `SqlDiagnosticsAdversarialTests` | 生成器诊断定位、增量缓存重放、开关切换、段映射空白行、CRLF、重复引用去重、`.editorconfig` 通道语义 |
+| 矩阵单元 | `SqlLexicalMatrixTests` + `SqlLexicalMatrixCases` | 合法用例零误报；非法用例只命中声明码且行列正确；每个必填 (方言, 特性) 格至少 3 条合法；每个 L1-L8 至少 3 条非法；目录与必填清单双向登记（孤儿用例、重复格、未登记码均报红） |
+| 行为对抗 | `SqlDiagnosticsAdversarialTests` | 生成器诊断定位、重复运行诊断不丢失（不断言缓存命中）、开关切换、段映射空白行、CRLF、重复引用去重、`.editorconfig` 通道语义 |
 | 调用形态 | `CompileLiteralAdversarialTests` | 条件访问、Provider 别名、命名实参乱序、原始字符串/常量折叠、泛型 Provider fail-open、severity 配置 |
 | 真实 MSBuild | 仓库外临时探针（复现命令见 §6） | 061 默认阻断、`NoWarn` 关闭、`PalORMSqlChecks=off`、063 的 `.editorconfig` |
 | 门禁变异 | `doc-consistency-check --fix` 前的临时改动 | D20 四种坏输入 + 分组标题计数 + 转义竖线，必须报红后还原 |
@@ -28,8 +28,12 @@
 
 - `RequiredLegalCells` 是必填格清单。新增方言特性时同时补三条合法用例与清单条目，
   否则 `MatrixCoverage_EachRequiredCellHasThreeLegalCases` 报红。
+- 目录与清单双向登记：合法用例的 (方言, 特性) 必须在必填清单里（孤儿用例报红），
+  非法用例的检查码必须在 `RequiredInvalidCodes` 里；清单项重复也报红。
 - `RequiredInvalidCodes` 覆盖 L1-L8，每码至少三条；新增检查项必须同时补码、用例与清单。
-- 覆盖守卫的判别力由 `CoverageGuard_ReportsSyntheticGap` 锁定：把一个格缩到两条必须报缺。
+- 非法用例只允许出现声明码：额外出现其他检查码视为误报，`InvalidCases_HitExpectedCodeOnlyAtExpectedPosition` 报红。
+- 覆盖守卫的判别力由 `CoverageGuard_ReportsSyntheticGapAndPassesSyntheticFull` 锁定：
+  合成两条报缺、合成三条通过，不依赖真实目录规模。
 - 合法用例零误报是硬判据；存量 `.sql` 只作回归样本，不作误报率分母（仓库只有 3 个文件）。
 
 ## 4. 诊断通道语义（2026-12-08 真实 MSBuild 实测）

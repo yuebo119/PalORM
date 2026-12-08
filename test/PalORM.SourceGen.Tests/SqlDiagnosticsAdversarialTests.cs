@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -25,7 +24,7 @@ public sealed class SqlDiagnosticsAdversarialTests
     {
         // 引号状态互斥 + 空/纯注释输入：合法形态必须零误报。
         var issues = SqlLexicalValidator.Validate(sql, provider, lineMap: null).ToArray();
-        await Assert.That(issues.Length).IsEqualTo(0).Because(Describe(issues));
+        await Assert.That(issues.Length).IsEqualTo(0).Because(issues.Describe());
     }
 
     [Test]
@@ -37,7 +36,7 @@ public sealed class SqlDiagnosticsAdversarialTests
     {
         var issues = SqlLexicalValidator.Validate(sql, provider, lineMap: null).ToArray();
         await Assert.That(issues.Any(i => i.Code == "L2")).IsEqualTo(expectsUnclosed)
-            .Because($"{sql} 的奇偶判定错误：{Describe(issues)}");
+            .Because($"{sql} 的奇偶判定错误：{issues.Describe()}");
     }
 
     [Test]
@@ -50,7 +49,7 @@ public sealed class SqlDiagnosticsAdversarialTests
             .ToArray()
             .Where(i => i.Code is "L3" or "L4")
             .ToArray();
-        await Assert.That(issues.Length).IsEqualTo(expectedL3OrL4).Because(Describe(issues));
+        await Assert.That(issues.Length).IsEqualTo(expectedL3OrL4).Because(issues.Describe());
     }
 
     [Test]
@@ -60,7 +59,7 @@ public sealed class SqlDiagnosticsAdversarialTests
     public async Task DollarTag_Edges_DoNotProduceIssues(string sql)
     {
         var issues = SqlLexicalValidator.Validate(sql, "pg", lineMap: null).ToArray();
-        await Assert.That(issues.Length).IsEqualTo(0).Because(Describe(issues));
+        await Assert.That(issues.Length).IsEqualTo(0).Because(issues.Describe());
     }
 
     [Test]
@@ -69,7 +68,7 @@ public sealed class SqlDiagnosticsAdversarialTests
         // MySQL 合法用户变量：@'my-var'、@"my-var"、@`my-var`；引号内转义按字符串规则处理。
         const string sql = "SELECT @'my-var', @'my''var', @\"my-var\", @`my-var`";
         var issues = SqlLexicalValidator.Validate(sql, "mysql", lineMap: null).ToArray();
-        await Assert.That(issues.Length).IsEqualTo(0).Because(Describe(issues));
+        await Assert.That(issues.Length).IsEqualTo(0).Because(issues.Describe());
     }
 
     [Test]
@@ -93,9 +92,10 @@ public sealed class SqlDiagnosticsAdversarialTests
     }
 
     [Test]
-    public async Task IncrementalCache_ReplaysGeneratorDiagnostics()
+    public async Task RepeatedRuns_KeepDiagnostics()
     {
-        // 增量缓存命中时诊断必须重放，否则第二次构建静默丢失 061。
+        // 同一 driver 对同一编译连续运行两次，诊断不得丢失。本测试不声称"缓存命中"：
+        // Roslyn 公开面没有稳定的缓存命中信号，只验证可观察的重复运行行为。
         string projectDir = Path.Combine(Path.GetTempPath(), "palorm-sqlfile-adversarial");
         string fullPath = Path.Combine(projectDir, "Queries", "get.sql");
         const string source = """
@@ -234,7 +234,7 @@ public sealed class SqlDiagnosticsAdversarialTests
             .ToArray()
             .Where(issue => issue.Code == "L8")
             .ToArray();
-        await Assert.That(l8.Length).IsEqualTo(0).Because(Describe(l8));
+        await Assert.That(l8.Length).IsEqualTo(0).Because(l8.Describe());
     }
 
     [Test]
@@ -243,7 +243,7 @@ public sealed class SqlDiagnosticsAdversarialTests
         // MySQL 默认模式下 "..." 是字符串且支持反斜杠转义；\" 不应被当作闭合引号。
         const string sql = "SELECT \"a\\\"b\" AS c";
         var issues = SqlLexicalValidator.Validate(sql, "mysql", lineMap: null).ToArray();
-        await Assert.That(issues.Length).IsEqualTo(0).Because(Describe(issues));
+        await Assert.That(issues.Length).IsEqualTo(0).Because(issues.Describe());
     }
 
     [Test]
@@ -287,17 +287,11 @@ public sealed class SqlDiagnosticsAdversarialTests
         var model = new SqlFileEmitter.SqlFileMethodModel(
             "hint", null, "Queries", "Get", "q.sql", provider);
         var texts = ImmutableArray.Create(
-            new SqlFileEmitter.SqlFileContent(fullPath, Normalize(sqlContent), sqlContent));
+            new SqlFileEmitter.SqlFileContent(fullPath, SqlTestText.NormalizeNewlines(sqlContent), sqlContent));
         SqlFileEmitter.SqlFileRenderResult result =
             SqlFileEmitter.Render(model, texts, projectDir, sqlChecksEnabled: true);
         return result.Issues.ToArray().Single(i => i.Code == "L2");
     }
-
-    private static string Normalize(string content)
-        => content.Contains('\r', StringComparison.Ordinal)
-            ? content.Replace("\r\n", "\n", StringComparison.Ordinal)
-                .Replace('\r', '\n')
-            : content;
 
     private static GeneratorTestHost.GeneratorResult RunWithSql(
         string sql,
@@ -331,14 +325,16 @@ public sealed class SqlDiagnosticsAdversarialTests
             [new TestAdditionalText(fullPath, sql)],
             parseOptions: parseOptions,
             optionsProvider: configProvider);
-        driver = driver.RunGenerators(compilation);
+        driver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation, out Compilation outputCompilation, out _);
+        GeneratorDriverRunResult runResult = driver.GetRunResult();
 
         return new GeneratorTestHost.GeneratorResult(
-            compilation,
-            driver.GetRunResult().Results
+            (CSharpCompilation)outputCompilation,
+            runResult.Results
                 .SelectMany(static r => r.GeneratedSources)
                 .ToDictionary(static g => g.HintName, static g => g.SourceText.ToString(), StringComparer.Ordinal),
-            driver.GetRunResult().Diagnostics);
+            runResult.Diagnostics);
     }
 
     [Test]
@@ -361,12 +357,10 @@ public sealed class SqlDiagnosticsAdversarialTests
     public async Task ProviderQueryAsset_ForEachProvider_HasNoIssues(string provider)
     {
         // 仓库真实资产回归：ProviderQuery.sql 的三方言段分别解析后都必须零误报。
-        string projectDir = Path.Combine(RepoRoot(), "test", "PalORM.Integration.Tests");
+        string projectDir = Path.Combine(TestRepo.Root(), "test", "PalORM.Integration.Tests");
         string fullPath = Path.Combine(projectDir, "Queries", "ProviderQuery.sql");
         string original = await File.ReadAllTextAsync(fullPath);
-        string normalized = original.Contains('\r', StringComparison.Ordinal)
-            ? original.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
-            : original;
+        string normalized = SqlTestText.NormalizeNewlines(original);
         var model = new SqlFileEmitter.SqlFileMethodModel(
             "hint", null, "Queries", "Get", "Queries/ProviderQuery.sql", provider);
         var texts = ImmutableArray.Create(
@@ -376,26 +370,8 @@ public sealed class SqlDiagnosticsAdversarialTests
             SqlFileEmitter.Render(model, texts, projectDir, sqlChecksEnabled: true);
 
         await Assert.That(render.Issues.ToArray().Length).IsEqualTo(0)
-            .Because($"{provider}: {Describe(render.Issues.ToArray())}");
+            .Because($"{provider}: {render.Issues.ToArray().Describe()}");
     }
-
-    private static string RepoRoot([CallerFilePath] string testPath = "")
-    {
-        string? explicitRoot = Environment.GetEnvironmentVariable("PALORM_REPO_ROOT");
-        if (!string.IsNullOrEmpty(explicitRoot) && File.Exists(Path.Combine(explicitRoot, "PalORM.slnx")))
-            return explicitRoot;
-        string dir = Path.GetDirectoryName(testPath) ?? AppContext.BaseDirectory;
-        for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
-        {
-            if (File.Exists(Path.Combine(dir, "PalORM.slnx"))) return dir;
-            dir = Path.GetDirectoryName(dir) ?? string.Empty;
-        }
-        throw new InvalidOperationException($"无法定位仓库根（起点 {testPath}）");
-    }
-
-    private static string Describe(IEnumerable<SqlLexicalValidator.SqlIssue> issues)
-        => string.Join("; ", issues.Select(issue =>
-            $"{issue.Code}@{issue.SourceLine}:{issue.SourceColumn} {issue.Message}"));
 
     /// <summary>为 AdditionalText 提供 .editorconfig 风格选项（severity 配置按文件生效）。</summary>
     private sealed class AdditionalTextConfigOptionsProvider : AnalyzerConfigOptionsProvider

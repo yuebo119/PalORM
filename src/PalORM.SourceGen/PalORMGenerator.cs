@@ -199,7 +199,7 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                         spc.ReportDiagnostic(Diagnostic.Create(
                             SqlFileEmitter.SqlChecksDegraded,
                             CreateSqlIssueLocation(render.SqlFilePath, default),
-                            "file is larger than 256 KB, so only block-comment, quote and control-character checks ran"));
+                            "file is larger than 256 KB, so only block-comment (L1), single-quote (L2) and control-character (L7) checks ran"));
                     }
                 }
             });

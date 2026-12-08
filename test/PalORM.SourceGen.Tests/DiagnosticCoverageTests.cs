@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace PalORM.SourceGen.Tests;
 
 // P1-D（方案 §6.7 / CONTRACT-2）：诊断逐码守卫。
@@ -35,7 +33,7 @@ public sealed class DiagnosticCoverageTests
     [Test]
     public async Task AllDiagnosticIds_HaveTestReference()
     {
-        string root = RepoRoot();
+        string root = TestRepo.Root();
         HashSet<string> diagnosticIds = CollectDiagnosticIds(root);
         HashSet<string> testedIds = CollectTestedIds(root);
 
@@ -51,7 +49,7 @@ public sealed class DiagnosticCoverageTests
     {
         // 方案 §5.5/T8：SupportedDiagnostics 是手工数组，063 漏加时诊断不触发而覆盖测试
         // 仍可能因测试源码引用了 ID 字面量而保持绿色（假绿）。集合断言锁定注册完整性。
-        string root = RepoRoot();
+        string root = TestRepo.Root();
         HashSet<string> analyzerSourceIds = CollectAnalyzerSourceIds(root);
         HashSet<string> supported =
             [.. new PalORMAnalyzer().SupportedDiagnostics.Select(static descriptor => descriptor.Id)];
@@ -80,20 +78,6 @@ public sealed class DiagnosticCoverageTests
         HashSet<string> tested = [.. ids.Where(static id => id != "PALORM046")];
         List<string> uncovered = [.. DiagnosticCoverage.FindUncovered(ids, tested, Exemptions)];
         await Assert.That(string.Join(",", uncovered)).IsEqualTo("PALORM046");
-    }
-
-    private static string RepoRoot([CallerFilePath] string testPath = "")
-    {
-        string? explicitRoot = Environment.GetEnvironmentVariable("PALORM_REPO_ROOT");
-        if (!string.IsNullOrEmpty(explicitRoot) && File.Exists(Path.Combine(explicitRoot, "PalORM.slnx")))
-            return explicitRoot;
-        string dir = Path.GetDirectoryName(testPath) ?? AppContext.BaseDirectory;
-        for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
-        {
-            if (File.Exists(Path.Combine(dir, "PalORM.slnx"))) return dir;
-            dir = Path.GetDirectoryName(dir) ?? string.Empty;
-        }
-        throw new InvalidOperationException($"无法定位仓库根（起点 {testPath}）");
     }
 
     /// <summary>源码侧 ID：只认双引号字符串字面量里的 PALORMxxx（描述符 id 的写法）。

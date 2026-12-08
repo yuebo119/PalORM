@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using PalORM;
 
@@ -23,7 +22,7 @@ public sealed class SqlLexicalValidatorTests
         var issues = SqlLexicalValidator.Validate(sql, provider, lineMap: null).ToArray();
 
         await Assert.That(issues.Length).IsEqualTo(0)
-            .Because($"合法语料零误报是硬判据（{fileName}；实际：{Describe(issues)}）");
+            .Because($"合法语料零误报是硬判据（{fileName}；实际：{issues.Describe()}）");
     }
 
     [Test]
@@ -61,7 +60,7 @@ public sealed class SqlLexicalValidatorTests
             .ToArray();
 
         await Assert.That(matches.Length).IsGreaterThan(0)
-            .Because($"应命中 {code}；实际：{Describe(SqlLexicalValidator.Validate(sql, provider, lineMap: null).ToArray())}");
+            .Because($"应命中 {code}；实际：{SqlLexicalValidator.Validate(sql, provider, lineMap: null).ToArray().Describe()}");
         await Assert.That(matches[0].SourceLine).IsEqualTo(expectedLine);
         await Assert.That(matches[0].SourceColumn).IsEqualTo(expectedColumn);
     }
@@ -126,7 +125,7 @@ public sealed class SqlLexicalValidatorTests
     {
         const string sql = "SELECT @p0, @_x, @>, @?, @@version, @-1, @ 1, @user";
         var issues = SqlLexicalValidator.Validate(sql, "mysql", lineMap: null).ToArray();
-        await Assert.That(issues.Length).IsEqualTo(0).Because(Describe(issues));
+        await Assert.That(issues.Length).IsEqualTo(0).Because(issues.Describe());
     }
 
     [Test]
@@ -134,7 +133,7 @@ public sealed class SqlLexicalValidatorTests
     {
         const string sql = "SELECT '@1' AS a; -- @$\n/* @% */ SELECT 1";
         var issues = SqlLexicalValidator.Validate(sql, null, lineMap: null).ToArray();
-        await Assert.That(issues.Length).IsEqualTo(0).Because(Describe(issues));
+        await Assert.That(issues.Length).IsEqualTo(0).Because(issues.Describe());
     }
 
     [Test]
@@ -142,7 +141,7 @@ public sealed class SqlLexicalValidatorTests
     {
         const string sql = "SELECT '(' AS a, ')' AS b; -- (\n/* ) */ SELECT (1 + 2) AS c";
         var issues = SqlLexicalValidator.Validate(sql, null, lineMap: null).ToArray();
-        await Assert.That(issues.Length).IsEqualTo(0).Because(Describe(issues));
+        await Assert.That(issues.Length).IsEqualTo(0).Because(issues.Describe());
     }
 
     [Test]
@@ -236,9 +235,9 @@ public sealed class SqlLexicalValidatorTests
         ];
         foreach (string relative in files)
         {
-            string sql = await File.ReadAllTextAsync(Path.Combine(RepoRoot(), relative));
+            string sql = await File.ReadAllTextAsync(Path.Combine(TestRepo.Root(), relative));
             var issues = SqlLexicalValidator.Validate(sql, null, lineMap: null).ToArray();
-            await Assert.That(issues.Length).IsEqualTo(0).Because($"{relative}: {Describe(issues)}");
+            await Assert.That(issues.Length).IsEqualTo(0).Because($"{relative}: {issues.Describe()}");
         }
     }
 
@@ -256,15 +255,15 @@ public sealed class SqlLexicalValidatorTests
                 string sql = block.Groups["body"].Value;
                 var issues = SqlLexicalValidator.Validate(sql, null, lineMap: null).ToArray();
                 if (issues.Length > 0)
-                    issuesByFile.Add($"{Path.GetFileName(file)}: {Describe(issues)}");
+                    issuesByFile.Add($"{Path.GetFileName(file)}: {issues.Describe()}");
             }
         }
         await Assert.That(string.Join(" | ", issuesByFile)).IsEmpty();
     }
 
-    private static IEnumerable<string> EnumerateDocumentation([CallerFilePath] string testPath = "")
+    private static IEnumerable<string> EnumerateDocumentation()
     {
-        string root = RepoRoot(testPath);
+        string root = TestRepo.Root();
         if (Directory.Exists(Path.Combine(root, "docs")))
         {
             foreach (string file in Directory.EnumerateFiles(Path.Combine(root, "docs"), "*.md", SearchOption.AllDirectories))
@@ -277,24 +276,39 @@ public sealed class SqlLexicalValidatorTests
         }
     }
 
-    private static string CorpusDirectory([CallerFilePath] string testPath = "")
-        => Path.Combine(RepoRoot(testPath), "test", "PalORM.SourceGen.Tests", "TestData", "SqlLexical");
-
-    private static string RepoRoot([CallerFilePath] string testPath = "")
+    [Test]
+    public async Task LargeFileMode_OnlyReportsL1L2L7()
     {
-        string? explicitRoot = Environment.GetEnvironmentVariable("PALORM_REPO_ROOT");
-        if (!string.IsNullOrEmpty(explicitRoot) && File.Exists(Path.Combine(explicitRoot, "PalORM.slnx")))
-            return explicitRoot;
-        string dir = Path.GetDirectoryName(testPath) ?? AppContext.BaseDirectory;
-        for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
+        // 方案 §4.6：大文件降级只保留 L1/L2/L7；L3/L4/L5/L6/L8 不再上报
+        //（状态机仍进入字符串/注释状态，避免其内容污染 L1/L2/L7）。
+        await AssertLargeModeCodeAsync("SELECT /* open", null, "L1");
+        await AssertLargeModeCodeAsync("SELECT 'open", null, "L2");
+        await AssertLargeModeCodeAsync("SELECT\u0001", null, "L7");
+
+        foreach ((string sql, string? provider) in (ValueTuple<string, string?>[])
+        [
+            ("SELECT \"open", null),
+            ("SELECT `open", "mysql"),
+            ("SELECT (1", null),
+            ("SELECT 1)", null),
+            ("SELECT $$open", "pg"),
+            ("SELECT @1", null),
+        ])
         {
-            if (File.Exists(Path.Combine(dir, "PalORM.slnx"))) return dir;
-            dir = Path.GetDirectoryName(dir) ?? string.Empty;
+            var issues = SqlLexicalValidator.Validate(
+                sql, provider, lineMap: null, largeFileMode: true).ToArray();
+            await Assert.That(issues.Length).IsEqualTo(0).Because($"{sql}: {issues.Describe()}");
         }
-        throw new InvalidOperationException($"无法定位仓库根（起点 {testPath}）");
     }
 
-    private static string Describe(IReadOnlyList<SqlLexicalValidator.SqlIssue> issues)
-        => string.Join("; ", issues.Select(issue =>
-            $"{issue.Code}@{issue.SourceLine}:{issue.SourceColumn} {issue.Message}"));
+    private static async Task AssertLargeModeCodeAsync(string sql, string? provider, string code)
+    {
+        var issues = SqlLexicalValidator.Validate(
+            sql, provider, lineMap: null, largeFileMode: true).ToArray();
+        await Assert.That(issues.Length).IsEqualTo(1);
+        await Assert.That(issues[0].Code).IsEqualTo(code);
+    }
+
+    private static string CorpusDirectory()
+        => Path.Combine(TestRepo.Root(), "test", "PalORM.SourceGen.Tests", "TestData", "SqlLexical");
 }

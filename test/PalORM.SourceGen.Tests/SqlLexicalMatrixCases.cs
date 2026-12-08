@@ -118,32 +118,32 @@ internal static class SqlLexicalMatrixCases
         Case("ansi.placeholder.3", "ansi", "placeholder", """SELECT @_x;"""),
 
         // ── 非法样本：每个检查项至少 3 条 ──
-        Invalid("invalid.L1.1", "ansi", null, "block-comment", "SELECT 1 /* open", "L1", 0, 9),
-        Invalid("invalid.L1.2", "pg", "pg", "block-comment", "/* a\nb", "L1", 0, 0),
-        Invalid("invalid.L1.3", "mysql", "mysql", "block-comment", "SELECT /* x", "L1", 0, 7),
-        Invalid("invalid.L2.1", "ansi", null, "sq-doubled", "SELECT 'open", "L2", 0, 7),
-        Invalid("invalid.L2.2", "ansi", null, "sq-doubled", "SELECT 'a\nb", "L2", 0, 7),
-        Invalid("invalid.L2.3", "pg", "pg", "sq-backslash", "SELECT E'open", "L2", 0, 8),
-        Invalid("invalid.L3.1", "ansi", null, "dq-delimiter", "SELECT \"open", "L3", 0, 7),
-        Invalid("invalid.L3.2", "ansi", null, "dq-delimiter", "SELECT \"a\nb", "L3", 0, 7),
-        Invalid("invalid.L3.3", "ansi", null, "dq-delimiter", "SELECT \"a\"\"b", "L3", 0, 7),
-        Invalid("invalid.L4.1", "mysql", "mysql", "backtick", "SELECT `open", "L4", 0, 7),
-        Invalid("invalid.L4.2", "sqlite", "sqlite", "backtick", "SELECT `a\nb", "L4", 0, 7),
-        Invalid("invalid.L4.3", "mysql", "mysql", "backtick", "SELECT `a``b", "L4", 0, 7),
-        Invalid("invalid.L5.1", "ansi", null, "paren", "SELECT (1", "L5", 0, 7),
-        Invalid("invalid.L5.2", "ansi", null, "paren", "SELECT 1)", "L5", 0, 8),
-        Invalid("invalid.L5.3", "ansi", null, "paren", "SELECT ((1)", "L5", 0, 7),
-        Invalid("invalid.L6.1", "pg", "pg", "dollar-quote", "SELECT $$open", "L6", 0, 7),
-        Invalid("invalid.L6.2", "pg", "pg", "dollar-quote", "SELECT $tag$open", "L6", 0, 7),
-        Invalid("invalid.L6.3", "pg", "pg", "dollar-quote", "SELECT $a$x$b$", "L6", 0, 7),
-        Invalid("invalid.L7.1", "ansi", null, "control-char", "SELECT\v 1", "L7", 0, 6),
-        Invalid("invalid.L7.2", "ansi", null, "control-char", "SELECT 1\u0001", "L7", 0, 8),
-        Invalid("invalid.L7.3", "ansi", null, "control-char", "SELECT\u0085", "L7", 0, 6),
-        Invalid("invalid.L8.1", "ansi", null, "placeholder", "SELECT @1", "L8", 0, 7),
-        Invalid("invalid.L8.2", "ansi", null, "placeholder", "SELECT @", "L8", 0, 7),
-        Invalid("invalid.L8.3", "ansi", null, "placeholder", "SELECT @$x", "L8", 0, 7),
-        Invalid("invalid.L8.4", "mysql", "mysql", "placeholder", "SELECT @1", "L8", 0, 7),
-        Invalid("invalid.L8.5", "sqlite", "sqlite", "placeholder", "SELECT @1", "L8", 0, 7),
+        Invalid("invalid.L1.1", "ansi", "block-comment", "SELECT 1 /* open", "L1", 0, 9),
+        Invalid("invalid.L1.2", "pg", "block-comment", "/* a\nb", "L1", 0, 0),
+        Invalid("invalid.L1.3", "mysql", "block-comment", "SELECT /* x", "L1", 0, 7),
+        Invalid("invalid.L2.1", "ansi", "sq-doubled", "SELECT 'open", "L2", 0, 7),
+        Invalid("invalid.L2.2", "ansi", "sq-doubled", "SELECT 'a\nb", "L2", 0, 7),
+        Invalid("invalid.L2.3", "pg", "sq-backslash", "SELECT E'open", "L2", 0, 8),
+        Invalid("invalid.L3.1", "ansi", "dq-delimiter", "SELECT \"open", "L3", 0, 7),
+        Invalid("invalid.L3.2", "ansi", "dq-delimiter", "SELECT \"a\nb", "L3", 0, 7),
+        Invalid("invalid.L3.3", "ansi", "dq-delimiter", "SELECT \"a\"\"b", "L3", 0, 7),
+        Invalid("invalid.L4.1", "mysql", "backtick", "SELECT `open", "L4", 0, 7),
+        Invalid("invalid.L4.2", "sqlite", "backtick", "SELECT `a\nb", "L4", 0, 7),
+        Invalid("invalid.L4.3", "mysql", "backtick", "SELECT `a``b", "L4", 0, 7),
+        Invalid("invalid.L5.1", "ansi", "paren", "SELECT (1", "L5", 0, 7),
+        Invalid("invalid.L5.2", "ansi", "paren", "SELECT 1)", "L5", 0, 8),
+        Invalid("invalid.L5.3", "ansi", "paren", "SELECT ((1)", "L5", 0, 7),
+        Invalid("invalid.L6.1", "pg", "dollar-quote", "SELECT $$open", "L6", 0, 7),
+        Invalid("invalid.L6.2", "pg", "dollar-quote", "SELECT $tag$open", "L6", 0, 7),
+        Invalid("invalid.L6.3", "pg", "dollar-quote", "SELECT $a$x$b$", "L6", 0, 7),
+        Invalid("invalid.L7.1", "ansi", "control-char", "SELECT\v 1", "L7", 0, 6),
+        Invalid("invalid.L7.2", "ansi", "control-char", "SELECT 1\u0001", "L7", 0, 8),
+        Invalid("invalid.L7.3", "ansi", "control-char", "SELECT\u0085", "L7", 0, 6),
+        Invalid("invalid.L8.1", "ansi", "placeholder", "SELECT @1", "L8", 0, 7),
+        Invalid("invalid.L8.2", "ansi", "placeholder", "SELECT @", "L8", 0, 7),
+        Invalid("invalid.L8.3", "ansi", "placeholder", "SELECT @$x", "L8", 0, 7),
+        Invalid("invalid.L8.4", "mysql", "placeholder", "SELECT @1", "L8", 0, 7),
+        Invalid("invalid.L8.5", "sqlite", "placeholder", "SELECT @1", "L8", 0, 7),
     ];
 
     /// <summary>矩阵必填格（方言, 特性）：每格至少 3 条合法样本。</summary>
@@ -165,14 +165,15 @@ internal static class SqlLexicalMatrixCases
     internal static readonly string[] RequiredInvalidCodes = ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"];
 
     private static SqlLexicalCase Case(string id, string dialect, string feature, string sql)
-        => new(id, dialect, dialect == "ansi" ? null : dialect, feature, sql);
+        => new(id, dialect, ProviderFor(dialect), feature, sql);
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
-        "S107:MethodsShouldNotHaveTooManyParameters",
-        Justification = "用例目录构造器：参数即表格列（id/方言/Provider/特性/SQL/码/行/列），"
-            + "拆成对象反而让 80+ 条数据行不可读。")]
     private static SqlLexicalCase Invalid(
-        string id, string dialect, string? provider, string feature, string sql,
+        string id, string dialect, string feature, string sql,
         string code, int line, int column)
-        => new(id, dialect, provider, feature, sql, code, line, column);
+        => new(id, dialect, ProviderFor(dialect), feature, sql, code, line, column);
+
+    /// <summary>方言到词法器 Provider 的唯一映射（ansi 表示未指定）。Case/Invalid 共用，
+    /// 避免两个构造器各写一份导致漂移。</summary>
+    private static string? ProviderFor(string dialect)
+        => dialect == "ansi" ? null : dialect;
 }

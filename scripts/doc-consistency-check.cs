@@ -687,9 +687,10 @@ if (Directory.Exists("src/PalORM.SourceGen"))
         }
     }
 }
-// 判别力自检：注释里的 ID 不计入（与 DiagnosticCoverageTests 同口径）。
+// 判别力自检：行注释与块注释里的 ID 都不计入（与 DiagnosticCoverageTests 同口径）。
 var d17Probe = new HashSet<string>(
-    ExtractSourceDiagnosticIds("// \"PALORM999\"\nnew(\"PALORM001\")"), StringComparer.Ordinal);
+    ExtractSourceDiagnosticIds(
+        "// \"PALORM999\"\n/* \"PALORM998\" */\nnew(\"PALORM001\")"), StringComparer.Ordinal);
 if (d17Probe.Count != 1 || !d17Probe.Contains("PALORM001"))
 {
     Fail("D17 自检失败：注释中的诊断 ID 被计入源码集合（应只认代码里的字符串字面量）");
@@ -943,17 +944,45 @@ return failed > 0 ? 1 : 0;
 
 // ── 辅助 ──
 
-/// <summary>源码诊断 ID 提取：剥离 // 行注释后只认双引号字面量里的 PALORMxxx。
-/// 注释中的 ID（如临时注释掉的描述符）不得进入 D17/D20 集合，否则计数与文档断言被污染。</summary>
+/// <summary>源码诊断 ID 提取：剥离 // 行注释与 /* */ 块注释后，只认双引号字面量里的
+/// PALORMxxx。注释中的 ID（如临时注释掉的描述符）不得进入 D17/D20 集合，否则计数与
+/// 文档断言被污染。字符串字面量保留（ID 本身就在字符串里）。</summary>
 static IEnumerable<string> ExtractSourceDiagnosticIds(string text)
 {
-    foreach (string line in text.Split('\n'))
+    var code = new StringBuilder(text.Length);
+    bool inBlockComment = false;
+    for (int i = 0; i < text.Length; i++)
     {
-        int comment = line.IndexOf("//", StringComparison.Ordinal);
-        string code = comment >= 0 ? line[..comment] : line;
-        foreach (Match match in Regex.Matches(code, @"""PALORM(\d{3})"""))
-            yield return $"PALORM{match.Groups[1].Value}";
+        char ch = text[i];
+        if (inBlockComment)
+        {
+            if (ch == '*' && i + 1 < text.Length && text[i + 1] == '/')
+            {
+                inBlockComment = false;
+                i++;
+            }
+            continue;
+        }
+        if (ch == '/' && i + 1 < text.Length)
+        {
+            if (text[i + 1] == '/')
+            {
+                while (i < text.Length && text[i] != '\n') i++;
+                code.Append('\n');
+                continue;
+            }
+            if (text[i + 1] == '*')
+            {
+                inBlockComment = true;
+                i++;
+                continue;
+            }
+        }
+        code.Append(ch);
     }
+
+    foreach (Match match in Regex.Matches(code.ToString(), @"""PALORM(\d{3})"""))
+        yield return $"PALORM{match.Groups[1].Value}";
 }
 
 /// <summary>D20 区间展开：PALORM008-010 → 008/009/010（闭区间）；单 ID 原样返回。</summary>

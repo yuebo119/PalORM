@@ -222,12 +222,12 @@ internal static class SqlLexicalValidator
                             }
                             break;
 
-                        case '(':
+                        case '(' when !largeFileMode:
                             (parenStack ??= []).Add(i);
                             i++;
                             break;
 
-                        case ')':
+                        case ')' when !largeFileMode:
                             if (parenStack is null || parenStack.Count == 0)
                             {
                                 Add(ref issues, sql, lineStarts, lineMap, i, 1, "L5",
@@ -364,11 +364,11 @@ internal static class SqlLexicalValidator
                 Add(ref issues, sql, lineStarts, lineMap, delimiterStart, 1, "L2",
                     "SQL single-quoted string is not closed.");
                 break;
-            case LexState.DoubleQuote:
+            case LexState.DoubleQuote when !largeFileMode:
                 Add(ref issues, sql, lineStarts, lineMap, delimiterStart, 1, "L3",
                     "SQL double-quoted identifier/string is not closed.");
                 break;
-            case LexState.Backtick:
+            case LexState.Backtick when !largeFileMode:
                 Add(ref issues, sql, lineStarts, lineMap, delimiterStart, 1, "L4",
                     "SQL backtick-quoted identifier is not closed.");
                 break;
@@ -376,13 +376,13 @@ internal static class SqlLexicalValidator
                 Add(ref issues, sql, lineStarts, lineMap, delimiterStart, 1, "L1",
                     "SQL block comment is not closed.");
                 break;
-            case LexState.DollarQuote:
+            case LexState.DollarQuote when !largeFileMode:
                 Add(ref issues, sql, lineStarts, lineMap, delimiterStart, 1, "L6",
                     "SQL dollar-quoted string is not closed.");
                 break;
         }
 
-        if (parenStack is { Count: > 0 })
+        if (!largeFileMode && parenStack is { Count: > 0 })
         {
             Add(ref issues, sql, lineStarts, lineMap, parenStack[0], 1, "L5",
                 "SQL has " + parenStack.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)

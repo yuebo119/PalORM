@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace PalORM.SourceGen.Tests;
 
 /// <summary>方案 §5.2/§5.4：三个裸串入口的统一注入责任契约段（T7）。
@@ -15,7 +13,7 @@ public sealed class UnsafeSqlEntryContractTests
         "public QueryBuilder<T> UnsafeWindowOver(string func, string over)")]
     public async Task EntryXmlDoc_HasInjectionResponsibilityRemarks(string file, string signature)
     {
-        string doc = DocCommentFor(Path.Combine(RepoRoot(), file), signature);
+        string doc = DocCommentFor(Path.Combine(TestRepo.Root(), file), signature);
 
         await Assert.That(doc).IsNotEmpty()
             .Because($"{signature} 必须有紧邻的 XML doc");
@@ -28,8 +26,8 @@ public sealed class UnsafeSqlEntryContractTests
     [Test]
     public async Task Readme_HasRawStringEntrySecuritySection()
     {
-        string zh = await File.ReadAllTextAsync(Path.Combine(RepoRoot(), "README.md"));
-        string en = await File.ReadAllTextAsync(Path.Combine(RepoRoot(), "README.en.md"));
+        string zh = await File.ReadAllTextAsync(Path.Combine(TestRepo.Root(), "README.md"));
+        string en = await File.ReadAllTextAsync(Path.Combine(TestRepo.Root(), "README.en.md"));
 
         await Assert.That(zh).Contains("裸串入口与安全用法");
         await Assert.That(en).Contains("Raw-string entry points and safe usage");
@@ -56,19 +54,5 @@ public sealed class UnsafeSqlEntryContractTests
         }
         doc.Reverse();
         return string.Join("\n", doc);
-    }
-
-    private static string RepoRoot([CallerFilePath] string testPath = "")
-    {
-        string? explicitRoot = Environment.GetEnvironmentVariable("PALORM_REPO_ROOT");
-        if (!string.IsNullOrEmpty(explicitRoot) && File.Exists(Path.Combine(explicitRoot, "PalORM.slnx")))
-            return explicitRoot;
-        string dir = Path.GetDirectoryName(testPath) ?? AppContext.BaseDirectory;
-        for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
-        {
-            if (File.Exists(Path.Combine(dir, "PalORM.slnx"))) return dir;
-            dir = Path.GetDirectoryName(dir) ?? string.Empty;
-        }
-        throw new InvalidOperationException($"无法定位仓库根（起点 {testPath}）");
     }
 }

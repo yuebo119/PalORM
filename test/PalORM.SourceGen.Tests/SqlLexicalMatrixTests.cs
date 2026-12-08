@@ -1,9 +1,9 @@
 namespace PalORM.SourceGen.Tests;
 
 /// <summary>矩阵驱动的词法器标准测试（方案 §4.2/§4.3/§4.7）。
-/// <para>三个断言面：合法用例零误报；非法用例命中检查码且行列正确；矩阵覆盖完整
-/// （每方言特性至少 3 条合法、每个 L1-L8 至少 3 条非法）。覆盖守卫自带判别力自检，
-/// 合成缺口必须报红。新增检查项或方言时，补用例与 RequiredLegalCells 即可。</para></summary>
+/// <para>四个断言面：合法用例零误报；非法用例只命中声明码且行列正确；矩阵覆盖完整
+/// （每方言特性至少 3 条合法、每个 L1-L8 至少 3 条非法）；目录与必填清单双向登记
+/// （无孤儿用例、无重复清单项）。覆盖守卫自带正反两向判别力自检。</para></summary>
 public sealed class SqlLexicalMatrixTests
 {
     [Test]
@@ -14,21 +14,27 @@ public sealed class SqlLexicalMatrixTests
         {
             var issues = SqlLexicalValidator.Validate(testCase.Sql, testCase.Provider, lineMap: null).ToArray();
             if (issues.Length > 0)
-                failures.Add($"{testCase.Id}: {Describe(issues)}");
+                failures.Add($"{testCase.Id}: {issues.Describe()}");
         }
         await Assert.That(string.Join(" | ", failures)).IsEmpty();
     }
 
     [Test]
-    public async Task InvalidCases_HitExpectedCodeAtLineAndColumn()
+    public async Task InvalidCases_HitExpectedCodeOnlyAtExpectedPosition()
     {
         var failures = new List<string>();
         foreach (SqlLexicalCase testCase in SqlLexicalMatrixCases.Cases.Where(static c => !c.Legal))
         {
-            var matches = SqlLexicalValidator.Validate(testCase.Sql, testCase.Provider, lineMap: null)
-                .ToArray()
-                .Where(issue => issue.Code == testCase.ExpectedCode)
-                .ToArray();
+            var issues = SqlLexicalValidator.Validate(testCase.Sql, testCase.Provider, lineMap: null).ToArray();
+            var unexpected = issues.Where(issue => issue.Code != testCase.ExpectedCode).ToArray();
+            if (unexpected.Length > 0)
+            {
+                failures.Add(
+                    $"{testCase.Id}: 除 {testCase.ExpectedCode} 外还报出 "
+                    + string.Join(",", unexpected.Select(static i => i.Code).Distinct(StringComparer.Ordinal)));
+            }
+
+            var matches = issues.Where(issue => issue.Code == testCase.ExpectedCode).ToArray();
             if (matches.Length == 0)
             {
                 failures.Add($"{testCase.Id}: 未命中 {testCase.ExpectedCode}");
@@ -66,33 +72,35 @@ public sealed class SqlLexicalMatrixTests
     }
 
     [Test]
-    public async Task Catalog_IdsAreUniqueAndDialectsAreConsistent()
+    public async Task Catalog_IsBidirectionallyRegisteredAndConsistent()
     {
         var failures = new List<string>();
-        var duplicates = SqlLexicalMatrixCases.Cases
-            .GroupBy(static c => c.Id, StringComparer.Ordinal)
-            .Where(static group => group.Count() > 1)
-            .Select(static group => $"ID 重复: {group.Key}");
-        failures.AddRange(duplicates);
-        var inconsistent = SqlLexicalMatrixCases.Cases
-            .Where(static c => c.Provider != (c.Dialect == "ansi" ? null : c.Dialect))
-            .Select(static c =>
-                $"{c.Id}: Provider {c.Provider ?? "null"} 与方言 {c.Dialect} 不一致");
-        failures.AddRange(inconsistent);
+        var requiredCells = new HashSet<(string Dialect, string Feature)>(
+            SqlLexicalMatrixCases.RequiredLegalCells);
+        CheckRequiredLists(failures, requiredCells);
+        foreach (SqlLexicalCase testCase in SqlLexicalMatrixCases.Cases)
+            failures.AddRange(CheckCatalogCase(testCase, requiredCells));
+        failures.AddRange(FindDuplicateIds());
         await Assert.That(string.Join(" | ", failures)).IsEmpty();
     }
 
     [Test]
-    public async Task CoverageGuard_ReportsSyntheticGap()
+    public async Task CoverageGuard_ReportsSyntheticGapAndPassesSyntheticFull()
     {
-        // 判别力自检：把一个必填格人为缩到 2 条，守卫必须报出缺口。
-        var synthetic = SqlLexicalMatrixCases.Cases
-            .Where(static c => c.Legal && c.Dialect == "pg" && c.Feature == "sq-backslash")
-            .Take(2)
-            .ToArray();
-        var missing = FindMissingCoverage(synthetic, [("pg", "sq-backslash")], minimum: 3);
+        // 判别力自检：合成两条必须报缺，合成三条必须通过。不依赖真实目录规模，
+        // 避免目录增长/裁剪让自检退化为恒真。
+        (string Dialect, string Feature)[] cell = [("pg", "sq-backslash")];
+        SqlLexicalCase[] two =
+        [
+            new("synthetic.1", "pg", "pg", "sq-backslash", "SELECT 1"),
+            new("synthetic.2", "pg", "pg", "sq-backslash", "SELECT 2"),
+        ];
+        var missing = FindMissingCoverage(two, cell, minimum: 3);
         await Assert.That(missing.Count).IsEqualTo(1);
         await Assert.That(missing[0]).Contains("2 < 3");
+
+        SqlLexicalCase[] three = [.. two, new SqlLexicalCase("synthetic.3", "pg", "pg", "sq-backslash", "SELECT 3")];
+        await Assert.That(FindMissingCoverage(three, cell, minimum: 3).Count).IsEqualTo(0);
     }
 
     private static List<string> FindMissingCoverage(
@@ -110,7 +118,51 @@ public sealed class SqlLexicalMatrixTests
         return missing;
     }
 
-    private static string Describe(IEnumerable<SqlLexicalValidator.SqlIssue> issues)
-        => string.Join("; ", issues.Select(issue =>
-            $"{issue.Code}@{issue.SourceLine}:{issue.SourceColumn} {issue.Message}"));
+    private static void CheckRequiredLists(
+        List<string> failures, HashSet<(string Dialect, string Feature)> requiredCells)
+    {
+        if (requiredCells.Count != SqlLexicalMatrixCases.RequiredLegalCells.Length)
+            failures.Add("RequiredLegalCells 存在重复格");
+        if (SqlLexicalMatrixCases.RequiredInvalidCodes.Distinct(StringComparer.Ordinal).Count()
+            != SqlLexicalMatrixCases.RequiredInvalidCodes.Length)
+        {
+            failures.Add("RequiredInvalidCodes 存在重复码");
+        }
+    }
+
+    private static List<string> CheckCatalogCase(
+        SqlLexicalCase testCase, HashSet<(string Dialect, string Feature)> requiredCells)
+    {
+        var failures = new List<string>();
+        if (!KnownDialects.Contains(testCase.Dialect, StringComparer.Ordinal))
+            failures.Add($"{testCase.Id}: 未知方言 '{testCase.Dialect}'");
+        if (string.IsNullOrWhiteSpace(testCase.Id) || string.IsNullOrWhiteSpace(testCase.Feature))
+            failures.Add($"{testCase.Id}: Id/Feature 不能为空");
+        if (testCase.Provider != (testCase.Dialect == "ansi" ? null : testCase.Dialect))
+            failures.Add($"{testCase.Id}: Provider {testCase.Provider ?? "null"} 与方言 {testCase.Dialect} 不一致");
+
+        if (testCase.Legal)
+        {
+            if (!requiredCells.Contains((testCase.Dialect, testCase.Feature)))
+                failures.Add($"{testCase.Id}: 合法用例的 (方言,特性) 未在 RequiredLegalCells 登记（孤儿用例）");
+            return failures;
+        }
+
+        if (string.IsNullOrEmpty(testCase.ExpectedCode)
+            || !SqlLexicalMatrixCases.RequiredInvalidCodes.Contains(testCase.ExpectedCode, StringComparer.Ordinal))
+        {
+            failures.Add($"{testCase.Id}: 非法用例的检查码 '{testCase.ExpectedCode}' 未在 RequiredInvalidCodes 登记");
+        }
+        if (testCase.ExpectedLine < 0 || testCase.ExpectedColumn < 0)
+            failures.Add($"{testCase.Id}: 期望行列不能为负");
+        return failures;
+    }
+
+    private static IEnumerable<string> FindDuplicateIds()
+        => SqlLexicalMatrixCases.Cases
+            .GroupBy(static c => c.Id, StringComparer.Ordinal)
+            .Where(static group => group.Count() > 1)
+            .Select(static group => $"ID 重复: {group.Key}");
+
+    private static readonly string[] KnownDialects = ["pg", "mysql", "sqlite", "ansi"];
 }
