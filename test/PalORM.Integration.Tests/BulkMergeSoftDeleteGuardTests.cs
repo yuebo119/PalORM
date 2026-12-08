@@ -50,6 +50,9 @@ public sealed class BulkMergeSoftDeleteGuardTests
                 .Where($"id = {1L}").FirstOrDefaultAsync();
             await Assert.That(resurrected).IsNotNull();
             await Assert.That(resurrected!.Label).IsEqualTo("repaired");
+            // "显式复活"必须验证 deleted_at 被写回 null；只断 label 时"行仍软删但 label 变了"
+            // 也会通过（2026-12-08 审计发现的弱断言）。
+            await Assert.That(resurrected.DeletedAt).IsNull();
         }
         finally
         {

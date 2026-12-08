@@ -96,7 +96,7 @@ public sealed class DiagnosticCoverageTests
         // 一个单方法引用无法同时证明触发与不触发。要求每个 ID 至少两个独立 [Test] 方法引用。
         string root = TestRepo.Root();
         HashSet<string> diagnosticIds = CollectDiagnosticIds(root);
-        Dictionary<string, HashSet<string>> references = CollectTestMethodsById(root);
+        Dictionary<string, MethodCoverage> references = CollectTestMethodsById(root);
 
         List<string> thin = FindThinCoverage(diagnosticIds, references, minimum: 2);
         await Assert.That(string.Join(",", thin)).IsEmpty()
@@ -104,15 +104,42 @@ public sealed class DiagnosticCoverageTests
     }
 
     [Test]
+    public async Task AllDiagnosticIds_HaveNegativeAssertionMethod()
+    {
+        // 方向配对（2026-12-08 审计）：两个正向方法也满足"双方法"，但没证明"合法形状不误报"。
+        // 判据 = 某个方法内有同时含该 ID 与否定断言（IsFalse/DoesNotContain/ThrowsNothing）的行。
+        // 局限：负向断言与 ID 必须同行；跨行写法不计入，需改写为同行断言。
+        string root = TestRepo.Root();
+        HashSet<string> diagnosticIds = CollectDiagnosticIds(root);
+        Dictionary<string, MethodCoverage> references = CollectTestMethodsById(root);
+
+        List<string> missing = FindMissingNegativeCoverage(diagnosticIds, references);
+        await Assert.That(string.Join(",", missing)).IsEmpty()
+            .Because("每个诊断 ID 至少要有一条负向断言（合法形状不误报），否则覆盖只剩正向");
+    }
+
+    [Test]
     public async Task Guard_ReportsSyntheticThinCoverage()
     {
-        var references = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
+        var references = new Dictionary<string, MethodCoverage>(StringComparer.Ordinal)
         {
-            ["PALORM001"] = ["a.cs#1"],
-            ["PALORM002"] = ["a.cs#1", "a.cs#2"],
+            ["PALORM001"] = MethodCoverage.Of("a.cs#1", negative: false),
+            ["PALORM002"] = MethodCoverage.Of(["a.cs#1", "a.cs#2"], negative: false),
         };
         List<string> thin = FindThinCoverage(["PALORM001", "PALORM002"], references, minimum: 2);
         await Assert.That(string.Join(",", thin)).IsEqualTo("PALORM001:1");
+    }
+
+    [Test]
+    public async Task Guard_ReportsSyntheticMissingNegative()
+    {
+        var references = new Dictionary<string, MethodCoverage>(StringComparer.Ordinal)
+        {
+            ["PALORM001"] = MethodCoverage.Of(["a.cs#1", "a.cs#2"], negative: false),
+            ["PALORM002"] = MethodCoverage.Of(["a.cs#1", "a.cs#2"], negative: true),
+        };
+        List<string> missing = FindMissingNegativeCoverage(["PALORM001", "PALORM002"], references);
+        await Assert.That(string.Join(",", missing)).IsEqualTo("PALORM001");
     }
 
     [Test]
@@ -131,25 +158,59 @@ public sealed class DiagnosticCoverageTests
         await Assert.That(stripped.Contains("PALORM001", StringComparison.Ordinal)).IsTrue();
     }
 
+    private sealed class MethodCoverage
+    {
+        internal HashSet<string> AllMethods { get; } = new(StringComparer.Ordinal);
+        internal HashSet<string> NegativeMethods { get; } = new(StringComparer.Ordinal);
+
+        internal static MethodCoverage Of(string[] methods, bool negative)
+        {
+            var coverage = new MethodCoverage();
+            foreach (string method in methods)
+            {
+                coverage.AllMethods.Add(method);
+                if (negative) coverage.NegativeMethods.Add(method);
+            }
+            return coverage;
+        }
+
+        internal static MethodCoverage Of(string method, bool negative)
+            => Of([method], negative);
+    }
+
     private static List<string> FindThinCoverage(
         IEnumerable<string> diagnosticIds,
-        Dictionary<string, HashSet<string>> references,
+        Dictionary<string, MethodCoverage> references,
         int minimum)
     {
         var thin = new List<string>();
         foreach (string id in diagnosticIds.OrderBy(static x => x, StringComparer.Ordinal))
         {
-            int count = references.TryGetValue(id, out HashSet<string>? methods) ? methods.Count : 0;
+            int count = references.TryGetValue(id, out MethodCoverage? coverage) ? coverage.AllMethods.Count : 0;
             if (count < minimum) thin.Add($"{id}:{count}");
         }
         return thin;
     }
 
-    /// <summary>每个 ID → 引用它的独立 [Test] 方法集合。方法以行首 [Test] 切分，
-    /// 注释剥离后只认方法体内的 ID 字面量；不再把"任何位置出现一次"当成覆盖。</summary>
-    private static Dictionary<string, HashSet<string>> CollectTestMethodsById(string root)
+    private static List<string> FindMissingNegativeCoverage(
+        IEnumerable<string> diagnosticIds,
+        Dictionary<string, MethodCoverage> references)
     {
-        var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var missing = new List<string>();
+        foreach (string id in diagnosticIds.OrderBy(static x => x, StringComparer.Ordinal))
+        {
+            int negative = references.TryGetValue(id, out MethodCoverage? coverage) ? coverage.NegativeMethods.Count : 0;
+            if (negative == 0) missing.Add(id);
+        }
+        return missing;
+    }
+
+    /// <summary>每个 ID → 引用它的独立 [Test] 方法与其中带否定断言的方法。方法以行首 [Test]
+    /// 切分，注释剥离后只认双引号字面量；同行出现 ID 与 IsFalse/DoesNotContain/ThrowsNothing
+    /// 才计负向（跨行写法不计，需改写为同行断言）。</summary>
+    private static Dictionary<string, MethodCoverage> CollectTestMethodsById(string root)
+    {
+        var map = new Dictionary<string, MethodCoverage>(StringComparer.Ordinal);
         foreach (string project in (string[])["PalORM.SourceGen.Tests", "PalORM.Core.Tests"])
         {
             string dir = Path.Combine(root, "test", project);
@@ -168,7 +229,7 @@ public sealed class DiagnosticCoverageTests
         || file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
 
     private static void CollectMethodReferences(
-        string text, string file, Dictionary<string, HashSet<string>> map)
+        string text, string file, Dictionary<string, MethodCoverage> map)
     {
         string[] lines = StripComments(text).Split('\n');
         int methodIndex = -1;
@@ -180,20 +241,27 @@ public sealed class DiagnosticCoverageTests
                 continue;
             }
             if (methodIndex < 0) continue;
+            bool negative = IsNegativeAssertion(line);
             foreach (string id in ExtractIds(line))
-                AddReference(map, id, $"{file}#{methodIndex}");
+                AddReference(map, id, $"{file}#{methodIndex}", negative);
         }
     }
 
+    private static bool IsNegativeAssertion(string line)
+        => line.Contains("IsFalse(", StringComparison.Ordinal)
+        || line.Contains("DoesNotContain(", StringComparison.Ordinal)
+        || line.Contains("ThrowsNothing(", StringComparison.Ordinal);
+
     private static void AddReference(
-        Dictionary<string, HashSet<string>> map, string id, string methodKey)
+        Dictionary<string, MethodCoverage> map, string id, string methodKey, bool negative)
     {
-        if (!map.TryGetValue(id, out HashSet<string>? methods))
+        if (!map.TryGetValue(id, out MethodCoverage? coverage))
         {
-            methods = new HashSet<string>(StringComparer.Ordinal);
-            map[id] = methods;
+            coverage = new MethodCoverage();
+            map[id] = coverage;
         }
-        methods.Add(methodKey);
+        coverage.AllMethods.Add(methodKey);
+        if (negative) coverage.NegativeMethods.Add(methodKey);
     }
 
     /// <summary>源码侧 ID：只认双引号字符串字面量里的 PALORMxxx（描述符 id 的写法）。
@@ -232,15 +300,18 @@ public sealed class DiagnosticCoverageTests
         return ids;
     }
 
+    /// <summary>只认双引号字符串字面量里的 PALORMxxx（描述符 id 与断言的写法）。方法名里的
+    /// 历史 ID（如已删规则 PALORM017 的回归用例名）不得计为"有测试引用"；注释由
+    /// StripComments 处理，pragma 抑制行整行剥离。</summary>
     private static IEnumerable<string> ExtractIds(string text)
     {
-        for (int i = 0; i < text.Length - 8; i++)
+        for (int i = 0; i + 10 < text.Length; i++)
         {
-            if (!text.AsSpan(i).StartsWith("PALORM", StringComparison.Ordinal)) continue;
-            ReadOnlySpan<char> tail = text.AsSpan(i + 6, 3);
-            bool digits = true;
-            foreach (char c in tail) digits &= char.IsAsciiDigit(c);
-            if (digits) yield return text.Substring(i, 9);
+            if (text[i] != '"' || !text.AsSpan(i + 1).StartsWith("PALORM", StringComparison.Ordinal)) continue;
+            ReadOnlySpan<char> digits = text.AsSpan(i + 7, 3);
+            bool valid = true;
+            foreach (char c in digits) valid &= char.IsAsciiDigit(c);
+            if (valid && text[i + 10] == '"') yield return text.Substring(i + 1, 9);
         }
     }
 
