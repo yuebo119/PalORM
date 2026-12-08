@@ -32,7 +32,8 @@
   </ItemGroup>
 
   <!-- 方案 §4.8（2026-12-07）：SQL 资产词法检查总开关 PalORMSqlChecks = off / lexical / full，
-       默认 lexical。未注入 CompilerVisibleProperty 时消费项目写了属性生成器也读不到。 -->
+       默认 lexical。未注入 CompilerVisibleProperty 时消费项目写了属性生成器也读不到。
+       full 当前与 lexical 等价（L10 插值提示未实现），预留给后续语义层检查。 -->
   <ItemGroup>
     <CompilerVisibleProperty Include="PalORMSqlChecks" />
   </ItemGroup>

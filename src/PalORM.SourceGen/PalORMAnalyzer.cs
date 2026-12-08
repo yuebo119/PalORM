@@ -460,8 +460,32 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         context.RegisterSyntaxNodeAction(ctx =>
         {
             var invocation = (InvocationExpressionSyntax)ctx.Node;
-            if (invocation.Expression is not MemberAccessExpressionSyntax ma) return;
-            string methodName = ma.Name.Identifier.Text;
+            MemberAccessExpressionSyntax? ma;
+            string methodName;
+            if (invocation.Expression is MemberAccessExpressionSyntax access)
+            {
+                ma = access;
+                methodName = access.Name.Identifier.Text;
+            }
+            else if (invocation.Expression is MemberBindingExpressionSyntax binding)
+            {
+                // 条件访问 session?.Compile<T>(...) 的表达式是 MemberBinding，不是 MemberAccess。
+                // 此前整条回调直接返回，063 漏检；这里只补 Compile 的检查，其余诊断的既有
+                // 条件访问漏报不在本次范围（避免把 null 接收者传进需要 ma 的检查方法）。
+                ma = null;
+                methodName = binding.Name.Identifier.Text;
+            }
+            else
+            {
+                return;
+            }
+
+            if (ma is null)
+            {
+                if (methodName == "Compile")
+                    CheckCompileSqlLiteral(ctx, invocation);
+                return;
+            }
 
             // PALORM005: N+1 检测 — 循环中 From<T>() / ORM 调用
             // ITM-574：语义模型确认接收者/方法归属 PalORM 后才报（语法名匹配会误报

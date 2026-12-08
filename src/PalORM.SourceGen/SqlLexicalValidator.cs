@@ -233,7 +233,7 @@ internal static class SqlLexicalValidator
                             break;
 
                         case '@':
-                            i = CheckPlaceholder(sql, i, largeFileMode, ref issues, lineStarts, lineMap);
+                            i = CheckPlaceholder(sql, i, largeFileMode, provider, ref issues, lineStarts, lineMap);
                             break;
 
                         default:
@@ -382,11 +382,14 @@ internal static class SqlLexicalValidator
 
     /// <summary>L8 占位符形态：PalORM 统一 @pN；'@' 后必须是字母或下划线。
     /// 排除 PG 运算符 @&gt; / @? / @@、MySQL 用户变量与 '-'、空白形态——这些不是占位符。
+    /// MySQL 还接受引号包裹的用户变量（@'my-var'、@"my-var"、@`my-var`），三种引号形态
+    /// 由后续状态机按字符串/标识符正常配对，不能在这里报 062。
     /// 只在 Normal 状态调用（字符串/注释中的 '@' 不参与判定）。</summary>
     private static int CheckPlaceholder(
         string sql,
         int at,
         bool largeFileMode,
+        string? provider,
         ref List<SqlIssue>? issues,
         int[] lineStarts,
         int[]? lineMap)
@@ -404,7 +407,8 @@ internal static class SqlLexicalValidator
         char following = sql[next];
         bool validStart = char.IsLetter(following) || following == '_';
         bool excludedForm = following is '>' or '?' or '@' or '-' || char.IsWhiteSpace(following);
-        if (!validStart && !excludedForm)
+        bool mysqlQuotedUserVariable = provider == "mysql" && following is '\'' or '"' or '`';
+        if (!validStart && !excludedForm && !mysqlQuotedUserVariable)
         {
             Add(ref issues, sql, lineStarts, lineMap, at, 1, "L8", MalformedPlaceholderMessage);
         }

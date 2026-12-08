@@ -815,6 +815,7 @@ const string d20DocPath = "docs/API参考.md";
 string[] d20GroupNames = ["实体建模", "列映射", "查询调用", "SQL 资产", "生成器契约"];
 var d20SourceIds = new HashSet<string>(analyzerIds, StringComparer.Ordinal);
 d20SourceIds.UnionWith(generatorIds);
+var declaredGroupCounts = new Dictionary<string, int>(StringComparer.Ordinal);
 if (!File.Exists(d20DocPath))
 {
     d20Problems.Add($"{d20DocPath} 不存在");
@@ -837,9 +838,20 @@ else
             string line = rawLine.Trim();
             if (line.StartsWith("#### ", StringComparison.Ordinal))
             {
-                currentGroup = line[5..].Trim();
-                int paren = currentGroup.IndexOf('（');
-                if (paren > 0) currentGroup = currentGroup[..paren].Trim();
+                string headingText = line[5..].Trim();
+                var headingCount = Regex.Match(headingText, @"^(.+?)（(\d+) 条）$");
+                if (headingCount.Success)
+                {
+                    currentGroup = headingCount.Groups[1].Value.Trim();
+                    declaredGroupCounts[currentGroup] =
+                        int.Parse(headingCount.Groups[2].Value, CultureInfo.InvariantCulture);
+                }
+                else
+                {
+                    currentGroup = headingText;
+                    int paren = currentGroup.IndexOf('（');
+                    if (paren > 0) currentGroup = currentGroup[..paren].Trim();
+                }
                 continue;
             }
             if (!line.StartsWith("|", StringComparison.Ordinal)
@@ -849,10 +861,10 @@ else
             }
 
             string[] cells = [.. line.Split('|').Select(static cell => cell.Trim())];
-            // 行首 | 产生空首格：4 列表格 → 6 格。
-            if (cells.Length < 6)
+            // 行首 | 产生空首格：4 列表格 → 6 格。多出或少掉均说明单元格内含未转义的 '|'。
+            if (cells.Length != 6)
             {
-                d20Problems.Add($"诊断表行列数不足（应为规则/说明/层级/修复四列）: {line}");
+                d20Problems.Add($"诊断表列数不是 4（单元格内含 '|' 需转义）: {line}");
                 continue;
             }
             string rule = cells[1].Replace("**", "", StringComparison.Ordinal);
@@ -899,6 +911,7 @@ else
         d20Problems.Add("诊断表未解析到任何数据行——0 行核对等于门禁失效（先查章节边界与四列形态）");
     d20Problems.AddRange(ValidateDiagnosticTable(
         d20Rows, d20SourceIds, new HashSet<string>(d20GroupNames, StringComparer.Ordinal)));
+    d20Problems.AddRange(ValidateGroupHeadingCounts(d20Rows, declaredGroupCounts, d20GroupNames));
 
     // 判别力自检：四种坏输入必须报红，正例必须为绿。
     string d20SelfCheck = D20SelfCheck(d20GroupNames);
@@ -969,8 +982,32 @@ static List<string> ValidateDiagnosticTable(
     return problems;
 }
 
+/// <summary>D20 分组标题计数校验：`#### 组名（N 条）` 的 N 必须等于该组数据行数。
+/// 纯函数，便于判别力自检（标题写 30 条而实际 29 行必须报红）。</summary>
+static List<string> ValidateGroupHeadingCounts(
+    IEnumerable<(string Id, string Fix, string Group)> rows,
+    IReadOnlyDictionary<string, int> declared,
+    IEnumerable<string> groupNames)
+{
+    var problems = new List<string>();
+    var actual = rows.GroupBy(static row => row.Group, StringComparer.Ordinal)
+        .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.Ordinal);
+    foreach (string group in groupNames)
+    {
+        if (!declared.TryGetValue(group, out int declaredCount))
+        {
+            problems.Add($"分组「{group}」缺少标题计数声明（应为 #### {group}（N 条））");
+            continue;
+        }
+        int actualCount = actual.TryGetValue(group, out int count) ? count : 0;
+        if (declaredCount != actualCount)
+            problems.Add($"分组「{group}」标题声明 {declaredCount} 条 ≠ 实际 {actualCount} 行");
+    }
+    return problems;
+}
+
 /// <summary>D20 判别力自检：缺 ID / 多 ID / 空修复列 / 未分组 四种坏输入必须报红，
-/// 正例必须为绿——守卫自身不是 no-op。</summary>
+/// 分组标题计数不符也必须报红；正例必须为绿——守卫自身不是 no-op。</summary>
 static string D20SelfCheck(string[] groupNames)
 {
     var groups = new HashSet<string>(groupNames, StringComparer.Ordinal);
@@ -999,6 +1036,18 @@ static string D20SelfCheck(string[] groupNames)
             [good[0], ("PALORM002", "补 `[Column]` 显式声明列名", "未分组")], source, groups).Count == 0)
     {
         return "未分组 ID 未报红";
+    }
+
+    string[] selfGroups = ["实体建模", "列映射"];
+    if (ValidateGroupHeadingCounts(good,
+            new Dictionary<string, int> { ["实体建模"] = 1, ["列映射"] = 1 }, selfGroups).Count != 0)
+    {
+        return "分组标题计数正例被误报";
+    }
+    if (ValidateGroupHeadingCounts(good,
+            new Dictionary<string, int> { ["实体建模"] = 2, ["列映射"] = 1 }, selfGroups).Count == 0)
+    {
+        return "分组标题计数不符未报红";
     }
     return "";
 }

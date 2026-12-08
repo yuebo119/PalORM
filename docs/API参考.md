@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.2.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2145 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2167 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -44,7 +44,10 @@
 > 逐条路径使其在该方言合法可用，而分析器无 Provider 信息（ITM-752）。
 > v7.3 扩充（2026-12-08）：PALORM061（SqlFile 结构不完整）、PALORM062（SqlFile 占位符形态）
 > 与 PALORM063（Compile 字面量结构）——061/062 由生成器报告并定位到 .sql 文件，063 由分析器
-> 报告并定位到 Compile 调用的字面量实参；均可用 .editorconfig 逐条关闭。
+> 报告并定位到 Compile 调用的字面量实参。关闭方式按通道区分：063 可用
+> `dotnet_diagnostic.PALORM063.severity = none`；061/062 是生成器诊断，Roslyn 不把生成器诊断
+> 纳入 .editorconfig 严重度配置（2026-12-08 真实 MSBuild 探针确认），逐条关闭用
+> `<NoWarn>$(NoWarn);PALORM061</NoWarn>`，整体关闭用 `<PalORMSqlChecks>off</PalORMSqlChecks>`。
 > 价值分层：P0 防崩溃（throw）/ P1 防静默错误（不 throw 但数据错/安全绕过）/ P2 风格。
 > 下表按五组展示（实体建模 / 列映射 / 查询调用 / SQL 资产 / 生成器契约），组内按编号升序；
 > 修复列给出可直接执行的下一步，由文档门禁 D20 机械校验 ID 集合、区间展开、动作词与分组覆盖。

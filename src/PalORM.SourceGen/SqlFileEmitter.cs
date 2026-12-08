@@ -19,7 +19,9 @@ internal static class SqlFileEmitter
 {
     /// <summary>PALORM061（2026-12-07 方案 §4/§6.1）：SqlFile 结构不完整——块注释/引号/括号/
     /// 美元引号未闭合与控制字符。Error：命中即运行期必然失败（未闭合引号或括号在数据库侧
-    /// 必报语法错），不属于 058/060 的"存量无害命中"面。可用 .editorconfig 逐条降级关闭。</summary>
+    /// 必报语法错），不属于 058/060 的"存量无害命中"面。关闭通道：`PalORMSqlChecks=off`
+    /// （整体）或 `<NoWarn>PALORM061</NoWarn>`（逐条）。生成器诊断不参与 .editorconfig
+    /// 严重度配置（2026-12-08 真实 MSBuild 探针确认）。</summary>
     internal static readonly DiagnosticDescriptor InvalidSqlStructure = new(
         id: "PALORM061",
         title: "SqlFile SQL structure is invalid",
@@ -41,7 +43,8 @@ internal static class SqlFileEmitter
 
     /// <summary>PALORM061 的降级提示（同 ID，Info 级）：超过 256KB 的文件只做 L1/L2/L7，
     /// 让"检查被裁剪"本身可见（方案 §4.6）。Roslyn 的 Diagnostic.WithSeverity 不可访问
-    /// （internal），故以同 ID 的 Info 描述符承载；.editorconfig 按 ID 配置仍生效。</summary>
+    /// （internal），故以同 ID 的 Info 描述符承载；生成器诊断不参与 .editorconfig，
+    /// `<NoWarn>PALORM061</NoWarn>` 会同时抑制结构错误与降级提示（用户明确静默 061，可接受）。</summary>
     internal static readonly DiagnosticDescriptor SqlChecksDegraded = new(
         id: "PALORM061",
         title: "SqlFile SQL checks were degraded",
