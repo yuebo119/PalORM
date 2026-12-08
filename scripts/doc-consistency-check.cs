@@ -860,11 +860,11 @@ else
                 continue;
             }
 
-            string[] cells = [.. line.Split('|').Select(static cell => cell.Trim())];
+            string[] cells = [.. SplitMarkdownRow(line).Select(static cell => cell.Trim())];
             // 行首 | 产生空首格：4 列表格 → 6 格。多出或少掉均说明单元格内含未转义的 '|'。
             if (cells.Length != 6)
             {
-                d20Problems.Add($"诊断表列数不是 4（单元格内含 '|' 需转义）: {line}");
+                d20Problems.Add($"诊断表列数不是 4（单元格含未转义的 '|'，字面竖线请写 \\|）: {line}");
                 continue;
             }
             string rule = cells[1].Replace("**", "", StringComparison.Ordinal);
@@ -982,6 +982,33 @@ static List<string> ValidateDiagnosticTable(
     return problems;
 }
 
+/// <summary>Markdown 表格行切分：尊重 `\|` 转义（字面竖线留在单元格内），
+/// 供 D20 严格四列判定使用。返回含首尾空格的原始单元格。</summary>
+static List<string> SplitMarkdownRow(string line)
+{
+    var cells = new List<string>();
+    var builder = new StringBuilder();
+    for (int i = 0; i < line.Length; i++)
+    {
+        char ch = line[i];
+        if (ch == '\\' && i + 1 < line.Length && line[i + 1] == '|')
+        {
+            builder.Append('|');
+            i++;
+            continue;
+        }
+        if (ch == '|')
+        {
+            cells.Add(builder.ToString());
+            builder.Clear();
+            continue;
+        }
+        builder.Append(ch);
+    }
+    cells.Add(builder.ToString());
+    return cells;
+}
+
 /// <summary>D20 分组标题计数校验：`#### 组名（N 条）` 的 N 必须等于该组数据行数。
 /// 纯函数，便于判别力自检（标题写 30 条而实际 29 行必须报红）。</summary>
 static List<string> ValidateGroupHeadingCounts(
@@ -1049,6 +1076,10 @@ static string D20SelfCheck(string[] groupNames)
     {
         return "分组标题计数不符未报红";
     }
+
+    string[] escapedRow = [.. SplitMarkdownRow("| a | b \\| c | d |")];
+    if (escapedRow.Length != 5 || escapedRow[2].Trim() != "b | c")
+        return "Markdown 行切分未处理转义竖线";
     return "";
 }
 

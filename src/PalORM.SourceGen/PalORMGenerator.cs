@@ -166,6 +166,9 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                     ImmutableArray<SqlFileEmitter.SqlFileContent> texts) = tuple.Left.Left;
                 string? projectDir = tuple.Left.Right;
                 bool sqlChecksEnabled = !string.Equals(tuple.Right, "off", StringComparison.OrdinalIgnoreCase);
+                // 同一 .sql 可被多个 [SqlFile] 方法引用（同/异 Provider），同一位置的同一条
+                // 诊断只报一次——否则错误列表出现重复条目，构建日志也被放大。
+                var reportedDiagnostics = new HashSet<string>(StringComparer.Ordinal);
                 foreach (SqlFileEmitter.SqlFileMethodModel? model in methods)
                 {
                     if (model is null) continue;
@@ -179,6 +182,9 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                     // 不进入本循环）。
                     foreach (SqlLexicalValidator.SqlIssue issue in render.Issues)
                     {
+                        string key = (render.SqlFilePath ?? "") + "|" + issue.Offset + "|"
+                            + issue.Code + "|" + issue.Message;
+                        if (!reportedDiagnostics.Add(key)) continue;
                         DiagnosticDescriptor descriptor = issue.Code == "L8"
                             ? SqlFileEmitter.MalformedSqlPlaceholder
                             : SqlFileEmitter.InvalidSqlStructure;
@@ -186,7 +192,8 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                             descriptor, CreateSqlIssueLocation(render.SqlFilePath, issue), issue.Message));
                     }
 
-                    if (render.ChecksDegraded)
+                    if (render.ChecksDegraded
+                        && reportedDiagnostics.Add((render.SqlFilePath ?? "") + "|degraded"))
                     {
                         // 方案 §4.6：超限文件只跑 L1/L2/L7——发 Info 让降级本身可见（不阻断）。
                         spc.ReportDiagnostic(Diagnostic.Create(

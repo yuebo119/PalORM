@@ -49,7 +49,8 @@ internal static class SqlLexicalValidator
             bool hashLineComments,
             bool lineCommentRequiresWhitespace,
             bool backticks,
-            bool dollarQuotes)
+            bool dollarQuotes,
+            bool doubleQuoteBackslashEscapes)
         {
             BackslashEscapesInSingleQuote = backslashEscapesInSingleQuote;
             EscapeStringPrefix = escapeStringPrefix;
@@ -58,6 +59,7 @@ internal static class SqlLexicalValidator
             LineCommentRequiresWhitespace = lineCommentRequiresWhitespace;
             Backticks = backticks;
             DollarQuotes = dollarQuotes;
+            DoubleQuoteBackslashEscapes = doubleQuoteBackslashEscapes;
         }
 
         /// <summary>单引号内反斜杠转义（MySQL 默认模式；NO_BACKSLASH_ESCAPES 为已知漏检）。</summary>
@@ -72,13 +74,17 @@ internal static class SqlLexicalValidator
         public bool Backticks { get; }
         public bool DollarQuotes { get; }
 
+        /// <summary>双引号字符串内的反斜杠转义（MySQL 默认模式下 "..." 是字符串且支持 \"）。
+        /// PG/SQLite 的双引号是标识符，反斜杠不是转义（U&amp; 语句除外，不影响引号配对）。</summary>
+        public bool DoubleQuoteBackslashEscapes { get; }
+
         public static DialectProfile For(string? provider)
             => provider switch
             {
-                "pg" => new DialectProfile(false, true, true, false, false, false, true),
-                "mysql" => new DialectProfile(true, false, false, true, true, true, false),
-                "sqlite" => new DialectProfile(false, false, false, false, false, true, false),
-                _ => new DialectProfile(false, false, false, false, false, false, false),
+                "pg" => new DialectProfile(false, true, true, false, false, false, true, false),
+                "mysql" => new DialectProfile(true, false, false, true, true, true, false, true),
+                "sqlite" => new DialectProfile(false, false, false, false, false, true, false, false),
+                _ => new DialectProfile(false, false, false, false, false, false, false, false),
             };
     }
 
@@ -264,7 +270,11 @@ internal static class SqlLexicalValidator
                     break;
 
                 case LexState.DoubleQuote:
-                    if (current == '"')
+                    if (dialect.DoubleQuoteBackslashEscapes && current == '\\')
+                    {
+                        i += 2;  // MySQL \" 不闭合（默认模式）
+                    }
+                    else if (current == '"')
                     {
                         if (i + 1 < length && sql[i + 1] == '"')
                             i += 2;  // "" 转义
@@ -408,7 +418,11 @@ internal static class SqlLexicalValidator
         bool validStart = char.IsLetter(following) || following == '_';
         bool excludedForm = following is '>' or '?' or '@' or '-' || char.IsWhiteSpace(following);
         bool mysqlQuotedUserVariable = provider == "mysql" && following is '\'' or '"' or '`';
-        if (!validStart && !excludedForm && !mysqlQuotedUserVariable)
+        // PG 的 @ 是绝对值前缀运算符：@5、@(-5)、@+5、@"col"、@'x'、@~5 都是合法 SQL。
+        // 这些操作数起始字符不能被当成"非法占位符"，否则合法 PG SQL 会被 062 误报。
+        bool pgPrefixOperatorOperand = provider == "pg"
+            && (char.IsDigit(following) || following is '(' or '[' or '"' or '\'' or '+' or '~');
+        if (!validStart && !excludedForm && !mysqlQuotedUserVariable && !pgPrefixOperatorOperand)
         {
             Add(ref issues, sql, lineStarts, lineMap, at, 1, "L8", MalformedPlaceholderMessage);
         }

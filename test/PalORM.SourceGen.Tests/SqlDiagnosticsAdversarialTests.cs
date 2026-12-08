@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -220,6 +221,65 @@ public sealed class SqlDiagnosticsAdversarialTests
             .Because("属性变化必须让增量管线失效并重新执行检查");
     }
 
+    [Test]
+    [Arguments("SELECT @5 AS abs5")]
+    [Arguments("SELECT @(-5) AS abs_neg")]
+    [Arguments("SELECT @\"col\" FROM t")]
+    [Arguments("SELECT @'5'::int AS abs_str")]
+    public async Task PostgresPrefixOperatorForms_AreNotPlaceholders(string sql)
+    {
+        // PG 的 @ 是前缀运算符：@5、@(-5)、@"col"、@'5' 在真实 PG 18.6 实测可执行。
+        // L8 在 pg 下必须排除这些操作数起始形态，否则合法 PG SQL 会被 062 误报。
+        var l8 = SqlLexicalValidator.Validate(sql, "pg", lineMap: null)
+            .ToArray()
+            .Where(issue => issue.Code == "L8")
+            .ToArray();
+        await Assert.That(l8.Length).IsEqualTo(0).Because(Describe(l8));
+    }
+
+    [Test]
+    public async Task MySqlDoubleQuotedString_SupportsBackslashEscapes()
+    {
+        // MySQL 默认模式下 "..." 是字符串且支持反斜杠转义；\" 不应被当作闭合引号。
+        const string sql = "SELECT \"a\\\"b\" AS c";
+        var issues = SqlLexicalValidator.Validate(sql, "mysql", lineMap: null).ToArray();
+        await Assert.That(issues.Length).IsEqualTo(0).Because(Describe(issues));
+    }
+
+    [Test]
+    public async Task TwoSqlFileMethods_SameInvalidFile_ReportOneDiagnostic()
+    {
+        // 同一 .sql 被两个 [SqlFile] 方法引用时，同一位置的 061 不应重复上报。
+        GeneratorTestHost.GeneratorResult result = RunWithSql(
+            "SELECT 'open",
+            extraMethod: """[SqlFile("Queries/get.sql")] public static partial string Get2();""");
+        await Assert.That(result.Diagnostics.Count(d => d.Id == "PALORM061")).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task TwoProviders_SameAllSectionError_ReportOneDiagnostic()
+    {
+        // 不同 Provider 解析同一 @all 段，同一位置的同一错误只报一次。
+        const string extra = """[SqlFile("Queries/get.sql", Provider = "mysql")] public static partial string Get2();""";
+        GeneratorTestHost.GeneratorResult result = RunWithSql(
+            "-- @all\nSELECT 'open", extraMethod: extra);
+        await Assert.That(result.Diagnostics.Count(d => d.Id == "PALORM061")).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task TwoProviders_DifferentSectionErrors_ReportBoth()
+    {
+        // 去重不能把不同 Provider 段里的不同问题合并。
+        const string extra = """
+            [SqlFile("Queries/get.sql", Provider = "pg")] public static partial string GetPg();
+            [SqlFile("Queries/get.sql", Provider = "mysql")] public static partial string GetMy();
+            """;
+        GeneratorTestHost.GeneratorResult result = RunWithSql(
+            "-- @pg\nSELECT 'open\n-- @mysql\nSELECT @1", extraMethod: extra);
+        await Assert.That(result.Diagnostics.Count(d => d.Id == "PALORM061")).IsEqualTo(1);
+        await Assert.That(result.Diagnostics.Count(d => d.Id == "PALORM062")).IsEqualTo(1);
+    }
+
     private static SqlLexicalValidator.SqlIssue RenderSingleIssue(string sqlContent, string provider)
     {
         string projectDir = Path.Combine(Path.GetTempPath(), "palorm-sqlfile-render-adversarial");
@@ -242,14 +302,16 @@ public sealed class SqlDiagnosticsAdversarialTests
     private static GeneratorTestHost.GeneratorResult RunWithSql(
         string sql,
         string? sqlChecks = null,
-        IReadOnlyDictionary<string, string>? fileConfig = null)
+        IReadOnlyDictionary<string, string>? fileConfig = null,
+        string extraMethod = "")
     {
-        const string source = """
+        string source = $$"""
             using PalORM;
             public static partial class Queries
             {
                 [SqlFile("Queries/get.sql")]
                 public static partial string Get();
+                {{extraMethod}}
             }
             """;
         string projectDir = Path.Combine(Path.GetTempPath(), "palorm-sqlfile-adversarial");
@@ -279,7 +341,59 @@ public sealed class SqlDiagnosticsAdversarialTests
             driver.GetRunResult().Diagnostics);
     }
 
-    private static string Describe(IReadOnlyList<SqlLexicalValidator.SqlIssue> issues)
+    [Test]
+    public async Task TwoMethods_SameLargeFile_EmitOneDegradedInfo()
+    {
+        // 降级提示也按文件去重，避免同一大文件被两个方法引用时出现两条 Info。
+        string sql = new string('a', SqlLexicalValidator.LargeFileThreshold) + " @1";
+        GeneratorTestHost.GeneratorResult result = RunWithSql(
+            sql,
+            extraMethod: """[SqlFile("Queries/get.sql")] public static partial string Get2();""");
+        int infoCount = result.Diagnostics.Count(
+            d => d.Id == "PALORM061" && d.Severity == DiagnosticSeverity.Info);
+        await Assert.That(infoCount).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("pg")]
+    [Arguments("mysql")]
+    [Arguments("sqlite")]
+    public async Task ProviderQueryAsset_ForEachProvider_HasNoIssues(string provider)
+    {
+        // 仓库真实资产回归：ProviderQuery.sql 的三方言段分别解析后都必须零误报。
+        string projectDir = Path.Combine(RepoRoot(), "test", "PalORM.Integration.Tests");
+        string fullPath = Path.Combine(projectDir, "Queries", "ProviderQuery.sql");
+        string original = await File.ReadAllTextAsync(fullPath);
+        string normalized = original.Contains('\r', StringComparison.Ordinal)
+            ? original.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
+            : original;
+        var model = new SqlFileEmitter.SqlFileMethodModel(
+            "hint", null, "Queries", "Get", "Queries/ProviderQuery.sql", provider);
+        var texts = ImmutableArray.Create(
+            new SqlFileEmitter.SqlFileContent(fullPath, normalized, original));
+
+        SqlFileEmitter.SqlFileRenderResult render =
+            SqlFileEmitter.Render(model, texts, projectDir, sqlChecksEnabled: true);
+
+        await Assert.That(render.Issues.ToArray().Length).IsEqualTo(0)
+            .Because($"{provider}: {Describe(render.Issues.ToArray())}");
+    }
+
+    private static string RepoRoot([CallerFilePath] string testPath = "")
+    {
+        string? explicitRoot = Environment.GetEnvironmentVariable("PALORM_REPO_ROOT");
+        if (!string.IsNullOrEmpty(explicitRoot) && File.Exists(Path.Combine(explicitRoot, "PalORM.slnx")))
+            return explicitRoot;
+        string dir = Path.GetDirectoryName(testPath) ?? AppContext.BaseDirectory;
+        for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
+        {
+            if (File.Exists(Path.Combine(dir, "PalORM.slnx"))) return dir;
+            dir = Path.GetDirectoryName(dir) ?? string.Empty;
+        }
+        throw new InvalidOperationException($"无法定位仓库根（起点 {testPath}）");
+    }
+
+    private static string Describe(IEnumerable<SqlLexicalValidator.SqlIssue> issues)
         => string.Join("; ", issues.Select(issue =>
             $"{issue.Code}@{issue.SourceLine}:{issue.SourceColumn} {issue.Message}"));
 
