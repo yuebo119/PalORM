@@ -393,6 +393,54 @@ var env  = DbOptions.FromEnvironment("PALORM_CONNECTION");    // 环境变量（
 
 > 已验证版本为 CI 实测。MySQL 与 SQLite 的数字是源码可查的语法分支；SQLite 的 `json_each` 与 PostgreSQL 的版本下限没有源码判断，前者靠运行时探针回退，后者不做校验。
 
+## 🗂️ 仓库结构
+
+```text
+Pal.ORM/
+├── src/                                  # 产品代码（5 个 NuGet 包 + 共享源）
+│   ├── PalORM.Core/                      # 运行时：会话、查询构建、批量、事务、池
+│   ├── PalORM.SourceGen/                 # 分析器与源生成器（PALORM001-063）
+│   ├── PalORM.Sqlite/                    # 三方言驱动适配
+│   ├── PalORM.PostgreSql/
+│   ├── PalORM.MySql/
+│   ├── PalORM.Testing/                   # 测试辅助包（故障注入连接/命令）
+│   └── Shared/                           # 多项目共享源
+├── test/                                 # 测试按执行环境分层
+│   ├── PalORM.SourceGen.Tests/           # Roslyn 宿主：词法矩阵、fuzz、诊断覆盖、对抗
+│   ├── PalORM.Core.Tests/                # SQLite 内存库：边界、护栏、并发、故障注入
+│   ├── PalORM.Integration.Tests/         # PG/MySQL 真库：契约、差分、方言、批量
+│   ├── Adversarial/                      # 项目级对抗标准
+│   ├── PalORM.AotTest/                   # Native AOT 冒烟（含 .Pg/.MySql 与 AotModels）
+│   └── PalORM.PackageConsumer.Aot/       # 打包消费端 AOT 验证
+├── bench/                                # 基准与基线
+│   ├── PalORM.PerfHub/                   # 回归基准（12 维门禁）
+│   ├── crossbench/                       # 9 库 × 3 方言 × 17 操作横评
+│   ├── PalORM.Benchmarks/                # BenchmarkDotNet 套件
+│   └── baselines/                        # 门禁消费的数据：计数、覆盖率、API、变异规则
+├── tools/                                # 性能与代码生成工具
+│   ├── PalORM.PerfCli/                   # 性能报告生成
+│   ├── PalORM.PerfGate/                  # 表格与门禁产物生成
+│   ├── PalORM.Scaffold/                  # 数据库反向工程
+│   └── AotProbe/                         # AOT 兼容性探针
+├── scripts/                              # 门禁与工具脚本（file-based C#）
+├── docs/                                 # 规范、设计、审计报告
+│   ├── adr/                              # 架构决策记录
+│   ├── perf/                             # 性能方法与账本
+│   └── review/                           # 审计与评审记录
+├── .github/workflows/                    # CI：verify、release、nightly、mutation 等
+├── .githooks/pre-commit                  # 本地十三段门禁
+├── Directory.Build.props / .targets      # 版本真源与构建约定
+├── Directory.Packages.props              # 中央包版本
+├── .editorconfig                         # 分析器严重度（最高规范真源）
+├── PalORM.slnx / PalORM.ci.slnf          # 解决方案与 CI 构建过滤
+├── PalORM.mutation.slnx                  # 变异测试解决方案
+├── CONTRIBUTING.md / CHANGELOG.md        # 贡献指南与变更日志
+├── AGENTS.md                             # AI 协作规范
+└── README.md / README.en.md              # 项目说明（中/英）
+```
+
+> 仅列 git 跟踪的关键结构；AotModels 变体、bench 运行产物、本地生成物（`architecture/` 等）不展开。三套对抗测试可用 `dotnet run --file scripts/run-adversarial.cs` 一次跑完；Integration 默认 SQLite-only，加 `--with-external` 跑 PG/MySQL 全量。
+
 ## 🤝 贡献
 
 欢迎 issue 与 PR；提交前保持 0 警告（`TreatWarningsAsErrors`），性能改动附前后对比。流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
