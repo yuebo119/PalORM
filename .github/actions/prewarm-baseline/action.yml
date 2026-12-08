@@ -1,0 +1,79 @@
+# 包校验基线预热（2026-12-08）：EnablePackageValidation 在 restore 期以精确版本请求
+# PackageValidationBaselineVersion 对应的本仓库已发布包（SDK 注入 PackageDownload）。
+# 刚发布的版本在 nuget.org 各 CDN 边缘就绪时间不一致——实测同一提交（606bd53）的 PR run
+# 绿、8 分钟后 main push run 报 NU1102（Found 27 versions, Nearest 7.2.0），Integration
+# Tests 与依赖其覆盖率产物的 T1-diff 连锁红。Release 资产与 tag 同源、发布即存在，
+# 先预热进全局缓存后，restore 命中缓存不再查询索引。
+#
+# 失败即红（fail-closed）：基线版本按发布规范只在发版后推进，对应 Release 必然存在；
+# 拿不到说明版本与发布物已脱节，早失败并点名原因优于让各 job 撞不确定的索引窗口。
+name: Prewarm package-validation baseline
+description: 从 GitHub Release 资产预热 PackageValidation 基线包到 NuGet 全局缓存
+
+runs:
+    using: composite
+    steps:
+        - name: Prewarm baseline packages
+          shell: bash
+          env:
+              GH_TOKEN: ${{ github.token }}
+          run: |
+              set -euo pipefail
+
+              version=$(dotnet msbuild src/PalORM.Core/PalORM.Core.csproj -nologo \
+                  -getProperty:PackageValidationBaselineVersion | tr -d '\r' | tail -n1)
+              tfm=$(dotnet msbuild src/PalORM.Core/PalORM.Core.csproj -nologo \
+                  -getProperty:TargetFramework | tr -d '\r' | tail -n1)
+              if [ -z "$version" ] || [ -z "$tfm" ]; then
+                  echo "::error::PackageValidationBaselineVersion / TargetFramework 求值为空，无法预热基线包"
+                  exit 1
+              fi
+              echo "baseline=$version tfm=$tfm"
+
+              # Windows runner 的 RUNNER_TEMP 是原生路径：bash 文件操作需要 POSIX 形式，
+              # 传给 dotnet/gh 的路径保持原生形式（否则 /d/a/... 会被解析到当前盘符根下）。
+              feed_native="$RUNNER_TEMP/palorm-baseline-feed"
+              prewarm_native="$RUNNER_TEMP/palorm-baseline-prewarm"
+              feed="$feed_native"
+              prewarm="$prewarm_native"
+              if [ "$RUNNER_OS" = "Windows" ]; then
+                  feed=$(cygpath -u "$feed_native")
+                  prewarm=$(cygpath -u "$prewarm_native")
+              fi
+
+              rm -rf "$feed" "$prewarm"
+              mkdir -p "$feed" "$prewarm"
+              gh release download "v$version" --repo "$GITHUB_REPOSITORY" \
+                  --pattern '*.nupkg' --dir "$feed_native"
+
+              # 预热项目只声明 PackageDownload：独立于仓库 NuGet.Config 的 source mapping
+              # （mapping 把 * 钉在 nuget.org，新增源会被忽略），直接按精确版本从本地 feed 装包。
+              {
+                  printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>'
+                  printf '%s\n' '<configuration>'
+                  printf '%s\n' '  <packageSources>'
+                  printf '%s\n' '    <clear />'
+                  printf '    <add key="baseline" value="%s" />\n' "$feed_native"
+                  printf '%s\n' '    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+                  printf '%s\n' '  </packageSources>'
+                  printf '%s\n' '</configuration>'
+              } > "$prewarm/NuGet.config"
+
+              {
+                  printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk">'
+                  printf '%s\n' '  <PropertyGroup>'
+                  printf '    <TargetFramework>%s</TargetFramework>\n' "$tfm"
+                  printf '%s\n' '    <EnableDefaultItems>false</EnableDefaultItems>'
+                  printf '%s\n' '  </PropertyGroup>'
+                  printf '%s\n' '  <ItemGroup>'
+                  for nupkg in "$feed"/*.nupkg; do
+                      id=$(basename "$nupkg" ".$version.nupkg")
+                      printf '    <PackageDownload Include="%s" Version="[%s]" />\n' "$id" "$version"
+                  done
+                  printf '%s\n' '  </ItemGroup>'
+                  printf '%s\n' '</Project>'
+              } > "$prewarm/prewarm.csproj"
+
+              dotnet restore "$prewarm_native/prewarm.csproj" \
+                  --configfile "$prewarm_native/NuGet.config"
+              echo "baseline packages prewarmed into $(dotnet nuget locals global-packages --list | sed 's/^global-packages: //')"

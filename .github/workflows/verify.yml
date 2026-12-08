@@ -74,6 +74,8 @@ jobs:
               with:
                   global-json-file: global.json
 
+            - name: Prewarm package-validation baseline
+              uses: ./.github/actions/prewarm-baseline
             - name: Restore
               run: dotnet restore PalORM.ci.slnf
 
@@ -93,6 +95,8 @@ jobs:
               with:
                   global-json-file: global.json
 
+            - name: Prewarm package-validation baseline
+              uses: ./.github/actions/prewarm-baseline
             - name: Install dotnet-coverage (M3-1)
               run: dotnet tool install -g dotnet-coverage
 
@@ -244,6 +248,8 @@ jobs:
               with:
                   global-json-file: global.json
 
+            - name: Prewarm package-validation baseline
+              uses: ./.github/actions/prewarm-baseline
             - name: Build integration tests
               run: dotnet build test/PalORM.Integration.Tests -c Release
 
@@ -396,6 +402,8 @@ jobs:
               with:
                   global-json-file: global.json
 
+            - name: Prewarm package-validation baseline
+              uses: ./.github/actions/prewarm-baseline
             - name: Check tracked diff
               env:
                   BEFORE_SHA: ${{ github.event.before }}
@@ -541,6 +549,8 @@ jobs:
               with:
                   global-json-file: global.json
 
+            - name: Prewarm package-validation baseline
+              uses: ./.github/actions/prewarm-baseline
             - name: Confirm host architecture
               # runner 标签失效或池退回另一架构时，测试照样绿，但证据变成假绿。
               run: |
@@ -629,6 +639,8 @@ jobs:
               with:
                   global-json-file: global.json
 
+            - name: Prewarm package-validation baseline
+              uses: ./.github/actions/prewarm-baseline
             - name: Publish
               run: >-
                   dotnet publish test/PalORM.AotTest.Pg -c Release -r linux-x64
@@ -664,6 +676,8 @@ jobs:
               with:
                   global-json-file: global.json
 
+            - name: Prewarm package-validation baseline
+              uses: ./.github/actions/prewarm-baseline
             - name: Publish
               run: >-
                   dotnet publish test/PalORM.AotTest.MySql -c Release -r linux-x64

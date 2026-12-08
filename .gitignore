@@ -49,6 +49,8 @@ bench/BenchmarkDotNet/
 .github/*
 !.github/workflows/
 !.github/workflows/**
+!.github/actions/
+!.github/actions/**
 !.github/codeql/
 !.github/codeql/**
 .trellis/
