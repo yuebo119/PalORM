@@ -34,19 +34,19 @@ internal sealed class RegistryIncrementalCostTests
         string[] entitySources = BuildEntitySources(EntityCount);
         CSharpCompilation compilation = GeneratorTestHost.CreateCompilation(
             entitySources, "IncrementalConsumer");
-        var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
 
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            [new PalORMGenerator().AsSourceGenerator()],
-            parseOptions: parseOptions);
+        GeneratorDriver driver = GeneratorTestHost.CreateDriver(
+            compilation, additionalTexts: null, TestConfigOptionsProvider.Create(new Dictionary<string, string>()));
 
         var clock = Stopwatch.StartNew();
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out _);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
         double cold = clock.Elapsed.TotalMilliseconds;
         Dictionary<string, SourceText> afterCold = SnapshotOutputs(driver);
 
         clock.Restart();
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out _);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
         double unchanged = clock.Elapsed.TotalMilliseconds;
         Dictionary<string, SourceText> afterUnchanged = SnapshotOutputs(driver);
 
@@ -59,6 +59,7 @@ internal sealed class RegistryIncrementalCostTests
             changedSources, "IncrementalConsumer");
         clock.Restart();
         driver = driver.RunGeneratorsAndUpdateCompilation(changedCompilation, out _, out _);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
         double singleChange = clock.Elapsed.TotalMilliseconds;
         Dictionary<string, SourceText> afterChange = SnapshotOutputs(driver);
 

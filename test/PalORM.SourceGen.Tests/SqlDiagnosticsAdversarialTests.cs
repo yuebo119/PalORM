@@ -108,16 +108,16 @@ public sealed class SqlDiagnosticsAdversarialTests
             """;
         var options = new Dictionary<string, string> { ["build_property.ProjectDir"] = projectDir };
         CSharpCompilation compilation = GeneratorTestHost.CreateCompilation(source, "IncrementalDiagConsumer");
-        var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.Single().Options;
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            [new PalORMGenerator().AsSourceGenerator()],
+        GeneratorDriver driver = GeneratorTestHost.CreateDriver(
+            compilation,
             [new TestAdditionalText(fullPath, "SELECT 'open")],
-            parseOptions: parseOptions,
-            optionsProvider: TestConfigOptionsProvider.Create(options));
+            TestConfigOptionsProvider.Create(options));
 
         driver = driver.RunGenerators(compilation);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
         int first = driver.GetRunResult().Diagnostics.Count(d => d.Id == "PALORM061");
         driver = driver.RunGenerators(compilation);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
         int second = driver.GetRunResult().Diagnostics.Count(d => d.Id == "PALORM061");
 
         await Assert.That(first).IsEqualTo(1);
@@ -202,18 +202,18 @@ public sealed class SqlDiagnosticsAdversarialTests
             ["build_property.PalORMSqlChecks"] = "off",
         };
         CSharpCompilation compilation = GeneratorTestHost.CreateCompilation(source, "SqlChecksSwitchConsumer");
-        var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.Single().Options;
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            [new PalORMGenerator().AsSourceGenerator()],
+        GeneratorDriver driver = GeneratorTestHost.CreateDriver(
+            compilation,
             [new TestAdditionalText(fullPath, "SELECT 'open")],
-            parseOptions: parseOptions,
-            optionsProvider: TestConfigOptionsProvider.Create(offOptions));
+            TestConfigOptionsProvider.Create(offOptions));
 
         driver = driver.RunGenerators(compilation);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
         int offCount = driver.GetRunResult().Diagnostics.Count(d => d.Id == "PALORM061");
 
         driver = driver.WithUpdatedAnalyzerConfigOptions(TestConfigOptionsProvider.Create(baseOptions));
         driver = driver.RunGenerators(compilation);
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(driver.GetRunResult());
         int defaultCount = driver.GetRunResult().Diagnostics.Count(d => d.Id == "PALORM061");
 
         await Assert.That(offCount).IsEqualTo(0);
@@ -319,19 +319,18 @@ public sealed class SqlDiagnosticsAdversarialTests
             options["build_property.PalORMSqlChecks"] = sqlChecks;
 
         CSharpCompilation compilation = GeneratorTestHost.CreateCompilation(source, "SqlFileAdversarialConsumer");
-        var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.Single().Options;
         AnalyzerConfigOptionsProvider configProvider = fileConfig is null
             ? TestConfigOptionsProvider.Create(options)
             : new AdditionalTextConfigOptionsProvider(options, fileConfig);
 
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            [new PalORMGenerator().AsSourceGenerator()],
+        GeneratorDriver driver = GeneratorTestHost.CreateDriver(
+            compilation,
             [new TestAdditionalText(fullPath, sql)],
-            parseOptions: parseOptions,
-            optionsProvider: configProvider);
+            configProvider);
         driver = driver.RunGeneratorsAndUpdateCompilation(
             compilation, out Compilation outputCompilation, out _);
         GeneratorDriverRunResult runResult = driver.GetRunResult();
+        GeneratorTestHost.ThrowIfAnyGeneratorThrew(runResult);
 
         return new GeneratorTestHost.GeneratorResult(
             (CSharpCompilation)outputCompilation,

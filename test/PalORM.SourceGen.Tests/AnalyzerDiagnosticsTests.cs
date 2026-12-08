@@ -936,17 +936,10 @@ public sealed class AnalyzerDiagnosticsTests
             NullableContextOptions nullableContextOptions = NullableContextOptions.Disable,
             IReadOnlyDictionary<string, string>? analyzerConfigOptions = null)
     {
-        string[] trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
-        var references = trustedAssemblies
-            .Select(static path => MetadataReference.CreateFromFile(path))
-            .Append(MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location))
-            // PALORM063 夹具：Compile<T> 的 Provider 推断需要真实 SqliteProvider 程序集
-            .Append(MetadataReference.CreateFromFile(typeof(PalORM.Sqlite.SqliteProvider).Assembly.Location));
         var compilation = CSharpCompilation.Create(
             "AnalyzerDiagnosticsConsumer",
             [CSharpSyntaxTree.ParseText(source)],
-            references,
+            TestReferences.AnalyzerReferences,
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: nullableContextOptions));
@@ -957,6 +950,8 @@ public sealed class AnalyzerDiagnosticsTests
         ImmutableArray<Diagnostic> analyzerDiagnostics = await compilation
             .WithAnalyzers([new PalORMAnalyzer()], analyzerOptions)
             .GetAnalyzerDiagnosticsAsync();
+        // 分析器崩溃（AD0001）时目标 ID 必然缺席，负向用例会把"崩溃"读成"不误报"。
+        TestGuards.ThrowIfAnalyzerCrashed(analyzerDiagnostics);
         ImmutableArray<Diagnostic> compileErrors = [.. compilation.GetDiagnostics()
             .Where(static d => d.Severity == DiagnosticSeverity.Error)];
         return (analyzerDiagnostics, compileErrors);

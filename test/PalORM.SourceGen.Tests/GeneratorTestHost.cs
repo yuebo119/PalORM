@@ -35,31 +35,53 @@ internal static class GeneratorTestHost
         IEnumerable<AdditionalText>? additionalTexts)
     {
         CSharpCompilation compilation = CreateCompilation([source], assemblyName);
-        var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.Single().Options;
 
         // 构造 AnalyzerConfigOptionsProvider——源生成器经 context.AnalyzerConfigOptionsProvider 读取
         AnalyzerConfigOptionsProvider configProvider = TestConfigOptionsProvider.Create(
             analyzerConfigOptions ?? new Dictionary<string, string>());
 
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            [new PalORMGenerator().AsSourceGenerator()],
-            additionalTexts?.ToImmutableArray() ?? [],
-            parseOptions: parseOptions,
-            optionsProvider: configProvider);
+        GeneratorDriver driver = CreateDriver(
+            compilation,
+            additionalTexts,
+            configProvider);
         driver = driver.RunGeneratorsAndUpdateCompilation(
             compilation,
             out Compilation outputCompilation,
             out _);
 
-        var generatedSources = driver.GetRunResult().Results
+        GeneratorDriverRunResult runResult = driver.GetRunResult();
+        ThrowIfAnyGeneratorThrew(runResult);
+        var generatedSources = runResult.Results
             .SelectMany(static result => result.GeneratedSources)
             .ToDictionary(
                 static generated => generated.HintName,
                 static generated => generated.SourceText.ToString(),
                 StringComparer.Ordinal);
         // ITM-719：生成器自身上报的诊断（如 PALORM045/046）——供失败面断言
-        ImmutableArray<Diagnostic> diagnostics = [.. driver.GetRunResult().Diagnostics];
+        ImmutableArray<Diagnostic> diagnostics = [.. runResult.Diagnostics];
         return new GeneratorResult((CSharpCompilation)outputCompilation, generatedSources, diagnostics);
+    }
+
+    /// <summary>统一 driver 构造：parseOptions 取自 compilation，生成器固定 PalORMGenerator。
+    /// 三处内联复制（本类两处 + SqlDiagnosticsAdversarialTests）已收敛到此处。</summary>
+    internal static GeneratorDriver CreateDriver(
+        CSharpCompilation compilation,
+        IEnumerable<AdditionalText>? additionalTexts,
+        AnalyzerConfigOptionsProvider optionsProvider)
+    {
+        var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
+        return CSharpGeneratorDriver.Create(
+            [new PalORMGenerator().AsSourceGenerator()],
+            additionalTexts?.ToImmutableArray() ?? [],
+            parseOptions: parseOptions,
+            optionsProvider: optionsProvider);
+    }
+
+    /// <summary>生成器异常（CS8785 的根信号）必须让测试失败；空生成物不是合法结果。</summary>
+    internal static void ThrowIfAnyGeneratorThrew(GeneratorDriverRunResult runResult)
+    {
+        foreach (GeneratorRunResult result in runResult.Results)
+            TestGuards.ThrowIfGeneratorThrew(result.Exception, TestGuards.GeneratorName(result.Generator));
     }
 
     /// <summary>单趟运行并返回 SqlFile 生成源（指定 .sql 内容）。
@@ -75,15 +97,14 @@ internal static class GeneratorTestHost
         string content)
     {
         CSharpCompilation compilation = CreateCompilation([source], assemblyName);
-        var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.Single().Options;
         AnalyzerConfigOptionsProvider configProvider = TestConfigOptionsProvider.Create(analyzerConfigOptions);
 
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            [new PalORMGenerator().AsSourceGenerator()],
+        GeneratorDriver driver = CreateDriver(
+            compilation,
             [new TestAdditionalText(sqlPath, content)],
-            parseOptions: parseOptions,
-            optionsProvider: configProvider);
+            configProvider);
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out _);
+        ThrowIfAnyGeneratorThrew(driver.GetRunResult());
 
         return driver.GetRunResult().Results
             .SelectMany(static result => result.GeneratedSources)
@@ -99,22 +120,13 @@ internal static class GeneratorTestHost
     /// 单文件布局测不出真实工程的增量行为（见 RegistryIncrementalCostTests）。</summary>
     internal static CSharpCompilation CreateCompilation(IEnumerable<string> sources, string assemblyName)
     {
-        string[] trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
-        IEnumerable<MetadataReference> references = trustedAssemblies
-            .Select(static path => MetadataReference.CreateFromFile(path))
-            .Append(MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location));
-        // API-10 缺口收口（2026-12-05）：启用 C# interceptors 实验特性——生成物
-        // （PalORM_AutoTagging.g.cs）定义在 PalORM.Generated 命名空间，不开 feature 时
-        // OutputCompilation 恒报 CS9137，拦截器可编译性无法断言。feature 走 ParseOptions
-        // （CSharpParseOptions.WithFeatures 是 Roslyn 公开面；CompilationOptions 无对应公开 setter）。
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview)
             .WithFeatures([new KeyValuePair<string, string>("InterceptorsNamespaces", "PalORM.Generated")]);
 
         return CSharpCompilation.Create(
             assemblyName,
             [.. sources.Select(text => CSharpSyntaxTree.ParseText(text, parseOptions))],
-            references.DistinctBy(static reference => reference.Display, StringComparer.Ordinal),
+            TestReferences.PlatformAndPalORMReferences.DistinctBy(static reference => reference.Display, StringComparer.Ordinal),
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable));

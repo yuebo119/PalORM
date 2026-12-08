@@ -85,6 +85,24 @@ public sealed class SqlLexicalMatrixTests
     }
 
     [Test]
+    public async Task RequiredInvalidCodes_EqualValidatorSourceCodes()
+    {
+        // 反向对账：清单之外新增 L9 检查项而未登记时，覆盖守卫不会报缺（没人要求 L9）；
+        // 源码码字面量集合是单一事实源，清单必须与之完全相等。
+        string file = Path.Combine(TestRepo.Root(), "src", "PalORM.SourceGen", "SqlLexicalValidator.cs");
+        string code = DiagnosticCoverage.StripComments(await File.ReadAllTextAsync(file));
+        string[] declared = [.. System.Text.RegularExpressions.Regex
+            .Matches(code, "\"(L[0-9]{1,2})\"")
+            .Select(static match => match.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static value => value, StringComparer.Ordinal)];
+        string[] listed = [.. SqlLexicalMatrixCases.RequiredInvalidCodes.OrderBy(static value => value, StringComparer.Ordinal)];
+
+        await Assert.That(string.Join(",", declared)).IsEqualTo(string.Join(",", listed))
+            .Because("新增/删除 L 检查项必须同步 RequiredInvalidCodes 与矩阵用例");
+    }
+
+    [Test]
     public async Task CoverageGuard_ReportsSyntheticGapAndPassesSyntheticFull()
     {
         // 判别力自检：合成两条必须报缺，合成三条必须通过。不依赖真实目录规模，

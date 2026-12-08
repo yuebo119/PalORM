@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using Microsoft.CodeAnalysis;
 
 namespace PalORM.SourceGen.Tests;
 
@@ -25,9 +27,41 @@ internal static class TestRepo
     }
 }
 
-internal static class SqlTestText
+/// <summary>编译引用单一事实源：TPA 逐次读取 + MetadataReference.CreateFromFile 在数百次
+/// 编译构造里重复执行，且两处宿主（分析器/生成器）各自复制同一段；统一为进程级 Lazy。
+/// MetadataReference 不可变、跨编译复用安全。</summary>
+internal static class TestReferences
 {
-    /// <summary>CRLF/CR → LF（与 SqlFileContent 的生产归一一致；无 CR 时原样返回）。</summary>
+    private static readonly Lazy<ImmutableArray<MetadataReference>> PlatformAndPalORM = new(
+        static () =>
+        {
+            string[] trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+            return
+            [
+                .. trustedAssemblies.Select(static path => MetadataReference.CreateFromFile(path)),
+                MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location),
+            ];
+        },
+        LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>TPA + PalORM 运行时程序集（实体/特性/DataSession 的符号来源）。</summary>
+    internal static ImmutableArray<MetadataReference> PlatformAndPalORMReferences => PlatformAndPalORM.Value;
+
+    /// <summary>PALORM063 夹具：Compile&lt;T&gt; 的 Provider 推断需要真实 SqliteProvider 程序集。</summary>
+    private static readonly Lazy<ImmutableArray<MetadataReference>> Analyzer = new(
+        static () =>
+        [
+            .. PlatformAndPalORM.Value,
+            MetadataReference.CreateFromFile(typeof(PalORM.Sqlite.SqliteProvider).Assembly.Location),
+        ],
+        LazyThreadSafetyMode.ExecutionAndPublication);
+
+    internal static ImmutableArray<MetadataReference> AnalyzerReferences => Analyzer.Value;
+}
+
+internal static class SqlTestText
+{    /// <summary>CRLF/CR → LF（与 SqlFileContent 的生产归一一致；无 CR 时原样返回）。</summary>
     internal static string NormalizeNewlines(string content)
         => content.Contains('\r', StringComparison.Ordinal)
             ? content.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
