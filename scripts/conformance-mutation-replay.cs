@@ -53,6 +53,16 @@ if (!File.Exists(rulesPath))
 JsonNode document = JsonNode.Parse(File.ReadAllText(rulesPath))!;
 string defaultProject = document["defaultTestProject"]?.GetValue<string>() ?? "test/PalORM.Integration.Tests";
 Rule[] rules = [.. document["rules"]!.AsArray().Select(ParseRule)];
+// 条数地板（2026-12-08）：规则被整体删除时报告 total 随之变小而分数仍可 100，
+// 夜间趋势看不出判别力缩水。退役规则须同提交下调 minimumRules 并写明理由。
+int minimumRules = document["minimumRules"]?.GetValue<int>() ?? 0;
+if (minimumRules > 0 && rules.Length < minimumRules)
+{
+    Console.Error.WriteLine(
+        $"::error::变异规则条数 {rules.Length} < 地板 {minimumRules}——规则被删或加载失败；"
+        + "退役规则须同提交下调 minimumRules 并在规则文件说明");
+    return 1;
+}
 JsonArray? registered = document["registeredNotImplemented"] as JsonArray;
 int registeredCount = registered?.Count ?? 0;
 

@@ -1,6 +1,7 @@
 {
   "_comment": "一致性套件产品侧变异回放规则表（测试系统全面优化方案 2026-11-04 · MUT-1）。脚本 scripts/conformance-mutation-replay.cs 只负责注入/构建/判定，规则内容全部在本文件。字段：id / file / original / mutated / filter / note / testProject（可选，缺省用 defaultTestProject）/ expectedContracts（可选，报红名单必须命中这些契约 ID）。改写规则只改本文件，不改脚本。条目增删必须有对应的判别力理由：orphan 条目（注入片段失配）会以 SKIP 形式长期挂着，用 --verify-anchors 在改动源码后先自查。",
   "defaultTestProject": "test/PalORM.Integration.Tests",
+  "minimumRules": 68,
   "registeredNotImplemented": [
     {
       "id": "R-C29",
