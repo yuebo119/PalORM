@@ -52,6 +52,7 @@
 
 | 脚本 | 用途 | 触发 |
 |------|------|:---:|
+| `run-adversarial.cs` | 对抗测试聚合入口：SourceGen → Core → Integration 串行执行，逐套耗时与退出码，任一红 exit 1；Integration 默认 SQLite-only（`--treenode-filter` 排除 `ExternalDatabase`），`--with-external` 跑 PG/MySQL 全量 | 手工（一条命令跑完三套件） |
 | `refine-scan.cs` | 精炼扫描：27 项操作矩阵的机械命中数（可 grep 的 17 项出量级，7 项需 Roslyn 标 [人工]） | `/refine` 阶段 0 |
 | `review-scope.cs` | review 范围清单与覆盖度账本（分片 + 逐文件勾销） | `/review` 执行门禁 |
 | `review-snapshot.cs` | 仓库基线快照（可整段贴进评审报告；`--no-build` 跳过构建） | `/review` 执行门禁 |

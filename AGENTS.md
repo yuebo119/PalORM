@@ -155,6 +155,8 @@
 
 ## 详见
 
+- **仓库结构**：`README.md` 的「仓库结构」目录树（产品 / 测试 / 门禁 / 基线，单一定义点）
+- **对抗测试聚合入口**：`dotnet run --file scripts/run-adversarial.cs`（三套件一次跑；`--with-external` 含 PG/MySQL 全量）
 - **完整规范手册**：`.ai/lessons.md`
 - **四系统导航**：`.ai/README.md`
 - **发布流程**：`docs/发布规范.md`
