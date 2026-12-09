@@ -1658,7 +1658,7 @@ internal static class Program
     /// 1.4% 升到 7.1%，纯重尾效应。</item>
     /// </list>
     /// <para>故压低弱判别力不能靠加迭代数；可行方向是改统计量（中位数或截尾均值替代均值算标准误）
-    /// 或给写操作加逐迭代 prepare，两者都改判定口径，需单独裁决。</para></summary>
+    /// 或给写操作加逐迭代 prepare，两者都改判定口径，需单独裁决。</para>
     /// <c>BulkDelete</c> 的上限随档位变化，因为它与播种行数成正比（见 <see cref="BulkDeleteRounds"/>）。</summary>
     private static int MaxIterations(string operation, int rows) => operation switch
     {
