@@ -191,7 +191,12 @@ public static class QueryBuilderExtensions
             ? CommandTimeoutNormalizer.RunAsync(attempt, startTimestamp, timeoutSeconds)
             : attempt;
 
-    /// <summary>S4：ToList 单次尝试内核——复用命令、物化、缓存写入、连接归还。</summary>
+    /// <summary>S4：ToList 单次尝试内核——复用命令、物化、缓存写入、连接归还。
+    /// <para>S01：内核与策略类型分离（S3398 豁免）——内核保留在类上便于与迁移前实现逐行对照，
+    /// 策略 struct 只做 static abstract 分派薄壳。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3398:MembersShouldNotBeStatic",
+        Justification = "S01 两段式：策略 struct 只做 static abstract 分派薄壳；ToList 内核保留在类上，"
+            + "与迁移前实现逐行对照（方案 §1.9 的回退形态依赖该对照）。")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
         Justification = "单次尝试内核的复用/新建命令分支、参数绑定、物化、缓存与连接归还为顺序语义；"
@@ -648,7 +653,6 @@ public static class QueryBuilderExtensions
         long? swStart = needStopwatch ? Stopwatch.GetTimestamp() : null;
         SessionOperationState operationState = builder._operationState;
         DbTransaction? boundTransaction = builder.GetActiveTransaction();
-        Func<ValueTask>? readConnInvalidator = builder._readConnInvalidator;
         ResilienceContext resilience = builder.CreateResilienceContext();
         var state = new QueryExecutionState<T>(
             builder._conn, builder._useReadRoute, operationState,
@@ -658,58 +662,55 @@ public static class QueryBuilderExtensions
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
             BuildExecutionOptions(builder, operation));
-        string outcome = "error";
-        try
+        var hooks = new ExecutionTemplate.FailureHooks(builder._session, builder._readConnInvalidator, resilience);
+        // S01（2026-12-10）：统一编排模板——租约/拦截器三段式/观测收尾/判死与读连接失效
+        // 与其余骨架共用一份实现（模板内零分配：策略点为 static abstract 泛型静态分派）。
+        List<T> list = await ExecutionTemplate.ExecuteEntryAsync<
+            ListEntryCore<T>, ListEntryState<T>, List<T>>(
+            operationState, operationOwner, new ListEntryState<T>(state, resilience), interceptors, context,
+            localObservation, swStart, hooks, ct).ConfigureAwait(false);
+        // 成功附加动作留在入口（模板返回之后）：OnAfter 之后的缓存写入异常原语义即不触发
+        // OnError 与判死，与迁移前逐位等价。
+        string? key = effectiveCacheKey;
+        if (key is null && state.CacheKey is not null)
         {
-            using SessionOperationState.SessionOperationLease operationLease =
-                operationState.EnterReadOnly(operationOwner);
-            // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对 1 次 OnAfter 或 OnError
-            NotifyInterceptorsOnBefore(interceptors, context);
-            // 操作门禁横跨全部重试尝试持有——一次用户操作仍是一次门禁占用。
-            List<T> list = await ExecuteWithResilienceAsync(
-                resilience,
-                static (s, token) =>
+            // F01：键组装单一真源——分页续页等不预计算的入口也并入形状哈希，
+            // 原实现按"租户作用域 + 用户 key"直接拼装，缺形状维度。
+            key = EffectiveCacheKey(builder);
+        }
+        if (key is not null && boundTransaction is null && !state.UseReadRoute)
+            state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
+        return list;
+    }
+
+    /// <summary>S01：ToList 策略点的状态包（执行状态 + 弹性上下文，值类型零分配）。
+    /// 用具名 struct 而非元组：元组类型实参的内层括号会干扰门禁 G25 的签名解析。</summary>
+    private readonly record struct ListEntryState<T>(
+        QueryExecutionState<T> State, ResilienceContext Resilience) where T : class, new();
+
+    /// <summary>S01：ToList 策略点——弹性编排与每次尝试的超时归一（原 ExecuteQueryAsync
+    /// 的 core lambda 原样迁入；lambda 分配面与迁移前一致，模板内零新增分配）。</summary>
+    private readonly struct ListEntryCore<T> :
+        IEntryCore<ListEntryState<T>, List<T>>
+        where T : class, new()
+    {
+        public static ValueTask<List<T>> ExecuteAsync(
+            ListEntryState<T> s, CancellationToken ct)
+            => ExecuteWithResilienceAsync(
+                s.Resilience,
+                static (inner, token) =>
                 {
                     long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(s.Dialect, s.CommandTimeoutSeconds));
+                        CommandTimeoutNormalizer.RequiresElapsedCheck(inner.Dialect, inner.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
-                        ExecuteListCoreAsync(s, token),
-                        startTimestamp, s.CommandTimeoutSeconds);
+                        ExecuteListCoreAsync(inner, token),
+                        startTimestamp, inner.CommandTimeoutSeconds);
                 },
-                state,
-                boundTransaction,
-                ct).ConfigureAwait(false);
-            outcome = "success";
-            // H16：OnAfter 与缓存写入在数据库成功之后执行，异常不再触发 OnError 或误判死连接
-            NotifyInterceptorsOnAfter(interceptors, context, swStart, list.Count);
-            string? key = effectiveCacheKey;
-            if (key is null && state.CacheKey is not null)
-            {
-                // F01：键组装单一真源——分页续页等不预计算的入口也并入形状哈希，
-                // 原实现按"租户作用域 + 用户 key"直接拼装，缺形状维度。
-                key = EffectiveCacheKey(builder);
-            }
-            if (key is not null && boundTransaction is null && !state.UseReadRoute)
-                state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
-            return list;
-        }
-        catch (Exception exception) when (outcome != "success")
-        {
-            if (exception is OperationCanceledException && ct.IsCancellationRequested)
-                outcome = "cancelled";
-            // FLT-5（2026-11-23）：LINQ 栈用裸连接建命令，不经会话的 CreateCommand——不在此置位
-            // 则判死标记恒 0、重建永不触发（过滤在实现内，非连接故障无副作用）。
-            builder._session?.MarkConnectionPoisoned(exception);
-            // READ-001（2026-09-23）：读路由下瞬时故障即丢弃会话缓存的读连接。
-            if (readConnInvalidator is not null && resilience.IsTransientException(exception))
-                await readConnInvalidator().ConfigureAwait(false);
-            NotifyInterceptorsOnError(interceptors, context, exception);
-            throw;
-        }
-        finally
-        {
-            localObservation?.Complete(outcome);
-        }
+                s.State,
+                s.State.BoundTransaction,
+                ct);
+
+        public static int RowCount(List<T> result) => result.Count;
     }
 
     /// <summary>通知所有拦截器 OnError——单个拦截器抛出的异常被吞掉，

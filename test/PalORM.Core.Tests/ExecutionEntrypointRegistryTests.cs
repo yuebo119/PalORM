@@ -10,13 +10,15 @@ namespace PalORM.Core.Tests;
 /// 删除某入口的 <c>EnterReadOnly</c> 后本测试必须失败（变异探针纪律，方案 §11.10）。</para></summary>
 public sealed class ExecutionEntrypointRegistryTests
 {
-    /// <summary>执行内核 → 门禁标记（源码文件 + 方法名 + 方法体内必须出现的门禁调用）。
-    /// 新增执行内核时必须在此登记（第二项测试会因反射覆盖缺失而红）。</summary>
+    /// <summary>执行内核/模板 → 门禁标记（源码文件 + 方法名 + 方法体内必须出现的门禁接线）。
+    /// 新增执行内核时必须在此登记（第二项测试会因反射覆盖缺失而红）。
+    /// S01（2026-12-10）：ToList 已迁移到统一模板——门禁点收敛到 ExecutionTemplate.ExecuteEntryAsync，
+    /// 入口方法体必须含模板调用（删模板的 EnterReadOnly 或删入口的模板调用都会使本测试红）。</summary>
     private static readonly (string File, string Method, string Gate)[] RegisteredKernels =
     [
-        ("QueryBuilderExtensions.cs", "ToListEntryAsync", "EnterReadOnly"),
+        ("ExecutionTemplate.cs", "ExecuteEntryAsync", "EnterReadOnly"),
+        ("QueryBuilderExtensions.cs", "ExecuteQueryAsync", "ExecutionTemplate.ExecuteEntryAsync"),
         ("QueryBuilderExtensions.cs", "ForEachAsync", "EnterReadOnly"),
-        ("QueryBuilderExtensions.cs", "ExecuteQueryAsync", "EnterReadOnly"),
         ("QueryBuilderExtensions.cs", "ExecuteQueryRowsAsync", "EnterReadOnly"),
         ("QueryBuilderExtensions.cs", "ToPageEntryAsync", "EnterReadOnly"),
         ("QueryBuilderExtensions.cs", "ExecuteWriteCoreAsync", ".Enter("),
