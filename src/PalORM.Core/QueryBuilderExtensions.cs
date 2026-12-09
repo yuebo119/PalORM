@@ -28,6 +28,10 @@ public static class QueryBuilderExtensions
     private static string EffectiveCacheKey<T>(in QueryBuilder<T> builder) where T : class, new()
     {
         int shapeHash = builder.ComputeShapeHash();
+        // F17（2026-12-09，P2）：结果缓存键并入 Take/Skip 实际值——参数化分页的 SQL 文本相同
+        //（形状哈希只标"有分页"），同 key 不同分页会互相命中（文档已声明 key 须含参数值，
+        //属边界误用）。SQL 形状缓存不受影响（其键仍需参数化形状忽略值）。
+        shapeHash = System.HashCode.Combine(shapeHash, builder._take ?? 0, builder._skip ?? 0);
         return builder._cacheTenantScope is { } scope
             ? $"#c{builder._cacheScopeKey:x8}s{shapeHash:x8}:{scope}:{builder._cacheKey}"
             : $"#c{builder._cacheScopeKey:x8}s{shapeHash:x8}:{builder._cacheKey}";
@@ -479,7 +483,12 @@ public static class QueryBuilderExtensions
         // A8（2026-10-01 全 API 逐项轮）：key 单次组装贯穿 TryGet 与 Set——原实现未命中
         // 路径（TryGet 一次 + Set 一次）在租户会话下每次查询拼两次前缀串。
         string? effectiveCacheKey = builder._cacheKey is not null ? EffectiveCacheKey(builder) : null;
+        // F10（2026-12-09，P1-08）：事务内与读路由查询不读共享结果缓存——缓存键不含事务身份/
+        // 隔离级别，事务内读到的未提交/回滚前状态会被事务外同 key 命中（读路由则可能拿到副本库
+        // 写入的条目污染主库缓存）。命中路径与写入路径同一守卫。
         if (effectiveCacheKey is not null
+            && builder.GetActiveTransaction() is null
+            && !builder._useReadRoute
             && builder._queryCache.TryGet(effectiveCacheKey, out List<T>? cached) && cached is not null)
             return new List<T>(cached);
 
@@ -520,6 +529,8 @@ public static class QueryBuilderExtensions
         object? operationOwner = null) where T : class, new()
     {
         builder.ThrowIfUninitialized();
+        // F06：Raw 子句的连接态标脏在执行期（构建期 ToSql/快照不再误标）
+        builder.MarkRawSqlStateUnknownIfNeeded();
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Partial Select projection is not supported for entity queries; use the full entity query or an explicit QueryAsync projection type.");
@@ -614,6 +625,8 @@ public static class QueryBuilderExtensions
         object? operationOwner = null,
         string? effectiveCacheKey = null) where T : class, new()
     {
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Partial Select projection is not supported for entity queries; use the full entity query or an explicit QueryAsync projection type.");
@@ -676,7 +689,7 @@ public static class QueryBuilderExtensions
                 // 原实现按"租户作用域 + 用户 key"直接拼装，缺形状维度。
                 key = EffectiveCacheKey(builder);
             }
-            if (key is not null)
+            if (key is not null && boundTransaction is null && !state.UseReadRoute)
                 state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
             return list;
         }
@@ -817,6 +830,8 @@ public static class QueryBuilderExtensions
         where T : class, new()
     {
         builder.ThrowIfUninitialized();
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Partial Select projection is not supported for entity queries; use the full entity query or an explicit QueryAsync projection type.");
@@ -964,6 +979,8 @@ public static class QueryBuilderExtensions
         builder.ThrowIfUninitialized();
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
         // DIG-B2（2026-11-24）：ToPageAsync 是第五个执行入口，投影守卫必须与 ToList/
         // ForEach/ExecuteList/ExecuteQueryRows 四入口同口径。批分页内核直接用 _factory 物化
         // 全列实体而不过 ExecuteListAsync，且 PALORM033 对链式调用无能为力——缺此守卫时
@@ -1331,6 +1348,8 @@ public static class QueryBuilderExtensions
     {
         builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(sql);
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
         // ITM-523: 守卫只统计"用户实质子句"——Tag/TagWithCaller 产生的 Comment 类别与
         // From<T>() 注入的 DefaultFilter 均应豁免，否则加个 Tag 就误触误用异常。
         // ITM-715(r20)：Take/Skip/Select/AsSplitQuery/WithCache 是字段不是子句，
@@ -1549,25 +1568,59 @@ public static class QueryBuilderExtensions
             : Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    /// <summary>API-19 聚合标量执行内核（六终结符单一定义点）：判死重建连接 → 参数绑定与
-    /// 方言归一 → 观测封装（tracing/metrics/拦截器 OnBefore/OnAfter/OnError）执行。</summary>
+    /// <summary>API-19 聚合标量执行内核（六终结符单一定义点）：操作租约 → 拦截器三段式 →
+    /// 判死重建连接 → 参数绑定与方言归一 → 观测封装执行 → 读连接归还。
+    /// <para><b>F03（2026-12-09，P1-01）</b>：原实现缺操作租约、读连接归还与查询拦截器——
+    /// 并行读作用域内聚合泄漏池连接（不归还），并发聚合与 ToList 可撞 "already open DataReader"；
+    /// 拦截器对聚合事件不可见。本方法现与 ToListAsync 同骨架（S01 统一模板落地后迁移）。</para></summary>
     private static async ValueTask<object?> ExecuteAggregateScalarAsync<T>(
         QueryBuilder<T> builder, string sql, string operation, CancellationToken ct)
         where T : class, new()
     {
         builder.ThrowIfUninitialized();
-        DbConnection connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
-        await using DbCommand command = connection.CreateCommand();
-        command.Transaction = builder.GetActiveTransaction();
-        command.CommandText = sql;
-        command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout);
-        AddParameters(command, builder.GetAggregateParameterBindings(), builder._paramFactory, builder._copyParameter);
-        builder._session?.NormalizeCommandParameters(command);
-        await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
-        QueryExecutionOptions options = ReferenceEquals(connection, builder._conn)
-            ? BuildExecutionOptions(builder, operation)
-            : BuildExecutionOptions(builder, operation) with { IsReadRoute = true };
-        return await ExecuteScalarObservedAsync(command, builder, operation, options, ct).ConfigureAwait(false);
+        using SessionOperationState.SessionOperationLease operationLease =
+            builder._operationState.EnterReadOnly();
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
+        List<IQueryInterceptor> interceptors = builder._interceptors;
+        IReadOnlyList<ParameterBinding> parameters = builder.GetAggregateParameterBindings();
+        QueryContext context = interceptors.Count > 0
+            ? new QueryContext(sql, QueryBuilderShared.Materialize(parameters, builder._paramFactory), builder._sensitiveMasks)
+            : default;
+        long? swStart = interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
+        DbConnection? connection = null;
+        bool healthy = false;
+        try
+        {
+            // H16（2026-12-03）同口径：OnBefore 与 1 次 OnAfter/OnError 严格配对（建连失败也走 OnError）
+            NotifyInterceptorsOnBefore(interceptors, context);
+            connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
+            await using DbCommand command = connection.CreateCommand();
+            command.Transaction = builder.GetActiveTransaction();
+            command.CommandText = sql;
+            command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout);
+            AddParameters(command, parameters, builder._paramFactory, builder._copyParameter);
+            QueryExecutionOptions options = ReferenceEquals(connection, builder._conn)
+                ? BuildExecutionOptions(builder, operation)
+                : BuildExecutionOptions(builder, operation) with { IsReadRoute = true };
+            object? result = await ExecuteScalarObservedAsync(command, builder, operation, options, ct).ConfigureAwait(false);
+            healthy = true;
+            NotifyInterceptorsOnAfter(interceptors, context, swStart, 0);
+            return result;
+        }
+        catch (Exception exception)
+        {
+            builder._session?.MarkConnectionPoisoned(exception);
+            if (builder._readConnInvalidator is not null && builder.GetResilience().IsTransient(exception))
+                await builder.InvalidateReadConnectionAsync().ConfigureAwait(false);
+            NotifyInterceptorsOnError(interceptors, context, exception);
+            throw;
+        }
+        finally
+        {
+            if (connection is not null && builder._readConnReturner is not null)
+                await builder._readConnReturner(connection, healthy).ConfigureAwait(false);
+        }
     }
 
     /// <summary>与 DataSession.ConvertScalar 同语义（ITM-711 可空解包 + InvariantCulture）。
@@ -1591,6 +1644,8 @@ public static class QueryBuilderExtensions
         IReadOnlyList<ParameterBinding> updateParameters, CancellationToken ct) where T : class, new()
     {
         builder.ThrowIfUninitialized();
+        // F06：Raw 子句的连接态标脏在执行期（UPDATE/DELETE 也可携带 Raw 片段）
+        builder.MarkRawSqlStateUnknownIfNeeded();
         List<IQueryInterceptor> interceptors = builder._interceptors;
         bool observed = builder._tracing || builder._metrics;
         // P1-6（2026-12-06）：观测归内核单点（同 select 管线）——有会话时内核按合并开关发射，

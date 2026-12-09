@@ -405,15 +405,25 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>清空本会话生效的查询缓存（ADR-O C3：写后显式失效 API）。
     /// <para>解析口径与查询路径同源（<see cref="DbOptions.QueryCache"/> 注入优先，未注入时为
-    /// 进程级默认实例 <see cref="ScopedQueryCache.Default"/>，对照 QueryBuilder 构造的
-    /// <c>ctx.QueryCache ?? ScopedQueryCache.ResolveDefaultBucket</c>）。注意清的是"缓存实例"而非"本会话创建的
-    /// 条目"：注入实例被多会话共享时全部失效（语义即"该缓存整体已过期"）；默认实例影响全部
-    /// 未注入会话（与 <see cref="ScopedQueryCache.Clear"/> 同语义）。</para>
+    /// 进程级默认实例 <see cref="ScopedQueryCache"/> 的<b>当前连接桶</b>，对照 QueryBuilder
+    /// 构造的 <c>ctx.QueryCache ?? ScopedQueryCache.ResolveDefaultBucket</c>）。清的是"缓存实例"
+    /// 而非"本会话创建的条目"：注入实例被多会话共享时整体失效（语义即"该缓存已过期"）。</para>
+    /// <para><b>F11（2026-12-09，P1-09）</b>：默认实例的语义自"清进程级全部桶"收窄为
+    /// "清本会话连接桶（连接串指纹异或方言）"——多库部署下写后失效只影响目标库缓存，
+    /// 不再误伤其它库的桶。原实现调 <c>ScopedQueryCache.Default.Clear()</c> 清全部桶。</para>
     /// <para><b>ADR-O 定位</b>：TTL 最终一致（C1）语义不变，本方法是显式收窄失效窗口的
     ///  opt-in——写后调用即写后读一致，忘调 = 等价旧行为，无更差。典型 recipe：
     /// <c>await db.InsertAsync(e); db.EvictQueryCache();</c></para></summary>
     public void EvictQueryCache()
-        => (_options.QueryCache ?? ScopedQueryCache.Default).Clear();
+    {
+        if (_options.QueryCache is { } injected)
+        {
+            injected.Clear();
+            return;
+        }
+        ScopedQueryCache.ResolveDefaultBucket(
+            QueryBuilderShared.ComputeCacheScopeKey(_conn, TProvider.Dialect)).Clear();
+    }
 
     /// <summary>迁移 DDL 执行编排（2026-10-31）：PG/SQLite 走单事务，MySQL 走逐条执行。
     /// 事务路径由 <see cref="RunInTransactionScopeAsync"/> 负责提交/回滚与登记还原。</summary>

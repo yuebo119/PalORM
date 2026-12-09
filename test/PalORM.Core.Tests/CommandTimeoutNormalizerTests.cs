@@ -47,14 +47,36 @@ public sealed class CommandTimeoutNormalizerTests
         await Assert.That(value).IsEqualTo(42);
     }
 
+    /// <summary>驱动异常的最小替身——F05（2026-12-09）起解包只对 DbException 载体生效，
+    /// 原用例用 InvalidOperationException 模拟驱动包裹，按真实驱动形态（NpgsqlException/
+    /// MySqlException 均派生 DbException）改用本替身。</summary>
+    private sealed class DriverLikeException : System.Data.Common.DbException
+    {
+        public DriverLikeException() { }
+
+        public DriverLikeException(string message) : base(message) { }
+
+        public DriverLikeException(string message, Exception? inner) : base(message, inner) { }
+    }
+
     [Test]
     public async Task InnerTimeoutException_IsUnwrapped()
     {
         long start = Stopwatch.GetTimestamp();
         Task<int> wrapped = Task.FromException<int>(
-            new InvalidOperationException("outer", new TimeoutException("inner")));
+            new DriverLikeException("outer", new TimeoutException("inner")));
         await Assert.That(async () => await CommandTimeoutNormalizer.RunAsync(wrapped, start, 5))
             .Throws<TimeoutException>();
+    }
+
+    [Test]
+    public async Task UserExceptionWithTimeoutInner_PropagatesUnchanged()
+    {
+        long start = Stopwatch.GetTimestamp();
+        Task<int> wrapped = Task.FromException<int>(
+            new InvalidOperationException("user", new TimeoutException("inner")));
+        await Assert.That(async () => await CommandTimeoutNormalizer.RunAsync(wrapped, start, 5))
+            .Throws<InvalidOperationException>();
     }
 
     [Test]

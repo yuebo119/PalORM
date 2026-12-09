@@ -511,6 +511,18 @@ public partial class DataSession<TProvider>
         where T : class, new()
         where TKey : notnull
     {
+        // F13（2026-12-09，P1-11）：类型化数组删除补 null 键校验——PG 数组参数含 null 时该键
+        // 不匹配任何行（静默少删且无异常）；TKey=string 的 null 元素必须明确拒绝。
+        // 对象重载在生成物 binder 的 ConvertDeleteKey 上对 null 键同类失败。
+        for (int i = 0; i < keys.Count; i++)
+        {
+            if (keys[i] is null)
+            {
+                throw new ArgumentNullException(nameof(keys),
+                    "Delete keys must not contain null elements — a null key matches no rows and would "
+                    + "silently delete fewer rows than requested.");
+            }
+        }
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
         if (info.PkColumn is not { } typedPkCol)
@@ -593,7 +605,10 @@ public partial class DataSession<TProvider>
         Array probe = buildKeyArray([keys[0]], 0, 1)
             ?? throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' generated a null primary-key array during the typed-key probe.");
-        bool identity = probe is TKey[];
+        // F15（2026-12-09，P1-13）：等同性判据改元素类型精确比较——数组协变下
+        // `probe is TKey[]` 对 TKey=object 恒真（long[] 可转换为 object[]），探针通过但
+        // 执行路径把 object 数组交给驱动必失败。GetElementType 精确匹配才是"逐键直拷"的前提。
+        bool identity = probe.GetType().GetElementType() == typeof(TKey);
         DataSessionCache.TypedKeyIdentityCache.TryAdd(cacheKey, identity);
         return identity;
     }
@@ -2388,10 +2403,13 @@ public partial class DataSession<TProvider>
                 long affected = 0;
                 if (rowByRow)
                 {
+                    // F14（2026-12-09，P1-12）：逐条回退路径按驱动计数累加——原实现固定 +1，
+                    // 租户/软删守卫跳过的行（SaveCoreAsync 返回 0）被虚报为已写入；
+                    // 与集合化路径同口径。
                     foreach (T entity in entities)
                     {
-                        await SaveCoreAsync(entity, operation.Owner, token).ConfigureAwait(false);
-                        affected++;
+                        affected += (await SaveCoreWithCountAsync(entity, operation.Owner, token)
+                            .ConfigureAwait(false)).Rows;
                     }
                     return affected;
                 }
@@ -2576,27 +2594,41 @@ public partial class DataSession<TProvider>
                     List<long>? returnedIds = backfill is null ? null : new List<long>(rowCount);
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
-                        // M4.3：主键读取按字段类型取 typed getter——long 形态（identity 绝对主流）
-                        // 免 GetValue 装箱（20K 行省约 480KB），非 long 形态走原 Normalize 全分支。
-                        long? id;
-                        if (await reader.IsDBNullAsync(0, ct).ConfigureAwait(false))
-                        {
-                            id = null;
-                        }
-                        else if (reader.GetFieldType(0) == typeof(long))
-                        {
-                            id = NormalizeGeneratedId(reader.GetInt64(0));
-                        }
-                        else
-                        {
-                            id = NormalizeGeneratedId(reader.GetValue(0));
-                        }
+                        // F12（2026-12-09，P1-10）：只有需要回填（returnedIds 非 null）时才解析主键——
+                        // 原实现无条件 NormalizeGeneratedId，Guid/string 主键的非回填形态也抛
+                        // "unexpected type"；需要回填时非整型给出定向错误而非笼统类型异常。
                         if (returnedIds is not null)
                         {
-                            if (id is not { } generatedId)
+                            if (await reader.IsDBNullAsync(0, ct).ConfigureAwait(false))
+                            {
                                 throw new InvalidOperationException(
                                     $"INSERT ... RETURNING returned a NULL primary key for '{typeof(T).Name}' "
                                     + $"(row {returned + 1} of {rowCount}); refusing to backfill.");
+                            }
+                            Type keyFieldType = reader.GetFieldType(0);
+                            long generatedId;
+                            if (keyFieldType == typeof(long))
+                            {
+                                generatedId = NormalizeGeneratedId(reader.GetInt64(0))
+                                    ?? throw new InvalidOperationException(
+                                        $"INSERT ... RETURNING returned a non-positive primary key for "
+                                        + $"'{typeof(T).Name}' (row {returned + 1} of {rowCount}); refusing to backfill.");
+                            }
+                            else if (keyFieldType == typeof(int) || keyFieldType == typeof(short)
+                                || keyFieldType == typeof(byte))
+                            {
+                                generatedId = NormalizeGeneratedId(reader.GetValue(0))
+                                    ?? throw new InvalidOperationException(
+                                        $"INSERT ... RETURNING returned a non-positive primary key for "
+                                        + $"'{typeof(T).Name}' (row {returned + 1} of {rowCount}); refusing to backfill.");
+                            }
+                            else
+                            {
+                                throw new InvalidOperationException(
+                                    $"Identity backfill requires an integer primary key, but '{typeof(T).Name}' "
+                                    + $"returned '{keyFieldType.Name}' from INSERT ... RETURNING. Use an integer "
+                                    + "identity key or omit the id backfill for this bulk operation.");
+                            }
                             returnedIds.Add(generatedId);
                         }
                         returned++;

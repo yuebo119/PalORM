@@ -8,14 +8,27 @@ namespace PalORM.Core.Tests;
 public sealed class RawSqlConnectionStateTests
 {
     [Test]
-    public async Task Raw_MarksSessionConnectionStateDirty()
+    public async Task Raw_MarksSessionConnectionStateDirty_OnlyOnExecution()
     {
-        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        // 建表本身属原生 SQL（MigrateAsync 会标脏）——共享内存库保活建表会话，
+        // 另起干净会话做"构建期不标脏 / 执行期标脏"的断言
+        string connectionString = $"Data Source=rawdirty_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using DataSession<SqliteProvider> setup = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = connectionString });
+        await setup.MigrateAsync();
+
+        await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = connectionString });
 
         await Assert.That(session.ConnectionStateMayBeDirtyForTests).IsFalse();
 
-        _ = session.From<RawStateProbe>().Raw("WHERE 1=1");
+        // F06（2026-12-09，P1-04）：构建期不标脏——ToSql 预览不改变连接态
+        QueryBuilder<RawStateProbe> builder = session.From<RawStateProbe>().Raw("WHERE 1=1");
+        _ = builder.ToSql();
+        await Assert.That(session.ConnectionStateMayBeDirtyForTests).IsFalse();
 
+        // 执行含 Raw 的查询后才置脏（下一次租出/释放据此复位连接态）
+        _ = await builder.ToListAsync();
         await Assert.That(session.ConnectionStateMayBeDirtyForTests).IsTrue();
     }
 

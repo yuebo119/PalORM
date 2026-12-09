@@ -40,6 +40,15 @@ public static class PalORMMetrics
     internal static void RecordInterceptorOnErrorFailure()
         => Interlocked.Increment(ref _interceptorOnErrorFailures);
 
+    private static readonly Counter<long> _compiledQueryPrepareFailures = Meter.CreateCounter<long>(
+        "palorm.compiledquery.prepare.failures",
+        description: "Number of compiled-query Prepare attempts that failed (plan enters a 30s retry window)");
+
+    /// <summary>F08（2026-12-09，P1-06）：编译计划 Prepare 失败计数——Release 下的可观测信号
+    /// （原实现只写 Debug.WriteLine，Release 静默）。增长即有计划处于退避重试窗口。</summary>
+    internal static void RecordCompiledQueryPrepareFailure()
+        => _compiledQueryPrepareFailures.Add(1);
+
     internal static Activity? StartActivity(string operation, string provider)
     {
         Activity? activity = ActivitySource.StartActivity("PalORM.Query", ActivityKind.Client);

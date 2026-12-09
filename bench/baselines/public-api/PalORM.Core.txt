@@ -126,6 +126,7 @@ I:PalORM.CommandKind|System.IFormattable
 I:PalORM.CommandKind|System.ISpanFormattable
 I:PalORM.CommandSqlByDialect|System.IEquatable`1[[PalORM.CommandSqlByDialect, PalORM.Core]]
 I:PalORM.CommandSqlSet|System.IEquatable`1[[PalORM.CommandSqlSet, PalORM.Core]]
+I:PalORM.CompiledQuery`2|PalORM.ISessionCompiledQuery
 I:PalORM.CompiledQuery`2|System.IDisposable
 I:PalORM.ConcurrencyConflictException|System.Runtime.Serialization.ISerializable
 I:PalORM.CreateIndexSqlSet|System.IEquatable`1[[PalORM.CreateIndexSqlSet, PalORM.Core]]

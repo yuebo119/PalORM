@@ -1209,6 +1209,11 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
         try
         {
+            // F08（2026-12-09，P1-06）：泄漏计划兜底清理——调用方遗忘 Dispose 的编译计划
+            // 在此释放（池化归还路径不清，计划跨租期复用是池化收益）。
+            if (await DisposeLeakedCompiledQueriesAsync().ConfigureAwait(false) is { } planException)
+                RecordCleanupException(ref cleanupException, planException);
+
             // F02/D02（2026-12-09，P0-02）：非池化释放按脏标记复位连接态——驱动池复位默认被
             // 关闭（PG NoResetOnClose / MySQL ConnectionReset），释放后 SET/search_path/临时表/
             // sql_mode 会被下一逻辑会话继承。仅脏会话付一次复位；复位失败清空驱动池（脏物理

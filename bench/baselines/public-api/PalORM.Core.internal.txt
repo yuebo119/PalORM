@@ -70,6 +70,7 @@ F:PalORM.SqlLimits|MySqlOffsetOnlyLimit|System.UInt64
 I:PalORM.BulkContext|System.IEquatable`1[[PalORM.BulkContext, PalORM.Core]]
 I:PalORM.CommandSqlByDialect|System.IEquatable`1[[PalORM.CommandSqlByDialect, PalORM.Core]]
 I:PalORM.CommandSqlSet|System.IEquatable`1[[PalORM.CommandSqlSet, PalORM.Core]]
+I:PalORM.CompiledQuery`2|PalORM.ISessionCompiledQuery
 I:PalORM.CreateIndexSqlSet|System.IEquatable`1[[PalORM.CreateIndexSqlSet, PalORM.Core]]
 I:PalORM.CreateTableSqlSet|System.IEquatable`1[[PalORM.CreateTableSqlSet, PalORM.Core]]
 I:PalORM.DataSession`1|PalORM.IQuerySessionResilience

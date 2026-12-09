@@ -74,10 +74,10 @@
     {
       "id": "R-D4",
       "file": "src/PalORM.Core/CommandTimeoutNormalizer.cs",
-      "original": "        if (ex.InnerException is TimeoutException timeout)\n        {\n            var unwrapped = new TimeoutException(timeout.Message, ex);\n            unwrapped.Data[\"PalORM.InfrastructureTimeout\"] = true;\n            return unwrapped;\n        }",
-      "mutated": "        if (ex.InnerException is TimeoutException)\n        {\n            return null;\n        }",
+      "original": "        if (ex is System.Data.Common.DbException\n            && ex.InnerException is TimeoutException timeout\n            && !timeout.Data.Contains(\"PalORM.InfrastructureTimeout\"))\n        {\n            var unwrapped = new TimeoutException(timeout.Message, ex);\n            unwrapped.Data[\"PalORM.InfrastructureTimeout\"] = true;\n            return unwrapped;\n        }",
+      "mutated": "        if (ex is System.Data.Common.DbException\n            && ex.InnerException is TimeoutException)\n        {\n            return null;\n        }",
       "filter": "/*/*/ErrorContractTests/*",
-      "note": "D4 超时不解包（删 NormalizeOnce 的内层 TimeoutException 解包，保留 D7 耗时判定）；可观测量：PG 命令超时异常类型不再是 TimeoutException。2026-12-07 重锚：解包块改为 unwrapped 局部变量形态"
+      "note": "D4 超时不解包（删 NormalizeOnce 的内层 TimeoutException 解包，保留 D7 耗时判定）；可观测量：PG 命令超时异常类型不再是 TimeoutException。2026-12-10 重锚：F05 加 DbException 载体与未标记内层判据"
     },
     {
       "id": "R-D5",
@@ -491,8 +491,8 @@
     {
       "id": "R-M-C13",
       "file": "src/PalORM.Core/DataSession.Crud.cs",
-      "original": "        if (plan.HasDefaultKey(entity))\n        {\n            return await InsertCoreAsync(",
-      "mutated": "        if (plan.HasDefaultKey(entity) || !plan.HasDefaultKey(entity))\n        {\n            return await InsertCoreAsync(",
+      "original": "        if (plan.HasDefaultKey(entity))\n        {\n            return (await InsertCoreAsync(",
+      "mutated": "        if (plan.HasDefaultKey(entity) || !plan.HasDefaultKey(entity))\n        {\n            return (await InsertCoreAsync(",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
       "note": "SaveAsync 路由恒走 INSERT：已存在键撞唯一约束，冲突更新分支永不进入",
       "expectedContracts": [

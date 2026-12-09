@@ -915,10 +915,6 @@ public struct QueryBuilder<T> where T : class, new()
     public QueryBuilder<T> Raw(string literal)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(literal);
-        if (_session is { } session)
-            session.MarkRawSqlStateUnknown(_conn);
-        else
-            _markStateUnknown?.Invoke(_conn);
         foreach (char ch in literal)
         {
             if (IdentifierSafety.IsControlChar(ch))
@@ -929,6 +925,19 @@ public struct QueryBuilder<T> where T : class, new()
         }
         AddClause(QueryClauseKind.Raw, literal);
         return this;
+    }
+
+    /// <summary>F06（2026-12-09，P1-04）：执行期连接态标脏——含 <see cref="Raw"/> 子句的查询在
+    /// <b>真正执行前</b>才通知"连接态不可信"；构建期（<see cref="ToSql"/>/快照）不置位。
+    /// 原实现在 <see cref="Raw"/> 内标脏，<c>ToSql()</c> 预览、缓存键计算等纯构建路径都会
+    /// 误标脏，导致下一次租出/释放白付一次连接态复位。</summary>
+    internal void MarkRawSqlStateUnknownIfNeeded()
+    {
+        if (!HasClause(QueryClauseKind.Raw)) return;
+        if (_session is { } session)
+            session.MarkRawSqlStateUnknown(_conn);
+        else
+            _markStateUnknown?.Invoke(_conn);
     }
 
     /// <summary>为 SQL 附加块注释标记（业务标识/排查关联）。拒绝注释定界符与 NUL 字符。</summary>
@@ -1615,15 +1624,11 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>F02：连接作用域键——连接串 FNV-1a 指纹异或方言（黄金比例常量分散低位）。
     /// 指纹不含明文（见 <see cref="ConnectionStringFingerprint"/>）；空连接串退化为
-    /// 仅方言维度（内存库/测试替身），与"同进程同方言同缓存"的既有语义一致。</summary>
+    /// 仅方言维度（内存库/测试替身），与"同进程同方言同缓存"的既有语义一致。
+    /// <para>F11（2026-12-09）：实现移到非泛型宿主 <see cref="QueryBuilderShared"/>，
+    /// 供会话侧 <c>EvictQueryCache</c> 按同一口径定位连接桶。</para></summary>
     internal static ulong ComputeCacheScopeKey(DbConnection connection, SqlDialect dialect)
-    {
-        string? connectionString = connection.ConnectionString;
-        ulong fingerprint = string.IsNullOrEmpty(connectionString)
-            ? 0UL
-            : ConnectionStringFingerprint.Compute(connectionString);
-        return fingerprint ^ ((ulong)((int)dialect + 1) * 0x9E3779B97F4A7C15UL);
-    }
+        => QueryBuilderShared.ComputeCacheScopeKey(connection, dialect);
 
     /// <summary>SQL 形状哈希——<see cref="BuildSql"/> 的缓存桶选择与
     /// <see cref="WithCache"/> 结果缓存键的唯一真源（F01，2026-12-04）。
@@ -2306,6 +2311,18 @@ public struct QueryBuilder<T> where T : class, new()
 /// <summary>QueryBuilder 的非泛型共享常量载体（S2743：泛型类静态字段不跨 T 共享）。</summary>
 internal static class QueryBuilderShared
 {
+    /// <summary>F11（2026-12-09）：连接作用域键——连接串 FNV-1a 指纹异或方言（黄金比例常量
+    /// 分散低位）。指纹不含明文；空连接串退化为仅方言维度（内存库/测试替身）。
+    /// 非泛型宿主：会话侧 EvictQueryCache 与 QueryBuilder 共用同一口径定位连接桶。</summary>
+    internal static ulong ComputeCacheScopeKey(DbConnection connection, SqlDialect dialect)
+    {
+        string? connectionString = connection.ConnectionString;
+        ulong fingerprint = string.IsNullOrEmpty(connectionString)
+            ? 0UL
+            : ConnectionStringFingerprint.Compute(connectionString);
+        return fingerprint ^ ((ulong)((int)dialect + 1) * 0x9E3779B97F4A7C15UL);
+    }
+
     /// <summary>零参数查询的共享空表（R3，2026-10-12）——只读共享；
     /// 不可变约定见 QueryBuilder&lt;T&gt;.GetParametersForKinds。</summary>
     internal static readonly List<ParameterBinding> EmptyParameters = [];

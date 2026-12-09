@@ -125,7 +125,8 @@ internal sealed class RetryAndTimeoutCoverageTests
     }
 
     /// <summary>驱动级超时：operation 抛出内层为 TimeoutException 的包装异常 → 统一解包为带标记的
-    /// TimeoutException（调用方可用统一模式匹配）。</summary>
+    /// TimeoutException（调用方可用统一模式匹配）。F05（2026-12-09）起载体必须是 DbException
+    /// （真实驱动形态；用户业务异常内层超时不再改写）。</summary>
     [Test]
     public async Task ExecuteWithTimeoutAsync_DriverTimeout_UnwrapsAndMarks()
     {
@@ -139,10 +140,36 @@ internal sealed class RetryAndTimeoutCoverageTests
 
         Exception? ex = await Assert.ThrowsAsync<TimeoutException>(async () =>
             await executor.ExecuteWithTimeoutAsync<int>(_ =>
-                throw new InvalidOperationException("driver reported timeout", new TimeoutException("inner"))));
+                throw new DriverLikeDbException("driver reported timeout", new TimeoutException("inner"))));
 
         await Assert.That(ex!.Data.Contains("PalORM.InfrastructureTimeout")).IsTrue();
         await Assert.That(ex.InnerException).IsAssignableTo<TimeoutException>();
+    }
+
+    /// <summary>F05：非驱动载体（用户业务异常）内层超时原样传播，不改写为基础设施超时。</summary>
+    [Test]
+    public async Task ExecuteWithTimeoutAsync_UserExceptionWithTimeoutInner_Propagates()
+    {
+        var executor = new ResilienceExecutor(new DbOptions
+        {
+            ConnectionString = "timeout-cov",
+            CommandTimeout = TimeSpan.FromSeconds(30),
+            MaxRetries = 0,
+            CircuitBreakerThreshold = 0,
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await executor.ExecuteWithTimeoutAsync<int>(_ =>
+                throw new InvalidOperationException("user reported timeout", new TimeoutException("inner"))));
+    }
+
+    private sealed class DriverLikeDbException : DbException
+    {
+        public DriverLikeDbException() { }
+
+        public DriverLikeDbException(string message) : base(message) { }
+
+        public DriverLikeDbException(string message, Exception? inner) : base(message, inner) { }
     }
 
     /// <summary>无限超时且不可取消：完全直通（不建 CTS、不包装），操作异常原样传播。</summary>

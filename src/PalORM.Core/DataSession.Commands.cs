@@ -179,28 +179,18 @@ public sealed partial class DataSession<TProvider>
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
-        if (interceptors is not null)
-        {
-            for (int i = 0; i < interceptors.Count; i++)
-                interceptors[i].OnExecuting(in context);
-        }
+        int rows;
         try
         {
-            int rows = TProvider.PreferSynchronousIo
-                ? ExecuteNonQuerySync(command, ct)
-                : await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            // F04：OnExecuting 进 try——其异常使命令失败（契约），观测收尾与 OnFailed 配对
             if (interceptors is not null)
             {
-                var result = new CommandResult
-                {
-                    Elapsed = Stopwatch.GetElapsedTime(startTimestamp),
-                    Rows = rows,
-                };
                 for (int i = 0; i < interceptors.Count; i++)
-                    interceptors[i].OnExecuted(in context, in result);
+                    interceptors[i].OnExecuting(in context);
             }
-            observation?.Complete("success");
-            return rows;
+            rows = TProvider.PreferSynchronousIo
+                ? ExecuteNonQuerySync(command, ct)
+                : await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -209,6 +199,9 @@ public sealed partial class DataSession<TProvider>
             observation?.Complete(CommandOutcome(exception, ct));
             throw;
         }
+        // F04：成功通知在 catch 之外——OnExecuted 抛异常不触发 OnFailed、观测不悬挂
+        CompleteCommandSuccess(interceptors, in context, observation, startTimestamp, rows);
+        return rows;
     }
 
     /// <summary>读命令内核：归一 → 拦截 OnExecuting → 执行（同步/异步分流）→ 判死。
@@ -224,14 +217,15 @@ public sealed partial class DataSession<TProvider>
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
-        if (interceptors is not null)
-        {
-            for (int i = 0; i < interceptors.Count; i++)
-                interceptors[i].OnExecuting(in context);
-        }
         CommandCompletion completion = new(interceptors, in context, observation, startTimestamp);
         try
         {
+            // F04：OnExecuting 进 try——其异常使命令失败（契约），观测收尾与 OnFailed 配对
+            if (interceptors is not null)
+            {
+                for (int i = 0; i < interceptors.Count; i++)
+                    interceptors[i].OnExecuting(in context);
+            }
             DbDataReader reader = TProvider.PreferSynchronousIo
                 ? ExecuteReaderSync(command, ct)
                 : await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -257,27 +251,18 @@ public sealed partial class DataSession<TProvider>
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
-        if (interceptors is not null)
-        {
-            for (int i = 0; i < interceptors.Count; i++)
-                interceptors[i].OnExecuting(in context);
-        }
         try
         {
+            if (interceptors is not null)
+            {
+                for (int i = 0; i < interceptors.Count; i++)
+                    interceptors[i].OnExecuting(in context);
+            }
             object? value = TProvider.PreferSynchronousIo
                 ? ExecuteScalarSync(command, ct)
                 : await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
-            if (interceptors is not null)
-            {
-                var result = new CommandResult
-                {
-                    Elapsed = Stopwatch.GetElapsedTime(startTimestamp),
-                    Rows = null,
-                };
-                for (int i = 0; i < interceptors.Count; i++)
-                    interceptors[i].OnExecuted(in context, in result);
-            }
-            observation?.Complete("success");
+            // F04：成功通知在 catch 之外（OnExecuted 异常不触发 OnFailed、观测不悬挂）
+            CompleteCommandSuccess(interceptors, in context, observation, startTimestamp, null);
             return value;
         }
         catch (Exception exception)
@@ -286,6 +271,45 @@ public sealed partial class DataSession<TProvider>
             FailCommand(interceptors, in context, exception);
             observation?.Complete(CommandOutcome(exception, ct));
             throw;
+        }
+    }
+
+    /// <summary>F04（2026-12-09，P1-02）：单命令成功收尾——观测先记 success（Activity/指标
+    /// 不悬挂），再通知 OnExecuted。<see cref="ICommandInterceptor.OnExecuted"/> 抛出的异常
+    /// 按契约传播给调用方，但不进入执行的异常 catch（命令已成功，不得误报 OnFailed、不得把
+    /// 已成功命令误判为连接故障）。</summary>
+    private static void CompleteCommandSuccess(
+        List<ICommandInterceptor>? interceptors, in CommandContext context,
+        QueryObservation? observation, long startTimestamp, int? rows)
+    {
+        observation?.Complete("success");
+        if (interceptors is null) return;
+        var result = new CommandResult
+        {
+            Elapsed = Stopwatch.GetElapsedTime(startTimestamp),
+            Rows = rows,
+        };
+        for (int i = 0; i < interceptors.Count; i++)
+            interceptors[i].OnExecuted(in context, in result);
+    }
+
+    /// <summary>F04：批写成功收尾——每子命令上下文各通知一次 OnExecuted（Rows = 整批行数）。</summary>
+    private static void CompleteBatchCommandSuccess(
+        List<ICommandInterceptor>? interceptors, in CommandContext context,
+        DbBatchCommandCollection commands, QueryObservation? observation, long startTimestamp, int rows)
+    {
+        observation?.Complete("success");
+        if (interceptors is null) return;
+        var result = new CommandResult
+        {
+            Elapsed = Stopwatch.GetElapsedTime(startTimestamp),
+            Rows = rows,
+        };
+        for (int i = 0; i < commands.Count; i++)
+        {
+            CommandContext itemContext = ForBatchCommand(in context, commands[i]);
+            for (int j = 0; j < interceptors.Count; j++)
+                interceptors[j].OnExecuted(in itemContext, in result);
         }
     }
 
@@ -305,36 +329,22 @@ public sealed partial class DataSession<TProvider>
             ? Stopwatch.GetTimestamp()
             : 0;
         DbBatchCommandCollection commands = batch.BatchCommands;
-        if (interceptors is not null)
-        {
-            for (int i = 0; i < commands.Count; i++)
-            {
-                CommandContext itemContext = ForBatchCommand(in context, commands[i]);
-                for (int j = 0; j < interceptors.Count; j++)
-                    interceptors[j].OnExecuting(in itemContext);
-            }
-        }
+        int rows;
         try
         {
-            int rows = TProvider.PreferSynchronousIo
-                ? ExecuteBatchSync(batch, ct)
-                : await batch.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            // F04：OnExecuting 进 try——其异常使命令失败（契约），观测收尾与 OnFailed 配对
             if (interceptors is not null)
             {
-                var result = new CommandResult
-                {
-                    Elapsed = Stopwatch.GetElapsedTime(startTimestamp),
-                    Rows = rows,
-                };
                 for (int i = 0; i < commands.Count; i++)
                 {
                     CommandContext itemContext = ForBatchCommand(in context, commands[i]);
                     for (int j = 0; j < interceptors.Count; j++)
-                        interceptors[j].OnExecuted(in itemContext, in result);
+                        interceptors[j].OnExecuting(in itemContext);
                 }
             }
-            observation?.Complete("success");
-            return rows;
+            rows = TProvider.PreferSynchronousIo
+                ? ExecuteBatchSync(batch, ct)
+                : await batch.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -350,6 +360,9 @@ public sealed partial class DataSession<TProvider>
             observation?.Complete(CommandOutcome(exception, ct));
             throw;
         }
+        // F04：成功通知在 catch 之外（OnExecuted 异常不触发 OnFailed、观测不悬挂）
+        CompleteBatchCommandSuccess(interceptors, in context, commands, observation, startTimestamp, rows);
+        return rows;
     }
 
     /// <summary>批读内核（DbBatch + reader）：逐 BatchCommand 触发 OnExecuting；成功时返回
@@ -365,18 +378,19 @@ public sealed partial class DataSession<TProvider>
             ? Stopwatch.GetTimestamp()
             : 0;
         DbBatchCommandCollection commands = batch.BatchCommands;
-        if (interceptors is not null)
-        {
-            for (int i = 0; i < commands.Count; i++)
-            {
-                CommandContext itemContext = ForBatchCommand(in context, commands[i]);
-                for (int j = 0; j < interceptors.Count; j++)
-                    interceptors[j].OnExecuting(in itemContext);
-            }
-        }
         CommandCompletion completion = new(interceptors, in context, observation, startTimestamp);
         try
         {
+            // F04：OnExecuting 进 try——其异常使命令失败（契约），观测收尾与 OnFailed 配对
+            if (interceptors is not null)
+            {
+                for (int i = 0; i < commands.Count; i++)
+                {
+                    CommandContext itemContext = ForBatchCommand(in context, commands[i]);
+                    for (int j = 0; j < interceptors.Count; j++)
+                        interceptors[j].OnExecuting(in itemContext);
+                }
+            }
             DbDataReader reader = TProvider.PreferSynchronousIo
                 ? ExecuteBatchReaderSync(batch, ct)
                 : await batch.ExecuteReaderAsync(ct).ConfigureAwait(false);

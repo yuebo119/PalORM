@@ -98,11 +98,7 @@ public sealed class GridReader : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            _healthy = false;
-            _session?.MarkConnectionPoisoned(exception);
-            _observation?.Complete(exception is OperationCanceledException && ct.IsCancellationRequested
-                ? "cancelled"
-                : "error");
+            RecordReadFailure(exception, ct);
             throw;
         }
         finally
@@ -153,17 +149,31 @@ public sealed class GridReader : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            _healthy = false;
-            _session?.MarkConnectionPoisoned(exception);
-            _observation?.Complete(exception is OperationCanceledException && ct.IsCancellationRequested
-                ? "cancelled"
-                : "error");
+            RecordReadFailure(exception, ct);
             throw;
         }
         finally
         {
             if (entered) ExitRead();
         }
+    }
+
+    /// <summary>F09（2026-12-09，P1-07）：读失败归类——调用方取消与调用方错误（越界读）
+    /// <b>不损坏连接</b>：<c>_healthy</c> 保持 true，池化读连接归还空闲栈；连接故障
+    /// （驱动判定，经 <see cref="IQuerySessionResilience.MarkConnectionPoisoned"/> 内置
+    /// IsConnectionFailure 过滤）才丢弃。原实现无条件置不健康，一次取消即让池化读连接被丢弃。
+    /// 观测收尾统一在此完成（cancelled/error 区分沿用既有口径）。</summary>
+    private void RecordReadFailure(Exception exception, CancellationToken ct)
+    {
+        bool callerFault = exception is OperationCanceledException
+            || (exception is InvalidOperationException invalid
+                && invalid.Message.Contains("No more result sets", StringComparison.Ordinal));
+        if (!callerFault)
+            _healthy = false;
+        _session?.MarkConnectionPoisoned(exception);
+        _observation?.Complete(exception is OperationCanceledException && ct.IsCancellationRequested
+            ? "cancelled"
+            : "error");
     }
 
     /// <summary>等待活动读取完成后逐级释放 reader/command/connection/session 租约。
