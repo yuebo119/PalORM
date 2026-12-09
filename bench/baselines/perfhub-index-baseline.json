@@ -1,7 +1,7 @@
 {
   "Schema": 1,
   "Date": "2026-12-09",
-  "Environment": "32 \u903B\u8F91\u6838 / .NET 10.0.15 / GC Workstation\uFF1B\u6761\u76EE\u9010\u952E\u53D6 3 \u4E2A\u975E\u5B50\u96C6\u6279\u6B21\u7684\u4E2D\u4F4D\u6570\uFF082026-12-09 16:36:36 \u002B08:00\u30012026-12-09 09:42:02 \u002B08:00\u30012026-12-09 05:29:10 \u002B08:00\uFF09\uFF08\u6700\u65B0\u6279\u5065\u5EB7\u5EA6 clean 14.6 %\uFF09",
+  "Environment": "32 \u903B\u8F91\u6838 / .NET 10.0.15 / GC Workstation\uFF1B\u6761\u76EE\u9010\u952E\u53D6 3 \u4E2A\u975E\u5B50\u96C6\u6279\u6B21\u7684\u4E2D\u4F4D\u6570\uFF082026-12-09 17:02:57 \u002B08:00\u30012026-12-09 16:36:36 \u002B08:00\u30012026-12-09 09:42:02 \u002B08:00\uFF09\uFF08\u6700\u65B0\u6279\u5065\u5EB7\u5EA6 clean 17.0 %\uFF09",
   "Thresholds": {
     "RatioDelta": 0.3,
     "AllocDelta": 0.2
@@ -15,44 +15,44 @@
       "Ratio": 1.0007464278097675,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 969.9,
-      "MeanUs": 977.3895000000001,
-      "AllocBytes": 300135
+      "MedianUs": 1059.8,
+      "MeanUs": 1073.3525,
+      "AllocBytes": 299922
     },
     {
       "Harness": "perfhub",
       "Name": "StreamAll",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.0513950073421439,
+      "Ratio": 1.0481749119881416,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1002.4,
-      "MeanUs": 1009.3030000000005,
-      "AllocBytes": 285258
+      "MedianUs": 1131.4,
+      "MeanUs": 1147.9744999999994,
+      "AllocBytes": 285098
     },
     {
       "Harness": "perfhub",
       "Name": "GetAllAsync",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.005174086450361,
+      "Ratio": 1.0070350828473573,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 965.7,
-      "MeanUs": 972.5935000000002,
-      "AllocBytes": 299756
+      "MedianUs": 1068,
+      "MeanUs": 1078.7489999999993,
+      "AllocBytes": 299687
     },
     {
       "Harness": "perfhub",
       "Name": "NewSession",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 13,
+      "Ratio": 8.75,
       "Incomparable": true,
       "Note": "\u5E76\u53D1\u9879\uFF1A\u6BD4\u503C\u53D7\u7EBF\u7A0B\u8C03\u5EA6\u4E0E\u670D\u52A1\u5668\u65F6\u6BB5\u652F\u914D\uFF0C\u5355\u70B9\u8DF3\u53D8\u53EF\u8FBE 9\u00D7\uFF0C\u4E0D\u53C2\u4E0E\u6BD4\u503C\u95E8\u7981\uFF08\u7EDD\u5BF9\u503C\u7167\u767B\uFF09",
-      "MedianUs": 1.3,
-      "MeanUs": 1.4350000000000014,
+      "MedianUs": 1.1,
+      "MeanUs": 1.2290000000000005,
       "AllocBytes": 1263
     },
     {
@@ -64,8 +64,8 @@
       "Incomparable": false,
       "Note": "",
       "MedianUs": 0.8,
-      "MeanUs": 0.9016000000000001,
-      "AllocBytes": 1741
+      "MeanUs": 0.868899999999989,
+      "AllocBytes": 1708
     },
     {
       "Harness": "perfhub",
@@ -75,20 +75,20 @@
       "Ratio": 0,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3.9,
-      "MeanUs": 3.9371499999999466,
-      "AllocBytes": 3792
+      "MedianUs": 3.6,
+      "MeanUs": 3.798149999999985,
+      "AllocBytes": 3787
     },
     {
       "Harness": "perfhub",
       "Name": "GetByKey",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.0166666666666666,
+      "Ratio": 1.0909090909090908,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 6.2,
-      "MeanUs": 6.5069999999999775,
+      "MedianUs": 7.2,
+      "MeanUs": 7.845499999999994,
       "AllocBytes": 2437
     },
     {
@@ -99,20 +99,20 @@
       "Ratio": 0.848780487804878,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 17.4,
-      "MeanUs": 18.400499999999997,
-      "AllocBytes": 3010
+      "MedianUs": 21,
+      "MeanUs": 22.861499999999978,
+      "AllocBytes": 3001
     },
     {
       "Harness": "perfhub",
       "Name": "Update",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.024390243902439,
+      "Ratio": 1.050632911392405,
       "Incomparable": false,
       "Note": "",
       "MedianUs": 8.3,
-      "MeanUs": 8.498499999999972,
+      "MeanUs": 8.624999999999972,
       "AllocBytes": 2960
     },
     {
@@ -120,36 +120,36 @@
       "Name": "BulkUpdate",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 0.9978801083500176,
+      "Ratio": 1.011063934024659,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 2541.9,
-      "MeanUs": 2578.673999999998,
-      "AllocBytes": 1778775
+      "MedianUs": 2885.2,
+      "MeanUs": 2927.977500000002,
+      "AllocBytes": 1779263
     },
     {
       "Harness": "perfhub",
       "Name": "BulkInsert",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.0146423248882266,
+      "Ratio": 1.0360775283055075,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 2780.6,
-      "MeanUs": 3111.478000000002,
-      "AllocBytes": 1802230
+      "MedianUs": 3239.4,
+      "MeanUs": 3612.208500000001,
+      "AllocBytes": 1817561
     },
     {
       "Harness": "perfhub",
       "Name": "BulkDelete",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.05015873015873,
+      "Ratio": 1.1219247859542645,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 827,
-      "MeanUs": 1080.528,
-      "AllocBytes": 107361
+      "MedianUs": 1035.1999999999998,
+      "MeanUs": 1333.0099999999998,
+      "AllocBytes": 120379
     },
     {
       "Harness": "perfhub",
@@ -159,9 +159,9 @@
       "Ratio": 1.199134199134199,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 84.1,
-      "MeanUs": 88.018,
-      "AllocBytes": 3329
+      "MedianUs": 93.2,
+      "MeanUs": 96.86500000000002,
+      "AllocBytes": 3295
     },
     {
       "Harness": "perfhub",
@@ -171,9 +171,9 @@
       "Ratio": 1.0602409638554218,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 17.6,
-      "MeanUs": 20.97399999999999,
-      "AllocBytes": 2080
+      "MedianUs": 21.8,
+      "MeanUs": 29.471500000000002,
+      "AllocBytes": 4989
     },
     {
       "Harness": "perfhub",
@@ -183,9 +183,9 @@
       "Ratio": 1.0242424242424242,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 16.9,
-      "MeanUs": 17.514999999999976,
-      "AllocBytes": 2062
+      "MedianUs": 17.1,
+      "MeanUs": 17.79299999999997,
+      "AllocBytes": 2039
     },
     {
       "Harness": "perfhub",
@@ -195,56 +195,56 @@
       "Ratio": 1.0227272727272727,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 16.1,
-      "MeanUs": 47.934499999999986,
-      "AllocBytes": 2086
+      "MedianUs": 17.1,
+      "MeanUs": 38.843000000000025,
+      "AllocBytes": 1992
     },
     {
       "Harness": "perfhub",
       "Name": "KeysetPage",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.0968921389396709,
+      "Ratio": 1.0789473684210527,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 60,
-      "MeanUs": 61.28800000000004,
-      "AllocBytes": 18957
+      "MedianUs": 64.19999999999999,
+      "MeanUs": 64.50649999999996,
+      "AllocBytes": 18937
     },
     {
       "Harness": "perfhub",
       "Name": "WhereIn",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 0.5716547901821061,
+      "Ratio": 0.5702364394993046,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 74.9,
-      "MeanUs": 76.8485,
-      "AllocBytes": 17982
+      "MedianUs": 80.3,
+      "MeanUs": 81.13899999999998,
+      "AllocBytes": 17972
     },
     {
       "Harness": "perfhub",
       "Name": "Count",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.1153846153846154,
+      "Ratio": 1.1428571428571428,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5.5,
-      "MeanUs": 5.656000000000005,
-      "AllocBytes": 2094
+      "MedianUs": 5.6,
+      "MeanUs": 5.901000000000007,
+      "AllocBytes": 2092
     },
     {
       "Harness": "perfhub",
       "Name": "Any",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.125,
+      "Ratio": 1.1333333333333333,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 4.5,
-      "MeanUs": 4.6560000000000015,
+      "MedianUs": 4.9,
+      "MeanUs": 5.1869999999999985,
       "AllocBytes": 2019
     },
     {
@@ -255,21 +255,21 @@
       "Ratio": 1.020887831946096,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 2636.9,
-      "MeanUs": 2683.3285000000014,
-      "AllocBytes": 1780706
+      "MedianUs": 2840.3,
+      "MeanUs": 2932.301500000001,
+      "AllocBytes": 1780001
     },
     {
       "Harness": "perfhub",
       "Name": "InsertReturningId",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.0327272727272727,
+      "Ratio": 1,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 28.4,
-      "MeanUs": 36.03349999999999,
-      "AllocBytes": 2721
+      "MedianUs": 31.600000000000005,
+      "MeanUs": 34.18000000000001,
+      "AllocBytes": 2638
     },
     {
       "Harness": "perfhub",
@@ -279,9 +279,9 @@
       "Ratio": 0.9928446567999067,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 4309.5,
-      "MeanUs": 4343.094999999999,
-      "AllocBytes": 1094672
+      "MedianUs": 4640.5,
+      "MeanUs": 4711.74111675127,
+      "AllocBytes": 1093569
     },
     {
       "Harness": "perfhub",
@@ -291,45 +291,45 @@
       "Ratio": 0.8166776968894772,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 125.7,
-      "MeanUs": 126.7920000000001,
-      "AllocBytes": 26612
+      "MedianUs": 138.9,
+      "MeanUs": 139.33549999999994,
+      "AllocBytes": 26596
     },
     {
       "Harness": "perfhub",
       "Name": "TxSingleInsert",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.0101010101010102,
+      "Ratio": 1.009433962264151,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 20,
+      "MedianUs": 21.4,
       "MeanUs": 27.309999999999988,
-      "AllocBytes": 4654
+      "AllocBytes": 4704
     },
     {
       "Harness": "perfhub",
       "Name": "TxHundredInserts",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.0114427860696518,
+      "Ratio": 1.01066531234129,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 203.3,
-      "MeanUs": 201.85250000000008,
-      "AllocBytes": 98910
+      "MedianUs": 214.7,
+      "MeanUs": 1271.0620000000001,
+      "AllocBytes": 98599
     },
     {
       "Harness": "perfhub",
       "Name": "TxBulkInsert",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.016907011437096,
+      "Ratio": 1.01192166828612,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 2863,
-      "MeanUs": 3189.754999999999,
-      "AllocBytes": 1843989
+      "MedianUs": 2958.4,
+      "MeanUs": 7412.979500000001,
+      "AllocBytes": 1813403
     },
     {
       "Harness": "perfhub",
@@ -339,21 +339,21 @@
       "Ratio": 1.1904454486765654,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 750.1,
-      "MeanUs": 761.7050000000005,
-      "AllocBytes": 448443
+      "MedianUs": 757.3,
+      "MeanUs": 769.4490000000002,
+      "AllocBytes": 448310
     },
     {
       "Harness": "perfhub",
       "Name": "TenantCount",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.0124804992199687,
+      "Ratio": 1.0111111111111113,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 64.9,
-      "MeanUs": 65.86000000000007,
-      "AllocBytes": 2599
+      "MedianUs": 71.1,
+      "MeanUs": 71.21200000000002,
+      "AllocBytes": 2591
     },
     {
       "Harness": "perfhub",
@@ -363,21 +363,21 @@
       "Ratio": 1.0030487804878048,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 67.1,
-      "MeanUs": 68.32149999999994,
-      "AllocBytes": 3217
+      "MedianUs": 70.8,
+      "MeanUs": 73.77399999999996,
+      "AllocBytes": 3199
     },
     {
       "Harness": "perfhub",
       "Name": "TenantGetAll",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 0.6714523197823787,
+      "Ratio": 0.7188474676964206,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 464,
-      "MeanUs": 481.81949999999983,
-      "AllocBytes": 124825
+      "MedianUs": 484,
+      "MeanUs": 492.1439999999997,
+      "AllocBytes": 124601
     },
     {
       "Harness": "perfhub",
@@ -387,9 +387,9 @@
       "Ratio": 1.0870827285921625,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 68.9,
-      "MeanUs": 69.47049999999999,
-      "AllocBytes": 18551
+      "MedianUs": 71.7,
+      "MeanUs": 72.65150000000001,
+      "AllocBytes": 18541
     },
     {
       "Harness": "perfhub",
@@ -399,9 +399,9 @@
       "Ratio": 1.0590513068731848,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 328.2,
-      "MeanUs": 486.1414999999999,
-      "AllocBytes": 52686
+      "MedianUs": 373.4,
+      "MeanUs": 530.0050000000001,
+      "AllocBytes": 41933
     },
     {
       "Harness": "perfhub",
@@ -413,7 +413,7 @@
       "Note": "",
       "MedianUs": 134.5,
       "MeanUs": 138.45100000000002,
-      "AllocBytes": 24419
+      "AllocBytes": 24409
     },
     {
       "Harness": "perfhub",
@@ -423,21 +423,21 @@
       "Ratio": 1.1577306733167083,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 165.3,
-      "MeanUs": 155.19950000000009,
-      "AllocBytes": 61165
+      "MedianUs": 174.9,
+      "MeanUs": 167.93550000000005,
+      "AllocBytes": 61151
     },
     {
       "Harness": "perfhub",
       "Name": "PooledGetByKey",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.2312925170068028,
+      "Ratio": 1.2538392050587173,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 129.1,
-      "MeanUs": 129.4174999999999,
-      "AllocBytes": 29649
+      "MedianUs": 138.8,
+      "MeanUs": 146.0435,
+      "AllocBytes": 29656
     },
     {
       "Harness": "perfhub",
@@ -447,9 +447,9 @@
       "Ratio": 0.8837209302325582,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 15.3,
+      "MedianUs": 16.6,
       "MeanUs": 17.222999999999974,
-      "AllocBytes": 1051
+      "AllocBytes": 1055
     },
     {
       "Harness": "perfhub",
@@ -459,8 +459,8 @@
       "Ratio": 0.6891891891891891,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5.3,
-      "MeanUs": 5.476499999999994,
+      "MedianUs": 5.5,
+      "MeanUs": 5.74300000000001,
       "AllocBytes": 1017
     },
     {
@@ -468,24 +468,24 @@
       "Name": "PooledBulkInsert",
       "Dialect": "SQLite",
       "Tier": 2000,
-      "Ratio": 1.0163615803236978,
+      "Ratio": 1.022107969151671,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 2876.1,
-      "MeanUs": 3221.447500000002,
-      "AllocBytes": 1809633
+      "MedianUs": 3118.8,
+      "MeanUs": 3495.663500000001,
+      "AllocBytes": 1804748
     },
     {
       "Harness": "perfhub",
       "Name": "QueryAll",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.000254088280432,
+      "Ratio": 0.9986607331168009,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 9841.6,
-      "MeanUs": 11559.16206896552,
-      "AllocBytes": 3057266
+      "MedianUs": 11004.7,
+      "MeanUs": 12378.083582089555,
+      "AllocBytes": 3057326
     },
     {
       "Harness": "perfhub",
@@ -495,81 +495,81 @@
       "Ratio": 1.0537403131424956,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 10170.9,
-      "MeanUs": 10197.109459459458,
-      "AllocBytes": 2899051
+      "MedianUs": 11227.4,
+      "MeanUs": 11501.053846153849,
+      "AllocBytes": 2898674
     },
     {
       "Harness": "perfhub",
       "Name": "GetAllAsync",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 0.9966993358172688,
+      "Ratio": 0.9940160581730041,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 9844.2,
-      "MeanUs": 11138.29459459459,
-      "AllocBytes": 3056023
+      "MedianUs": 10498.4,
+      "MeanUs": 12011.946478873242,
+      "AllocBytes": 3055979
     },
     {
       "Harness": "perfhub",
       "Name": "GetByKey",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 0.9420289855072463,
+      "Ratio": 0.9746835443037973,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 6.6,
-      "MeanUs": 6.762000000000006,
-      "AllocBytes": 2444
+      "MedianUs": 7.7,
+      "MeanUs": 8.059500000000005,
+      "AllocBytes": 2450
     },
     {
       "Harness": "perfhub",
       "Name": "BulkUpdate",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0181357904802852,
+      "Ratio": 1.072089720201473,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 28245.5,
-      "MeanUs": 28204.62592592593,
-      "AllocBytes": 17838160
+      "MedianUs": 33438.8,
+      "MeanUs": 34645.149999999994,
+      "AllocBytes": 17839926
     },
     {
       "Harness": "perfhub",
       "Name": "BulkInsert",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 0.9964077191386108,
+      "Ratio": 1.050507571144805,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 31572.9,
-      "MeanUs": 35017.59999999999,
-      "AllocBytes": 18007091
+      "MedianUs": 36295.9,
+      "MeanUs": 39193.96086956522,
+      "AllocBytes": 18009196
     },
     {
       "Harness": "perfhub",
       "Name": "BulkDelete",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0117641333836176,
+      "Ratio": 1.0206838999384054,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 8316.599999999999,
-      "MeanUs": 9310.14,
-      "AllocBytes": 1125876
+      "MedianUs": 10274,
+      "MeanUs": 11642.5,
+      "AllocBytes": 1127956
     },
     {
       "Harness": "perfhub",
       "Name": "DeleteWhere",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.1863322672950682,
+      "Ratio": 1.2091532498509243,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 716.4,
-      "MeanUs": 717.9425,
-      "AllocBytes": 5440
+      "MedianUs": 811.1,
+      "MeanUs": 842.1059999999998,
+      "AllocBytes": 5489
     },
     {
       "Harness": "perfhub",
@@ -579,21 +579,21 @@
       "Ratio": 1.0176470588235293,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 18,
-      "MeanUs": 23.958000000000016,
-      "AllocBytes": 2073
+      "MedianUs": 20.2,
+      "MeanUs": 26.049500000000027,
+      "AllocBytes": 2080
     },
     {
       "Harness": "perfhub",
       "Name": "Restore",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0121212121212122,
+      "Ratio": 1.092896174863388,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 16.7,
-      "MeanUs": 17.22399999999998,
-      "AllocBytes": 2058
+      "MedianUs": 20,
+      "MeanUs": 22.359500000000008,
+      "AllocBytes": 2053
     },
     {
       "Harness": "perfhub",
@@ -603,9 +603,9 @@
       "Ratio": 1.0191082802547773,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 16,
-      "MeanUs": 16.800500000000035,
-      "AllocBytes": 2001
+      "MedianUs": 18,
+      "MeanUs": 20.833000000000006,
+      "AllocBytes": 2024
     },
     {
       "Harness": "perfhub",
@@ -615,9 +615,9 @@
       "Ratio": 1.0689655172413792,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 9.3,
-      "MeanUs": 9.541500000000015,
-      "AllocBytes": 2111
+      "MedianUs": 11.7,
+      "MeanUs": 11.847500000000005,
+      "AllocBytes": 2114
     },
     {
       "Harness": "perfhub",
@@ -627,9 +627,9 @@
       "Ratio": 1.1,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 4.5,
-      "MeanUs": 4.623000000000008,
-      "AllocBytes": 2020
+      "MedianUs": 4.8,
+      "MeanUs": 5.199500000000005,
+      "AllocBytes": 2023
     },
     {
       "Harness": "perfhub",
@@ -639,116 +639,116 @@
       "Ratio": 1.0219843507257609,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 29487.2,
-      "MeanUs": 29432.576923076926,
-      "AllocBytes": 17841418
+      "MedianUs": 34442.8,
+      "MeanUs": 35545.01904761905,
+      "AllocBytes": 17842391
     },
     {
       "Harness": "perfhub",
       "Name": "WideQueryAll",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0274544602530484,
+      "Ratio": 1.0123980929775407,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 51525.3,
-      "MeanUs": 51154.78333333333,
-      "AllocBytes": 11285220
+      "MedianUs": 55326.4,
+      "MeanUs": 56808.83157894737,
+      "AllocBytes": 11278539
     },
     {
       "Harness": "perfhub",
       "Name": "TenantCount",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0008478887569952,
+      "Ratio": 0.9864767659329593,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 602.6,
-      "MeanUs": 606.3520000000002,
-      "AllocBytes": 4369
+      "MedianUs": 675.1,
+      "MeanUs": 688.9915000000001,
+      "AllocBytes": 4377
     },
     {
       "Harness": "perfhub",
       "Name": "TenantCountWhere",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0008033419023137,
+      "Ratio": 1.0073064493466348,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 622.9,
-      "MeanUs": 627.6744999999995,
-      "AllocBytes": 5081
+      "MedianUs": 716.9,
+      "MeanUs": 728.6135000000003,
+      "AllocBytes": 5079
     },
     {
       "Harness": "perfhub",
       "Name": "TenantGetAll",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 0.9980482854187404,
+      "Ratio": 0.9980338900599968,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 4578.1,
-      "MeanUs": 4637.098726114647,
-      "AllocBytes": 1264559
+      "MedianUs": 4923.9,
+      "MeanUs": 5061.605714285714,
+      "AllocBytes": 1263954
     },
     {
       "Harness": "perfhub",
       "Name": "PooledBulkInsert",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0066739986652002,
+      "Ratio": 1.009648904037465,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 32127.899999999998,
-      "MeanUs": 34732.327999999994,
-      "AllocBytes": 18109132
+      "MedianUs": 36435.2,
+      "MeanUs": 39517.78636363637,
+      "AllocBytes": 18108289
     },
     {
       "Harness": "perfhub",
       "Name": "QueryAll",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 0.9890521895620876,
+      "Ratio": 1.037037037037037,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1187.6,
-      "MeanUs": 1204.3815000000002,
-      "AllocBytes": 235283
+      "MedianUs": 1319,
+      "MeanUs": 1346.8505000000002,
+      "AllocBytes": 235832
     },
     {
       "Harness": "perfhub",
       "Name": "StreamAll",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0825343253816062,
+      "Ratio": 1.0782208588957056,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1213.1,
-      "MeanUs": 1222.754500000001,
-      "AllocBytes": 219202
+      "MedianUs": 1411.3,
+      "MeanUs": 1445.6590000000003,
+      "AllocBytes": 219566
     },
     {
       "Harness": "perfhub",
       "Name": "GetAllAsync",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0318582445831803,
+      "Ratio": 1.0326606069942998,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1124.2,
-      "MeanUs": 1138.953,
-      "AllocBytes": 233508
+      "MedianUs": 1340.6,
+      "MeanUs": 1364.2844999999995,
+      "AllocBytes": 233964
     },
     {
       "Harness": "perfhub",
       "Name": "NewSession",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 4,
+      "Ratio": 4.5,
       "Incomparable": true,
       "Note": "\u5E76\u53D1\u9879\uFF1A\u6BD4\u503C\u53D7\u7EBF\u7A0B\u8C03\u5EA6\u4E0E\u670D\u52A1\u5668\u65F6\u6BB5\u652F\u914D\uFF0C\u5355\u70B9\u8DF3\u53D8\u53EF\u8FBE 9\u00D7\uFF0C\u4E0D\u53C2\u4E0E\u6BD4\u503C\u95E8\u7981\uFF08\u7EDD\u5BF9\u503C\u7167\u767B\uFF09",
-      "MedianUs": 0.4,
-      "MeanUs": 0.5069999999999992,
+      "MedianUs": 0.45,
+      "MeanUs": 0.5730000000000002,
       "AllocBytes": 1263
     },
     {
@@ -759,8 +759,8 @@
       "Ratio": 0,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 0.6,
-      "MeanUs": 0.6974500000000009,
+      "MedianUs": 0.8,
+      "MeanUs": 0.867950000000006,
       "AllocBytes": 1852
     },
     {
@@ -771,8 +771,8 @@
       "Ratio": 0,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1.7,
-      "MeanUs": 1.7451999999999814,
+      "MedianUs": 2.2,
+      "MeanUs": 2.095850000000033,
       "AllocBytes": 4416
     },
     {
@@ -780,24 +780,24 @@
       "Name": "GetByKey",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0364583333333333,
+      "Ratio": 0.9897593445980543,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 199,
-      "MeanUs": 203.51150000000007,
-      "AllocBytes": 6022
+      "MedianUs": 233.1,
+      "MeanUs": 237.05050000000008,
+      "AllocBytes": 6225
     },
     {
       "Harness": "perfhub",
       "Name": "Insert",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0071271355203857,
+      "Ratio": 0.9366862893573367,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3843.6,
-      "MeanUs": 4320.749640287771,
-      "AllocBytes": 20089
+      "MedianUs": 4607.1,
+      "MeanUs": 5100.322602739725,
+      "AllocBytes": 26753
     },
     {
       "Harness": "perfhub",
@@ -807,9 +807,9 @@
       "Ratio": 1.0836842105263158,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 205.9,
-      "MeanUs": 208.77700000000002,
-      "AllocBytes": 6184
+      "MedianUs": 235.9,
+      "MeanUs": 238.72749999999994,
+      "AllocBytes": 6281
     },
     {
       "Harness": "perfhub",
@@ -819,129 +819,129 @@
       "Ratio": 1.0102748738068466,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 8681.5,
-      "MeanUs": 9200.559782608696,
-      "AllocBytes": 3838969
+      "MedianUs": 13421.8,
+      "MeanUs": 13826.298113207547,
+      "AllocBytes": 3842404
     },
     {
       "Harness": "perfhub",
       "Name": "BulkInsert",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0279615290124748,
+      "Ratio": 1.1342735382880642,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 11297.4,
-      "MeanUs": 15357.01818181818,
-      "AllocBytes": 508783
+      "MedianUs": 13680.7,
+      "MeanUs": 19566.155555555557,
+      "AllocBytes": 514237
     },
     {
       "Harness": "perfhub",
       "Name": "BulkDelete",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0566760071327195,
+      "Ratio": 1.085728800643495,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 12605.5,
-      "MeanUs": 12950.634000000002,
-      "AllocBytes": 140574
+      "MedianUs": 14518.2,
+      "MeanUs": 15129.725999999999,
+      "AllocBytes": 143607
     },
     {
       "Harness": "perfhub",
       "Name": "DeleteWhere",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.064644936216716,
+      "Ratio": 1.1702842661965625,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5065.9,
-      "MeanUs": 5191.028000000002,
-      "AllocBytes": 23460
+      "MedianUs": 6032.6,
+      "MeanUs": 6138.112686567164,
+      "AllocBytes": 24700
     },
     {
       "Harness": "perfhub",
       "Name": "SoftDelete",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 0.9677031964637044,
+      "Ratio": 1.0764130707301445,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3864,
-      "MeanUs": 4176.350500000001,
-      "AllocBytes": 17182
+      "MedianUs": 4185.1,
+      "MeanUs": 4389.243500000003,
+      "AllocBytes": 20705
     },
     {
       "Harness": "perfhub",
       "Name": "Restore",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.04762439627092,
+      "Ratio": 1.0677929854576562,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3799.7,
+      "MedianUs": 4493.7,
       "MeanUs": 4569.653987730063,
-      "AllocBytes": 17597
+      "AllocBytes": 21418
     },
     {
       "Harness": "perfhub",
       "Name": "HardDelete",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0332068552802465,
+      "Ratio": 1.0719506784054553,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 4068.2,
-      "MeanUs": 4295.471000000001,
-      "AllocBytes": 18298
+      "MedianUs": 4590.2,
+      "MeanUs": 4748.346078431376,
+      "AllocBytes": 23701
     },
     {
       "Harness": "perfhub",
       "Name": "KeysetPage",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.064503960769521,
+      "Ratio": 1.125342257377548,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 282.2,
-      "MeanUs": 286.9995000000001,
-      "AllocBytes": 21040
+      "MedianUs": 357.2,
+      "MeanUs": 359.8879999999998,
+      "AllocBytes": 21089
     },
     {
       "Harness": "perfhub",
       "Name": "WhereIn",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0168282943525384,
+      "Ratio": 1.0178298522669385,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 362.3,
-      "MeanUs": 371.13399999999996,
-      "AllocBytes": 19269
+      "MedianUs": 399.6,
+      "MeanUs": 422.0294999999997,
+      "AllocBytes": 19513
     },
     {
       "Harness": "perfhub",
       "Name": "Count",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.01052228811938,
+      "Ratio": 1.0638024550385383,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 531.9,
-      "MeanUs": 540.923,
-      "AllocBytes": 6360
+      "MedianUs": 641.7,
+      "MeanUs": 657.0239999999999,
+      "AllocBytes": 6624
     },
     {
       "Harness": "perfhub",
       "Name": "Any",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0629611411706836,
+      "Ratio": 1.0279860069965017,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 216.1,
-      "MeanUs": 220.64249999999987,
-      "AllocBytes": 5186
+      "MedianUs": 247.9,
+      "MeanUs": 252.86650000000012,
+      "AllocBytes": 5207
     },
     {
       "Harness": "perfhub",
@@ -951,45 +951,45 @@
       "Ratio": 1.002541226169129,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 7848.3,
-      "MeanUs": 8242.486956521736,
-      "AllocBytes": 2567845
+      "MedianUs": 9113.2,
+      "MeanUs": 9797.984375000002,
+      "AllocBytes": 2572475
     },
     {
       "Harness": "perfhub",
       "Name": "InsertReturningId",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.011197121416566,
+      "Ratio": 0.9958195869299951,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 4087.3999999999996,
-      "MeanUs": 4308.60773809524,
-      "AllocBytes": 18046
+      "MedianUs": 4271.6,
+      "MeanUs": 4496.704999999999,
+      "AllocBytes": 18423
     },
     {
       "Harness": "perfhub",
       "Name": "WideQueryAll",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0551150192352987,
+      "Ratio": 1.0589964451736396,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 2687.8,
-      "MeanUs": 2693.760000000002,
-      "AllocBytes": 534274
+      "MedianUs": 3098.2,
+      "MeanUs": 3121.582999999998,
+      "AllocBytes": 535853
     },
     {
       "Harness": "perfhub",
       "Name": "IncludeJoin",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 0.7537176274018379,
+      "Ratio": 0.7272727272727273,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 451.1,
-      "MeanUs": 457.23500000000007,
-      "AllocBytes": 27928
+      "MedianUs": 495.8,
+      "MeanUs": 503.6189999999998,
+      "AllocBytes": 27778
     },
     {
       "Harness": "perfhub",
@@ -999,9 +999,9 @@
       "Ratio": 1.0380661294804112,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 4483.2,
+      "MedianUs": 5417.3,
       "MeanUs": 5517.173563218391,
-      "AllocBytes": 25974
+      "AllocBytes": 25939
     },
     {
       "Harness": "perfhub",
@@ -1011,21 +1011,21 @@
       "Ratio": 1.0327410404855866,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 25826.1,
-      "MeanUs": 32380.21363636364,
-      "AllocBytes": 353365
+      "MedianUs": 32184.5,
+      "MeanUs": 34499.485714285714,
+      "AllocBytes": 359400
     },
     {
       "Harness": "perfhub",
       "Name": "TxBulkInsert",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0410213888963187,
+      "Ratio": 0.9372113819946345,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 12362,
+      "MedianUs": 12786,
       "MeanUs": 17874.044444444444,
-      "AllocBytes": 512503
+      "AllocBytes": 503700
     },
     {
       "Harness": "perfhub",
@@ -1035,9 +1035,9 @@
       "Ratio": 1.0209453473694894,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 100638.7,
-      "MeanUs": 100571.56,
-      "AllocBytes": 1721260
+      "MedianUs": 126226.7,
+      "MeanUs": 127570.78571428571,
+      "AllocBytes": 1727906
     },
     {
       "Harness": "perfhub",
@@ -1047,69 +1047,69 @@
       "Ratio": 0.9915078707539354,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 498,
-      "MeanUs": 502.7570000000001,
-      "AllocBytes": 6735
+      "MedianUs": 587.1,
+      "MeanUs": 603.7110000000001,
+      "AllocBytes": 6719
     },
     {
       "Harness": "perfhub",
       "Name": "TenantCountWhere",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0554027504911592,
+      "Ratio": 0.9908668216539356,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 565.4,
-      "MeanUs": 572.4779999999998,
-      "AllocBytes": 7372
+      "MedianUs": 596.7,
+      "MeanUs": 619.0225,
+      "AllocBytes": 7538
     },
     {
       "Harness": "perfhub",
       "Name": "TenantGetAll",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.056023082471748,
+      "Ratio": 0.9947529947529946,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 930.3,
-      "MeanUs": 943.673,
-      "AllocBytes": 105376
+      "MedianUs": 1004.7999999999998,
+      "MeanUs": 1029.6545,
+      "AllocBytes": 105423
     },
     {
       "Harness": "perfhub",
       "Name": "OwnedJsonQuery",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.0664347826086957,
+      "Ratio": 1.1054697723109135,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 330.9,
-      "MeanUs": 338.29999999999984,
-      "AllocBytes": 21029
+      "MedianUs": 366.8,
+      "MeanUs": 384.8710000000001,
+      "AllocBytes": 21157
     },
     {
       "Harness": "perfhub",
       "Name": "SessionBatchInserts",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 0.9693521321180469,
+      "Ratio": 1.0314864384293834,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 90035.1,
-      "MeanUs": 90745.31428571427,
-      "AllocBytes": 341534
+      "MedianUs": 96877,
+      "MeanUs": 96253.15714285713,
+      "AllocBytes": 355867
     },
     {
       "Harness": "perfhub",
       "Name": "GetByKeySession",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 0.9861857500201727,
+      "Ratio": 0.9236407450173202,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 6437.4,
-      "MeanUs": 6505.280869565219,
-      "AllocBytes": 128784
+      "MedianUs": 7359.2,
+      "MeanUs": 7469.278494623656,
+      "AllocBytes": 128819
     },
     {
       "Harness": "perfhub",
@@ -1119,33 +1119,33 @@
       "Ratio": 1.0372479884278094,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 25781.2,
-      "MeanUs": 27507.392857142862,
-      "AllocBytes": 339118
+      "MedianUs": 29456.8,
+      "MeanUs": 29928.57037037038,
+      "AllocBytes": 328618
     },
     {
       "Harness": "perfhub",
       "Name": "PooledGetByKey",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 0.9696983918403104,
+      "Ratio": 1.0067517122731846,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 6203,
-      "MeanUs": 6239.30956521739,
-      "AllocBytes": 148965
+      "MedianUs": 7410.6,
+      "MeanUs": 7497.070731707316,
+      "AllocBytes": 150967
     },
     {
       "Harness": "perfhub",
       "Name": "PooledInsert",
       "Dialect": "MySQL",
       "Tier": 2000,
-      "Ratio": 1.06953678773559,
+      "Ratio": 1.1979828779172041,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3892.9,
-      "MeanUs": 4147.419685039371,
-      "AllocBytes": 18328
+      "MedianUs": 5107.6,
+      "MeanUs": 5359.722499999998,
+      "AllocBytes": 42427
     },
     {
       "Harness": "perfhub",
@@ -1155,9 +1155,9 @@
       "Ratio": 1.0068150840527033,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 195.9,
-      "MeanUs": 202.65199999999996,
-      "AllocBytes": 3770
+      "MedianUs": 221.6,
+      "MeanUs": 225.2235000000001,
+      "AllocBytes": 3945
     },
     {
       "Harness": "perfhub",
@@ -1167,21 +1167,21 @@
       "Ratio": 0.9866758253855028,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 11516.8,
-      "MeanUs": 16801.588235294115,
-      "AllocBytes": 523748
+      "MedianUs": 12681.4,
+      "MeanUs": 17916.941176470587,
+      "AllocBytes": 518671
     },
     {
       "Harness": "perfhub",
       "Name": "QueryAll",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.0294777079428088,
+      "Ratio": 1.0341012737008144,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 8402.7,
-      "MeanUs": 9233.910869565218,
-      "AllocBytes": 2282149
+      "MedianUs": 9637.1,
+      "MeanUs": 10656.456756756754,
+      "AllocBytes": 2281074
     },
     {
       "Harness": "perfhub",
@@ -1191,9 +1191,9 @@
       "Ratio": 1.0680388669587473,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 8678.9,
-      "MeanUs": 8655.532954545455,
-      "AllocBytes": 2120575
+      "MedianUs": 9848.6,
+      "MeanUs": 9875.63684210526,
+      "AllocBytes": 2122196
     },
     {
       "Harness": "perfhub",
@@ -1203,69 +1203,69 @@
       "Ratio": 1.008885611807491,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 8072.800000000001,
-      "MeanUs": 8947.320652173916,
-      "AllocBytes": 2278971
+      "MedianUs": 9034,
+      "MeanUs": 10049.523456790123,
+      "AllocBytes": 2277561
     },
     {
       "Harness": "perfhub",
       "Name": "GetByKey",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.1054461181923523,
+      "Ratio": 1.055909090909091,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 193.3,
-      "MeanUs": 198.86799999999997,
-      "AllocBytes": 5938
+      "MedianUs": 220.2,
+      "MeanUs": 230.0585000000001,
+      "AllocBytes": 5882
     },
     {
       "Harness": "perfhub",
       "Name": "BulkUpdate",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 0.9790557848607451,
+      "Ratio": 0.9670002546473134,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 79154.8,
-      "MeanUs": 82606.64285714287,
-      "AllocBytes": 14465690
+      "MedianUs": 92667.8,
+      "MeanUs": 91005.52499999998,
+      "AllocBytes": 14362520
     },
     {
       "Harness": "perfhub",
       "Name": "BulkInsert",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.0528919188971713,
+      "Ratio": 1.0264032095619127,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 59536.3,
-      "MeanUs": 71163.14166666666,
-      "AllocBytes": 4893552
+      "MedianUs": 60364.9,
+      "MeanUs": 64013.809090909075,
+      "AllocBytes": 4636640
     },
     {
       "Harness": "perfhub",
       "Name": "BulkDelete",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 3.5210526242460807,
+      "Ratio": 1.1093935910912935,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 252723.2,
-      "MeanUs": 331922.6125,
-      "AllocBytes": 1994929
+      "MedianUs": 95465.9,
+      "MeanUs": 93376.6,
+      "AllocBytes": 1157954
     },
     {
       "Harness": "perfhub",
       "Name": "DeleteWhere",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.3639553757172576,
+      "Ratio": 1.336865534426864,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 11932.7,
-      "MeanUs": 13877.346666666666,
-      "AllocBytes": 46098
+      "MedianUs": 13154.3,
+      "MeanUs": 13094.003278688524,
+      "AllocBytes": 43432
     },
     {
       "Harness": "perfhub",
@@ -1275,57 +1275,57 @@
       "Ratio": 1.0394121576486306,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3890,
-      "MeanUs": 4236.701999999999,
-      "AllocBytes": 19166
+      "MedianUs": 4220.5,
+      "MeanUs": 4347.482481751825,
+      "AllocBytes": 17074
     },
     {
       "Harness": "perfhub",
       "Name": "Restore",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.0118366184050351,
+      "Ratio": 0.9543793150128604,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3906.6,
-      "MeanUs": 4384.156198347107,
-      "AllocBytes": 18564
+      "MedianUs": 4176.4,
+      "MeanUs": 4493.654000000003,
+      "AllocBytes": 17381
     },
     {
       "Harness": "perfhub",
       "Name": "HardDelete",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.0009060706735124,
+      "Ratio": 0.9891997031198014,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3976.8,
-      "MeanUs": 4347.881999999998,
-      "AllocBytes": 19756
+      "MedianUs": 4264.9,
+      "MeanUs": 4895.816,
+      "AllocBytes": 18711
     },
     {
       "Harness": "perfhub",
       "Name": "Count",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.0190765828034283,
+      "Ratio": 1.024704244954767,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 737.2,
-      "MeanUs": 753.7135000000005,
-      "AllocBytes": 6916
+      "MedianUs": 837.4,
+      "MeanUs": 851.197,
+      "AllocBytes": 7067
     },
     {
       "Harness": "perfhub",
       "Name": "Any",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 0.9663573085846868,
+      "Ratio": 0.9648480410106188,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 254.80000000000004,
-      "MeanUs": 259.9920000000002,
-      "AllocBytes": 5309
+      "MedianUs": 263.5,
+      "MeanUs": 273.60600000000005,
+      "AllocBytes": 5245
     },
     {
       "Harness": "perfhub",
@@ -1335,45 +1335,45 @@
       "Ratio": 0.9906142178300651,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 72671.4,
-      "MeanUs": 73807.95,
-      "AllocBytes": 13040368
+      "MedianUs": 80390.2,
+      "MeanUs": 86287.05,
+      "AllocBytes": 13089722
     },
     {
       "Harness": "perfhub",
       "Name": "WideQueryAll",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.0105540477713713,
+      "Ratio": 0.9843256564969831,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 26114.9,
-      "MeanUs": 27225.939473684208,
-      "AllocBytes": 5385500
+      "MedianUs": 28392.2,
+      "MeanUs": 29633.944827586205,
+      "AllocBytes": 5384144
     },
     {
       "Harness": "perfhub",
       "Name": "TenantCount",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 0.9832582646383955,
+      "Ratio": 1.0345009391373117,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3218.1,
-      "MeanUs": 3220.7465,
-      "AllocBytes": 15030
+      "MedianUs": 3471,
+      "MeanUs": 3497.2185000000004,
+      "AllocBytes": 15972
     },
     {
       "Harness": "perfhub",
       "Name": "TenantCountWhere",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.0140086814363831,
+      "Ratio": 1.0442219697202346,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 3460.9,
-      "MeanUs": 3496.3134999999993,
-      "AllocBytes": 15921
+      "MedianUs": 3597.5,
+      "MeanUs": 3595.5930000000017,
+      "AllocBytes": 16980
     },
     {
       "Harness": "perfhub",
@@ -1383,9 +1383,9 @@
       "Ratio": 1.0149489281487,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 6977.9,
-      "MeanUs": 7004.428301886793,
-      "AllocBytes": 1022460
+      "MedianUs": 7607.6,
+      "MeanUs": 7706.502040816329,
+      "AllocBytes": 1023143
     },
     {
       "Harness": "perfhub",
@@ -1395,9 +1395,9 @@
       "Ratio": 1.0480702742391947,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 59558.9,
-      "MeanUs": 67717.30666666666,
-      "AllocBytes": 4695020
+      "MedianUs": 63540.2,
+      "MeanUs": 67914.39,
+      "AllocBytes": 4690374
     },
     {
       "Harness": "perfhub",
@@ -1409,31 +1409,31 @@
       "Note": "",
       "MedianUs": 721.2,
       "MeanUs": 736.6235,
-      "AllocBytes": 232549
+      "AllocBytes": 232194
     },
     {
       "Harness": "perfhub",
       "Name": "StreamAll",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.0173733804475853,
+      "Ratio": 1.0214800647344418,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 694.3,
-      "MeanUs": 701.6435000000004,
-      "AllocBytes": 214986
+      "MedianUs": 736.7,
+      "MeanUs": 756.3330000000003,
+      "AllocBytes": 214443
     },
     {
       "Harness": "perfhub",
       "Name": "GetAllAsync",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.0148104265402844,
+      "Ratio": 1.006991126646948,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 685.2,
-      "MeanUs": 693.1135000000002,
-      "AllocBytes": 231254
+      "MedianUs": 749,
+      "MeanUs": 780.338,
+      "AllocBytes": 230591
     },
     {
       "Harness": "perfhub",
@@ -1444,7 +1444,7 @@
       "Incomparable": true,
       "Note": "\u5E76\u53D1\u9879\uFF1A\u6BD4\u503C\u53D7\u7EBF\u7A0B\u8C03\u5EA6\u4E0E\u670D\u52A1\u5668\u65F6\u6BB5\u652F\u914D\uFF0C\u5355\u70B9\u8DF3\u53D8\u53EF\u8FBE 9\u00D7\uFF0C\u4E0D\u53C2\u4E0E\u6BD4\u503C\u95E8\u7981\uFF08\u7EDD\u5BF9\u503C\u7167\u767B\uFF09",
       "MedianUs": 0.4,
-      "MeanUs": 0.47349999999999953,
+      "MeanUs": 0.4622499999999997,
       "AllocBytes": 1264
     },
     {
@@ -1455,8 +1455,8 @@
       "Ratio": 0,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 0.5,
-      "MeanUs": 0.5419999999999967,
+      "MedianUs": 0.6,
+      "MeanUs": 0.6435500000000026,
       "AllocBytes": 2060
     },
     {
@@ -1467,8 +1467,8 @@
       "Ratio": 0,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1.8,
-      "MeanUs": 1.8401499999999957,
+      "MedianUs": 2,
+      "MeanUs": 1.9617000000000346,
       "AllocBytes": 5488
     },
     {
@@ -1479,21 +1479,21 @@
       "Ratio": 0.9378214118747078,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 208.2,
-      "MeanUs": 212.4155000000002,
-      "AllocBytes": 4376
+      "MedianUs": 222.1,
+      "MeanUs": 224.13599999999994,
+      "AllocBytes": 4306
     },
     {
       "Harness": "perfhub",
       "Name": "Insert",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.9697165875413609,
+      "Ratio": 0.9664925113200975,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1349.7,
-      "MeanUs": 1310.6765000000007,
-      "AllocBytes": 8498
+      "MedianUs": 1387.4,
+      "MeanUs": 1338.6575000000005,
+      "AllocBytes": 8053
     },
     {
       "Harness": "perfhub",
@@ -1503,9 +1503,9 @@
       "Ratio": 0.9624281508481705,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1384,
-      "MeanUs": 1366.4509999999998,
-      "AllocBytes": 8438
+      "MedianUs": 1437.1,
+      "MeanUs": 1415.5000000000007,
+      "AllocBytes": 8267
     },
     {
       "Harness": "perfhub",
@@ -1515,9 +1515,9 @@
       "Ratio": 1.0118411137823389,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 6047.6,
-      "MeanUs": 5781.377358490567,
-      "AllocBytes": 435906
+      "MedianUs": 6134.2,
+      "MeanUs": 6258.645360824744,
+      "AllocBytes": 434731
     },
     {
       "Harness": "perfhub",
@@ -1527,9 +1527,9 @@
       "Ratio": 1.0187198442774015,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5076.2,
-      "MeanUs": 4952.135333333334,
-      "AllocBytes": 352230
+      "MedianUs": 5232.1,
+      "MeanUs": 5775.438059701491,
+      "AllocBytes": 354066
     },
     {
       "Harness": "perfhub",
@@ -1539,69 +1539,69 @@
       "Ratio": 0.6853432990534385,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 2512.4,
-      "MeanUs": 2612.0780000000004,
-      "AllocBytes": 93356
+      "MedianUs": 2780.9,
+      "MeanUs": 2945.9960000000005,
+      "AllocBytes": 93633
     },
     {
       "Harness": "perfhub",
       "Name": "DeleteWhere",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.985999588223183,
+      "Ratio": 0.9286846275752774,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1465,
-      "MeanUs": 1454.6940000000004,
-      "AllocBytes": 9006
+      "MedianUs": 1636.2,
+      "MeanUs": 1652.2289999999998,
+      "AllocBytes": 9195
     },
     {
       "Harness": "perfhub",
       "Name": "SoftDelete",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.990578250863061,
+      "Ratio": 1.0163581285762369,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1377.3,
-      "MeanUs": 1377.0524999999996,
-      "AllocBytes": 7435
+      "MedianUs": 1509.8,
+      "MeanUs": 1467.9075000000007,
+      "AllocBytes": 7223
     },
     {
       "Harness": "perfhub",
       "Name": "Restore",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.9659825296498828,
+      "Ratio": 1.046080822730569,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1360.2,
-      "MeanUs": 1344.872,
-      "AllocBytes": 7374
+      "MedianUs": 1567.5,
+      "MeanUs": 1546.5425,
+      "AllocBytes": 7329
     },
     {
       "Harness": "perfhub",
       "Name": "HardDelete",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.9753093729646516,
+      "Ratio": 1.010140759800212,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1334.8,
-      "MeanUs": 1337.9444999999998,
-      "AllocBytes": 7893
+      "MedianUs": 1604,
+      "MeanUs": 1582.3639999999998,
+      "AllocBytes": 7574
     },
     {
       "Harness": "perfhub",
       "Name": "KeysetPage",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.9993050729673384,
+      "Ratio": 1,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 264,
-      "MeanUs": 267.8460000000002,
-      "AllocBytes": 19408
+      "MedianUs": 287.6,
+      "MeanUs": 305.72999999999996,
+      "AllocBytes": 19399
     },
     {
       "Harness": "perfhub",
@@ -1611,21 +1611,21 @@
       "Ratio": 0.7949208083014746,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 291.1,
-      "MeanUs": 294.862,
-      "AllocBytes": 16640
+      "MedianUs": 292.3,
+      "MeanUs": 303.46850000000006,
+      "AllocBytes": 16405
     },
     {
       "Harness": "perfhub",
       "Name": "Count",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.0340030911901084,
+      "Ratio": 1.0396270396270395,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 246.5,
-      "MeanUs": 251.99,
-      "AllocBytes": 3696
+      "MedianUs": 267.6,
+      "MeanUs": 274.90350000000007,
+      "AllocBytes": 3634
     },
     {
       "Harness": "perfhub",
@@ -1635,9 +1635,9 @@
       "Ratio": 1.0530765617660873,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 203.9,
-      "MeanUs": 207.8699999999999,
-      "AllocBytes": 3514
+      "MedianUs": 208,
+      "MeanUs": 214.37450000000007,
+      "AllocBytes": 3453
     },
     {
       "Harness": "perfhub",
@@ -1647,9 +1647,9 @@
       "Ratio": 0.573093419813788,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 8378.9,
-      "MeanUs": 8576.493243243243,
-      "AllocBytes": 448489
+      "MedianUs": 8595,
+      "MeanUs": 8926.128,
+      "AllocBytes": 443807
     },
     {
       "Harness": "perfhub",
@@ -1661,19 +1661,19 @@
       "Note": "",
       "MedianUs": 1413.8,
       "MeanUs": 1366.9349999999997,
-      "AllocBytes": 8146
+      "AllocBytes": 7635
     },
     {
       "Harness": "perfhub",
       "Name": "WideQueryAll",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.0108082206367799,
+      "Ratio": 1.1244725738396624,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1898.5,
-      "MeanUs": 1905.6905,
-      "AllocBytes": 529959
+      "MedianUs": 2238.6,
+      "MeanUs": 2245.4335,
+      "AllocBytes": 528987
     },
     {
       "Harness": "perfhub",
@@ -1683,57 +1683,57 @@
       "Ratio": 0.971164309031556,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 357,
-      "MeanUs": 359.9105000000001,
-      "AllocBytes": 26180
+      "MedianUs": 367.2,
+      "MeanUs": 377.54049999999995,
+      "AllocBytes": 26122
     },
     {
       "Harness": "perfhub",
       "Name": "TxSingleInsert",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.0274860182785432,
+      "Ratio": 1.0015665796344648,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1534.4,
-      "MeanUs": 1501.9025000000006,
-      "AllocBytes": 11023
+      "MedianUs": 1565,
+      "MeanUs": 1548.4130000000005,
+      "AllocBytes": 10284
     },
     {
       "Harness": "perfhub",
       "Name": "TxHundredInserts",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.9909254061018821,
+      "Ratio": 1.0031854460509317,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 21533.8,
-      "MeanUs": 21299.514705882346,
-      "AllocBytes": 253034
+      "MedianUs": 22674.8,
+      "MeanUs": 22600.84838709677,
+      "AllocBytes": 243334
     },
     {
       "Harness": "perfhub",
       "Name": "TxBulkInsert",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.033867369701886,
+      "Ratio": 1.0277028174595686,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5098,
-      "MeanUs": 4940.296212121215,
-      "AllocBytes": 354761
+      "MedianUs": 5445.9,
+      "MeanUs": 5562.371111111109,
+      "AllocBytes": 352417
     },
     {
       "Harness": "perfhub",
       "Name": "TxRollback",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.000628139543047,
+      "Ratio": 1.1037682422514536,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 108861.4,
-      "MeanUs": 109286.06666666667,
-      "AllocBytes": 1300168
+      "MedianUs": 125126.7,
+      "MeanUs": 124843.575,
+      "AllocBytes": 1288707
     },
     {
       "Harness": "perfhub",
@@ -1743,21 +1743,21 @@
       "Ratio": 1.0285245901639344,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 304.8,
-      "MeanUs": 310.8495000000002,
-      "AllocBytes": 4259
+      "MedianUs": 313.7,
+      "MeanUs": 322.2994999999999,
+      "AllocBytes": 4388
     },
     {
       "Harness": "perfhub",
       "Name": "TenantCountWhere",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.9983056590986107,
+      "Ratio": 1.041585445094217,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 296.5,
-      "MeanUs": 302.57200000000006,
-      "AllocBytes": 4989
+      "MedianUs": 320.6,
+      "MeanUs": 325.6270000000001,
+      "AllocBytes": 5095
     },
     {
       "Harness": "perfhub",
@@ -1767,45 +1767,45 @@
       "Ratio": 1.0256726734139718,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 411.5,
-      "MeanUs": 417.258,
-      "AllocBytes": 102104
+      "MedianUs": 415.5,
+      "MeanUs": 429.4584999999998,
+      "AllocBytes": 102259
     },
     {
       "Harness": "perfhub",
       "Name": "OwnedJsonQuery",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.0226011102299764,
+      "Ratio": 1.1479631053036126,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 257.90000000000003,
-      "MeanUs": 262.58849999999984,
-      "AllocBytes": 19465
+      "MedianUs": 298.7,
+      "MeanUs": 302.24849999999986,
+      "AllocBytes": 19495
     },
     {
       "Harness": "perfhub",
       "Name": "SessionBatchInserts",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.009997714808044,
+      "Ratio": 1.0326845599500654,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1675.6,
-      "MeanUs": 1667.5100000000002,
-      "AllocBytes": 79659
+      "MedianUs": 1767.9,
+      "MeanUs": 1876.476,
+      "AllocBytes": 78708
     },
     {
       "Harness": "perfhub",
       "Name": "GetByKeySession",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 1.0214573468089618,
+      "Ratio": 1.0214625335352086,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 6708,
-      "MeanUs": 6716.664285714284,
-      "AllocBytes": 93442
+      "MedianUs": 7226.3,
+      "MeanUs": 7212.725225225225,
+      "AllocBytes": 94953
     },
     {
       "Harness": "perfhub",
@@ -1815,45 +1815,45 @@
       "Ratio": 0.987180157278278,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 20863.6,
-      "MeanUs": 21018.20857142857,
-      "AllocBytes": 212450
+      "MedianUs": 22112.3,
+      "MeanUs": 21568.65454545455,
+      "AllocBytes": 214441
     },
     {
       "Harness": "perfhub",
       "Name": "PooledGetByKey",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.8486929519430303,
+      "Ratio": 0.8484464833626262,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5696.3,
-      "MeanUs": 5797.323577235773,
-      "AllocBytes": 99376
+      "MedianUs": 5950,
+      "MeanUs": 5929.51304347826,
+      "AllocBytes": 99621
     },
     {
       "Harness": "perfhub",
       "Name": "PooledInsert",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.9834562933154483,
+      "Ratio": 0.9347675225537821,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1341.1,
-      "MeanUs": 1290.1890000000003,
-      "AllocBytes": 5696
+      "MedianUs": 1347,
+      "MeanUs": 1357.1585000000002,
+      "AllocBytes": 5675
     },
     {
       "Harness": "perfhub",
       "Name": "PooledUpdate",
       "Dialect": "PostgreSQL",
       "Tier": 2000,
-      "Ratio": 0.985315267580047,
+      "Ratio": 0.9340762041696621,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1301.7,
-      "MeanUs": 1286.3730000000005,
-      "AllocBytes": 5916
+      "MedianUs": 1307.7,
+      "MeanUs": 1347.0275,
+      "AllocBytes": 5779
     },
     {
       "Harness": "perfhub",
@@ -1863,9 +1863,9 @@
       "Ratio": 1.0383673634579194,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5158.6,
-      "MeanUs": 5267.056551724137,
-      "AllocBytes": 355665
+      "MedianUs": 5131.3,
+      "MeanUs": 5172.205988023953,
+      "AllocBytes": 355323
     },
     {
       "Harness": "perfhub",
@@ -1875,9 +1875,9 @@
       "Ratio": 0.9962084592145015,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5015.7,
-      "MeanUs": 6516.839743589744,
-      "AllocBytes": 2283356
+      "MedianUs": 5913.8,
+      "MeanUs": 7142.77196969697,
+      "AllocBytes": 2275407
     },
     {
       "Harness": "perfhub",
@@ -1887,9 +1887,9 @@
       "Ratio": 0.9852093206951027,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5072.8,
-      "MeanUs": 5100.355033557049,
-      "AllocBytes": 2108914
+      "MedianUs": 5890.8,
+      "MeanUs": 5948.148837209303,
+      "AllocBytes": 2107430
     },
     {
       "Harness": "perfhub",
@@ -1899,45 +1899,45 @@
       "Ratio": 1.0206525053359081,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5204.3,
-      "MeanUs": 6531.851428571426,
-      "AllocBytes": 2277218
+      "MedianUs": 5611.4,
+      "MeanUs": 6912.648062015503,
+      "AllocBytes": 2268388
     },
     {
       "Harness": "perfhub",
       "Name": "GetByKey",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 1.0082244799225932,
+      "Ratio": 1.0679886685552409,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 208.4,
-      "MeanUs": 213.36749999999986,
-      "AllocBytes": 4427
+      "MedianUs": 226.2,
+      "MeanUs": 233.9685,
+      "AllocBytes": 4335
     },
     {
       "Harness": "perfhub",
       "Name": "BulkUpdate",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 0.9532267597189722,
+      "Ratio": 0.9928009368965692,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 69088.1,
-      "MeanUs": 69490.5111111111,
-      "AllocBytes": 4308485
+      "MedianUs": 76041.9,
+      "MeanUs": 77245.2,
+      "AllocBytes": 4386918
     },
     {
       "Harness": "perfhub",
       "Name": "BulkInsert",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 0.987526739866335,
+      "Ratio": 0.969003481002266,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 21558.4,
-      "MeanUs": 22413.549999999996,
-      "AllocBytes": 3412658
+      "MedianUs": 23142.6,
+      "MeanUs": 24430.78461538462,
+      "AllocBytes": 3414493
     },
     {
       "Harness": "perfhub",
@@ -1947,9 +1947,9 @@
       "Ratio": 0.4991344611888149,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 12826.3,
-      "MeanUs": 12199.830000000002,
-      "AllocBytes": 849978
+      "MedianUs": 14027.5,
+      "MeanUs": 13080.190000000002,
+      "AllocBytes": 842720
     },
     {
       "Harness": "perfhub",
@@ -1959,21 +1959,21 @@
       "Ratio": 1.1953962164307448,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 2486.1,
-      "MeanUs": 2460.1144999999988,
-      "AllocBytes": 12330
+      "MedianUs": 2710.8,
+      "MeanUs": 2809.6361809045216,
+      "AllocBytes": 12388
     },
     {
       "Harness": "perfhub",
       "Name": "SoftDelete",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 1.0076810534016094,
+      "Ratio": 1.0003484563384208,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1377.5,
-      "MeanUs": 1351.7064999999996,
-      "AllocBytes": 7320
+      "MedianUs": 1435.4,
+      "MeanUs": 1440.6880000000003,
+      "AllocBytes": 7147
     },
     {
       "Harness": "perfhub",
@@ -1983,21 +1983,21 @@
       "Ratio": 1.0115500273373428,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1359.6,
-      "MeanUs": 1345.9340000000004,
-      "AllocBytes": 7260
+      "MedianUs": 1403,
+      "MeanUs": 1378.938000000001,
+      "AllocBytes": 6850
     },
     {
       "Harness": "perfhub",
       "Name": "HardDelete",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 0.9630563697089496,
+      "Ratio": 0.989448734612738,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1309.6,
-      "MeanUs": 1335.4875000000004,
-      "AllocBytes": 7312
+      "MedianUs": 1412.9,
+      "MeanUs": 1489.6685000000002,
+      "AllocBytes": 7471
     },
     {
       "Harness": "perfhub",
@@ -2007,57 +2007,57 @@
       "Ratio": 0.9903954802259887,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 677.6,
-      "MeanUs": 685.2875,
-      "AllocBytes": 4888
+      "MedianUs": 701.2,
+      "MeanUs": 711.8025,
+      "AllocBytes": 5054
     },
     {
       "Harness": "perfhub",
       "Name": "Any",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 1.0115183246073298,
+      "Ratio": 1.0375634517766497,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 193.2,
-      "MeanUs": 197.66150000000007,
-      "AllocBytes": 3437
+      "MedianUs": 204.4,
+      "MeanUs": 208.62000000000006,
+      "AllocBytes": 3496
     },
     {
       "Harness": "perfhub",
       "Name": "UpsertBatch",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 0.661855184956932,
+      "Ratio": 0.6444966304481377,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 96762.5,
-      "MeanUs": 95216.14444444444,
-      "AllocBytes": 4382433
+      "MedianUs": 102097.2,
+      "MeanUs": 102967.68750000001,
+      "AllocBytes": 4399605
     },
     {
       "Harness": "perfhub",
       "Name": "WideQueryAll",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 1.0481625966434094,
+      "Ratio": 1.0163675963851506,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 18759.3,
-      "MeanUs": 20963.219642857148,
-      "AllocBytes": 5346221
+      "MedianUs": 19106.5,
+      "MeanUs": 21362.151851851846,
+      "AllocBytes": 5355550
     },
     {
       "Harness": "perfhub",
       "Name": "TenantCount",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 1.0033970688149083,
+      "Ratio": 0.9071962949768436,
       "Incomparable": false,
       "Note": "",
       "MedianUs": 1031.5000000000002,
       "MeanUs": 1033.9889999999998,
-      "AllocBytes": 6292
+      "AllocBytes": 6389
     },
     {
       "Harness": "perfhub",
@@ -2067,21 +2067,21 @@
       "Ratio": 1.0121107266435987,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 1046.8,
-      "MeanUs": 1049.0525000000007,
-      "AllocBytes": 7075
+      "MedianUs": 1053,
+      "MeanUs": 1053.204999999999,
+      "AllocBytes": 7179
     },
     {
       "Harness": "perfhub",
       "Name": "TenantGetAll",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 0.9902982565678882,
+      "Ratio": 0.990094060980597,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 2061.9,
-      "MeanUs": 2094.7399999999993,
-      "AllocBytes": 1005397
+      "MedianUs": 2175.4,
+      "MeanUs": 2206.3660000000004,
+      "AllocBytes": 1005518
     },
     {
       "Harness": "perfhub",
@@ -2091,9 +2091,9 @@
       "Ratio": 0.9228230035244563,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 21166.3,
-      "MeanUs": 22431.849999999995,
-      "AllocBytes": 3427399
+      "MedianUs": 21470.4,
+      "MeanUs": 22943.812903225804,
+      "AllocBytes": 3427727
     },
     {
       "Harness": "perfhub",

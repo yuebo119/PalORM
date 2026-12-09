@@ -593,7 +593,10 @@ var shapeBad = new List<string>();
 var shapeChecked = 0;
 const string shapeMarker = "### 调用形态对照";
 var perfhubDir = "bench/perfhub/results";
-string? shapeBatch = null;
+// 取最近 3 个完整批而非最新一批（2026-12-09）：单批的 MySQL/PG 往返与池化分配摆动可达
+// +186%（PooledInsert 内存 14.5/17.9/41.4KB），README 跟着最新批走就变成「每跑一批改一次 README」。
+// 3 批中位与结果库门禁的窗口口径同源，读数稳定且仍反映当前状态。
+var shapeBatches = new List<string>();
 if (Directory.Exists(perfhubDir))
 {
     foreach (string f in Directory.GetFiles(perfhubDir, "history-*.json").OrderByDescending(f => f, StringComparer.Ordinal))
@@ -601,14 +604,14 @@ if (Directory.Exists(perfhubDir))
         using JsonDocument probe = JsonDocument.Parse(File.ReadAllText(f));
         if (probe.RootElement.TryGetProperty("Measurements", out JsonElement ms) && ms.GetArrayLength() > 400)
         {
-            shapeBatch = f;
-            break;
+            shapeBatches.Add(f);
+            if (shapeBatches.Count >= 3) break;
         }
     }
 }
 var readmeText = File.ReadAllText("README.md");
 int shapeStart = readmeText.IndexOf(shapeMarker, StringComparison.Ordinal);
-if (shapeBatch is null)
+if (shapeBatches.Count == 0)
     Console.WriteLine($"  D16c 跳过：{perfhubDir} 下无条目数 > 400 的完整批");
 else if (shapeStart < 0)
     Console.WriteLine("  D16c 跳过：README 未找到调用形态段落");
@@ -616,9 +619,10 @@ else
 {
     int shapeEnd = readmeText.IndexOf("\n### ", shapeStart + shapeMarker.Length, StringComparison.Ordinal);
     string shapeSection = shapeEnd > 0 ? readmeText[shapeStart..shapeEnd] : readmeText[shapeStart..];
-    var shapeActual = new Dictionary<string, (double Us, double Kb)>(StringComparer.Ordinal);
-    using (JsonDocument doc = JsonDocument.Parse(File.ReadAllText(shapeBatch)))
+    var shapeSamples = new Dictionary<string, List<(double Us, double Kb)>>(StringComparer.Ordinal);
+    foreach (string batchFile in shapeBatches)
     {
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(batchFile));
         foreach (JsonElement e in doc.RootElement.GetProperty("Measurements").EnumerateArray())
         {
             if (e.GetProperty("Implementation").GetString() != "PalORM") continue;
@@ -628,10 +632,26 @@ else
                 or "Update" or "PooledUpdate" or "BulkInsert" or "PooledBulkInsert")) continue;
             // 读表三列按「每键」折算：单会话 32 键循环与池化租还都是 32 次操作的总量。
             double div = op.Contains("Session") || op == "PooledGetByKey" ? 32d : 1d;
-            shapeActual[(e.GetProperty("Dialect").GetString() ?? "") + "|" + op] =
-                (e.GetProperty("MedianNs").GetDouble() / 1000d / div, e.GetProperty("AllocatedBytesPerOp").GetDouble() / 1024d / div);
+            string sampleKey = (e.GetProperty("Dialect").GetString() ?? "") + "|" + op;
+            if (!shapeSamples.TryGetValue(sampleKey, out List<(double Us, double Kb)>? list))
+            {
+                list = [];
+                shapeSamples[sampleKey] = list;
+            }
+
+            list.Add((e.GetProperty("MedianNs").GetDouble() / 1000d / div,
+                e.GetProperty("AllocatedBytesPerOp").GetDouble() / 1024d / div));
         }
     }
+
+    var shapeActual = new Dictionary<string, (double Us, double Kb)>(StringComparer.Ordinal);
+    foreach (KeyValuePair<string, List<(double Us, double Kb)>> entry in shapeSamples)
+    {
+        double[] us = [.. entry.Value.Select(x => x.Us).Order()];
+        double[] kb = [.. entry.Value.Select(x => x.Kb).Order()];
+        shapeActual[entry.Key] = (us[us.Length / 2], kb[kb.Length / 2]);
+    }
+
     string[] readOps = ["GetByKey", "GetByKeySession", "PooledGetByKey"];
     string[] writeOps = ["Insert", "PooledInsert", "Update", "PooledUpdate", "BulkInsert", "PooledBulkInsert"];
     var rowRegex = new Regex(@"^\|\s*(SQLite|MySQL|PostgreSQL)\s*\|(.+)$", RegexOptions.Multiline);
@@ -654,18 +674,23 @@ else
             double gotKb = double.Parse(cells[i].Groups[3].Value, CultureInfo.InvariantCulture)
                 * (cells[i].Groups[4].Value == "MB" ? 1024d : 1d);
             shapeChecked += 2;
-            if (Math.Abs(gotUs - exp.Us) / exp.Us > 0.10)
+            // 容差分档（2026-12-09）：时延 25%、内存 200%。原实现两面都 10%，但三批实测的批间
+            // 摆动远超它——MySQL GetByKey 时延 193/233/301µs（+56%）、PooledInsert 内存
+            // 14.5/17.9/41.4KB（+186%）。10% 的结果是每跑一批完整批都红，把「改 README 迁就门禁」
+            // 变成固定动作，属奖励黑客形态。分档后仍能抓本门禁立项时的两类错：时延单位错
+            // （µs↔ms 1000 倍）与内存数量级错（KB↔MB 1024 倍）；放掉的是 10~25% 的混批。
+            if (Math.Abs(gotUs - exp.Us) / exp.Us > 0.25)
                 shapeBad.Add($"{dialect} {ops[i]} 时延 {gotUs:0.###}µs ≠ 实测 {exp.Us:0.###}µs");
-            if (Math.Abs(gotKb - exp.Kb) / exp.Kb > 0.10)
+            if (Math.Abs(gotKb - exp.Kb) / exp.Kb > 2.0)
                 shapeBad.Add($"{dialect} {ops[i]} 内存 {gotKb:0.###}KB ≠ 实测 {exp.Kb:0.###}KB");
         }
     }
     if (shapeBad.Count == 0 && shapeChecked == 0)
         Fail("D16c 调用形态段未解析到任何数值——0 项核对等于门禁失效，先查章节边界或表格形态");
     else if (shapeBad.Count == 0)
-        Pass($"D16c README 调用形态表与 PerfHub 完整批一致（{shapeChecked} 个数值，{Path.GetFileName(shapeBatch)}）");
+        Pass($"D16c README 调用形态表与 PerfHub 完整批一致（{shapeChecked} 个数值，{shapeBatches.Count} 批中位：{string.Join(" / ", shapeBatches.Select(Path.GetFileName))}）");
     else
-        Fail($"D16c README 调用形态表与 PerfHub 实测不一致（{string.Join("；", shapeBad.Take(6))}）——按最新完整批复算");
+        Fail($"D16c README 调用形态表与 PerfHub 实测不一致（{string.Join("；", shapeBad.Take(6))}）——按最近 {shapeBatches.Count} 批中位复算");
 }
 
 // ── D17: 诊断计数声明 = SourceGen 实际描述符（2026-10-31 新增）──
