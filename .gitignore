@@ -12,8 +12,8 @@ obj/
 ## NuGet
 *.nupkg
 **/packages/*
-## 例外：CI overlay 的本地 Weaver feed（B191/B204：perf-gate 排程任务靠它还原 vendored fork，
-## 公共源上没有这个本地 pack 产物；2026-09-13 起该 job 因此连续失败）
+## 例外：本地 Weaver feed（B191/B204：vendored BDN fork 与 NuGet.Config 的 benchmarkdotnet.weaver
+## 源依赖这里的本地 pack 产物，公共源上没有）
 !bench/bdn-overlay/src/BenchmarkDotNet.Weaver/packages/*.nupkg
 
 ## Test results
