@@ -97,7 +97,7 @@ AOT 选型的核心变量是各库对运行时反射的替代策略：**编译�
 
 > **测试环境**：AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 10.0.15（`net10.0` 单目标实测）· SQLite 临时文件库（WAL + 2 MB cache + mmap，7.2.0 起默认）· PostgreSQL 18.6 / MySQL 8.4.11 本机容器。
 >
-> **数据来源**：9 组同批同轮采集，2026-12-09（第二轮），批次 `crossbench-20261209-094205.json`（783/783 测量点，缺 0）；PalORM 列代码基线 7.3.0（net10 适配）。9 组为 PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb 与 ADO.NET 手写 SQL（基准），各用生态惯用写法。完整报告见 [perf-report-20261209-100403.md](bench/reports/perf-report-20261209-100403.md)，图表见 [横评图表-20261206.html](docs/perf/横评图表-20261206.html)（图示为 12-06 批，组间相对关系稳定）。
+> **数据来源**：9 组同批同轮采集，2026-12-09（第二轮），批次 `crossbench-20261209-094205.json`（783/783 测量点，缺 0）；PalORM 列代码基线 7.3.0（net10 适配）。9 组为 PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb 与 ADO.NET 手写 SQL（基准），各用生态惯用写法。完整报告见 [性能全量报告-2026-12-09.md](docs/性能全量报告-2026-12-09.md)，图表见 [横评图表-20261206.html](docs/perf/横评图表-20261206.html)（图示为 12-06 批，组间相对关系稳定）。
 
 ### 总览
 
@@ -275,7 +275,7 @@ dotnet run --project tools/PalORM.PerfCli -c Release -- full --with-crossbench
 dotnet run --project tools/PalORM.PerfCli -c Release -- crossbench
 ```
 
-说明：9 组同批同轮，比值只在同一批内可比；跨机绝对值不可比。87 行完整明细（全部 17 操作、两档、三方言，含时延与内存百分比）见 [性能全量报告-2026-12-06.md](docs/性能全量报告-2026-12-06.md)。PalORM 自身回归（微基准、并发、内存曲线、长稳）由 PerfHub 夹具单独度量，见 [bench/perfhub/README.md](bench/perfhub/README.md)。
+说明：9 组同批同轮，比值只在同一批内可比；跨机绝对值不可比。87 行完整明细（全部 17 操作、两档、三方言，含时延与内存百分比）见 [性能全量报告-2026-12-09.md](docs/性能全量报告-2026-12-09.md)。PalORM 自身回归（微基准、并发、内存曲线、长稳）由 PerfHub 夹具单独度量，见 [bench/perfhub/README.md](bench/perfhub/README.md)。
 
 ## 🚀 快速开始
 
