@@ -37,6 +37,7 @@
     "T4", "T6", "T8", "T9", "T11",
     "T-DEF-1", "T-DEF-4",
     "assert-test-counts", "assert-coverage", "diff-coverage",
-    "assert-conformance-contracts", "assertion-strength-check"
+    "assert-conformance-contracts", "assertion-strength-check",
+    "perf-gate-self-check"
   ]
 }
