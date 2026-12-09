@@ -133,7 +133,7 @@ static (List<string> Added, List<string> Removed) Diff(string[] baseline, string
     return (added, removed);
 }
 
-// TFM 自适应：SourceGen 是 netstandard2.0，其余是 net11.0。多个命中时优先 net11.0。
+// TFM 自适应：SourceGen 是 netstandard2.0，其余是 net10.0。多个命中时优先 net10.0。
 static string ResolveAssemblyPath(string root, string assemblyName, string configuration)
 {
     string binDir = Path.Combine(root, "src", assemblyName, "bin", configuration);
@@ -142,7 +142,7 @@ static string ResolveAssemblyPath(string root, string assemblyName, string confi
         return "";
     }
     var candidates = Directory.GetFiles(binDir, $"{assemblyName}.dll", SearchOption.AllDirectories)
-        .OrderByDescending(p => p.Contains($"{Path.DirectorySeparatorChar}net11.0{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+        .OrderByDescending(p => p.Contains($"{Path.DirectorySeparatorChar}net10.0{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
         .ToList();
     return candidates.Count > 0 ? candidates[0] : "";
 }
@@ -157,6 +157,24 @@ static string? ResolveDependencyPath(string directory, string name)
     if (File.Exists(local))
     {
         return local;
+    }
+
+    // NET10 分支：库项目默认不复制包依赖（CopyLocalLockFileAssemblies=false），而
+    // Logging.Abstractions / Npgsql / MySqlConnector 等在 net10 下不在共享框架——
+    // 从复制了全量依赖的测试工程输出目录补（同 configuration / 同 TFM）。
+    string tfm = Path.GetFileName(directory);
+    string? config = Path.GetFileName(Path.GetDirectoryName(directory));
+    if (!string.IsNullOrEmpty(config) && tfm.Length > 0)
+    {
+        foreach (string project in new[] { "PalORM.Integration.Tests", "PalORM.Core.Tests", "PalORM.SourceGen.Tests" })
+        {
+            string candidate = Path.Combine(
+                Environment.CurrentDirectory, "test", project, "bin", config, tfm, $"{name}.dll");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
     }
 
     if (!name.StartsWith("Microsoft.CodeAnalysis", StringComparison.Ordinal)

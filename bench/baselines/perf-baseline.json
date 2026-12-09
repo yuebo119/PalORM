@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "version": "f8e0a4d",
-  "date": "2026-12-06",
-  "scope": "2026-12-06 \u91CD\u5F55\uFF1ABDN \u7528\u672C\u8F6E\u5B8C\u6574\u6279\uFF081/2/3 \u540C\u53C2\uFF0C\u542B filter \u8865\u8DD1\u7684 PalORM_Format_LongColumns\uFF09\uFF1B\u539F\u56E0=12-05 \u7EDF\u4E00\u5185\u6838\u4F7F\u4F1A\u8BDD\u521B\u5EFA\u5206\u914D\u4E0A\u79FB \u002B10~20%\uFF08\u8D26\u672C 2026-12-06 \u5DF2\u767B\u8BB0\uFF0CL0 \u7EF4\u5EA6\u5DF2\u91CD\u5F55\uFF09\uFF0CBDN \u57FA\u7EBF\u6B64\u524D\u505C\u7559\u5728 2026-11-02",
+  "version": "7.4.0",
+  "date": "2026-12-09",
+  "scope": "net10 \u5206\u652F 7.4.0 \u91CD\u5F55\uFF1ABDN \u95E8\u7981\u96C6 28 \u9879\uFF08SDK 10.0.404 / .NET 10.0.15\uFF09",
   "environment": {
     "os": "Windows 10 (10.0.19045.7846/22H2/2022Update)",
     "processor": "AMD Ryzen 9 8945HX with Radeon Graphics",
-    "runtime": ".NET 11.0.0 (11.0.0, 11.0.26.53018)",
-    "benchmark_dot_net": "0.16.0-develop (2026-12-06)"
+    "runtime": ".NET 10.0.15 (10.0.15, 10.0.1526.53008)",
+    "benchmark_dot_net": "0.16.0-develop (2026-12-09)"
   },
   "thresholds": {
     "allocated_pct": 20,
@@ -18,32 +18,32 @@
   "benchmarks": [
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_Delete",
-      "allocated_bytes": 1784,
-      "median_ns": 29053.7,
+      "allocated_bytes": 1792,
+      "median_ns": 28384.4,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_GetByKey",
-      "allocated_bytes": 1584,
-      "median_ns": 24769.4,
+      "allocated_bytes": 1736,
+      "median_ns": 21176.8,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_Insert",
-      "allocated_bytes": 1384,
-      "median_ns": 26213.7,
+      "allocated_bytes": 1464,
+      "median_ns": 23552.8,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_QueryAll",
-      "allocated_bytes": 1360400,
-      "median_ns": 4792704.7,
+      "allocated_bytes": 1360552,
+      "median_ns": 4212307.8,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
@@ -51,7 +51,7 @@
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_Update",
       "allocated_bytes": 1616,
-      "median_ns": 23216.6,
+      "median_ns": 21494.5,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
@@ -59,39 +59,39 @@
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_Upsert",
       "allocated_bytes": 1008,
-      "median_ns": 23190.1,
+      "median_ns": 22956.5,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.Dapper_Delete",
-      "allocated_bytes": 4768,
-      "median_ns": 31286.3,
+      "allocated_bytes": 4776,
+      "median_ns": 30411.1,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.Dapper_GetByKey",
-      "allocated_bytes": 2320,
-      "median_ns": 25408.1,
+      "allocated_bytes": 2400,
+      "median_ns": 23226.6,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.Dapper_Insert",
-      "allocated_bytes": 3744,
-      "median_ns": 29269.3,
+      "allocated_bytes": 3824,
+      "median_ns": 25934.8,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.Dapper_QueryAll",
-      "allocated_bytes": 1384302,
-      "median_ns": 4431308.6,
+      "allocated_bytes": 1384382,
+      "median_ns": 3677256.2,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
@@ -99,7 +99,7 @@
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.Dapper_Update",
       "allocated_bytes": 2328,
-      "median_ns": 24806.7,
+      "median_ns": 22179.5,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
@@ -107,135 +107,135 @@
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.Dapper_Upsert",
       "allocated_bytes": 2888,
-      "median_ns": 24958.1,
+      "median_ns": 24588.3,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.PalORM_Delete_Physical",
-      "allocated_bytes": 5352,
-      "median_ns": 39115.3,
+      "allocated_bytes": 5456,
+      "median_ns": 34704.5,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.PalORM_Delete_SoftDelete",
-      "allocated_bytes": 5128,
-      "median_ns": 38999.3,
+      "allocated_bytes": 5232,
+      "median_ns": 36732.3,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.PalORM_GetByKey",
-      "allocated_bytes": 4152,
-      "median_ns": 30256.9,
+      "allocated_bytes": 4328,
+      "median_ns": 27364.7,
       "ratio_vs": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_GetByKey",
-      "alloc_ratio": 2.6212,
-      "time_ratio": 1.2215
+      "alloc_ratio": 2.4931,
+      "time_ratio": 1.2922
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.PalORM_Insert",
-      "allocated_bytes": 4504,
-      "median_ns": 33501.3,
+      "allocated_bytes": 4680,
+      "median_ns": 33894.7,
       "ratio_vs": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_Insert",
-      "alloc_ratio": 3.2543,
-      "time_ratio": 1.278
+      "alloc_ratio": 3.1967,
+      "time_ratio": 1.4391
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.PalORM_QueryAll",
-      "allocated_bytes": 1363480,
-      "median_ns": 4829553.1,
+      "allocated_bytes": 1363672,
+      "median_ns": 4477660.9,
       "ratio_vs": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_QueryAll",
       "alloc_ratio": 1.0023,
-      "time_ratio": 1.0077
+      "time_ratio": 1.063
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.PalORM_Save_Upsert",
-      "allocated_bytes": 4952,
-      "median_ns": 35742,
+      "allocated_bytes": 5128,
+      "median_ns": 35233.2,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.PalORM_Update",
-      "allocated_bytes": 6640,
-      "median_ns": 32008.5,
+      "allocated_bytes": 6904,
+      "median_ns": 30420.8,
       "ratio_vs": "PalORM.Benchmarks.CrudBenchmarks.ADO_NET_Update",
-      "alloc_ratio": 4.1089,
-      "time_ratio": 1.3787
+      "alloc_ratio": 4.2723,
+      "time_ratio": 1.4153
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.PalORM_Update_OptimisticLock",
-      "allocated_bytes": 5576,
-      "median_ns": 29589.1,
+      "allocated_bytes": 5840,
+      "median_ns": 27961.6,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.RepoDb_GetByKey",
-      "allocated_bytes": 5440,
-      "median_ns": 27588.4,
+      "allocated_bytes": 5560,
+      "median_ns": 25821.8,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.RepoDb_Insert",
-      "allocated_bytes": 3728,
-      "median_ns": 28242.9,
+      "allocated_bytes": 3816,
+      "median_ns": 25780.3,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.CrudBenchmarks.RepoDb_QueryAll",
-      "allocated_bytes": 1145086,
-      "median_ns": 4237111.7,
+      "allocated_bytes": 1145166,
+      "median_ns": 3607930.1,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.OrmComparisonBenchmarks.Dapper_StableShape",
-      "allocated_bytes": 2296,
-      "median_ns": 24999.9,
+      "allocated_bytes": 2304,
+      "median_ns": 22745.6,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.OrmComparisonBenchmarks.Dapper_VaryingShape",
-      "allocated_bytes": 1954,
-      "median_ns": 25076.6,
+      "allocated_bytes": 1962,
+      "median_ns": 21589.2,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null
     },
     {
       "name": "PalORM.Benchmarks.OrmComparisonBenchmarks.PalORM_StableShape",
-      "allocated_bytes": 4816,
-      "median_ns": 30350.5,
+      "allocated_bytes": 4904,
+      "median_ns": 28724.4,
       "ratio_vs": "PalORM.Benchmarks.OrmComparisonBenchmarks.Dapper_StableShape",
-      "alloc_ratio": 2.0976,
-      "time_ratio": 1.214
+      "alloc_ratio": 2.1285,
+      "time_ratio": 1.2629
     },
     {
       "name": "PalORM.Benchmarks.OrmComparisonBenchmarks.PalORM_VaryingShape",
-      "allocated_bytes": 4602,
-      "median_ns": 30281.5,
+      "allocated_bytes": 4690,
+      "median_ns": 28181.9,
       "ratio_vs": "PalORM.Benchmarks.OrmComparisonBenchmarks.Dapper_VaryingShape",
-      "alloc_ratio": 2.3552,
-      "time_ratio": 1.2076
+      "alloc_ratio": 2.3904,
+      "time_ratio": 1.3054
     },
     {
       "name": "PalORM.Benchmarks.SqlBuildBenchmarks.PalORM_Format_LongColumns",
       "allocated_bytes": 608,
-      "median_ns": 442.7,
+      "median_ns": 418.6,
       "ratio_vs": null,
       "alloc_ratio": null,
       "time_ratio": null

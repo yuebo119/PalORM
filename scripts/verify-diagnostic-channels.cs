@@ -115,7 +115,7 @@ void RunScenario(
 string BuildCsproj(string? noWarn, string? sqlChecks, bool treatWarningsAsErrors)
 {
     var properties = new StringBuilder();
-    properties.AppendLine("    <TargetFramework>net11.0</TargetFramework>");
+    properties.AppendLine("    <TargetFramework>net10.0</TargetFramework>");
     properties.AppendLine("    <Nullable>enable</Nullable>");
     properties.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
     properties.AppendLine("    <OutputType>Library</OutputType>");

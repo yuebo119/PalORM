@@ -855,11 +855,17 @@ internal static class Connections
     /// <summary>本进程的临时库路径（供退出清理）。</summary>
     private static string? _sqlitePath;
 
+    /// <summary>SQLite 临时库目录在类型初始化时创建一次；<see cref="Resolve"/> 保持纯函数、
+    /// 无文件系统副作用——2026-12-09 定位：SqlitePath 曾在 getter 内建目录，被每操作会话
+    /// 解析间接触发时每次付一次系统调用（慢盘约 50µs/op，PalORM 臂单行 6µs 被放大到 60µs）。</summary>
+    static Connections()
+    {
+        Directory.CreateDirectory(SqliteDirectory);
+    }
+
     private static string SqlitePath()
     {
-        string dir = SqliteDirectory;
-        Directory.CreateDirectory(dir);
-        string path = Path.Combine(dir, $"perf-{Environment.ProcessId}.db");
+        string path = Path.Combine(SqliteDirectory, $"perf-{Environment.ProcessId}.db");
         _sqlitePath = path;
         return $"Data Source={path}";
     }

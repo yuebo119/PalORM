@@ -63,7 +63,7 @@ internal sealed class PostgreSqlSchemaProvider : ISchemaProvider
             string columnDefault = reader.GetString(8);
 
             // PG 数组类型（如 _int4）——用 udt_name 检测
-            string effectiveType = udtName.StartsWith('_', StringComparison.Ordinal)
+            string effectiveType = udtName.StartsWith('_')
                 ? udtName : dataType;
 
             // 自增判定：IDENTITY 列，或 serial 族（nextval 默认值）——两者的"库生成"语义相同

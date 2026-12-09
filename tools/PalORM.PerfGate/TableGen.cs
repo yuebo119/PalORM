@@ -875,7 +875,7 @@ internal static class TableGen
         for (int i = 0; i < lines.Length; i++)
         {
             string line = lines[i].TrimEnd('\r');
-            if (line.StartsWith('|', StringComparison.Ordinal))
+            if (line.StartsWith('|'))
             {
                 OnTableLine(warnings, lines, i, line, state);
             }
@@ -932,7 +932,7 @@ internal static class TableGen
         int deltaCells = 0, zeroDeltas = 0;
         foreach (string raw in md.Split('\n'))
         {
-            if (!raw.StartsWith('|', StringComparison.Ordinal)
+            if (!raw.StartsWith('|')
                 || raw.StartsWith("|---", StringComparison.Ordinal)
                 || raw.StartsWith("| 操作", StringComparison.Ordinal))
             {

@@ -4,7 +4,7 @@ name: CodeQL
 # public 仓库免费；告警进 Security → Code scanning，PR 上默认只报新增（only new alerts），
 # 存量告警不阻塞合并，Copilot Autofix 对新增告警给修复建议。
 #
-# 构建方式 manual：global.json 钉 11.0.100 且 rollForward=disable，runner 上不一定有精确版本，
+# 构建方式 manual：global.json 钉 10.0.401 且 rollForward=latestFeature（net10.0 单目标），runner 上不一定有精确版本，
 # 必须显式 setup-dotnet；编译面锁定 PalORM.ci.slnf，避免 none 模式按启发式把 bench 下
 # 未纳管项目拉入编译导致提取失败。
 # 盲区：scripts/*.cs 是 file-based app（无 csproj），不在 ci.slnf，CodeQL 提取不到。

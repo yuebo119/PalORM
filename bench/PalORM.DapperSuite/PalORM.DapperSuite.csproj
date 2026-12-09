@@ -13,6 +13,11 @@
         <!-- CA2000：PalORM 按操作新建 DataSession 不释放（DisposeAsync 会关闭官方口径的
          单连接复用，与 PerfHub 同裁决）；CA1508/CA1051/CA1822/S2325/CA1001：基准夹具形态。 -->
     <NoWarn>$(NoWarn);CS1591;CA1303;CA1305;CA1308;CA2007;CA1062;CA1031;CA1515;CA1812;CA2100;CA1852;CA1849;CA2213;CA2255;CA1001;CA1051;CA1508;CA2000;CA1822;S107;S108;S1186;S2325;S3267;S3776;S1481;S1144;S3928;S3971;S4144;S6966;S1215;S2077;IDE0055;DAP043;DAP005;DAP027;CA5394;S2245</NoWarn>
+    <!-- NET10 分支：BDN fork（bench/BenchmarkDotNet）显式要求 Microsoft.CodeAnalysis.CSharp
+         >= 5.12.0 与 Microsoft.Bcl.AsyncInterfaces >= 11.0.0，与本仓 CPM 的 net10 线钉版
+         （5.9.0 / 10.0.15）冲突（NU1109 包降级）。基准夹具独立于产品依赖面，与
+         PalORM.Benchmarks 同裁决：本工程退出 CPM，由下方显式版本与 BDN fork 自身声明决定。 -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
 
   <ItemGroup>
@@ -36,10 +41,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Dapper" />
-    <PackageReference Include="Microsoft.Data.Sqlite.Core" />
-    <PackageReference Include="Npgsql" />
-    <PackageReference Include="MySqlConnector" />
+    <!-- 版本与根 Directory.Packages.props 同值（本工程退出 CPM 后须显式） -->
+    <PackageReference Include="Dapper" Version="2.1.100" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.0" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />
+    <PackageReference Include="MySqlConnector" Version="3.0.0" />
   </ItemGroup>
 
 </Project>

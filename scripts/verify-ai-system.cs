@@ -594,7 +594,7 @@ void V17Batteries()
         MkProbe("src/PalORM.Core/ZZV17G25.cs", "using System.Threading.Tasks;\ninternal static class P25 { public static async Task NoCt() { await Task.Delay(1); } }");
         MkProbe("src/PalORM.Core/ZZV17G28.cs", "internal static class P28 { static int M(System.TimeSpan _timeout) => (int)_timeout.TotalSeconds; }");
         MkProbe("src/PalORM.Core/ZZV17G29.cs", "internal static class P29 { static async System.Threading.Tasks.Task M(System.Data.Common.DbConnection conn) { var c = conn.CreateCommand(); await c.ExecuteReaderAsync(); } }");
-        MkProbe("src/ZZV17G19.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net11.0</TargetFramework>\n    <IsAotCompatible>false</IsAotCompatible>\n  </PropertyGroup>\n</Project>");
+        MkProbe("src/ZZV17G19.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n    <IsAotCompatible>false</IsAotCompatible>\n  </PropertyGroup>\n</Project>");
         MkProbe("test/PalORM.AotTest/ZZV17G23.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n    <Compile Include=\"Zz.g.cs\" />\n  </ItemGroup>\n</Project>");
         Git($"add {string.Join(' ', probes)}");
         var gateOut = RunCapture("dotnet", "run --file scripts/gate-check.cs -- --allow-dirty");
@@ -823,6 +823,14 @@ void V17dPublicBattery()
 {
     var silent = new List<string>();
     var touched = new List<string>();
+    // GATE-5 单一真源：脚本类探针从 gate-registry.json 派生（原实现硬编码数组，清单与实现
+    // 两处维护，新增脚本必须改两处才不漂移）。检查项类探针（D4/T4 等）由各自变异代码承担，
+    // 数量在下面的对账里以常量计入。
+    var v17dRegistryPath = Path.Combine(Environment.CurrentDirectory, "bench", "baselines", "gate-registry.json");
+    var v17dProbes = LoadGateRegistrySection(v17dRegistryPath, "v17dProbes");
+    var v17dScripts = v17dProbes.Select(n => n?.GetValue<string>() ?? "")
+        .Where(x => x.Length > 0 && File.Exists($"scripts/{x}.cs")).ToList();
+    const int V17dCheckItemProbes = 14;   // D4/D12/D13 + tech-debt#6/#7/#9/#15 + T4/T6/T8/T9/T11 + T-DEF-1/T-DEF-4
     string RunDc() => RunCapture("dotnet", "run --file scripts/doc-consistency-check.cs");
     string RunTg() => RunCapture("dotnet", "run --file scripts/test-gate.cs");
     string RunTd() => RunCapture("dotnet", "run --file scripts/tech-debt-scan.cs");
@@ -915,15 +923,12 @@ void V17dPublicBattery()
         Git("checkout -- src/PalORM.Core/Annotations.cs");
         Git("checkout -- test/PalORM.Core.Tests/KeyConversionTests.cs");
 
-        // FIX-5（2026-11-04）：数据门禁存活探针。五项各注入一次「脚本改成恒 return 0」：
+        // FIX-5（2026-11-04）：数据门禁存活探针。每项各注入一次「脚本改成恒 return 0」：
         // 在第一条语句前插提前返回，脚本退化为静默 exit 0、无完成标记。V14 必须由「退出码 0」
         // 翻成「无完成标记」报红——这是「门禁被掏空」在这条监测面上唯一能抓的形态。
-        // 用 --only-v14 单点跑（5 条探针 × 注入/还原两向），避免每条都重跑整份 V14。
-        foreach (string gateScript in new[]
-        {
-            "assert-test-counts", "assert-coverage", "diff-coverage",
-            "assert-conformance-contracts", "assertion-strength-check",
-        })
+        // 用 --only-v14 单点跑（每项探针 × 注入/还原两向），避免每条都重跑整份 V14。
+        // 清单来自 gate-registry.json 的 v17dProbes 段（GATE-5 单一真源），本处不再硬编码。
+        foreach (string gateScript in v17dScripts)
         {
             string gatePath = $"scripts/{gateScript}.cs";
             MutateFile(gatePath,
@@ -941,17 +946,23 @@ void V17dPublicBattery()
             if (!recovered) silent.Add($"V14/{gateScript}(还原后未转绿)");
         }
 
-        // GATE-5：V17d 探针覆盖面从 gate-registry.json 读取，数量不一致即红
-        var registryPath = Path.Combine(Environment.CurrentDirectory, "bench", "baselines", "gate-registry.json");
-        var v17dRegistry = LoadGateRegistrySection(registryPath, "v17dProbes");
-        int v17dExpected = v17dRegistry.Count;
-        if (silent.Count == 0 && v17dExpected > 0)
+        // GATE-5：探针覆盖面与清单对账。原实现只判 v17dExpected > 0（注释写「数量不一致即红」
+        // 但代码没做），清单加项而不加探针、或探针加了没进清单，两边都不红——2026-12-09 修。
+        // 判据：清单总数 = 检查项类探针（常量）+ 脚本类探针（由清单派生，见函数头）。
+        int v17dExpected = v17dProbes.Count;
+        bool v17dCoverageMatch = v17dScripts.Count + V17dCheckItemProbes == v17dExpected;
+        if (silent.Count == 0 && v17dCoverageMatch)
         {
-            Pass(17, "public 面变异探针 19/19 如期报红（D4/D12/D13/tech-debt#6/#7/#9/#15/T4/T6/T8/T9/T11/T-DEF-1/T-DEF-4 + V14 注册项 5 条存活探针；CI 每周 --public --probes 执行）");
+            Pass(17, $"public 面变异探针 {v17dExpected}/{v17dExpected} 如期报红（D4/D12/D13/tech-debt#6/#7/#9/#15/T4/T6/T8/T9/T11/T-DEF-1/T-DEF-4 + V14 注册项 {v17dScripts.Count} 条存活探针；CI 每周 --public --probes 执行）");
+        }
+        else if (silent.Count > 0)
+        {
+            Fail(17, "public 面探针有沉默项（变异主仓真源后检查仍不报红 = 无声 no-op）", string.Join(' ', silent));
         }
         else
         {
-            Fail(17, "public 面探针有沉默项（变异主仓真源后检查仍不报红 = 无声 no-op）", string.Join(' ', silent));
+            Fail(17, "V17d 探针覆盖面与清单不符（清单加项未加探针，或清单里的脚本不存在）",
+                $"清单 {v17dExpected} 项 = 检查项 {V17dCheckItemProbes} + 脚本 {v17dScripts.Count}；实跑脚本探针 {v17dScripts.Count}");
         }
     }
     finally

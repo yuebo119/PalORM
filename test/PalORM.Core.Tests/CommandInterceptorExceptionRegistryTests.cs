@@ -77,7 +77,7 @@ public sealed class CommandInterceptorExceptionRegistryTests
             .Because("覆盖矩阵应被解析出数据行——表头或分列结构变化会使本对账失效，需重锚");
 
         string[] pureNo = [.. matrixRows.Where(static row =>
-            Column(row, 2).StartsWith('否', StringComparison.Ordinal))];
+            Column(row, 2).StartsWith('否'))];
         string[] copySkeleton = [.. matrixRows.Where(static row =>
             Column(row, 2).Contains("COPY 骨架", StringComparison.Ordinal))];
 
@@ -108,7 +108,7 @@ public sealed class CommandInterceptorExceptionRegistryTests
         for (int i = 2; i < lines.Length; i++)
         {
             string line = lines[i].TrimEnd('\r');
-            if (!line.StartsWith('|', StringComparison.Ordinal)) break;
+            if (!line.StartsWith('|')) break;
             rows.Add(line);
         }
         return [.. rows];

@@ -1571,10 +1571,11 @@ public static class QueryBuilderExtensions
     }
 
     /// <summary>与 DataSession.ConvertScalar 同语义（ITM-711 可空解包 + InvariantCulture）。
-    /// 复刻而非放宽可见性：会话助手是实例私有，扩展方法无继承关系。</summary>
+    /// 复刻而非放宽可见性：会话助手是实例私有，扩展方法无继承关系。
+    /// net10 分支：Type.GetNullableUnderlyingType 实例方法在 net10.0 不可用，用静态方法。</summary>
     private static T ConvertAggregateScalar<T>(object value)
         => (T)Convert.ChangeType(
-            value, typeof(T).GetNullableUnderlyingType() ?? typeof(T),
+            value, Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T),
             System.Globalization.CultureInfo.InvariantCulture);
 
 

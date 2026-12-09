@@ -183,7 +183,7 @@ public sealed class PoolResetCompletenessTests
             RegexOptions.CultureInvariant);
         if (!signature.Success) return string.Empty;
 
-        int openBrace = source.IndexOf('{', signature.Index, StringComparison.Ordinal);
+        int openBrace = source.IndexOf('{', signature.Index);
         if (openBrace < 0) return string.Empty;
 
         int depth = 0;

@@ -15,8 +15,8 @@ namespace PalORM.Testing;
 /// 手工 <c>source scripts/set-test-env.sh</c> 生效——漏做时集成测试以"环境变量未设置"失败，
 /// 而该报错容易被误读为"没有可用数据库实例"（实测已发生一次误判）。</para>
 /// <para><b>查找路径</b>：从 <see cref="AppContext.BaseDirectory"/> 向上回溯最多 6 层；
-/// 找到第一个 appsettings.test.json 即停止（便于从 test/&lt;proj&gt;/bin/Debug/net11.0/ 反向定位到仓库根）。
-/// 上限 8 层：常规输出路径需 6 层（net11.0→Release→bin→&lt;proj&gt;→test→仓库根），RID 特定输出或 AOT publish 会再深一层。</para>
+/// 找到第一个 appsettings.test.json 即停止（便于从 test/&lt;proj&gt;/bin/Debug/net10.0/ 反向定位到仓库根）。
+/// 上限 8 层：常规输出路径需 6 层（net10.0→Release→bin→&lt;proj&gt;→test→仓库根），RID 特定输出或 AOT publish 会再深一层。</para>
 /// <para>线程安全：首次调用懒加载并缓存；进程内同一实例返回。</para></summary>
 public static class TestEnvironment
 {
@@ -167,7 +167,7 @@ public static class TestEnvironment
             // 该形态此前静默原样输出，后续连接失败无格式错误提示。改为 i+1 判定，end<0 分支报错。
             if (i + 1 < template.Length && template[i] == dollar && template[i + 1] == '{')
             {
-                int end = template.IndexOf('}', i + 2, StringComparison.Ordinal);
+                int end = template.IndexOf('}', i + 2);
                 if (end < 0)
                     // ITM-746(r20)：模板含字面量密码时，整串回显会把凭据写进异常消息/日志（P0 红线）。
                     // 只报位置，不回显模板内容。
@@ -204,7 +204,7 @@ public static class TestEnvironment
     /// <summary>从 <see cref="AppContext.BaseDirectory"/> 向上回溯最多 <see cref="_maxDirectoryDepth"/>
     /// 层查找指定文件，未找到返回 null。appsettings 与 .env.test 共用同一回溯口径。
     /// <para><b>为什么先 TrimEndingDirectorySeparator</b>：<see cref="AppContext.BaseDirectory"/>
-    /// 以目录分隔符结尾（<c>...\net11.0\</c>），而 <see cref="Path.GetDirectoryName(string)"/>
+    /// 以目录分隔符结尾（<c>...\net10.0\</c>），而 <see cref="Path.GetDirectoryName(string)"/>
     /// 首次调用只会剥掉该分隔符、返回<b>同一层</b>——不归一化就等于白耗一次迭代，深度上限
     /// 实际少一层。该差一错误此前被 <c>appsettings.test.json</c> 的"复制到输出目录"（i=0 即命中）
     /// 掩盖，只在查找未被复制的 <c>.env.test</c> 时显形。</para></summary>
