@@ -17,6 +17,7 @@ P:PalORM.Sqlite.SqliteProvider|CurrentTimestampExpression|System.String
 P:PalORM.Sqlite.SqliteProvider|Dialect|PalORM.SqlDialect
 P:PalORM.Sqlite.SqliteProvider|Name|System.String
 P:PalORM.Sqlite.SqliteProvider|PreferSynchronousIo|System.Boolean
+P:PalORM.Sqlite.SqliteProvider|SessionResetStrategy|PalORM.SessionResetStrategy
 P:PalORM.Sqlite.SqliteProvider|SupportsReturningClause|System.Boolean
 P:PalORM.Sqlite.SqliteProvider|SupportsSynchronousRowRead|System.Boolean
 T:PalORM.Sqlite.SqliteProvider|base=System.Object

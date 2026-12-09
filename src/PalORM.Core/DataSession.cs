@@ -937,16 +937,17 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
     }
 
-    /// <summary>F01/D01（2026-12-09）：脏连接的租出复位。
-    /// <para><b>能力位分流</b>：<see cref="IDbProvider.PreservesPreparedStatementsOnReset"/> 为
-    /// true（PG/SQLite）时原地复位；为 false（MySQL——COM_RESET_CONNECTION 释放服务端语句而
-    /// 客户端预编译映射不清，P0-01 的 1243）时改走关闭重开，使两端同时归零并清空绑定旧连接的
-    /// 复用槽。返回 true 表示主连接已被替换（新连接已完成初始化与 SessionSetupSql）。</para>
+    /// <summary>F01/D01（2026-12-09）+ S07（2026-12-10）：脏连接的租出复位——按
+    /// <see cref="IDbProvider.SessionResetStrategy"/> 单一声明分派：
+    /// <see cref="SessionResetStrategy.CloseAndReopen"/>（MySQL）关闭重开，使驱动客户端映射与
+    /// 服务端语句同时归零并清空绑定旧连接的复用槽；其余策略原地复位（None 为 no-op——
+    /// SQLite 的 PRAGMA 由句柄登记在初始化期完整重跑）。返回 true 表示主连接已被替换
+    /// （新连接已完成初始化与 SessionSetupSql）。
     /// <para>读连接不参与复用槽（<c>TryAcquireReusableDirectCommand</c> 只对主连接），替换
     /// 路径直接丢弃，下次读路由查询自行重建并初始化（AcquireReadConnectionAsync）。</para></summary>
     private async ValueTask<bool> ResetDirtyConnectionForRentAsync(CancellationToken ct)
     {
-        if (TProvider.PreservesPreparedStatementsOnReset)
+        if (TProvider.SessionResetStrategy != SessionResetStrategy.CloseAndReopen)
         {
             await TProvider.ResetConnectionStateAsync(
                 _conn, _commandTimeoutSeconds, ct).ConfigureAwait(false);
@@ -1262,15 +1263,21 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
         try
         {
-            // D01/F02 交互（2026-12-10 修正）：MySQL 的 COM_RESET_CONNECTION 释放服务端语句但
-            // 不清 MySqlConnector 的客户端 prepared 映射——而 MySqlConnector 的连接池复用
-            // **连接对象**本身：复位后对象归还池、下一逻辑会话复用它，Prepare 命中旧映射发
-            // 已释放的 statement id（1243，真库测试实测复现 "Unknown prepared statement handler"）。
-            // 对不保留预编译的 Provider（MySQL），释放路径不执行复位——直接清池销毁脏对象，
-            // 下一次建连付一次重建（正确性优先；PG 的 RESET ALL 不销毁语句，原地复位安全）。
-            if (!TProvider.PreservesPreparedStatementsOnReset)
+            // S07（2026-12-10）：释放路径按策略分派——CloseAndReopen/DriverPoolReset 直接清池：
+            // MySQL 的 COM_RESET_CONNECTION 释放服务端语句但不清驱动客户端 prepared 映射，
+            // 而 MySqlConnector 的连接池复用**连接对象**本身——复位后对象归还池、下一逻辑会话
+            // 复用它，Prepare 命中旧映射发已释放的 statement id（1243，真库实测复现
+            // "Unknown prepared statement handler"）。清池销毁脏对象（下一次建连付一次重建，
+            // 正确性优先）；PG 的 RESET ALL 不销毁语句，原地复位安全；None 无动作。
+            if (TProvider.SessionResetStrategy is SessionResetStrategy.CloseAndReopen
+                or SessionResetStrategy.DriverPoolReset)
             {
                 TProvider.ClearPool(_conn);
+                Volatile.Write(ref _connectionStateMayBeDirty, 0);
+                return null;
+            }
+            if (TProvider.SessionResetStrategy == SessionResetStrategy.None)
+            {
                 Volatile.Write(ref _connectionStateMayBeDirty, 0);
                 return null;
             }

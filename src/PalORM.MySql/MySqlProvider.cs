@@ -61,6 +61,10 @@ public sealed class MySqlProvider : IDbProvider
     /// false 使复位路径改走"关闭重开连接"（驱动缓存与服务端语句同时归零）。</summary>
     public static bool PreservesPreparedStatementsOnReset => false;
 
+    /// <summary>S07（2026-12-10）：MySQL 的复位动作是"租出关闭重开 + 释放清池"——
+    /// COM_RESET_CONNECTION 与驱动池复用连接对象的组合会产出过期 prepared 映射（见枚举文档）。</summary>
+    public static SessionResetStrategy SessionResetStrategy => SessionResetStrategy.CloseAndReopen;
+
     /// <summary>D02（2026-12-09）：释放路径复位失败时清池——脏物理连接不再被下一逻辑会话取用。</summary>
     public static void ClearPool(DbConnection connection)
     {

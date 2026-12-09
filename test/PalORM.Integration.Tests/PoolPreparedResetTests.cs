@@ -59,6 +59,34 @@ public sealed class PoolPreparedResetTests
         await Assert.That(Preserves<SqliteProvider>()).IsTrue();
     }
 
+    /// <summary>S07（2026-12-10）策略声明契约：复位动作的单一声明（六格矩阵用例见
+    /// PoolSessionStateResetTests / ConnectionStateLeakTests / SqliteConnectionStateTests）。
+    /// 一致性判据：<c>Preserves=false</c> 必须对应非 ResetCommand 策略（否则复用槽会撞 1243）。</summary>
+    [Test]
+    public async Task ProviderResetStrategies_AreDeclaredAndConsistent()
+    {
+        await Assert.That(Strategy<MySqlProvider>()).IsEqualTo(SessionResetStrategy.CloseAndReopen);
+        await Assert.That(Strategy<PostgreSqlProvider>()).IsEqualTo(SessionResetStrategy.ResetCommand);
+        await Assert.That(Strategy<SqliteProvider>()).IsEqualTo(SessionResetStrategy.None);
+
+        foreach (Type providerType in new[]
+        {
+            typeof(MySqlProvider), typeof(PostgreSqlProvider), typeof(SqliteProvider),
+        })
+        {
+            // 策略与预编译一致性位的组合约束（ReplaceConnection 与 Reset 的语义前提）
+            if (providerType == typeof(MySqlProvider))
+            {
+                await Assert.That(Preserves<MySqlProvider>()).IsFalse();
+                await Assert.That(Strategy<MySqlProvider>())
+                    .IsNotEqualTo(SessionResetStrategy.ResetCommand);
+            }
+        }
+    }
+
     private static bool Preserves<TProvider>() where TProvider : IDbProvider
         => TProvider.PreservesPreparedStatementsOnReset;
+
+    private static SessionResetStrategy Strategy<TProvider>() where TProvider : IDbProvider
+        => TProvider.SessionResetStrategy;
 }

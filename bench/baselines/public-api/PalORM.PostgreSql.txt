@@ -47,6 +47,7 @@ P:PalORM.PostgreSql.PostgreSqlProvider|CurrentTimestampExpression|System.String
 P:PalORM.PostgreSql.PostgreSqlProvider|Dialect|PalORM.SqlDialect
 P:PalORM.PostgreSql.PostgreSqlProvider|MaxPipelineCommands|System.Int32
 P:PalORM.PostgreSql.PostgreSqlProvider|Name|System.String
+P:PalORM.PostgreSql.PostgreSqlProvider|SessionResetStrategy|PalORM.SessionResetStrategy
 P:PalORM.PostgreSql.PostgreSqlProvider|SupportsQueryPipeline|System.Boolean
 P:PalORM.PostgreSql.PostgreSqlProvider|SupportsReturningClause|System.Boolean
 T:PalORM.PostgreSql.AdvisoryLockExtensions|base=System.Object

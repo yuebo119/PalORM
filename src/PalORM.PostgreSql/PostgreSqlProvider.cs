@@ -35,6 +35,10 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// <summary>Provider 名称:PostgreSql。</summary>
     public static string Name => "PostgreSql";
 
+    /// <summary>S07（2026-12-10）：PG 的复位动作是原地命令（RESET ALL; RESET ROLE + 重放连接串
+    /// 会话参数），不销毁 prepared statements——显式声明便于与 MySQL 的策略对读。</summary>
+    public static SessionResetStrategy SessionResetStrategy => SessionResetStrategy.ResetCommand;
+
     /// <summary>SQL 方言标识:<see cref="SqlDialect.PostgreSql"/>。</summary>
     public static SqlDialect Dialect => SqlDialect.PostgreSql;
 

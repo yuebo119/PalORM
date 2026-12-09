@@ -18,6 +18,7 @@ P:PalORM.MySql.MySqlProvider|MaxPipelineCommands|System.Int32
 P:PalORM.MySql.MySqlProvider|Name|System.String
 P:PalORM.MySql.MySqlProvider|PrepareReusedCommands|System.Boolean
 P:PalORM.MySql.MySqlProvider|PreservesPreparedStatementsOnReset|System.Boolean
+P:PalORM.MySql.MySqlProvider|SessionResetStrategy|PalORM.SessionResetStrategy
 P:PalORM.MySql.MySqlProvider|SupportsQueryPipeline|System.Boolean
 P:PalORM.MySql.MySqlProvider|SupportsReturningClause|System.Boolean
 P:PalORM.MySql.MySqlProvider|SupportsSynchronousRowRead|System.Boolean

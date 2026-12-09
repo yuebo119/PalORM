@@ -92,6 +92,11 @@ F:PalORM.EntityFeatures|value__|System.Int32
 F:PalORM.PalORMMetrics|ActivitySourceName|System.String
 F:PalORM.PalORMMetrics|MeterName|System.String
 F:PalORM.PalORM_Runtime|ContractApiVersion|System.Int32
+F:PalORM.SessionResetStrategy|CloseAndReopen|PalORM.SessionResetStrategy
+F:PalORM.SessionResetStrategy|DriverPoolReset|PalORM.SessionResetStrategy
+F:PalORM.SessionResetStrategy|None|PalORM.SessionResetStrategy
+F:PalORM.SessionResetStrategy|ResetCommand|PalORM.SessionResetStrategy
+F:PalORM.SessionResetStrategy|value__|System.Int32
 F:PalORM.SqlDialect|MySql|PalORM.SqlDialect
 F:PalORM.SqlDialect|PostgreSql|PalORM.SqlDialect
 F:PalORM.SqlDialect|Sqlite|PalORM.SqlDialect
@@ -154,6 +159,10 @@ I:PalORM.PalORMException|System.Runtime.Serialization.ISerializable
 I:PalORM.QueryContext|System.IEquatable`1[[PalORM.QueryContext, PalORM.Core]]
 I:PalORM.QueryPipeline`1|System.IDisposable
 I:PalORM.SessionBatch`1|System.IDisposable
+I:PalORM.SessionResetStrategy|System.IComparable
+I:PalORM.SessionResetStrategy|System.IConvertible
+I:PalORM.SessionResetStrategy|System.IFormattable
+I:PalORM.SessionResetStrategy|System.ISpanFormattable
 I:PalORM.SqlDialect|System.IComparable
 I:PalORM.SqlDialect|System.IConvertible
 I:PalORM.SqlDialect|System.IFormattable
@@ -641,6 +650,7 @@ P:PalORM.IDbProvider|Name|System.String
 P:PalORM.IDbProvider|PreferSynchronousIo|System.Boolean
 P:PalORM.IDbProvider|PrepareReusedCommands|System.Boolean
 P:PalORM.IDbProvider|PreservesPreparedStatementsOnReset|System.Boolean
+P:PalORM.IDbProvider|SessionResetStrategy|PalORM.SessionResetStrategy
 P:PalORM.IDbProvider|SupportsQueryPipeline|System.Boolean
 P:PalORM.IDbProvider|SupportsReturningClause|System.Boolean
 P:PalORM.IDbProvider|SupportsSynchronousRowRead|System.Boolean
@@ -786,6 +796,7 @@ T:PalORM.ResilienceExecutor|base=System.Object
 T:PalORM.RowPreparedBulkInsert|base=System.Object
 T:PalORM.SensitiveDataAttribute|base=System.Attribute
 T:PalORM.SessionBatch`1|base=System.Object
+T:PalORM.SessionResetStrategy|base=System.Enum
 T:PalORM.SoftDeleteAttribute|base=System.Attribute
 T:PalORM.SqlDialect|base=System.Enum
 T:PalORM.SqlFileAttribute|base=System.Attribute

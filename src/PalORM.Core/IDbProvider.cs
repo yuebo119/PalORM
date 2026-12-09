@@ -188,6 +188,13 @@ public interface IDbProvider
     /// 一并重建；罕见路径，正确性优先）。默认无操作。</summary>
     static virtual void ClearPool(DbConnection connection) { }
 
+    /// <summary>S07（2026-12-10）：连接态复位策略——租出/释放两条路径的动作单一声明。
+    /// 默认 <see cref="SessionResetStrategy.ResetCommand"/>（有 <see cref="ResetConnectionStateAsync"/>
+    /// 实现即用）；SQLite 覆写 <see cref="SessionResetStrategy.None"/>（PRAGMA 由句柄登记覆盖）；
+    /// MySQL 覆写 <see cref="SessionResetStrategy.CloseAndReopen"/>（复位释放服务端语句而驱动映射不清）。
+    /// 与 <see cref="PreservesPreparedStatementsOnReset"/> 的分工见枚举文档（动作 vs 一致性声明）。</summary>
+    static virtual SessionResetStrategy SessionResetStrategy => SessionResetStrategy.ResetCommand;
+
     /// <summary>2026-10-22 终审 P2-2：池化空闲会话租出前的轻量探活。默认无操作；
     /// PG/MySQL 执行 SELECT 1（短命令超时）。失败即抛，池丢弃会话换新。</summary>
     static virtual Task ValidateConnectionAsync(

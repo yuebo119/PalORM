@@ -49,6 +49,10 @@ public sealed class SqliteProvider : IDbProvider
     /// <summary>Provider 名称:SQLite。</summary>
     public static string Name => "SQLite";
 
+    /// <summary>S07（2026-12-10）：SQLite 无连接级会话态需要会话层复位——PRAGMA 由
+    /// <see cref="InitializeConnectionAsync"/> 的句柄脏标记在初始化期完整重跑。</summary>
+    public static SessionResetStrategy SessionResetStrategy => SessionResetStrategy.None;
+
     /// <summary>C3（2026-10-01 全 API 逐项轮）：(连接串 → isInMemory/isReadOnly) 解析缓存——
     /// 原实现每会话 Open 都付一次 SqliteConnectionStringBuilder 解析；解析是连接串的纯函数
     /// （含解析失败 → 保守文件库的固定结果）。键 = 完整连接串；容量守卫防动态连接串无界增长
