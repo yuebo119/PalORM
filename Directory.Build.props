@@ -10,7 +10,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
 
-    <!-- 7.4.0 起主线为 net10.0 单目标（LTS 基线，可被 net11+ 消费者引用）。
+    <!-- 7.4.0 起主线为 net10.0 单目标（LTS 基线，向上兼容 .NET 11 及更高版本运行时）。
          runtime-async=on 仅 .NET 11 编译器/运行时支持（编译期把 await 重写为实验性
          AsyncHelpers 调用，net10.0 目标下 SYSLIB5007/CA2252 报 error），故不启用，
          退回经典编译器状态机。原 net11 线与本线的 AOT 生产模式对账见 aot-perf.yml

@@ -5,12 +5,13 @@
 
 ## [7.4.0] - 2026-12-09
 
-目标框架降为 `net10.0` 单目标（.NET 10 LTS 基线），net11 线退役，向下兼容 net11+ 消费者。
+目标框架降为 `net10.0` 单目标（.NET 10 LTS 基线），向上兼容 .NET 11，net11 线退役。
 
 ### 🏗️ 目标框架降为 net10.0 单目标（LTS 基线）
 
 > 7.4.0 起主线为 .NET 10 LTS（`net10.0` 单目标，SDK 钉 `10.0.401`，`rollForward: latestFeature`），
-> 向下兼容 net11.0 及更高版本消费者（`verify.yml` 的 `net11-consumer-smoke` 机械保障），原 net11 线退役。
+> 向上兼容 .NET 11 及更高版本：同一个包在 .NET 10 与 .NET 11 运行时均可用（`verify.yml` 的
+> `net11-consumer-smoke` 在 .NET 11 运行时实测加载并建会话），原 net11 线退役。
 > 以下适配项在 `net10` 分支完成并随本次合并进入主线。
 
 - **目标框架**：`net10.0` 单目标；移除 `runtime-async=on`（.NET 11 编译器专属，net10.0 下 SYSLIB5007/CA2252 报错）。
