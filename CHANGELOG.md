@@ -5,16 +5,16 @@
 
 ## [7.4.0] - 2026-12-09
 
-目标框架降为 `net10.0` 单目标（.NET 10 LTS 基线），向上兼容 .NET 11，net11 线退役。
+最低支持 .NET 10（`net10.0` 单目标构建，LTS 基线），向上兼容 .NET 11，net11 线退役。
 
-### 🏗️ 目标框架降为 net10.0 单目标（LTS 基线）
+### 🏗️ 最低支持 .NET 10（`net10.0` 单目标构建）
 
-> 7.4.0 起主线为 .NET 10 LTS（`net10.0` 单目标，SDK 钉 `10.0.401`，`rollForward: latestFeature`），
+> 7.4.0 起最低支持 .NET 10（`net10.0` 单目标构建，LTS 基线，SDK 钉 `10.0.401`，`rollForward: latestFeature`），
 > 向上兼容 .NET 11 及更高版本：同一个包在 .NET 10 与 .NET 11 运行时均可用（`verify.yml` 的
 > `net11-consumer-smoke` 在 .NET 11 运行时实测加载并建会话），原 net11 线退役。
 > 以下适配项在 `net10` 分支完成并随本次合并进入主线。
 
-- **目标框架**：`net10.0` 单目标；移除 `runtime-async=on`（.NET 11 编译器专属，net10.0 下 SYSLIB5007/CA2252 报错）。
+- **目标框架**：最低 .NET 10（`net10.0` 单目标构建）；移除 `runtime-async=on`（.NET 11 编译器专属，net10.0 下 SYSLIB5007/CA2252 报错）。
 - **依赖版本**：`Microsoft.Data.Sqlite.Core` 11.0.0、`Npgsql` 11.0.0、`MySqlConnector` 3.0.0、`SQLite3MC.PCLRaw.bundle` 2.7.1（nuget 依赖组均声明 `net10.0` 或 netstandard2.0，net10.0 目标直接消费）；横评对照臂 EF Core 11 → 10 线（EF Core 11 包只声明 net11.0，net10.0 无法引用；Sqlite 10.0.15 / Npgsql provider 10.0.4 / MySql 10.0.12）；`System.*` 与其余 `Microsoft.Extensions.*` 统一钉 10.0.15（与 net10 共享框架程序集版本同轨）；`Microsoft.Extensions.Logging.Abstractions` 钉 11.0.0（与 Npgsql 传递依赖同轨，net10.0 资产实测可用）；`Microsoft.CodeAnalysis` 5.9.0（与 .NET 10 SDK 自带 Roslyn 同版，5.12 会触发 CS9057）。
 - **Core 显式引用 Logging.Abstractions**：`Microsoft.Extensions.Logging.Abstractions` 11.0.0（net10.0 不由共享框架提供；版本与 Npgsql 11.0.0 的传递依赖同轨，net10.0 资产实测可用）。
 - **.NET 11 专属 API 适配**：`Type.GetNullableUnderlyingType()` → `Nullable.GetUnderlyingType()`（stored proc 与聚合标量两处）；`StartsWith`/`EndsWith(char, StringComparison)` 与三参数 `IndexOf(char, startIndex, StringComparison)` → char 重载（char 搜索天然序数）。`Contains`/`IndexOf(char, StringComparison)` 两参数形态在 net10.0 已存在，保持不变。
