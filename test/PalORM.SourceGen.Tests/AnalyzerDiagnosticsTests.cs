@@ -2048,6 +2048,60 @@ public sealed class AnalyzerDiagnosticsTests
         await Assert.That(diagnostics.Any(d => d.Id == "PALORM056")).IsFalse();
     }
 
+    /// <summary>G14（2026-12-10，P2）：外键被引用列交叉校验——表存在但列名拼错是确定用户错误
+    ///（迁移期 FK 约束引用不存在的列，DDL 失败），编译期按 Error 定位。</summary>
+    [Test]
+    public async Task PALORM064_KnownTableUnknownColumn_ReportsError()
+    {
+        const string source = """
+            using PalORM;
+            [Table("fk_parent")]
+            public sealed class FkParent
+            {
+                [Key(AutoIncrement = false)] public long Id { get; set; }
+                [Column("code")] public string Code { get; set; } = "";
+            }
+            [Table("fk_child")]
+            public sealed class FkChild
+            {
+                [Key(AutoIncrement = false)] public long Id { get; set; }
+                [Column("parent_code")]
+                [ForeignKey("fk_parent", "nope", OnDelete = "Cascade")]
+                public string ParentCode { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM064")).IsTrue();
+        await Assert.That(diagnostics.Single(d => d.Id == "PALORM064").Severity)
+            .IsEqualTo(DiagnosticSeverity.Error);
+    }
+
+    [Test]
+    public async Task PALORM064_KnownTableKnownColumn_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("fk_parent2")]
+            public sealed class FkParent2
+            {
+                [Key(AutoIncrement = false)] public long Id { get; set; }
+                [Column("code")] public string Code { get; set; } = "";
+            }
+            [Table("fk_child2")]
+            public sealed class FkChild2
+            {
+                [Key(AutoIncrement = false)] public long Id { get; set; }
+                [Column("parent_code")]
+                [ForeignKey("fk_parent2", "code", OnDelete = "Cascade")]
+                public string ParentCode { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM064")).IsFalse();
+    }
+
     [Test]
     public async Task PALORM058_MySqlTarget_IndexedStringWithoutLength_Reports()
     {

@@ -12,7 +12,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 [![Native AOT](https://img.shields.io/badge/Native_AOT-3_dialects_verified-512BD4)](docs/AOT部署指南.md)
-[![Diagnostics](https://img.shields.io/badge/Compile--time_diagnostics-54_rules-512BD4)](docs/API参考.md)
+[![Diagnostics](https://img.shields.io/badge/Compile--time_diagnostics-55_rules-512BD4)](docs/API参考.md)
 [![Dialects](https://img.shields.io/badge/Dialects-PostgreSQL_·_MySQL_·_SQLite-512BD4)](#database-compatibility)
 
 [简体中文](README.md) | English
@@ -32,7 +32,7 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 ## ✨ Features
 
 - **Compile-time generation**: A Roslyn source generator emits RowFactory, CommandFactory, and three-dialect Migration DDL for every `[Table]` entity, plus materializers for `[Projection]` DTOs, with zero runtime reflection and zero IL Emit.
-- **Compile-time safety net**: 54 Roslyn diagnostics cover missing keys, nullable tenant columns bypassing isolation, zero-value optimistic-lock baselines, loop N+1 queries, and structurally invalid SQL in `[SqlFile]`/`Compile` literals. Missing keys and nullable tenant columns are `Error` and block by default; N+1 and the optimistic-lock baseline are `Warning` (this project turns on `TreatWarningsAsErrors`, so they block here too). All but two (the generator-skip case has no location; the degraded-checks info only points at the file) jump to the declaration site or to the offending `.sql` line (PALORM061/062).
+- **Compile-time safety net**: 55 Roslyn diagnostics cover missing keys, nullable tenant columns bypassing isolation, zero-value optimistic-lock baselines, loop N+1 queries, and structurally invalid SQL in `[SqlFile]`/`Compile` literals. Missing keys and nullable tenant columns are `Error` and block by default; N+1 and the optimistic-lock baseline are `Warning` (this project turns on `TreatWarningsAsErrors`, so they block here too). All but two (the generator-skip case has no location; the degraded-checks info only points at the file) jump to the declaration site or to the offending `.sql` line (PALORM061/062).
 - **Full-pipeline Native AOT**: Publish verification and native execution pass on SQLite, PostgreSQL, and MySQL, and consumers need no TrimmerRootAssembly.
 - **Floor-level performance**: Single-row CRUD matches hand-written ADO.NET, bulk writes automatically take the fastest per-dialect path (PG Binary COPY, MySQL LOAD DATA, SQLite row-prepared batches and json_each bulk delete), and a session pool is built in for request-per-session web services.
 - **Enterprise cross-cutting**: Multi-tenant column isolation, optimistic locking, soft delete, audit interception, read/write splitting, advisory locks, resilient retry, and circuit breaking work out of the box.
@@ -49,7 +49,7 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 | Feature | **PalORM** | Dapper | EF Core | RepoDb |
 |------|:---:|:---:|:---:|:---:|
 | **AOT & generation timing** | ✓ entity CRUD SQL / binding / mapping / DDL fully source-generated at compile time; chainable queries build SQL at runtime; zero reflection at runtime | △ hand-written SQL; optional Dapper.AOT (interceptor-based generation) | △ runtime expression trees + model building; AOT needs Compiled Model + precompiled queries | △ runtime reflection + compiled expressions, AOT relies on trimming annotations |
-| **Compile-time diagnostics** | ✓ 54 rules (49 analyzers + 5 generators), jumps to declarations or .sql lines | ❌ fails at runtime | △ migration checks (design time) | ❌ fails at runtime |
+| **Compile-time diagnostics** | ✓ 55 rules (50 analyzers + 5 generators), jumps to declarations or .sql lines | ❌ fails at runtime | △ migration checks (design time) | ❌ fails at runtime |
 | **SQL injection surface** | △ query family uses `FormattableString`; `Compile<T>(string sql)`, `Raw(string)`, and `UnsafeWindowOver` are explicit bare-string entry points | △ `string` + anonymous-object params (reflection-bound) | △ LINQ parameterized, `FromSqlRaw` keeps a bare-string shape | △ values flow into runtime expression trees |
 | **Query authoring model** | ✓ chained builder (SQL visible) + `FormattableString` | △ hand-written SQL | ✓ strongly-typed LINQ translation | △ QueryBuilder |
 | **Per-dialect bulk strategies** | ✓ COPY / BulkCopy / row-prepared / `= ANY`; key sets batched by dialect parameter limits (`WhereIn` splits above 500 values) | ❌ hand-written multi-value SQL and IN strings | △ varies by provider | △ bulk extension packages cover 17 providers, no auto-batching |

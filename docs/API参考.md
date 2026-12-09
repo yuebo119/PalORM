@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.3.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2264 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2266 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -20,7 +20,7 @@
 | M4 | `[Unique]` / `[Index]` | `Annotations.cs` | 三方言索引 DDL（ADR-B） |
 | M5 | `[Index(name,cols,unique)]` | `Annotations.cs` | 复合索引 |
 
-### 编译时验证 — 54 条 PALORM 诊断（49 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
+### 编译时验证 — 55 条 PALORM 诊断（50 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
 > P3-18 边界说明：`PalORM.SourceGen` 的公开 `DiagnosticDescriptor` 构成公开面（规则 ID 与
 > 描述文本供测试、抑制配置与 IDE 引用），但生成器/分析器类型本身不承诺 API 兼容；诊断 ID 永不复用。
 > PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）；
@@ -52,12 +52,13 @@
 > 下表按五组展示（实体建模 / 列映射 / 查询调用 / SQL 资产 / 生成器契约），组内按编号升序；
 > 修复列给出可直接执行的下一步，由文档门禁 D20 机械校验 ID 集合、区间展开、动作词与分组覆盖。
 
-#### 实体建模（29 条）
+#### 实体建模（30 条）
 
 | 规则 | 说明 | 层级 | 修复 |
 |------|------|------|------|
 | PALORM001 | [Table] 实体必须有 [Key] | P0 | 在实体上补 `[Key]`；主键须唯一且 setter 非 init |
 | PALORM003 | [ForeignKey] 引用表不存在（默认 Warning——多程序集场景可误报，ADR-D 已裁决 D3） | P1 | 补被引用实体的 `[Table]` 与列映射；跨程序集误报可按项目降级 |
+| PALORM064 | [ForeignKey] 被引用列在目标表不存在（表在当前程序集内存在） | P0 | 修正 `[ForeignKey]` 的列名，或补目标实体对应列的 `[Column]` 映射 |
 | PALORM004 | [ForeignKey] 缺 OnDelete | P2 | 在 `[ForeignKey]` 上补 `OnDelete = DeleteAction.NO ACTION` 或明确的级联策略 |
 | PALORM008 | Object OwnedJson 需要源生成的 JSON 上下文 | P0 | 补 `[JsonSerializable(typeof(T))]` 的 partial `JsonSerializerContext` 并传入 `[OwnedJson(typeof(Ctx))]` |
 | PALORM009 | OwnedJson 上下文与属性类型不匹配 | P0 | 改用覆盖该属性类型的上下文，或在上下文类上补 `[JsonSerializable]` 声明 |
@@ -566,7 +567,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 注入 `DbOptions.QueryCache` | 全局可变状态（ADR-C）；且静态入口读共享单桶，与 `WithCache` 的连接分桶**不共享存储** |
 | `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
 | `ScopedQueryCache`（public 形态） | 默认实例由 internal `ScopedQueryCache.Default` 持有；外部注入用 `QueryCache` | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
-| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 54 = 49 + 5） |
+| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 55 = 50 + 5） |
 | `PalORM_Runtime.CommandSqls` / `CreateTableSql`（公共只读视图） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` | API-26：运行时内部字段保留，旧生成物注册兼容不受影响 |
 | `CrudMetadata.Sqls` 与 legacy 6 参构造（内部契约） | 方言 SQL（`CommandSqlsByDialect`） | 契约协议版本升至 2；旧模型程序集与新 Core 混用由版本握手拦为可读异常 |
 
