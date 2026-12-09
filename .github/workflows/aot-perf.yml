@@ -155,12 +155,41 @@ jobs:
                   chmod +x bin-net10/aot-perf/AotPerf bin-net11/aot-perf/AotPerf
                   file bin-net10/aot-perf/AotPerf bin-net11/aot-perf/AotPerf
 
-            - name: Interleaved benchmark (15 rounds, A/B back-to-back)
+            - name: Verify self-contained AOT and host runtime
+              # 证据固化：①两个二进制都不链接 libcoreclr/libhostfxr（自包含，不共享宿主运行时）；
+              # ②各自内嵌编译时运行时版本字符串；③宿主机装了哪些 runtime 与本次测量无关。
+              run: |
+                  echo '--- ldd net10 binary ---'
+                  ldd bin-net10/aot-perf/AotPerf || true
+                  echo '--- ldd net11 binary ---'
+                  ldd bin-net11/aot-perf/AotPerf || true
+                  echo '--- host dotnet (not used by AOT binaries) ---'
+                  command -v dotnet || echo 'dotnet not installed on this runner'
+                  dotnet --list-runtimes 2>/dev/null || true
+                  echo '--- embedded runtime versions ---'
+                  strings bin-net10/aot-perf/AotPerf | grep -m2 -E '^10\.0\.[0-9]+' || true
+                  strings bin-net11/aot-perf/AotPerf | grep -m2 -E '^11\.0\.[0-9]+' || true
+                  echo '--- confirm no host framework dependency ---'
+                  if ldd bin-net10/aot-perf/AotPerf | grep -qE 'libcoreclr|libhostfxr|libclrjit'; then
+                    echo 'FAIL: net10 binary depends on host .NET runtime'; exit 1
+                  fi
+                  if ldd bin-net11/aot-perf/AotPerf | grep -qE 'libcoreclr|libhostfxr|libclrjit'; then
+                    echo 'FAIL: net11 binary depends on host .NET runtime'; exit 1
+                  fi
+                  echo 'PASS: both binaries are self-contained native AOT'
+
+            - name: Interleaved benchmark (15 rounds, alternating order)
+              # 奇数轮 net10 先、偶数轮 net11 先：把起跑顺序的页缓存/频率效应也均摊掉。
               run: |
                   mkdir -p data
                   for r in $(seq 1 15); do
-                    ./bin-net10/aot-perf/AotPerf > "data/net10-r${r}.json"
-                    ./bin-net11/aot-perf/AotPerf > "data/net11-r${r}.json"
+                    if [ $((r % 2)) -eq 1 ]; then
+                      ./bin-net10/aot-perf/AotPerf > "data/net10-r${r}.json"
+                      ./bin-net11/aot-perf/AotPerf > "data/net11-r${r}.json"
+                    else
+                      ./bin-net11/aot-perf/AotPerf > "data/net11-r${r}.json"
+                      ./bin-net10/aot-perf/AotPerf > "data/net10-r${r}.json"
+                    fi
                   done
                   grep -h '"aot"' data/net10-r1.json data/net11-r1.json
 
