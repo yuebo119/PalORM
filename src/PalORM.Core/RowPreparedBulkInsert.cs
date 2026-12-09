@@ -23,11 +23,13 @@ namespace PalORM;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class RowPreparedBulkInsert
 {
-    /// <summary>单行 INSERT 文本缓存——键 (实体类型, quotedTable)，值恒定
+    /// <summary>单行 INSERT 文本缓存——键 (实体类型, quotedTable, 注册代际)，值恒定
     /// （列集来自编译期注册表、引用符由 Provider 决定；与
-    /// <see cref="MultiValueBulkInsert"/> 的 QuotedColumnsCache 同键空间纪律）。</summary>
+    /// <see cref="MultiValueBulkInsert"/> 的 QuotedColumnsCache 同键空间纪律）。
+    /// S03（2026-12-10）：并入 <see cref="PalORM_Runtime.RegistryGeneration"/>——热重载后列集
+    /// 变化时旧代际条目不再命中。</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Type EntityType, string QuotedTable), string> SingleRowSqlCache = new();
+        (Type EntityType, string QuotedTable, int Generation), string> SingleRowSqlCache = new();
 
     /// <summary>行预编译批量写入实体列表，返回受影响总行数（每行 1，驱动口径）。
     /// <paramref name="transaction"/> 为 null 时自建事务并在全部行成功后提交，
@@ -71,7 +73,8 @@ public static class RowPreparedBulkInsert
 
         string quotedTable = ctx.QuoteIdentifier(tableName);
         string sql;
-        if (SingleRowSqlCache.TryGetValue((typeof(T), quotedTable), out string? cached))
+        var sqlCacheKey = (typeof(T), quotedTable, PalORM_Runtime.RegistryGeneration);   // S03：代际入键
+        if (SingleRowSqlCache.TryGetValue(sqlCacheKey, out string? cached))
         {
             sql = cached;
         }
@@ -91,7 +94,7 @@ public static class RowPreparedBulkInsert
                 sb.Dispose();
             }
 
-            SingleRowSqlCache.TryAdd((typeof(T), quotedTable), sql);
+            SingleRowSqlCache.TryAdd(sqlCacheKey, sql);
         }
 
         // r7-S1 同族：自开事务遵从会话隔离级别；R1/T3 提交裁决与异常保留清理镜像多值骨架

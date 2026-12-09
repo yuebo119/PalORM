@@ -13,12 +13,12 @@ namespace PalORM;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class MultiValueBulkInsert
 {
-    /// <summary>B13（2026-10-01 全 API 逐项轮）：(实体类型, quotedTable) → 引用列清单串缓存——
+    /// <summary>B13（2026-10-01 全 API 逐项轮）：(实体类型, quotedTable, 注册代际) → 引用列清单串缓存——
     /// 同类型同方言下值恒定（列集来自编译期注册表、引用符由 Provider 决定）。
-    /// quotedTable 作为方言代理键：不同引用符产出不同键；SQLite/PG 同为双引号时值也相同。
-    /// 键空间有限（实体类型 × 方言数）。</summary>
+    /// quotedTable 作为方言代理键；S03（2026-12-10）：并入 <see cref="PalORM_Runtime.RegistryGeneration"/>——
+    /// 热重载（重新 Register）后列集可能变化，旧代际条目不再命中（键空间仍有限，旧条目按容量自然淘汰）。</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Type EntityType, string QuotedTable), string> QuotedColumnsCache = new();
+        (Type EntityType, string QuotedTable, int Generation), string> QuotedColumnsCache = new();
 
     /// <summary>多值 INSERT 分批写入实体列表，返回受影响总行数。批次大小取
     /// <paramref name="ctx"/>.<see cref="BulkContext.BatchSize"/> 与参数上限
@@ -82,14 +82,15 @@ public static class MultiValueBulkInsert
         // B13（2026-10-01 全 API 逐项轮）：列清单串按 (Type, quotedTable) 缓存——原实现每次
         // 调用 1 次 LINQ Select 迭代器 + 委托 + string[N] + 结果串；键空间有限、值恒定。
         string quotedColumns;
-        if (QuotedColumnsCache.TryGetValue((typeof(T), quotedTable), out string? cachedColumns))
+        var columnsCacheKey = (typeof(T), quotedTable, PalORM_Runtime.RegistryGeneration);   // S03：代际入键
+        if (QuotedColumnsCache.TryGetValue(columnsCacheKey, out string? cachedColumns))
         {
             quotedColumns = cachedColumns;
         }
         else
         {
             quotedColumns = string.Join(", ", metadata.InsertColumns.Select(quoteIdentifier));
-            QuotedColumnsCache.TryAdd((typeof(T), quotedTable), quotedColumns);
+            QuotedColumnsCache.TryAdd(columnsCacheKey, quotedColumns);
         }
         long total = 0;
 
