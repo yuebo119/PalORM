@@ -98,7 +98,7 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 
 ## 📊 Performance
 
-> **Test environment**: AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 10.0.15 (measured on the `net10.0` single-target branch) · SQLite temp-file database (WAL + 2 MB cache + mmap, default since 7.2.0) · PostgreSQL 18.6 / MySQL 8.4.11 local containers.
+> **Test environment**: AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 10.0.15 (measured on the `net10.0` single-target build) · SQLite temp-file database (WAL + 2 MB cache + mmap, default since 7.2.0) · PostgreSQL 18.6 / MySQL 8.4.11 local containers.
 >
 > **Data source**: 9 groups measured in the same batch, 2026-12-09 (second run), batch `crossbench-20261209-094205.json` (783/783 measurement points, none missing); the PalORM column uses the 7.3.0 code baseline (net10 adaptation). The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Full report: [perf-report-20261209-100403.md](bench/reports/perf-report-20261209-100403.md).
 
