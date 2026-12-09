@@ -1,0 +1,9 @@
+<Project>
+  <!-- NET10 分支：BDN 运行时在 .bdn/<n>/gen.csproj 生成临时工程，该目录向上继承本文件
+       而不是仓库根 Directory.Packages.props。BDN fork 要求 Microsoft.CodeAnalysis.CSharp
+       >= 5.12.0 与 Microsoft.Bcl.AsyncInterfaces >= 11.0.0，与 net10 线 CPM 钉版
+       （5.9.0 / 10.0.15）冲突触发 NU1109。故对 BDN 生成的临时工程关闭 CPM。 -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>

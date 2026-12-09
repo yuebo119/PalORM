@@ -30,7 +30,7 @@ internal static class IndexGate
     ///（MySQL/20000/t8/PalORM 中位 4.58s vs 同组 0.51s）。录进基线会制造反向地雷：
     /// 上界被抬高后该项永不 FAIL，真实退化反而看不见。绝对值（中位/均值/分配）照常记录。</para></summary>
     private static bool IsIncomparableOperation(string name)
-        => name.StartsWith("Concurrent_", StringComparison.Ordinal);
+        => name == "NewSession" || name.StartsWith("Concurrent_", StringComparison.Ordinal);
 
     /// <summary>默认录制窗口：逐键取最近 N 个非子集批次的中位数。
     /// <para><b>为什么不是单批</b>（2026-10-19）：单批录制会把批次级噪声烤进基线，下一批判红。
@@ -118,9 +118,96 @@ internal static class IndexGate
             return 1;
         }
 
+        WarnFixtureAndRelativeDrift(batches, batchWindow);
         return JudgeBaseline(baseline, batches, LoadWindowItems(batches, batchWindow));
     }
 
+    /// <summary>夹具自检预算（µs/op）：NewSession 项超过即告警——夹具每操作脚手架开销
+    /// 会直接记进被测臂（2026-12-09：PalORM 臂因每操作建目录 +50µs，单行 6µs 放大到 60µs）。</summary>
+    private const double FixtureBudgetUs = 2.0;
+
+    /// <summary>跨批相对漂移告警倍数：同键 Ratio（被测臂/地板）相对窗口 N 批中位的变化超过
+    /// 该倍数即告警。门禁只比「本批 vs 基线」，两批共享同一夹具缺陷时比值恒 1.0（自比较盲区）；
+    /// 该判据能抓住「只有被测臂变、其余臂稳定」的形态（夹具缺陷或真实退化）。</summary>
+    private const double RelativeDriftFactor = 2.0;
+
+    /// <summary>夹具自检与跨批相对漂移（2026-12-09 增）：只告警不改退出码——
+    /// 两者都是「需要人工判读」的信号，不是确定性的门禁失败。</summary>
+    private static void WarnFixtureAndRelativeDrift(List<PerfResultEnvelope> batches, int batchWindow)
+    {
+        List<PerfResultEnvelope> full = [.. batches
+            .Where(static b => b.Label.Length == 0)
+            .Take(batchWindow + 1)];
+        if (full.Count == 0)
+        {
+            return;
+        }
+
+        WarnNewSessionBudget(full[0]);
+        if (full.Count >= 2)
+        {
+            WarnRelativeDrift(full);
+        }
+    }
+
+    /// <summary>① 夹具自检阈值：NewSession 每操作脚手架开销超过预算即告警。</summary>
+    private static void WarnNewSessionBudget(PerfResultEnvelope newest)
+    {
+        foreach (PerfResultItem item in newest.Items)
+        {
+            if (item.Name == "NewSession" && item.MedianUs > FixtureBudgetUs)
+            {
+                Console.Error.WriteLine(
+                    $"[夹具自检] ⚠ NewSession/{item.Dialect}/{item.Arm}: {item.MedianUs:F2} µs/op "
+                    + $"超过 {FixtureBudgetUs:F1} µs 预算——夹具自身开销会污染被测臂，"
+                    + "查会话/命令构造路径是否引入文件系统或环境变量解析");
+            }
+        }
+    }
+
+    /// <summary>② 跨批相对漂移：同键 Ratio 相对窗口 N 批中位变化超过倍数即告警。</summary>
+    private static void WarnRelativeDrift(List<PerfResultEnvelope> full)
+    {
+        var history = full.Skip(1)
+            .SelectMany(static b => b.Items)
+            .Where(static i => i.Ratio > 0)
+            .GroupBy(static i => $"{i.Arm}|{i.Name}|{i.Dialect}|{i.Tier}")
+            .ToDictionary(static g => g.Key, static g => MedianOfPositive(g.Select(static i => i.Ratio)));
+        foreach (PerfResultItem item in full[0].Items)
+        {
+            if (item.Name == "NewSession" || item.Ratio <= 0)
+            {
+                continue;
+            }
+
+            string key = $"{item.Arm}|{item.Name}|{item.Dialect}|{item.Tier}";
+            if (!history.TryGetValue(key, out double median) || median <= 0)
+            {
+                continue;
+            }
+
+            double change = item.Ratio / median;
+            if (change > RelativeDriftFactor || change < 1 / RelativeDriftFactor)
+            {
+                Console.Error.WriteLine(
+                    $"[相对漂移] ⚠ {item.Name}/{item.Dialect}/{item.Tier}/{item.Arm}: "
+                    + $"Ratio {item.Ratio:F2} vs 窗口中介 {median:F2}（{change:F2}×）——"
+                    + "同键三臂共移不解释时先查夹具每操作开销");
+            }
+        }
+    }
+
+    private static double MedianOfPositive(IEnumerable<double> values)
+    {
+        double[] sorted = [.. values.OrderBy(static v => v)];
+        if (sorted.Length == 0)
+        {
+            return 0;
+        }
+
+        int mid = sorted.Length / 2;
+        return sorted.Length % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
     /// <summary>L0 基线录制：只取 <c>verify-l0</c> 子集批次，逐键取最近 N 批中位数。
     /// <para>与全量索引基线分开的原因是上下文不同：L0 只跑 6 个操作、单档位，它在夹具里的
     /// 进场顺序与表状态与全量批不同（2026-10-24 探针实测子集与全量的逐项偏差可达 100%），
@@ -254,6 +341,21 @@ internal static class IndexGate
     /// <summary>比值超限的三分类判定与文案（从判定主循环抽出，控制主循环复杂度）。
     /// <para>返回 <see cref="OverrunVerdict.FloorDrift"/>/<see cref="OverrunVerdict.WithinNoise"/> 时
     /// 调用方只告警；返回 <see cref="OverrunVerdict.Fail"/> 时 message 是完整失败描述（含锚定后缀）。</para></summary>
+    /// <summary>判定用噪声水位：当批优先，该键不在最新批时回退窗口值。判定路径的唯一入口，
+    /// 抽成函数是为了让 <see cref="SelfCheck"/> 能直接钉住「判定取哪张表」。
+    /// <para>回退而非取 0：最新批缺该键（子集批或覆盖率回退）时，取 0 会让噪声带失效、
+    /// 判定突然变严，属于另一侧的误报风险。</para></summary>
+    private static double JudgeNoiseLevel(
+        string key, Dictionary<string, double> judgeNoise, Dictionary<string, double> reportNoise)
+    {
+        if (judgeNoise.TryGetValue(key, out double latest))
+        {
+            return latest;
+        }
+
+        return reportNoise.TryGetValue(key, out double window) ? window : 0;
+    }
+
     private static OverrunVerdict JudgeRatio(
         IndexBaselineItem expected, (double Ratio, double MedianUs, double MeanUs) actual,
         double limit, double ratioDelta, double noiseLevel, string anchorSuffix, out string message)
@@ -308,10 +410,16 @@ internal static class IndexGate
         var failures = new List<string>();
         var driftWarnings = new List<string>();
         var noiseWarnings = new List<string>();
-        // 噪声水位表只取一次：判别力弱清单与"噪声带内不判失败"共用同一口径
-        // L0 传入的是"仅本批"的水位（子集批次默认被跳过，L0 判定要靠自身 ErrorRatio 划噪声带）。
-        Dictionary<string, double> noise = noiseOverride ?? LoadNoiseLevels(batches);
-        List<string> weakWarnings = CollectWeakDiscrimination(baseline, noise);
+        // 判定口径与报告口径分离（2026-12-09）：
+        //   判定用**最新一批**的噪声水位，反映当前测量条件。窗口内历史批的偶发高噪声不该永久
+        //   放宽判定——实测 PooledInsert/SQLite/2000 当批 1.9%、窗口最大 65.3%，注入 45% 退化
+        //   （超限 +10%）在旧口径下判「噪声带内」漏报，新口径判 FAIL。
+        //   弱判别力清单仍用窗口内最大值：那是「这个键历史上不稳」的如实记录，不该抹掉。
+        //   判定键在最新批缺失时回退到窗口值，保持旧行为（缺项由覆盖率回退检测另管）。
+        // L0 传入 noiseOverride（仅本批水位），两表同值，行为与旧版逐字一致。
+        Dictionary<string, double> judgeNoise = noiseOverride ?? LoadNoiseLevels(batches, latestBatchOnly: true);
+        Dictionary<string, double> reportNoise = noiseOverride ?? LoadNoiseLevels(batches);
+        List<string> weakWarnings = CollectWeakDiscrimination(baseline, reportNoise);
         // 锚定诊断在判定循环前算好：失败描述要附锚定比值（B175 判读法，见 CrossAnchorDiagnostics）
         Dictionary<string, AnchorLine> anchorNotes = CrossAnchorDiagnostics(batches);
         int compared = 0, missing = 0, skipped = 0, floorDrift = 0, noiseBand = 0;
@@ -344,8 +452,12 @@ internal static class IndexGate
                 // ≤10% 且隐含地板变快 ≥20% 时，超限来自地板窗口而非产品（实测三例：中位 -3.7%/
                 // -2.9%/-9.0%，地板 -63.5%/-33.0%/-32.9%）——只告警不 FAIL；真实退化的中位移动会
                 // 远超 10%，仍走 FAIL。地板变慢方向只会压低比值，不会触发本门禁，故无须处理。
+                // 判定噪声取最新批；该键不在最新批时回退窗口值（缺项不因此变严，缺项本身由
+                // 覆盖率回退检测另管）
+                double level = JudgeNoiseLevel(key, judgeNoise, reportNoise);
+
                 switch (JudgeRatio(expected, actual, limit, baseline.Thresholds.RatioDelta,
-                    noise.TryGetValue(key, out double level) ? level : 0,
+                    level,
                     AnchorSuffix(key, anchorNotes), out string message))
                 {
                     case OverrunVerdict.FloorDrift:
@@ -734,12 +846,16 @@ internal static class IndexGate
 
     /// <summary>逐键的噪声水位：同键三臂里最大的 <c>ErrorRatio</c>（标准误/均值）。
     /// <para>与 <see cref="LoadWindowItems"/> 不同，这里遍历**全部臂**——比值的噪声来自分子与
-    /// 分母两侧，只看被测臂会漏掉"地板很噪"的行（实测 SQLite/ADO_NET/Insert/2000 达 54.3%）。
-    /// 取各批次的最大值（噪声水位是上界性质，与"窗口取中位数"的取值口径不同，故独立成表）。</para>
+    /// 分母两侧，只看被测臂会漏掉"地板很噪"的行（实测 SQLite/ADO_NET/Insert/2000 达 54.3%）。</para>
+    /// <para><b>两种取值口径（2026-12-09）</b>：<paramref name="latestBatchOnly"/> 为 true 时只取
+    /// 最新一个非子集批，供**判定**使用（当前测量条件）；为 false 时取窗口内最大值，供**弱判别力
+    /// 清单**使用（「这个键历史上不稳」是上界性质的事实记录）。两者不可互换：用窗口最大值判定会
+    /// 让历史偶发高噪声永久放宽门槛，实测 PooledInsert/SQLite/2000 当批 1.9% 对窗口 65.3%，
+    /// 注入 45% 退化会被吞掉。</para>
     /// <para>子集批次跳过，与其它取数口径一致。未采集该指标的夹具（Benchmarks/DapperSuite）
     /// 其 ErrorRatio 恒 0，不会触发标注。</para></summary>
     private static Dictionary<string, double> LoadNoiseLevels(
-        List<PerfResultEnvelope> batches, bool includeSubsets = false)
+        List<PerfResultEnvelope> batches, bool includeSubsets = false, bool latestBatchOnly = false)
     {
         var map = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (PerfResultEnvelope run in batches)
@@ -756,6 +872,12 @@ internal static class IndexGate
                 {
                     map[key] = item.ErrorRatio;
                 }
+            }
+
+            // batches 已按时间倒序：取到第一个非子集批即为「当批」，后续批次不参与
+            if (latestBatchOnly)
+            {
+                break;
             }
         }
 
@@ -1064,6 +1186,137 @@ internal static class IndexGate
 
     private static string Key(string harness, string name, string dialect, int tier)
         => string.Create(CultureInfo.InvariantCulture, $"{harness}|{name}|{dialect}|{tier}");
+
+    /// <summary>判定逻辑自检：证明「判定用当批噪声」与「清单用窗口最大」两口径不会互换，
+    /// 且三分类在已知坏输入上会失败。
+    /// <para><b>为什么需要</b>：门禁从上线起一直绿时，无法区分它是在工作还是空转（判例 T0）。
+    /// 2026-12-09 的注入探针暴露过真实缺陷——窗口历史噪声 65% 会把 45% 的退化吞成
+    /// 「噪声带内」，本自检的第 ② 组把那个场景固化成断言。</para></summary>
+    public static int SelfCheck()
+    {
+        int passed = 0;
+        List<string> failed = [];
+
+        void Check(string what, bool ok)
+        {
+            if (ok)
+            {
+                passed++;
+            }
+            else
+            {
+                failed.Add(what);
+            }
+        }
+
+        // ① 两口径必须取到不同值：旧批噪声 60%、新批 2%。
+        List<PerfResultEnvelope> batches = [NoiseBatch("2026-12-09 12:00:00", 0.02), NoiseBatch("2026-12-09 11:00:00", 0.60)];
+        Check("当批口径取最新批的 2%", Math.Abs(LoadNoiseLevels(batches, latestBatchOnly: true).Values.Single() - 0.02) < 1e-9);
+        Check("窗口口径取历史最大 60%", Math.Abs(LoadNoiseLevels(batches).Values.Single() - 0.60) < 1e-9);
+        Check("子集批不参与当批水位",
+            Math.Abs(LoadNoiseLevels([SubsetNoiseBatch("2026-12-09 13:00:00", 0.30), .. batches], latestBatchOnly: true).Values.Single() - 0.02) < 1e-9);
+
+        // ② 回归锁定：45% 退化在当批 2% 噪声下必须 FAIL；误用窗口 60% 会退化为 WithinNoise。
+        IndexBaselineItem expected = new()
+        {
+            Harness = "perfhub",
+            Name = "PooledInsert",
+            Dialect = "SQLite",
+            Tier = 2000,
+            Ratio = 0.6169,
+            MedianUs = 10.52,
+        };
+        (double Ratio, double MedianUs, double MeanUs) regressed = (0.8945, 15.30, 15.30);
+        double limit = expected.Ratio * 1.3;
+        Check("45% 退化在当批噪声 2% 下判 Fail", Classify(expected, regressed, limit, 0.02) == OverrunVerdict.Fail);
+        Check("同一退化若用窗口噪声 60% 会退化为 WithinNoise", Classify(expected, regressed, limit, 0.60) == OverrunVerdict.WithinNoise);
+
+        // ⑤ 判定入口三分支：这是本次修复的锁定点，改回窗口口径会让 ② 的退化重新漏报。
+        string pooledKey = Key("perfhub", "PooledInsert", "SQLite", 2000);
+        string legacyKey = Key("perfhub", "LegacyOnly", "SQLite", 2000);
+        Dictionary<string, double> jn = new(StringComparer.Ordinal) { [pooledKey] = 0.02 };
+        Dictionary<string, double> rn = new(StringComparer.Ordinal) { [pooledKey] = 0.60, [legacyKey] = 0.40 };
+        Check("判定入口取当批的 2%", Math.Abs(JudgeNoiseLevel(pooledKey, jn, rn) - 0.02) < 1e-9);
+        Check("判定入口在当批缺项时回退窗口的 40%", Math.Abs(JudgeNoiseLevel(legacyKey, jn, rn) - 0.40) < 1e-9);
+        Check("判定入口在两表都缺时取 0（噪声带关闭）",
+            Math.Abs(JudgeNoiseLevel(Key("perfhub", "Nowhere", "SQLite", 100), jn, rn)) < 1e-9);
+
+        // ⑥ 噪声带仍生效，防止另一侧过严：超限 5% 在当批噪声 8% 下只告警。
+        Check("超限 5% 在当批噪声 8% 下判 WithinNoise",
+            Classify(expected, (limit * 1.05, 15.30, 15.30), limit, 0.08) == OverrunVerdict.WithinNoise);
+
+        // ④ 分母漂移优先于噪声带：被测臂中位不动、隐含地板变快 30%。
+        IndexBaselineItem driftCase = new()
+        {
+            Harness = "perfhub",
+            Name = "StreamAll",
+            Dialect = "SQLite",
+            Tier = 20000,
+            Ratio = 0.5,
+            MedianUs = 100,
+        };
+        Check("地板变快 30% 判 FloorDrift", Classify(driftCase, (0.72, 100, 100), 0.65, 0.0) == OverrunVerdict.FloorDrift);
+
+        // ⑦ 端到端：走真实判定路径（JudgeBaseline 内部自己构造 judgeNoise/reportNoise），
+        //    钉住「判定确实用当批噪声」。⑤ 只测函数行为，改了判定路径的参数它抓不到
+        //    （2026-12-09 变异探针实测：latestBatchOnly 改 false 后 ⑤ 仍全绿，⑦ 才会红）。
+        IndexBaseline e2eBaseline = new() { Items = [expected] };
+        List<PerfResultEnvelope> e2eBatches =
+        [
+            NoiseBatch("2026-12-09 12:00:00", 0.02, regressed.Ratio),
+            NoiseBatch("2026-12-09 11:00:00", 0.60, regressed.Ratio),
+        ];
+        TextWriter savedOut = Console.Out;
+        int e2eCode;
+        try
+        {
+            Console.SetOut(TextWriter.Null);
+            e2eCode = JudgeBaseline(e2eBaseline, e2eBatches, LoadWindowItems(e2eBatches, 3));
+        }
+        finally
+        {
+            Console.SetOut(savedOut);
+        }
+
+        Check("端到端 45% 退化判红（判定路径确实取当批噪声）", e2eCode == 1);
+
+        foreach (string line in failed)
+        {
+            Console.WriteLine($"[SelfCheck] FAIL {line}");
+        }
+
+        Console.WriteLine($"[SelfCheck] {(failed.Count == 0 ? "通过" : "失败")}：{passed}/{passed + failed.Count} 条");
+        return failed.Count == 0 ? 0 : 1;
+    }
+
+    /// <summary>自检用最小信封：单键 PooledInsert，噪声与比值由参数给定。</summary>
+    private static PerfResultEnvelope NoiseBatch(string timestamp, double errorRatio, double ratio = 0) => new()
+    {
+        Harness = "perfhub",
+        Timestamp = timestamp,
+        Items =
+        [
+            new PerfResultItem
+            {
+                Name = "PooledInsert",
+                Dialect = "SQLite",
+                Arm = "PalORM",
+                Tier = 2000,
+                MedianUs = 15.30,
+                MeanUs = 15.30,
+                Ratio = ratio,
+                ErrorRatio = errorRatio,
+            },
+        ],
+    };
+
+    /// <summary>自检用子集批：label 命中 quick/filtered 等模式即被 LoadNoiseLevels 跳过。</summary>
+    private static PerfResultEnvelope SubsetNoiseBatch(string timestamp, double errorRatio)
+    {
+        PerfResultEnvelope batch = NoiseBatch(timestamp, errorRatio);
+        batch.Label = "filtered/self-check";
+        return batch;
+    }
 }
 
 internal sealed class IndexBaseline

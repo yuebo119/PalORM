@@ -113,10 +113,11 @@ public sealed class StoredProcBuilder
         DbParameter p = _paramFactory(name, DBNull.Value);
         p.Direction = ParameterDirection.Output;
         // 设置输出参数类型以帮助 ADO.NET provider 正确推断。
-        // ITM-787(r21)：可空泛型解包（.NET 11 起用 Type.GetNullableUnderlyingType 实例方法）——
+        // ITM-787(r21)：可空泛型解包（net10 分支用 Nullable.GetUnderlyingType 静态方法；
+        // Type.GetNullableUnderlyingType 实例方法在 net10.0 不可用）——
         // GetOutputValue<T> 支持可空泛型，
         // 声明侧 typeof(T)== 链不识别 int?/long? 等会静默不设 DbType（两侧能力不对称）。
-        Type effectiveType = typeof(T).GetNullableUnderlyingType() ?? typeof(T);
+        Type effectiveType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
         ConfigureOutputParamType(p, effectiveType);
         _outputParams.Add(p);
         _parameters.Add(p);
@@ -180,7 +181,7 @@ public sealed class StoredProcBuilder
         // （如 int 输出参数回填 long/decimal），直接 (T?) 强转会抛 InvalidCastException。
         if (p.Value is null or DBNull) return default;
         if (p.Value is T t) return t;
-        Type target = typeof(T).GetNullableUnderlyingType() ?? typeof(T);
+        Type target = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
         return (T?)ConvertOutputValue(p.Value, target);
     }
 

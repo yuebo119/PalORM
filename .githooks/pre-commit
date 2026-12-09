@@ -7,16 +7,45 @@ ROOT="$(git rev-parse --show-toplevel)"
 
 echo "── pre-commit: SDK 一致性前置校验 ──"
 # ── SDK 一致性前置校验（bash 层，必须先于任何 dotnet run）──
-# 2026-11-09（ENV-2）：global.json rollForward: disable 时钉版缺失会让 `dotnet run` 无法执行，
+# 2026-11-09（ENV-2）：global.json 钉版缺失会让 `dotnet run` 无法执行，
 # C# 门禁（scripts/check-sdk.cs）也就无法被调用，故前置一层不依赖 SDK 解析的校验。
+# rollForward 语义与 check-sdk.cs 对齐：disable=精确匹配；latestFeature=同 major.minor
+# 且 feature band ≥ 钉版 band（NET10 分支：钉 10.0.401 时 10.0.403/404 属预期合法态）。
 PINNED="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/global.json" | head -1)"
-if [ -n "$PINNED" ] && ! dotnet --list-sdks 2>/dev/null | awk '{print $1}' | grep -qxF "$PINNED"; then
+ROLL_FORWARD="$(sed -n 's/.*"rollForward"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/global.json" | head -1)"
+SDKS="$(dotnet --list-sdks 2>/dev/null | awk '{print $1}')"
+VERDICT="missing"
+if [ -n "$PINNED" ]; then
+    VERDICT="$(printf '%s\n' "$SDKS" | PINNED="$PINNED" ROLL_FORWARD="$ROLL_FORWARD" awk '
+    BEGIN {
+        pinned = ENVIRON["PINNED"]; rf = ENVIRON["ROLL_FORWARD"];
+        sub(/-.*/, "", pinned);
+        n = split(pinned, p, ".");
+        if (n < 3) { print "ok"; exit }
+        mm = p[1] "." p[2] ".";
+        pinned_third = p[3] + 0; pinned_band = int(pinned_third / 100);
+        ok = 0;
+    }
+    {
+        v = $1;
+        if (v == ENVIRON["PINNED"]) { ok = 1; next }
+        if (rf == "disable") next;
+        if (index(v, mm) != 1) next;
+        sub(/-.*/, "", v);
+        split(v, q, ".");
+        third = q[3] + 0;
+        if (rf == "latestFeature") { if (int(third / 100) >= pinned_band) ok = 1 }
+        else if (third >= pinned_third) ok = 1;
+    }
+    END { print (ok ? "ok" : "missing") }')"
+fi
+if [ "$VERDICT" != "ok" ]; then
     echo "  ✗ SDK 校验失败（global.json 钉版未安装）"
-    echo "global.json 钉 $PINNED，本机未安装："
+    echo "global.json 钉 $PINNED（rollForward=${ROLL_FORWARD:-缺省}），本机未安装："
     dotnet --list-sdks 2>/dev/null | sed 's/^/      /'
     echo "安装命令（官方 dotnet-install）："
     echo "  powershell -c \"iwr https://dot.net/v1/dotnet-install.ps1 -OutFile \$env:TEMP\\dotnet-install.ps1; & \$env:TEMP\\dotnet-install.ps1 -Version $PINNED\""
-    echo "或：winget install Microsoft.DotNet.SDK.11"
+    echo "或：winget install Microsoft.DotNet.SDK.${PINNED%%.*}"
     exit 1
 fi
 

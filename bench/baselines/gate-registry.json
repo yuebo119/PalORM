@@ -19,7 +19,8 @@
     { "script": "assert-test-counts", "mark": "self-check: PASS", "args": "--self-check" },
     { "script": "assert-coverage", "mark": "self-check: PASS", "args": "--self-check" },
     { "script": "diff-coverage", "mark": "self-check: PASS", "args": "--self-check" },
-    { "script": "assert-conformance-contracts", "mark": "契约覆盖账本一致", "args": "" }
+    { "script": "assert-conformance-contracts", "mark": "契约覆盖账本一致", "args": "" },
+    { "script": "perf-gate-self-check", "mark": "判定逻辑自检通过", "args": "" }
   ],
   "selfCheck": [
     "assert-test-counts",
@@ -36,6 +37,7 @@
     "T4", "T6", "T8", "T9", "T11",
     "T-DEF-1", "T-DEF-4",
     "assert-test-counts", "assert-coverage", "diff-coverage",
-    "assert-conformance-contracts", "assertion-strength-check"
+    "assert-conformance-contracts", "assertion-strength-check",
+    "perf-gate-self-check"
   ]
 }

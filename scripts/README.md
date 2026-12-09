@@ -26,6 +26,7 @@
 | `internal-contract-scan.cs` | 生成器发射面分类对账：生成的注册代码引用的每个 PalORM 类型必须落在「内部契约名单」或「用户 API 白名单」，未分类即红；名单漂移（漏登新内部契约）在同一处暴露 | ✅ pre-commit |
 | `flake-ledger.cs` | 每周 flake 台账（Core 3 次 / Integration 2 次独立进程；失败不自动重试；台账在 `artifacts/flake-ledger/`） | ✅ flake-ledger.yml 每周 |
 | `ci-health-check.cs` | CI 健康检查（CI-5）：最近 N 天（默认 7）各工作流结论，红即打印告警；`--strict` 有红 exit 1。数据源 `gh run list --json` | 手工 / 周度报告（分支保护配置后纳入） |
+| `perf-gate-self-check.cs` | PerfGate 判定逻辑自检的 V14 存活载体：转调 `tools/PalORM.PerfGate -- self-check`（11 条断言，含端到端注入），完成标记「判定逻辑自检通过」。存在理由是自检要调 `IndexGate` 的 private 判定函数（`Classify`/`LoadNoiseLevels`/`JudgeNoiseLevel`），file-based 脚本取不到，而 V14 只认 `scripts/*.cs`。判活对象是「噪声水位取当批还是窗口」这类会让门禁悄悄失去判别力的改动 | ✅ V14 存活监测 |
 
 ## 提交前必检
 

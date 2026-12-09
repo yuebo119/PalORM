@@ -51,7 +51,7 @@ internal static class VariantBuilder
         csproj.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
         csproj.AppendLine("  <PropertyGroup>");
         csproj.AppendLine("    <OutputType>Exe</OutputType>");
-        csproj.AppendLine("    <TargetFramework>net11.0</TargetFramework>");
+        csproj.AppendLine("    <TargetFramework>net10.0</TargetFramework>");
         csproj.AppendLine("    <LangVersion>latest</LangVersion>");
         csproj.AppendLine("    <Nullable>enable</Nullable>");
         csproj.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
@@ -63,8 +63,8 @@ internal static class VariantBuilder
         csproj.AppendLine("    <GenerateDocumentationFile>false</GenerateDocumentationFile>");
         csproj.AppendLine("    <AnalysisLevel>none</AnalysisLevel>");
         csproj.AppendLine("    <EnableNETAnalyzers>false</EnableNETAnalyzers>");
-        // 与 PalORM 包消费先例（PackageConsumer.Aot）同轨：runtime-async 特性开关
-        csproj.AppendLine("    <Features>runtime-async=on</Features>");
+        // net10 分支：runtime-async=on 为 .NET 11 编译器专属（net10.0 下 SYSLIB5007/CA2252
+        // 报错），与 Directory.Build.props 同口径移除。
         if (group == ProbeGroup.B)
             csproj.AppendLine("    <DefineConstants>$(DefineConstants);AOTPROBE_B</DefineConstants>");
         if (extraDefines is not null)
@@ -107,7 +107,7 @@ internal static class VariantBuilder
         bool frameworkDependent = form == ProbeForm.Jit;
         string exeSuffix = OperatingSystem.IsWindows() ? ".exe" : "";
         string binaryPath = frameworkDependent
-            ? Path.Combine(variantDir, "bin", "Release", "net11.0", "AotProbeVariant.dll")
+            ? Path.Combine(variantDir, "bin", "Release", "net10.0", "AotProbeVariant.dll")
             : Path.Combine(variantDir, "publish", "AotProbeVariant" + exeSuffix);
         return new BuiltVariant(variantDir, projectPath, binaryPath, frameworkDependent ? "dotnet" : "");
     }
@@ -120,7 +120,7 @@ internal static class VariantBuilder
         var sb = new StringBuilder();
         sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
         sb.AppendLine("  <PropertyGroup>");
-        sb.AppendLine("    <TargetFramework>net11.0</TargetFramework>");
+        sb.AppendLine("    <TargetFramework>net10.0</TargetFramework>");
         sb.AppendLine("    <LangVersion>latest</LangVersion>");
         sb.AppendLine("    <Nullable>enable</Nullable>");
         sb.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
@@ -132,7 +132,6 @@ internal static class VariantBuilder
         sb.AppendLine("    <GenerateDocumentationFile>false</GenerateDocumentationFile>");
         sb.AppendLine("    <AnalysisLevel>none</AnalysisLevel>");
         sb.AppendLine("    <EnableNETAnalyzers>false</EnableNETAnalyzers>");
-        sb.AppendLine("    <Features>runtime-async=on</Features>");
         sb.AppendLine("  </PropertyGroup>");
         sb.AppendLine("  <ItemGroup>");
         foreach (var pkg in lib.Packages)

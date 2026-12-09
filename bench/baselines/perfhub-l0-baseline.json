@@ -1,7 +1,7 @@
 {
   "Schema": 1,
-  "Date": "2026-12-06",
-  "Environment": "L0 \u5FEB\u7EBF\u57FA\u7EBF\uFF1A\u9010\u952E\u53D6\u6700\u8FD1 3 \u4E2A verify-l0 \u6279\u6B21\u7684\u4E2D\u4F4D\u6570\uFF082026-12-06 13:24:42 \u002B08:00\u30012026-12-05 23:36:02 \u002B08:00\u30012026-12-05 01:47:38 \u002B08:00\uFF09",
+  "Date": "2026-12-09",
+  "Environment": "L0 \u5FEB\u7EBF\u57FA\u7EBF\uFF1A\u9010\u952E\u53D6\u6700\u8FD1 3 \u4E2A verify-l0 \u6279\u6B21\u7684\u4E2D\u4F4D\u6570\uFF082026-12-09 15:22:06 \u002B08:00\u30012026-12-09 15:19:35 \u002B08:00\u30012026-12-09 15:16:49 \u002B08:00\uFF09",
   "Thresholds": {
     "RatioDelta": 0.3,
     "AllocDelta": 0.2
@@ -12,216 +12,216 @@
       "Name": "GetAllAsync",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 0.9737951866308378,
+      "Ratio": 1.0134095634095635,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 10469.4,
-      "MeanUs": 12387.111428571427,
-      "AllocBytes": 3053862
+      "MedianUs": 10312.4,
+      "MeanUs": 11835.25416666667,
+      "AllocBytes": 3056504
     },
     {
       "Harness": "perfhub",
       "Name": "GetByKey",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0655737704918034,
+      "Ratio": 1.0483870967741935,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 6.7,
-      "MeanUs": 6.987500000000031,
-      "AllocBytes": 2608
+      "MedianUs": 6.5,
+      "MeanUs": 6.765499999999999,
+      "AllocBytes": 2459
     },
     {
       "Harness": "perfhub",
       "Name": "BulkUpdate",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0186104126334217,
+      "Ratio": 1.0215934130478892,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 29904.9,
-      "MeanUs": 32489.976,
-      "AllocBytes": 17819982
+      "MedianUs": 28832.2,
+      "MeanUs": 31006.853846153845,
+      "AllocBytes": 17844234
     },
     {
       "Harness": "perfhub",
       "Name": "BulkInsert",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0434987532204492,
+      "Ratio": 1.0473961903243802,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 32766.800000000003,
-      "MeanUs": 35338.884,
-      "AllocBytes": 17999401
+      "MedianUs": 32854.2,
+      "MeanUs": 34567.07826086957,
+      "AllocBytes": 18016633
     },
     {
       "Harness": "perfhub",
       "Name": "BulkDelete",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 0.9961982363167927,
+      "Ratio": 0.949397616304734,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 9511.9,
-      "MeanUs": 10211.270000000002,
-      "AllocBytes": 1068624
+      "MedianUs": 8818.1,
+      "MeanUs": 10084.7,
+      "AllocBytes": 1081312
     },
     {
       "Harness": "perfhub",
       "Name": "UpsertBatch",
       "Dialect": "SQLite",
       "Tier": 20000,
-      "Ratio": 1.0404582950755417,
+      "Ratio": 1.0134221746939223,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 30893.3,
-      "MeanUs": 32935.935999999994,
-      "AllocBytes": 17824873
+      "MedianUs": 30285.1,
+      "MeanUs": 32811.86666666667,
+      "AllocBytes": 17839326
     },
     {
       "Harness": "perfhub",
       "Name": "GetAllAsync",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 0.9829605963791267,
+      "Ratio": 1.003603625032706,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 6461,
-      "MeanUs": 7617.347008547007,
-      "AllocBytes": 2274394
+      "MedianUs": 8438.5,
+      "MeanUs": 9346.05274725275,
+      "AllocBytes": 2275437
     },
     {
       "Harness": "perfhub",
       "Name": "GetByKey",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.0129032258064516,
+      "Ratio": 0.9631657541065206,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 204.1,
-      "MeanUs": 205.80599999999998,
-      "AllocBytes": 5492
+      "MedianUs": 215.3,
+      "MeanUs": 225.58700000000005,
+      "AllocBytes": 5987
     },
     {
       "Harness": "perfhub",
       "Name": "BulkUpdate",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 0.9958765188030528,
+      "Ratio": 0.9831013483394612,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 92292.8,
-      "MeanUs": 93244.05714285714,
-      "AllocBytes": 14385813
+      "MedianUs": 89808.6,
+      "MeanUs": 91650.21428571429,
+      "AllocBytes": 14366777
     },
     {
       "Harness": "perfhub",
       "Name": "BulkInsert",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 1.0088254741108138,
+      "Ratio": 1.0212779071360087,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 58261.7,
-      "MeanUs": 63459.44545454544,
-      "AllocBytes": 4615394
+      "MedianUs": 59271.5,
+      "MeanUs": 59266.07,
+      "AllocBytes": 4637814
     },
     {
       "Harness": "perfhub",
       "Name": "BulkDelete",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 0.9030731790535013,
+      "Ratio": 1.1502806420120706,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 76547.3,
-      "MeanUs": 70590.5,
-      "AllocBytes": 3668483
+      "MedianUs": 89311.7,
+      "MeanUs": 80980.91,
+      "AllocBytes": 1251722
     },
     {
       "Harness": "perfhub",
       "Name": "UpsertBatch",
       "Dialect": "MySQL",
       "Tier": 20000,
-      "Ratio": 0.923569426437406,
+      "Ratio": 0.9916574482598288,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 78363.2,
-      "MeanUs": 79210.76666666666,
-      "AllocBytes": 12992303
+      "MedianUs": 78734.8,
+      "MeanUs": 79674.55555555555,
+      "AllocBytes": 13022152
     },
     {
       "Harness": "perfhub",
       "Name": "GetAllAsync",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 1.0272842075307258,
+      "Ratio": 0.9994407663305251,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 5775.7,
-      "MeanUs": 7170.106399999998,
-      "AllocBytes": 2271163
+      "MedianUs": 5458.8,
+      "MeanUs": 6711.516417910449,
+      "AllocBytes": 2268580
     },
     {
       "Harness": "perfhub",
       "Name": "GetByKey",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 1.0162494510320597,
+      "Ratio": 0.9952290076335878,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 231.4,
-      "MeanUs": 237.99200000000005,
-      "AllocBytes": 4430
+      "MedianUs": 208.6,
+      "MeanUs": 216.60449999999997,
+      "AllocBytes": 4221
     },
     {
       "Harness": "perfhub",
       "Name": "BulkUpdate",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 0.9577832859407635,
+      "Ratio": 0.9796368761706942,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 76122.7,
-      "MeanUs": 75717.4125,
-      "AllocBytes": 4297124
+      "MedianUs": 74997.7,
+      "MeanUs": 78692.2,
+      "AllocBytes": 4298408
     },
     {
       "Harness": "perfhub",
       "Name": "BulkInsert",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 1.0401609034347408,
+      "Ratio": 0.9939330534162187,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 23839.6,
-      "MeanUs": 28202.303448275863,
-      "AllocBytes": 3419848
+      "MedianUs": 21281.2,
+      "MeanUs": 23058.324000000004,
+      "AllocBytes": 3409516
     },
     {
       "Harness": "perfhub",
       "Name": "BulkDelete",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 0.4791703713836263,
+      "Ratio": 0.43597676193581375,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 13239.9,
-      "MeanUs": 13567.040000000003,
-      "AllocBytes": 836534
+      "MedianUs": 11767.1,
+      "MeanUs": 11311.47,
+      "AllocBytes": 850979
     },
     {
       "Harness": "perfhub",
       "Name": "UpsertBatch",
       "Dialect": "PostgreSQL",
       "Tier": 20000,
-      "Ratio": 0.6620241186767075,
+      "Ratio": 0.6474789195065167,
       "Incomparable": false,
       "Note": "",
-      "MedianUs": 109492.5,
-      "MeanUs": 109161.52499999998,
-      "AllocBytes": 4343897
+      "MedianUs": 103400.7,
+      "MeanUs": 102115.81249999999,
+      "AllocBytes": 4393334
     }
   ]
 }

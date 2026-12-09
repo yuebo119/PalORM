@@ -92,7 +92,7 @@ foreach (string file in ListChangedFiles(repoRoot, diffSpec))
         }
         if (!inHunk) continue;
         // -U0 下 hunk 内每行都带 '+'（新增/修改）或 '-'（删除）；只数 '+'（新文件行号）
-        if (line.StartsWith('+', StringComparison.Ordinal))
+        if (line.StartsWith('+'))
         {
             string content = line[1..].Trim();
             // 白名单：纯注释行不算进分母（对齐方案 §6.4）
@@ -105,7 +105,7 @@ foreach (string file in ListChangedFiles(repoRoot, diffSpec))
             lines.Add(nextLine);
             nextLine++;
         }
-        else if (line.StartsWith('-', StringComparison.Ordinal))
+        else if (line.StartsWith('-'))
         {
             // 删除行不占新文件行号
         }

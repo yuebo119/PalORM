@@ -75,7 +75,7 @@ public sealed class ExternalDbIsolationInvariantTests
         internal void Line(string line)
         {
             if (line.Length == 0
-                || line.StartsWith('/', StringComparison.Ordinal))
+                || line.StartsWith('/'))
             {
                 return;
             }
@@ -84,22 +84,24 @@ public sealed class ExternalDbIsolationInvariantTests
             // 直到闭合行——否则中间行（如 Justification 续行）会被误判为声明行，把类守卫块
             // 提前结算掉。2026-10-31 实测：TypeFidelityMatrixTests/LargeDataTests 的多行
             // SuppressMessage 让类级 [NotInParallel("ExtBulkTable")] 失效，B63 守卫误报方法级缺守卫。
+            // net10 分支：char 重载 EndsWith(']') 天然序数比较（net11 的 char+StringComparison
+            // 重载在 net10.0 不存在）。
             if (_multiLineAttribute is not null)
             {
                 _multiLineAttribute.Append(' ').Append(line.Trim());
-                if (!line.TrimEnd().EndsWith(']', StringComparison.Ordinal)) return;
+                if (!line.TrimEnd().EndsWith(']')) return;
                 _pending.Add(_multiLineAttribute.ToString());
                 _multiLineAttribute = null;
                 return;
             }
 
-            if (line[0] == '[' && !line.TrimEnd().EndsWith(']', StringComparison.Ordinal))
+            if (line[0] == '[' && !line.TrimEnd().EndsWith(']'))
             {
                 _multiLineAttribute = new System.Text.StringBuilder(line.Trim());
                 return;
             }
 
-            if (line[0] == '[' && line.EndsWith(']', StringComparison.Ordinal))
+            if (line[0] == '[' && line.EndsWith(']'))
             {
                 _pending.Add(line);
                 return;

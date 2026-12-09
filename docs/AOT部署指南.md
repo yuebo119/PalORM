@@ -15,7 +15,7 @@ dotnet publish test/PalORM.AotTest -c Release -r win-x64 \
 
 ## 前提条件
 
-1. 本仓库使用 `global.json` 固定的 **.NET 11 GA SDK**（`11.0.100`）；消费者使用与目标 `net11.0` 兼容的 SDK
+1. 本仓库使用 `global.json` 固定的 **.NET 10 SDK**（`10.0.401`）；消费者使用与目标 `net10.0` 兼容的 SDK
 2. 项目文件中 `IsAotCompatible=true`
 3. 实体类是顶级非泛型 `partial class`；可使用 `public` 或 `internal` 可见性
 
@@ -175,7 +175,7 @@ AOT 部署前逐项确认：
 
 | 宿主 runner | RID | 依据 |
 |---|---|---|
-| `ubuntu-22.04` | `linux-x64` | .NET 11 最低 Ubuntu；AOT 产物链接构建机 glibc，22.04 产物可在 22.04 及以后运行 |
+| `ubuntu-22.04` | `linux-x64` | .NET 10 最低 Ubuntu；AOT 产物链接构建机 glibc，22.04 产物可在 22.04 及以后运行 |
 | `ubuntu-22.04-arm` | `linux-arm64` | arm64 runner 没有更老版本可选；该臂额外跑 Core 测试的 JIT 路径 |
 | `windows-2022` | `win-x64` | GitHub 可用的最老 Windows runner，比 Server 2025 保守 |
 | `macos-15-intel` | `osx-x64` | 显式钉 15，不受 `latest` 漂移到 macOS 26 抬高最低系统要求 |

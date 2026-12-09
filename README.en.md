@@ -2,11 +2,11 @@
 
 # PalORM
 
-**A .NET 11 micro-ORM for Native AOT: entity CRUD generated at compile time, zero reflection at runtime**
+**A .NET 10 micro-ORM for Native AOT: entity CRUD generated at compile time, zero reflection at runtime**
 
 *An AOT-native, compile-time-verifiable micro-ORM with SQL you control*
 
-[![.NET](https://img.shields.io/badge/.NET-11.0.0-512BD4)](https://dotnet.microsoft.com)
+[![.NET](https://img.shields.io/badge/.NET-10.0-512BD4)](https://dotnet.microsoft.com)
 [![NuGet](https://img.shields.io/nuget/v/PalORM.Core)](https://www.nuget.org/packages/PalORM.Core)
 [![CI](https://github.com/yuebo119/PalORM/actions/workflows/ci.yml/badge.svg)](https://github.com/yuebo119/PalORM/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
@@ -44,7 +44,7 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 
 ## 🆚 Comparison with mainstream ORMs
 
-> Versions (verified 2026-12-08): PalORM 7.3.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 11.0.0 · RepoDb 1.17.1.
+> Versions (verified 2026-12-08): PalORM 7.4.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1.
 
 | Feature | **PalORM** | Dapper | EF Core | RepoDb |
 |------|:---:|:---:|:---:|:---:|
@@ -63,7 +63,7 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 | **Navigation assembly** | △ `Include` emits JOINs without assembly (group by parent yourself) | △ hand-written multi-mapping | ✓ full assembly + change tracking | ❌ |
 | **Change tracking / UoW** | ❌ stateless design (zero tracking overhead) | ❌ | ✓ ChangeTracker | ❌ |
 | **Streaming** | ✓ `QueryAsyncEnumerable` / `ForEachAsync` (O(1) memory) | △ hand-written CommandBehavior | ✓ `AsAsyncEnumerable` | ❌ |
-| **Breadth & dependencies** | three dialects deeply tuned; zero third-party runtime deps in the core; single target `net11.0`; Apache-2.0 | any ADO.NET; multi-target (netstandard2.0 / net8.0 / net10.0 / net461); Apache-2.0 | provider matrix; many packages, heavy deps; `net10.0`; MIT | 22 provider packages; core multi-target; Apache-2.0 |
+| **Breadth & dependencies** | three dialects deeply tuned; zero third-party runtime deps in the core; single target `net10.0`; Apache-2.0 | any ADO.NET; multi-target (netstandard2.0 / net8.0 / net10.0 / net461); Apache-2.0 | provider matrix; many packages, heavy deps; `net10.0`; MIT | 22 provider packages; core multi-target; Apache-2.0 |
 
 ### Raw-string entry points and safe usage
 
@@ -85,7 +85,7 @@ Structural mistakes in `Compile<T>` and `[SqlFile]` are reported at build time b
 
 What matters for AOT is how each library replaces runtime reflection: **compile-time source generation** (PalORM, Dapper.AOT), **expression interpretation + trimming annotations** (RepoDb), **runtime building with optional pre-generation** (EF Core), **runtime reflection with no adaptation** (FreeSql).
 
-| Dimension&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | PalORM 7.3.0                                                                                                                                           | Dapper.AOT 1.1.0                                                                                                                                                                                                                                                             | RepoDb 1.17.1&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                         | EF Core 11.0.0&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                                                       | FreeSql 3.5.312                                                                                                                                                                              |
+| Dimension&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | PalORM 7.4.0                                                                                                                                           | Dapper.AOT 1.1.0                                                                                                                                                                                                                                                             | RepoDb 1.17.1&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                         | EF Core 10.0.15&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                                                       | FreeSql 3.5.312                                                                                                                                                                              |
 |-----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Implementation approach** | Entity CRUD generated at compile time, chainable queries built at runtime; zero runtime reflection | Source generation + interceptors replacing call sites | Runtime expression trees, interpreted under AOT | Runtime expression-tree compilation + model building | Runtime reflection, no AOT adaptation |
 | **AOT support level** | ✅ **Full**: three-dialect publish passes, zero IL warnings, 5-platform CI matrix | 🟦 **High**: core APIs generated, explicit opt-in | 🟨 **Medium**: regular entities and LINQ work | 🟧 **Low**: Compiled Model + precompiled queries, experimental | 🟥 **None**: zero annotations, no AOT CI, 7 of 9 default-publish projects fail |
@@ -98,9 +98,9 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 
 ## 📊 Performance
 
-> **Test environment**: AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 11 GA · SQLite temp-file database (WAL + 2 MB cache + mmap, default since 7.2.0) · PostgreSQL 18.6 / MySQL 8.4.11 local containers.
+> **Test environment**: AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 10.0.15 (measured on the `net10.0` single-target build) · SQLite temp-file database (WAL + 2 MB cache + mmap, default since 7.2.0) · PostgreSQL 18.6 / MySQL 8.4.11 local containers.
 >
-> **Data source**: 9 groups measured in the same batch, 2026-12-06, batch `crossbench-20261206-152602.json` (783/783 measurement points, none missing); the PalORM column uses the 7.2.0 code baseline (7.3.0 changed no hot path, not re-run). The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Full report: [性能全量报告-2026-12-06.md](docs/性能全量报告-2026-12-06.md), charts: [横评图表-20261206.html](docs/perf/横评图表-20261206.html).
+> **Data source**: 9 groups measured in the same batch, 2026-12-09 (second run), batch `crossbench-20261209-094205.json` (783/783 measurement points, none missing); the PalORM column uses the 7.3.0 code baseline (net10 adaptation). The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Full report: [perf-report-20261209-100403.md](bench/reports/perf-report-20261209-100403.md).
 
 ### Overview
 
@@ -109,14 +109,14 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 | Group | Wins /87 | Median latency ratio | Median memory ratio |
 |---|---:|---:|---:|
 | ADO | — | 1.00 | 1.00 |
-| PalORM | 30 | 1.00 | 1.00 |
-| Dapper.AOT | 6 | 1.08 | 1.15 |
-| RepoDb | 5 | 1.16 | 1.52 |
-| EF Core | 8 | 3.30 | 8.78 |
-| Dapper | 5 | 1.10 | 1.69 |
-| FreeSql | 0 | 1.43 | 1.98 |
-| linq2db | 0 | 1.41 | 3.02 |
-| SqlSugar | 1 | 2.16 | 3.52 |
+| PalORM | 29 | 1.00 | 1.00 |
+| Dapper.AOT | 6 | 1.07 | 1.16 |
+| RepoDb | 4 | 1.14 | 1.46 |
+| EF Core | 8 | 3.04 | 8.71 |
+| Dapper | 2 | 1.10 | 1.66 |
+| FreeSql | 0 | 1.52 | 2.02 |
+| linq2db | 5 | 1.16 | 2.12 |
+| SqlSugar | 1 | 1.51 | 3.44 |
 
 - **PalORM**: wins 30/87 (34%), median latency ratio **1.00** (full range 0.45 ~ 1.16), median memory ratio **1.00**, no cell at 1.5x or worse.
 - **Largest outliers**: SqlSugar UpsertBatch (SQLite 112.1x, 107.4x) and EF Core single-row Insert (SQLite 66.5x, 64.1x, the per-operation DbContext shape).
@@ -254,7 +254,7 @@ Notes: all 9 groups come from a single batch, so ratios are only comparable with
 
 ## 🚀 Quick Start
 
-> `.NET 11` (every package targets `net11.0` only) + SDK version pinned by `global.json` (currently `11.0.100`); the IDE must support Roslyn source generators. Native AOT publish additionally needs about 4 GB of memory (ILC compile time, not runtime).
+> `.NET 10` (every package targets `net10.0` only) + SDK version pinned by `global.json` (currently `10.0.401`); the IDE must support Roslyn source generators. Native AOT publish additionally needs about 4 GB of memory (ILC compile time, not runtime).
 
 ```xml
 <PackageReference Include="PalORM.PostgreSql" Version="7.3.0" />   <!-- or PalORM.MySql / PalORM.Sqlite -->
