@@ -2005,6 +2005,49 @@ public sealed class AnalyzerDiagnosticsTests
             .IsEqualTo(DiagnosticSeverity.Error);
     }
 
+    /// <summary>G15（2026-12-10，P2）：[Column(TypeName)] 直通路径绕过索引键长检查——
+    /// VARCHAR(4000) 索引列必然在迁移期报 1071，编译期须与 Length 路径同口径拦截。</summary>
+    [Test]
+    public async Task PALORM056_MySqlTarget_TypeNameOverLimit_Reports()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            [Index("ix_payload", "payload")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", TypeName = "VARCHAR(4000)")]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM056")).IsTrue()
+            .Because("TypeName 直通路径必须与 Length 路径同口径（VARCHAR(4000) 索引列迁移期 1071）");
+    }
+
+    [Test]
+    public async Task PALORM056_MySqlTarget_TypeNameAtLimit_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            [Index("ix_payload", "payload")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", TypeName = "VARCHAR(768)")]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM056")).IsFalse();
+    }
+
     [Test]
     public async Task PALORM058_MySqlTarget_IndexedStringWithoutLength_Reports()
     {

@@ -309,8 +309,9 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     // 报 1071（Specified key was too long）。仅当目标方言含 MySQL 时报告（PG/SQLite 无此限制）。
     public static readonly DiagnosticDescriptor MySqlIndexColumnTooLong = new(
         "PALORM056", "Indexed string column exceeds the MySQL index key limit",
-        "Column '{0}' on type '{1}' is indexed with [Column(Length = {2})]; MySQL utf8mb4 limits an index key to 3072 bytes "
-        + "(4 × {2} = {3}), so CREATE INDEX fails with error 1071. Reduce Length to 768 or less, or exclude the long column from the index.",
+        "Column '{0}' on type '{1}' is indexed with a string storage length of {2}; MySQL utf8mb4 limits an index key to 3072 bytes "
+        + "(4 × {2} = {3}), so CREATE INDEX fails with error 1071. Reduce the declared length "
+        + "(Length ≤ 768, or TypeName like VARCHAR(768)) or exclude the long column from the index.",
         "PalORM", DiagnosticSeverity.Error, true);
 
     // PALORM057（G-07，2026-12-04）：[Computed]（GENERATED ALWAYS AS）与自增 [Key]
@@ -2027,6 +2028,25 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    /// <summary>G15（2026-12-10，P2）：从 <c>[Column(TypeName)]</c> 解析 MySQL 字符串列长度——
+    /// <c>VARCHAR(n)</c>/<c>NVARCHAR(n)</c>/<c>CHAR(n)</c>/<c>NCHAR(n)</c> → n；
+    /// TEXT 家族 → <see cref="int.MaxValue"/>（无界，视为超限）；其它类型返回 null（不参与检查）。</summary>
+    private static int? TryParseMySqlStringTypeLength(string typeName)
+    {
+        string upper = typeName.Trim().ToUpperInvariant();
+        if (upper is "TEXT" or "TINYTEXT" or "MEDIUMTEXT" or "LONGTEXT")
+            return int.MaxValue;
+        int open = upper.IndexOf('(');
+        if (open <= 0) return null;
+        string baseName = upper.Substring(0, open).Trim();   // netstandard2.0 无 Range
+        if (baseName is not ("VARCHAR" or "NVARCHAR" or "CHAR" or "NCHAR"))
+            return null;
+        int close = upper.IndexOf(')', open + 1);
+        if (close < 0) return null;
+        string digits = upper.Substring(open + 1, close - open - 1).Trim();
+        return int.TryParse(digits, out int length) && length > 0 ? length : null;
+    }
+
     /// <summary>PALORM056（G-06）：MySQL utf8mb4 索引键上限 3072 字节——字符串/char 列声明
     /// <c>[Column(Length = n)]</c> 且被 [Index]/[Unique] 引用时，DDL 生成 <c>VARCHAR(n)</c>，
     /// <c>4×n &gt; 3072</c> 的 CREATE INDEX 在迁移期报 1071。每列最多报一次。</summary>
@@ -2042,8 +2062,20 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             var columnAttr = attributes.FirstOrDefault(a =>
                 SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
             if (columnAttr is null) continue;
+            // G15（2026-12-10，P2）：Length 未设时解析 [Column(TypeName)]——TypeName 直通路径
+            // 此前绕过本检查（VARCHAR(4000) 索引列静默生成，迁移期 1071）。
+            int? declaredLength = null;
             if (columnAttr.NamedArguments.FirstOrDefault(static na => na.Key == "Length").Value.Value
-                is not int length || length <= 0)
+                is int explicitLength && explicitLength > 0)
+            {
+                declaredLength = explicitLength;
+            }
+            else if (columnAttr.NamedArguments.FirstOrDefault(static na => na.Key == "TypeName").Value.Value
+                is string typeName && TryParseMySqlStringTypeLength(typeName) is { } parsedLength)
+            {
+                declaredLength = parsedLength;
+            }
+            if (declaredLength is not { } length)
                 continue;
             ITypeSymbol providerType = ResolveProviderType(property, columnAttr, ctx.Compilation);
             if (providerType.SpecialType is not (SpecialType.System_String or SpecialType.System_Char))
@@ -2062,7 +2094,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         {
             if (!stringLengths.TryGetValue(columnName, out int length)) return;
             if (!reported.Add(columnName)) return;
-            int bytes = length * 4;
+            long bytes = (long)length * 4;
             if (bytes <= 3072) return;
             ctx.ReportDiagnostic(Diagnostic.Create(MySqlIndexColumnTooLong,
                 location, columnName, type.Name, length, bytes));
