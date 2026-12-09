@@ -152,15 +152,15 @@ jobs:
 
             - name: Prepare binaries
               run: |
-                  chmod +x bin-net10/AotPerf bin-net11/AotPerf
-                  file bin-net10/AotPerf bin-net11/AotPerf
+                  chmod +x bin-net10/aot-perf/AotPerf bin-net11/aot-perf/AotPerf
+                  file bin-net10/aot-perf/AotPerf bin-net11/aot-perf/AotPerf
 
             - name: Interleaved benchmark (7 rounds, A/B back-to-back)
               run: |
                   mkdir -p data
                   for r in $(seq 1 7); do
-                    ./bin-net10/AotPerf > "data/net10-r${r}.json"
-                    ./bin-net11/AotPerf > "data/net11-r${r}.json"
+                    ./bin-net10/aot-perf/AotPerf > "data/net10-r${r}.json"
+                    ./bin-net11/aot-perf/AotPerf > "data/net11-r${r}.json"
                   done
                   grep -h '"aot"' data/net10-r1.json data/net11-r1.json
 
