@@ -5,10 +5,11 @@
 
 ## [7.4.0] - 2026-12-09
 
-### 🏗️ net10 分支：合并主线 v7.3.0 并重新适配（2026-12-08）
+### 🏗️ 目标框架降为 net10.0 单目标（LTS 基线）
 
-> 本节仅存在于 `net10` 分支。合并 `main`（v7.3.0，606bd53）后，主线全部功能与诊断进入本分支；
-> 版本线保持 .NET 10 LTS（`net10.0` 单目标，SDK 钉 `10.0.401`，`rollForward: latestFeature`）。
+> 7.4.0 起主线为 .NET 10 LTS（`net10.0` 单目标，SDK 钉 `10.0.401`，`rollForward: latestFeature`），
+> 向下兼容 net11.0 及更高版本消费者（`verify.yml` 的 `net11-consumer-smoke` 机械保障），原 net11 线退役。
+> 以下适配项在 `net10` 分支完成并随本次合并进入主线。
 
 - **目标框架**：`net10.0` 单目标；移除 `runtime-async=on`（.NET 11 编译器专属，net10.0 下 SYSLIB5007/CA2252 报错）。
 - **依赖版本**：`Microsoft.Data.Sqlite.Core` 11.0.0、`Npgsql` 11.0.0、`MySqlConnector` 3.0.0、`SQLite3MC.PCLRaw.bundle` 2.7.1（nuget 依赖组均声明 `net10.0` 或 netstandard2.0，net10.0 目标直接消费）；横评对照臂 EF Core 11 → 10 线（EF Core 11 包只声明 net11.0，net10.0 无法引用；Sqlite 10.0.15 / Npgsql provider 10.0.4 / MySql 10.0.12）；`System.*` 与其余 `Microsoft.Extensions.*` 统一钉 10.0.15（与 net10 共享框架程序集版本同轨）；`Microsoft.Extensions.Logging.Abstractions` 钉 11.0.0（与 Npgsql 传递依赖同轨，net10.0 资产实测可用）；`Microsoft.CodeAnalysis` 5.9.0（与 .NET 10 SDK 自带 Roslyn 同版，5.12 会触发 CS9057）。
