@@ -67,7 +67,7 @@ jobs:
                   name: aot-perf-net10
                   path: |
                       artifacts/data
-                      artifacts/aot-perf/AotPerf
+                      artifacts/aot-perf
 
     perf-net11:
         name: AOT Perf (.NET 11, main branch)
@@ -124,7 +124,7 @@ jobs:
                   name: aot-perf-net11
                   path: |
                       artifacts/data
-                      artifacts/aot-perf/AotPerf
+                      artifacts/aot-perf
 
     # 同一 runner 内交替运行两个 AOT 二进制，消除跨 runner 的 CPU 型号/频率偏差。
     # 两个前置 job 提供二进制（AOT 产物静态依赖少，同 ubuntu-24.04 可直接运行）。
