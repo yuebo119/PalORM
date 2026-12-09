@@ -3,7 +3,7 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/) 规范。
 
 
-## [Unreleased]
+## [7.4.0] - 2026-12-09
 
 ### 🏗️ net10 分支：合并主线 v7.3.0 并重新适配（2026-12-08）
 
