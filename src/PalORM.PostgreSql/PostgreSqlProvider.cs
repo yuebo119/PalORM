@@ -70,6 +70,13 @@ public sealed class PostgreSqlProvider : IDbProvider
         command.Parameters.Add(parameter);
     }
 
+    /// <summary>D02（2026-12-09）：释放路径复位失败时清池——脏物理连接不再被下一逻辑会话取用。</summary>
+    public static void ClearPool(DbConnection connection)
+    {
+        if (connection is NpgsqlConnection npgsqlConnection)
+            NpgsqlConnection.ClearPool(npgsqlConnection);
+    }
+
     /// <summary>P2-2：池化空闲会话租出前的轻量探活。</summary>
     public static async Task ValidateConnectionAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)

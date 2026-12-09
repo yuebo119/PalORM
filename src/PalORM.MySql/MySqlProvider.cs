@@ -53,6 +53,18 @@ public sealed class MySqlProvider : IDbProvider
         }
     }
 
+    /// <summary>D01（2026-12-09）：COM_RESET_CONNECTION 释放服务端语句但不清 MySqlConnector
+    /// 客户端预编译映射——复位后复用槽的旧语句 id 会持续发往服务端报 1243（P0-01）。覆盖为
+    /// false 使复位路径改走"关闭重开连接"（驱动缓存与服务端语句同时归零）。</summary>
+    public static bool PreservesPreparedStatementsOnReset => false;
+
+    /// <summary>D02（2026-12-09）：释放路径复位失败时清池——脏物理连接不再被下一逻辑会话取用。</summary>
+    public static void ClearPool(DbConnection connection)
+    {
+        if (connection is MySqlConnection mySqlConnection)
+            MySqlConnection.ClearPool(mySqlConnection);
+    }
+
     /// <summary>P2-2：池化空闲会话租出前的轻量探活。</summary>
     public static async Task ValidateConnectionAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)

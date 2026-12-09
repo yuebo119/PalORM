@@ -174,6 +174,20 @@ public interface IDbProvider
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
         => Task.CompletedTask;
 
+    /// <summary>D01（2026-12-09）：<see cref="ResetConnectionStateAsync"/> 之后驱动客户端的
+    /// 预编译语句映射是否仍与服务端语句一致。
+    /// <para><b>为什么需要它（P0-01）</b>：MySQL 的 <c>COM_RESET_CONNECTION</c> 释放服务端全部
+    /// 语句，但 MySqlConnector 的客户端预编译映射不清——<c>PrepareAsync</c> 被短路，旧
+    /// statement id 持续发往服务端（1243）。此时复位路径必须改走"关闭重开连接"使两端同时
+    /// 归零。PG 的 RESET ALL 不销毁 prepared statements（与驱动 auto-prepare 缓存一致），
+    /// SQLite 的 PRAGMA 复位同样不涉及语句缓存，保持默认 true。</para></summary>
+    static virtual bool PreservesPreparedStatementsOnReset => true;
+
+    /// <summary>D02（2026-12-09）：丢弃与该连接关联的驱动连接池。释放路径的会话态复位失败时
+    /// 使用——脏物理连接仍在驱动池中会被下一逻辑会话取用，清池使其被销毁（池内其余空闲连接
+    /// 一并重建；罕见路径，正确性优先）。默认无操作。</summary>
+    static virtual void ClearPool(DbConnection connection) { }
+
     /// <summary>2026-10-22 终审 P2-2：池化空闲会话租出前的轻量探活。默认无操作；
     /// PG/MySQL 执行 SELECT 1（短命令超时）。失败即抛，池丢弃会话换新。</summary>
     static virtual Task ValidateConnectionAsync(

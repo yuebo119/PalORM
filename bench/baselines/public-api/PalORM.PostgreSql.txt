@@ -17,6 +17,7 @@ M:PalORM.PostgreSql.PgNotificationListener|StopAsync()|System.Threading.Tasks.Ta
 M:PalORM.PostgreSql.PostgreSqlExtensions|WhereJson<1>(QueryBuilder`1, System.String, System.String, System.Object)|QueryBuilder`1|static
 M:PalORM.PostgreSql.PostgreSqlProvider|.ctor()
 M:PalORM.PostgreSql.PostgreSqlProvider|BulkInsertAsync<1>(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, IReadOnlyList`1, System.Int32, System.Int32, System.Threading.CancellationToken, System.Data.IsolationLevel)|System.Threading.Tasks.Task`1[[System.Int64, System.Private.CoreLib]]|static
+M:PalORM.PostgreSql.PostgreSqlProvider|ClearPool(System.Data.Common.DbConnection)|System.Void|static
 M:PalORM.PostgreSql.PostgreSqlProvider|ConfigureSchemaCommand(System.Data.Common.DbCommand, System.String, System.String)|System.Int32|static
 M:PalORM.PostgreSql.PostgreSqlProvider|CopyParameterValue(System.Data.Common.DbParameter, System.Data.Common.DbParameter)|System.Void|static
 M:PalORM.PostgreSql.PostgreSqlProvider|CreateArrayParameter(System.String, System.Array)|System.Data.Common.DbParameter|static

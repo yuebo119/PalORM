@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.3.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2219 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2224 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -468,6 +468,9 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `InitializeConnectionAsync(conn, ct)` | static virtual | SQLite PRAGMA 初始化：整组调优每物理连接一次；干净句柄后续会话零往返，脏句柄只重设 `foreign_keys` |
 | `InvalidateConnectionInitialization(conn)` | static virtual | 会话 SQL 执行前作废物理连接的已初始化登记（下次走完整初始化；默认无操作） |
 | `MarkConnectionStateUnknown(conn)` | static virtual | 原生 SQL/DDL/裸连接执行后通知连接态不可信（SQLite 标脏；网络驱动默认 no-op） |
+| `ResetConnectionStateAsync(conn, timeoutSeconds, ct)` | static virtual | 池化租出/非池化释放的连接态复位（PG `RESET ALL; RESET ROLE` 并重放连接串会话参数；MySQL `COM_RESET_CONNECTION`；默认无操作） |
+| `PreservesPreparedStatementsOnReset` | static virtual | 复位后驱动客户端预编译映射是否仍与服务端一致（默认 true；MySQL 覆写 false——复位释放服务端语句而客户端映射不清，改走关闭重开） |
+| `ClearPool(conn)` | static virtual | 丢弃与该连接关联的驱动连接池（释放路径复位失败时使用，防脏物理连接被下一会话取用；默认无操作） |
 | `SupportsSynchronousRowRead` | static virtual | 全量物化是否可用同步逐行读（MySQL/SQLite true；默认 false） |
 | `PrepareReusedCommands` | static virtual | 复用命令晋升时是否服务端预编译（MySQL true；PG 由 AutoPrepare 代劳；默认 false） |
 | `SupportsQueryPipeline` / `MaxPipelineCommands` | static virtual | 是否支持批查询管道及其语句上限（PG/MySQL true/64；默认 false/0） |

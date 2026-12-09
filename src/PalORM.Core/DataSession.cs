@@ -916,22 +916,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private async ValueTask PrepareForRentSlowAsync(
         bool connectionStateMayBeDirty, bool needsValidation, CancellationToken ct)
     {
-        if (connectionStateMayBeDirty)
+        bool replaced = connectionStateMayBeDirty
+            && await ResetDirtyConnectionForRentAsync(ct).ConfigureAwait(false);
+        if (!replaced)
         {
-            await TProvider.ResetConnectionStateAsync(
-                _conn, _commandTimeoutSeconds, ct).ConfigureAwait(false);
-            // S-01：读副本连接上的原生 SQL 同样可能改写会话态，租出前一并复位
-            if (_readConnection is { State: ConnectionState.Open } dirtyReadConnection)
-                await TProvider.ResetConnectionStateAsync(
-                    dirtyReadConnection, _commandTimeoutSeconds, ct).ConfigureAwait(false);
-        }
-        await TProvider.InitializeConnectionAsync(_conn, ct).ConfigureAwait(false);
-        if (connectionStateMayBeDirty)
-        {
-            if (!string.IsNullOrWhiteSpace(_options.SessionSetupSql))
+            await TProvider.InitializeConnectionAsync(_conn, ct).ConfigureAwait(false);
+            if (connectionStateMayBeDirty && !string.IsNullOrWhiteSpace(_options.SessionSetupSql))
                 await ExecuteSessionSetupSqlAsync(_options.SessionSetupSql, ct).ConfigureAwait(false);
-            Volatile.Write(ref _connectionStateMayBeDirty, 0);
         }
+        if (connectionStateMayBeDirty)
+            Volatile.Write(ref _connectionStateMayBeDirty, 0);
         if (needsValidation)
         {
             await TProvider.ValidateConnectionAsync(_conn, _commandTimeoutSeconds, ct).ConfigureAwait(false);
@@ -940,6 +934,99 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             && _readConnInitializer is not null)
         {
             await _readConnInitializer(readConnection, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>F01/D01（2026-12-09）：脏连接的租出复位。
+    /// <para><b>能力位分流</b>：<see cref="IDbProvider.PreservesPreparedStatementsOnReset"/> 为
+    /// true（PG/SQLite）时原地复位；为 false（MySQL——COM_RESET_CONNECTION 释放服务端语句而
+    /// 客户端预编译映射不清，P0-01 的 1243）时改走关闭重开，使两端同时归零并清空绑定旧连接的
+    /// 复用槽。返回 true 表示主连接已被替换（新连接已完成初始化与 SessionSetupSql）。</para>
+    /// <para>读连接不参与复用槽（<c>TryAcquireReusableDirectCommand</c> 只对主连接），替换
+    /// 路径直接丢弃，下次读路由查询自行重建并初始化（AcquireReadConnectionAsync）。</para></summary>
+    private async ValueTask<bool> ResetDirtyConnectionForRentAsync(CancellationToken ct)
+    {
+        if (TProvider.PreservesPreparedStatementsOnReset)
+        {
+            await TProvider.ResetConnectionStateAsync(
+                _conn, _commandTimeoutSeconds, ct).ConfigureAwait(false);
+            // S-01：读副本连接上的原生 SQL 同样可能改写会话态，租出前一并复位
+            if (_readConnection is { State: ConnectionState.Open } dirtyReadConnection)
+                await TProvider.ResetConnectionStateAsync(
+                    dirtyReadConnection, _commandTimeoutSeconds, ct).ConfigureAwait(false);
+            return false;
+        }
+        await ReplaceConnectionAsync(ct).ConfigureAwait(false);
+        if (_readConnection is not null)
+            await DisposeReadConnectionAsync().ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>F01/D01（2026-12-09）：关闭重开主连接——租出复位策略之一（Provider 的
+    /// <see cref="IDbProvider.ResetConnectionStateAsync"/> 会使客户端预编译映射与服务端语句
+    /// 失配时使用，见 P0-01）。无活动事务前提由调用方保证（池化租出路径在 Park 门禁之后）。
+    /// 新连接完成打开、Provider 初始化与 SessionSetupSql 后接管所有权；绑定旧连接的复用槽
+    /// 随后清空；旧连接在接管后释放，释放失败不改写主异常（新连接已就绪）。</summary>
+    private async ValueTask ReplaceConnectionAsync(CancellationToken ct)
+    {
+        DbConnection old = _conn;
+        bool ownedOld = _ownsConnection;
+        DbConnection created = await OpenReplacementConnectionAsync(ct).ConfigureAwait(false);
+        lock (_rebuildLock)
+        {
+            InvalidateReusableCommands();
+            _conn = created;
+            _ownsConnection = true;
+        }
+        if (ownedOld)
+            await DisposeConnectionSafelyAsync(old).ConfigureAwait(false);
+    }
+
+    /// <summary>F01（2026-12-09）：创建一条完成「打开 + Provider 初始化 + SessionSetupSql」的
+    /// 新物理连接。超时归一为带 <c>PalORM.InfrastructureTimeout</c> 标记的
+    /// <see cref="TimeoutException"/>（与连接判死重建同口径）；失败时新连接由本方法释放
+    /// （所有权在返回前不转移）。</summary>
+    private async ValueTask<DbConnection> OpenReplacementConnectionAsync(CancellationToken ct)
+    {
+        DbConnection created = TProvider.CreateConnection(_options.ResolveConnectionString(), _options);
+        CancellationTokenSource openScope = RentOpenScopeCts(ct);
+        try
+        {
+            long startTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+            await AwaitWithRemainingTimeoutAsync(
+                created.OpenAsync(openScope.Token), openScope, startTimestamp, _options.ConnectionTimeout)
+                .ConfigureAwait(false);
+            await AwaitWithRemainingTimeoutAsync(
+                TProvider.InitializeConnectionAsync(created, openScope.Token), openScope, startTimestamp, _options.ConnectionTimeout)
+                .ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(_options.SessionSetupSql))
+            {
+                TProvider.InvalidateConnectionInitialization(created);
+                await using DbCommand setup = created.CreateCommand();
+                setup.CommandTimeout = ResolveSessionSetupTimeoutSeconds();
+                setup.CommandText = _options.SessionSetupSql;
+                await AwaitWithRemainingTimeoutAsync(
+                    setup.ExecuteNonQueryAsync(openScope.Token), openScope, startTimestamp, _options.ConnectionTimeout)
+                    .ConfigureAwait(false);
+            }
+            return created;
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            await DisposeConnectionSafelyAsync(created).ConfigureAwait(false);
+            var wrapped = new TimeoutException(
+                $"Connection replacement timed out after {_options.ConnectionTimeout.TotalSeconds:0.##}s.", ex);
+            wrapped.Data["PalORM.InfrastructureTimeout"] = true;
+            throw wrapped;
+        }
+        catch
+        {
+            await DisposeConnectionSafelyAsync(created).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            ReturnOpenScopeCts(openScope, ct);
         }
     }
 
@@ -1122,6 +1209,13 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
         try
         {
+            // F02/D02（2026-12-09，P0-02）：非池化释放按脏标记复位连接态——驱动池复位默认被
+            // 关闭（PG NoResetOnClose / MySQL ConnectionReset），释放后 SET/search_path/临时表/
+            // sql_mode 会被下一逻辑会话继承。仅脏会话付一次复位；复位失败清空驱动池（脏物理
+            // 连接不再被复用）并把异常挂入主异常链。
+            if (await ResetConnectionStateOnReleaseAsync().ConfigureAwait(false) is { } resetException)
+                RecordCleanupException(ref cleanupException, resetException);
+
             // PL-2：晋升后的复用命令归会话所有，在主连接关闭前统一释放
             // （DisposeAsync 已等待全部活动操作结束，此时无飞行查询持有这些命令）
             if (await DisposeReusableCommandsAndCloseAsync().ConfigureAwait(false) is { } commandsCloseException)
@@ -1143,6 +1237,38 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
         if (cleanupException is not null)
             ExceptionDispatchInfo.Capture(cleanupException).Throw();
+    }
+
+    /// <summary>F02/D02（2026-12-09，P0-02）：会话释放前的连接态复位（非池化形态——池化归还
+    /// 由下次租出的 <see cref="PrepareForRentSlowAsync"/> 负责）。只对执行过可能改写连接态
+    /// SQL 的会话生效；未脏路径零额外往返。复位失败时清空驱动池使可能残留脏态的物理连接
+    /// 不再被下一逻辑会话取用，异常返回给调用方按主异常保留约定挂链。
+    /// 超时取 <see cref="ResolveSessionSetupTimeoutSeconds"/>（CommandTimeout 零值契约不得
+    /// 架空 ConnectionTimeout，否则释放可无界挂起）。</summary>
+    private async ValueTask<Exception?> ResetConnectionStateOnReleaseAsync()
+    {
+        if (Volatile.Read(ref _connectionStateMayBeDirty) == 0)
+            return null;
+        if (_conn.State != ConnectionState.Open)
+        {
+            // Broken/已关闭的连接无法复位；其物理连接已被驱动销毁，不存在跨会话继承。
+            Volatile.Write(ref _connectionStateMayBeDirty, 0);
+            return null;
+        }
+        try
+        {
+            await TProvider.ResetConnectionStateAsync(
+                _conn, ResolveSessionSetupTimeoutSeconds(), CancellationToken.None).ConfigureAwait(false);
+            Volatile.Write(ref _connectionStateMayBeDirty, 0);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            // 复位失败是尾部路径：脏物理连接仍在驱动池中，清池使其销毁（池内其余空闲连接
+            // 一并重建）。清池失败不覆盖主异常。
+            try { TProvider.ClearPool(_conn); } catch { /* 清池失败不覆盖主异常 */ }
+            return exception;
+        }
     }
 
     /// <summary>主连接释放（所有者为 false 时为空操作）——返回清理异常（无异常返回 null），
