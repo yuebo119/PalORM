@@ -59,6 +59,16 @@ internal interface IPerfImplementation
     string BuildGetByKeySql(DbConnection conn, long id);
     string BuildComplexQuerySql(DbConnection conn);
 
+    /// <summary>夹具自检：每操作脚手架构造/释放（不执行 SQL、不碰库）。
+    /// 默认实现 = 建命令再释放（ADO/Dapper 无会话形态的最低成本基线）；PalORM 覆盖为
+    /// 会话构造/释放。用于暴露夹具自身的每操作开销——2026-12-09 定位到 PalORM 臂曾因
+    /// 每操作建目录多付约 50µs/op（单行 6µs 被放大到 60µs），此项目让同类退化在门禁显形。</summary>
+    Task NewSessionAsync(DbConnection conn, CancellationToken ct)
+    {
+        using DbCommand cmd = conn.CreateCommand();
+        return Task.CompletedTask;
+    }
+
     // ── 查询类 ──
     Task<List<S1Row>> KeysetPageAsync(DbConnection conn, long lastId, int pageSize, CancellationToken ct);
     Task<List<S1Row>> WhereInAsync(DbConnection conn, long[] ids, CancellationToken ct);
@@ -2330,6 +2340,24 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
     private DataSession<TProvider> Session<TProvider>(DbConnection conn, bool ownsConnection = true)
         where TProvider : IDbProvider, new()
         => new(conn, SessionOptions(), [], null, ownsConnection);
+
+    /// <summary>夹具自检项：构造并释放一次会话（不执行 SQL）。与 Session 同路径，
+    /// 任何"每操作固定开销"都会在此项显形（阈值 2µs，见 PerfGate IndexGate）。</summary>
+    public Task NewSessionAsync(DbConnection conn, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => NewSessionCore<PalORM.Sqlite.SqliteProvider>(conn),
+            Dialect.MySql => NewSessionCore<PalORM.MySql.MySqlProvider>(conn),
+            Dialect.PostgreSql => NewSessionCore<PalORM.PostgreSql.PostgreSqlProvider>(conn),
+            _ => throw UnsupportedDialect(D)
+        };
+
+    private async Task NewSessionCore<TProvider>(DbConnection conn)
+        where TProvider : IDbProvider, new()
+    {
+        await using DataSession<TProvider> session = Session<TProvider>(conn, ownsConnection: false);
+        _ = session;
+    }
 
     // ── 池化租借臂（2026-10-13 二轮方案）：每方言一个进程级池 ──
     // 连接串来源：Connections.Resolve（环境变量/.env.test，含真实凭据）——已打开连接的

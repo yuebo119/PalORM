@@ -30,7 +30,7 @@ internal static class IndexGate
     ///（MySQL/20000/t8/PalORM 中位 4.58s vs 同组 0.51s）。录进基线会制造反向地雷：
     /// 上界被抬高后该项永不 FAIL，真实退化反而看不见。绝对值（中位/均值/分配）照常记录。</para></summary>
     private static bool IsIncomparableOperation(string name)
-        => name.StartsWith("Concurrent_", StringComparison.Ordinal);
+        => name == "NewSession" || name.StartsWith("Concurrent_", StringComparison.Ordinal);
 
     /// <summary>默认录制窗口：逐键取最近 N 个非子集批次的中位数。
     /// <para><b>为什么不是单批</b>（2026-10-19）：单批录制会把批次级噪声烤进基线，下一批判红。
@@ -118,9 +118,96 @@ internal static class IndexGate
             return 1;
         }
 
+        WarnFixtureAndRelativeDrift(batches, batchWindow);
         return JudgeBaseline(baseline, batches, LoadWindowItems(batches, batchWindow));
     }
 
+    /// <summary>夹具自检预算（µs/op）：NewSession 项超过即告警——夹具每操作脚手架开销
+    /// 会直接记进被测臂（2026-12-09：PalORM 臂因每操作建目录 +50µs，单行 6µs 放大到 60µs）。</summary>
+    private const double FixtureBudgetUs = 2.0;
+
+    /// <summary>跨批相对漂移告警倍数：同键 Ratio（被测臂/地板）相对窗口 N 批中位的变化超过
+    /// 该倍数即告警。门禁只比「本批 vs 基线」，两批共享同一夹具缺陷时比值恒 1.0（自比较盲区）；
+    /// 该判据能抓住「只有被测臂变、其余臂稳定」的形态（夹具缺陷或真实退化）。</summary>
+    private const double RelativeDriftFactor = 2.0;
+
+    /// <summary>夹具自检与跨批相对漂移（2026-12-09 增）：只告警不改退出码——
+    /// 两者都是「需要人工判读」的信号，不是确定性的门禁失败。</summary>
+    private static void WarnFixtureAndRelativeDrift(List<PerfResultEnvelope> batches, int batchWindow)
+    {
+        List<PerfResultEnvelope> full = [.. batches
+            .Where(static b => b.Label.Length == 0)
+            .Take(batchWindow + 1)];
+        if (full.Count == 0)
+        {
+            return;
+        }
+
+        WarnNewSessionBudget(full[0]);
+        if (full.Count >= 2)
+        {
+            WarnRelativeDrift(full);
+        }
+    }
+
+    /// <summary>① 夹具自检阈值：NewSession 每操作脚手架开销超过预算即告警。</summary>
+    private static void WarnNewSessionBudget(PerfResultEnvelope newest)
+    {
+        foreach (PerfResultItem item in newest.Items)
+        {
+            if (item.Name == "NewSession" && item.MedianUs > FixtureBudgetUs)
+            {
+                Console.Error.WriteLine(
+                    $"[夹具自检] ⚠ NewSession/{item.Dialect}/{item.Arm}: {item.MedianUs:F2} µs/op "
+                    + $"超过 {FixtureBudgetUs:F1} µs 预算——夹具自身开销会污染被测臂，"
+                    + "查会话/命令构造路径是否引入文件系统或环境变量解析");
+            }
+        }
+    }
+
+    /// <summary>② 跨批相对漂移：同键 Ratio 相对窗口 N 批中位变化超过倍数即告警。</summary>
+    private static void WarnRelativeDrift(List<PerfResultEnvelope> full)
+    {
+        var history = full.Skip(1)
+            .SelectMany(static b => b.Items)
+            .Where(static i => i.Ratio > 0)
+            .GroupBy(static i => $"{i.Arm}|{i.Name}|{i.Dialect}|{i.Tier}")
+            .ToDictionary(static g => g.Key, static g => MedianOfPositive(g.Select(static i => i.Ratio)));
+        foreach (PerfResultItem item in full[0].Items)
+        {
+            if (item.Name == "NewSession" || item.Ratio <= 0)
+            {
+                continue;
+            }
+
+            string key = $"{item.Arm}|{item.Name}|{item.Dialect}|{item.Tier}";
+            if (!history.TryGetValue(key, out double median) || median <= 0)
+            {
+                continue;
+            }
+
+            double change = item.Ratio / median;
+            if (change > RelativeDriftFactor || change < 1 / RelativeDriftFactor)
+            {
+                Console.Error.WriteLine(
+                    $"[相对漂移] ⚠ {item.Name}/{item.Dialect}/{item.Tier}/{item.Arm}: "
+                    + $"Ratio {item.Ratio:F2} vs 窗口中介 {median:F2}（{change:F2}×）——"
+                    + "同键三臂共移不解释时先查夹具每操作开销");
+            }
+        }
+    }
+
+    private static double MedianOfPositive(IEnumerable<double> values)
+    {
+        double[] sorted = [.. values.OrderBy(static v => v)];
+        if (sorted.Length == 0)
+        {
+            return 0;
+        }
+
+        int mid = sorted.Length / 2;
+        return sorted.Length % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
     /// <summary>L0 基线录制：只取 <c>verify-l0</c> 子集批次，逐键取最近 N 批中位数。
     /// <para>与全量索引基线分开的原因是上下文不同：L0 只跑 6 个操作、单档位，它在夹具里的
     /// 进场顺序与表状态与全量批不同（2026-10-24 探针实测子集与全量的逐项偏差可达 100%），

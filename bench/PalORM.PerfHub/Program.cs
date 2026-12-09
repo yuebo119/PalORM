@@ -1081,6 +1081,13 @@ internal static class Program
         // GetByKeySession 的循环键集（32 个，步长 7919 打散同 GetByKey；N=32 > A9 晋升阈值 3）
         const int SessionLoopCount = 32;
         long[] sessionIds = [.. Enumerable.Range(0, SessionLoopCount).Select(i => keys[i * 7919 % keys.Length])];
+        // ── 夹具自检：每操作脚手架构造/释放（不执行 SQL）──
+        // 三臂同测：ADO/Dapper 用接口默认实现（建命令再释放），PalORM 用会话构造/释放。
+        // 该项回答"夹具自身每操作开销"，2µs 阈值告警（PerfGate IndexGate）；
+        // 2026-12-09：PalORM 臂曾因每操作建目录 +50µs/op，单行 6µs 被放大到 60µs。
+        await MeasAsync(info, impl, "NewSession", "Baseline", rows, conn, results, scale, null,
+            (im, c, i) => im.NewSessionAsync(c, ct), ct).ConfigureAwait(false);
+
         // ── Build：纯 SQL 构建开销，不执行、不碰库 ──
         await MeasAsync(info, impl, "BuildGetByKeySql", "Build", rows, conn, results, scale, null,
             (im, c, i) =>
@@ -1530,7 +1537,9 @@ internal static class Program
         // PooledInsert / PooledUpdate：每轮固定 1 行（同 Insert/Update 判据）
         or "PooledInsert" or "PooledUpdate"
         // EnumInserts：事务内固定 100 行/轮（与 TxHundredInserts 同判据——行数不进测量）
-        or "EnumInserts");
+        or "EnumInserts"
+        // NewSession：夹具自检（只建会话/命令，不碰库），行数不进测量
+        or "NewSession");
 
     /// <summary>该项是否在给定档位测量。</summary>
     private static bool RunsAtTier(string operation, int rows)
@@ -1541,6 +1550,7 @@ internal static class Program
     /// 新增或删除测试项时必须同步这里，否则分母失真。</summary>
     private static readonly string[] OperationNames =
     [
+        "NewSession",
         "BuildGetByKeySql", "BuildComplexQuerySql",
         "GetByKey", "GetByKeySession", "QueryAll", "StreamAll", "Insert", "Update",
         "BulkInsert", "BulkUpdate", "BulkDelete",
