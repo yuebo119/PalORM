@@ -90,7 +90,8 @@ jobs:
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         # net10 单目标战略的机械保障：net10.0 包必须能被 net11.0 项目还原、编译，并在
-        # .NET 11 运行时加载并建会话（NuGet TFM 向下兼容）。依赖升级若破坏该组合，这里红。
+        # .NET 11 运行时加载并建会话（TFM 向上兼容：高版本项目/运行时可用低版本 TFM 包）。
+        # 依赖升级若破坏该组合，这里红。
         steps:
             - uses: actions/checkout@v7
 

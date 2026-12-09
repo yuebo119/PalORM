@@ -100,7 +100,7 @@
 注意 Ubuntu 上该字段是 `"Ubuntu 24.04.1 LTS"`，字面不含 `Linux`，只认关键词会漏判，
 且会把两个 Ubuntu 补丁版本判成不同族而误报）。**2026-10-19 已核对**：CI Linux 与 Windows
 基线的 27 项分配字节数逐项一致（门禁表 Δ分配全部 0.0%）；已用 CI 平台重录
-`bench/baselines/perf-baseline-linux.json`，CI 门禁改用它。分配阈值是否从 +20% 收紧到 +5%
+`bench/baselines/perf-baseline-linux.json`，原 CI 门禁改用它。分配阈值是否从 +20% 收紧到 +5%
 仍待用户裁决（当前保留 +20%）。
 
 ### 基线记录（2026-09-16，`bench/baselines/perf-baseline.json`；2026-10-19，`perf-baseline-linux.json`）
@@ -128,9 +128,10 @@ dotnet run --project tools/PalORM.PerfGate -c Release --   record --results Benc
 dotnet run --project tools/PalORM.PerfGate -c Release --   check --results BenchmarkDotNet.Artifacts/results --baseline bench/baselines/perf-baseline.json
 ```
 
-CI 专用 Linux 基线（`perf-baseline-linux.json`）记录命令相同，只换 `--out`；该基线由
+Linux 基线（`perf-baseline-linux.json`）记录命令相同，只换 `--out`；该基线由
 2026-10-19 06:20 已绿的 Linux 运行录制（Ubuntu 24.04 / AMD EPYC 7763）。Windows 本地继续用
-`perf-baseline.json`，CI 的 `perf-gate.yml` 显式改用 Linux 基线。
+`perf-baseline.json`。原 CI 门禁 `perf-gate.yml` 显式改用 Linux 基线，该 workflow 已于
+2026-12-09 退役（PR 上从未执行、周排程 19 次 18 红），基线文件保留作历史对照。
 
 ---
 
