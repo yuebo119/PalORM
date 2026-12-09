@@ -297,11 +297,9 @@ public sealed class GridReader : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            if (existing is null)
-                return exception;
-            if (dataKey is not null)
-                existing.Data[dataKey] = exception;
-            return existing;
+            // S06（2026-12-10）：统一异常保留语义（首次精确键、后续 {key}{n} 不覆盖）——
+            // 原实现同键直接覆盖，多次清理失败只留最后一条。
+            return ExceptionBag.Attach(existing, exception, dataKey ?? "PalORM.GridCleanupException");
         }
     }
 

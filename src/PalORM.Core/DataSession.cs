@@ -1349,19 +1349,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
     }
 
+    /// <summary>清理异常并入主异常（S06，2026-12-10）：委托 <see cref="ExceptionBag"/> 单点实现。</summary>
     private static void RecordCleanupException(ref Exception? primary, Exception exception)
-    {
-        if (primary is null)
-        {
-            primary = exception;
-            return;
-        }
-        // H8（2026-12-03）：空闲后缀探测避免 Data 已含其他键时覆写已有清理异常
-        int suffix = 0;
-        while (primary.Data.Contains($"PalORM.CleanupException{suffix}"))
-            suffix++;
-        primary.Data[$"PalORM.CleanupException{suffix}"] = exception;
-    }
+        => primary = ExceptionBag.Attach(primary, exception);
 
     /// <summary>PL-2：释放晋升后的单行 CRUD 复用命令（写路径 + GetByKey 读路径，2026-09-25 扩展）。
     /// 首个异常直接抛出（由 DisposeCoreAsync 的连接清理 catch 记入主异常链），后续异常挂其
