@@ -105,7 +105,7 @@ jobs:
             - name: Setup .NET 11 (consumer SDK)
               uses: actions/setup-dotnet@v6
               with:
-                  dotnet-version: 11.0.x
+                  dotnet-version: 11.0.x  # 例外：net11 消费者冒烟需 SDK 11 编译 net11.0 目标（SDK 10 无 net11 ref pack）
 
             - name: Restore, build and run net11 consumer
               working-directory: ${{ runner.temp }}

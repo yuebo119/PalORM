@@ -475,7 +475,10 @@ void FixtureSdkPin(string root)
     }
     var setupCount = Regex.Matches(verifyYml, "uses: actions/setup-dotnet").Count;
     var globalJsonCount = Regex.Matches(verifyYml, "global-json-file: global.json").Count;
-    if (setupCount != globalJsonCount)
+    // 唯一例外：net11 消费者冒烟需要 SDK 11 编译 net11.0 目标（SDK 10 不携带 net11 ref pack），
+    // 允许带「# 例外：」行内注释的显式 dotnet-version 声明；其余 setup 仍必须读 global.json。
+    var exceptionCount = Regex.Matches(verifyYml, @"dotnet-version:\s*11\.0\.x\s*#\s*例外").Count;
+    if (setupCount != globalJsonCount + exceptionCount)
     {
         Bail("FAIL CI setup-dotnet 未全部读取 global.json");
         return;
