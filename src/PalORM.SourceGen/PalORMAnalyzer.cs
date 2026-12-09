@@ -440,6 +440,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 ? StringComparer.Ordinal
                 : StringComparer.OrdinalIgnoreCase;
             HashSet<string>? assemblyTables = null;
+            // G11：属性级检查的编译级去重集合（闭包持有，随编译生命周期回收）
+            var analyzedProperties = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             startContext.RegisterSymbolAction(ctx =>
             {
                 if (ctx.Symbol is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type) return;
@@ -451,7 +453,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 bool isSupported = SourceGenerationValidation.IsSupportedEntity(type);
                 if (isSupported)
                     AnalyzePrimaryKey(ctx, type);
-                AnalyzeEntityDiagnostics(ctx, type, isSupported, ref assemblyTables, identifierComparer, dialects);
+                AnalyzeEntityDiagnostics(ctx, type, isSupported, ref assemblyTables, identifierComparer, dialects, analyzedProperties);
             }, SymbolKind.NamedType);
         });
 
@@ -960,7 +962,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeEntityDiagnostics(
         SymbolAnalysisContext ctx, INamedTypeSymbol type, bool isSupportedEntity,
         ref HashSet<string>? assemblyTables, StringComparer identifierComparer,
-        DialectSelection dialects)
+        DialectSelection dialects, HashSet<ISymbol> analyzedProperties)
     {
         if (!isSupportedEntity)
         {
@@ -986,7 +988,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         CheckInsertableColumns(ctx, type, mappedProperties);    // PALORM023
         CheckUpdatableColumns(ctx, type, mappedProperties);     // PALORM024
         CheckNullableContext(ctx, type, mappedProperties);      // PALORM036
-        CheckPropertyLevelDiagnostics(ctx, type, mappedProperties, ref assemblyTables, identifierComparer); // PALORM002/003/004/017/019/025/026/027/034/035/037
+        CheckPropertyLevelDiagnostics(ctx, type, mappedProperties, ref assemblyTables, identifierComparer, analyzedProperties); // PALORM002/003/004/017/019/025/026/027/034/035/037
     }
 
     /// <summary>PALORM014：[SoftDelete] 实体必须映射 deleted_at 列。
@@ -1299,12 +1301,18 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// EnumerateMappedProperties 过滤前扫一遍（否则 [NotMapped] 被滤掉检测不到）。</summary>
     private static void CheckPropertyLevelDiagnostics(
         SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties,
-        ref HashSet<string>? assemblyTables, StringComparer identifierComparer)
+        ref HashSet<string>? assemblyTables, StringComparer identifierComparer,
+        HashSet<ISymbol> analyzedProperties)
     {
         CheckNotMappedConflicts(ctx, type);
 
         foreach (var member in mappedProperties)
         {
+            // G11（2026-12-10，P2）：基类属性诊断去重——mappedProperties 沿基类链展开，
+            // 同一基类属性会随每个派生实体重复进入本循环，其自身缺陷（类型/特性非法等）
+            // 因此按派生实体数重复上报。同一编译内同一属性符号只做一次属性级检查。
+            if (!TryBeginPropertyAnalysis(analyzedProperties, member))
+                continue;
             var memberLocation = member.Locations.FirstOrDefault() ?? type.Locations[0];
             // G-01（2026-12-04）：每属性特性集单次物化并向下传参——此前下面 17 个 Check
             // 各自调用 member.GetAttributes()（合计 20 余次），每次都会重建特性数组视图。
@@ -1339,6 +1347,16 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// <summary>PALORM026：[NotMapped] 与映射特性互斥。
     /// 用 type.GetMembers()（非 EnumerateMappedProperties）——后者跳过 [NotMapped] 属性。
     /// 互斥清单见 <see cref="NotMappedConflictAttributes"/>（14 个）。</summary>
+    /// <summary>G11（2026-12-10，P2）：属性级检查的编译级去重——集合由
+    /// CompilationStartAction 闭包持有（分析器字段不得存 per-compilation 数据，RS1008），
+    /// 同一属性符号（单编译内实例唯一）只分析一次：基类属性被 N 个派生实体映射时，
+    /// 其自身缺陷此前按派生实体数重复上报。</summary>
+    private static bool TryBeginPropertyAnalysis(HashSet<ISymbol> analyzed, IPropertySymbol member)
+    {
+        lock (analyzed)
+            return analyzed.Add(member);
+    }
+
     private static void CheckNotMappedConflicts(SymbolAnalysisContext ctx, INamedTypeSymbol type)    {
         // 走基类链，但用 GetMembers 而非 EnumerateMappedProperties——保留 [NotMapped] 属性
         var seen = new HashSet<string>(StringComparer.Ordinal);
