@@ -1646,8 +1646,19 @@ internal static class Program
         _ => 0.75
     };
 
-    /// <summary>迭代数上限——防止极快操作（Build 类亚微秒）在 1s 预算内跑出
-    /// 无意义的十万次迭代（计时循环自身的开销会污染测量）。
+    /// <summary>迭代数上限。实际迭代数 = clamp(计时预算 / 单次耗时, 3, 本上限)，故上限只在
+    /// 「单次耗时 &lt; 预算 ÷ 上限」时成为瓶颈，其余操作由预算先收敛、行为逐字不变。
+    /// <para><b>200 是保护值，不是遗留值（2026-12-09 实测）</b>：曾试图提到 10000 以压低
+    /// <see cref="Measurement.ErrorRatio"/>（标准误 ÷ 均值），用同一操作集跑 200 与 10000 两批对照，
+    /// 结果 <b>反向</b>——81 个可比项里 ErrorRatio &gt; 5% 的从 2 项涨到 23 项。两个机制：</para>
+    /// <list type="number">
+    /// <item>写操作的行集在长循环里耗尽。2000 档只有 2000 行，10000 次迭代后 80% 是命中 0 行的空操作，
+    /// 样本变成「真删 + 空删」双峰分布，SQLite 档中位从 16 µs 掉到 5.4 µs，StdDev 随之被撑大。</item>
+    /// <item>计时窗口拉长到 160 ms 后纳入更多 GC 与调度抖动，20000 档（行集不耗尽）误差率同样从
+    /// 1.4% 升到 7.1%，纯重尾效应。</item>
+    /// </list>
+    /// <para>故压低弱判别力不能靠加迭代数；可行方向是改统计量（中位数或截尾均值替代均值算标准误）
+    /// 或给写操作加逐迭代 prepare，两者都改判定口径，需单独裁决。</para></summary>
     /// <c>BulkDelete</c> 的上限随档位变化，因为它与播种行数成正比（见 <see cref="BulkDeleteRounds"/>）。</summary>
     private static int MaxIterations(string operation, int rows) => operation switch
     {
