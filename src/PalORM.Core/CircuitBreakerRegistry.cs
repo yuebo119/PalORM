@@ -11,14 +11,12 @@ namespace PalORM;
 /// <para><b>敏感信息</b>：P3-8 起键只存连接串的 64 位指纹（FNV-1a），不再驻留连接串原文；
 /// 指纹不写日志、不进异常消息、不参与 ToString 输出。相等语义与原字符串键等价到 2^-64
 /// 碰撞概率（碰撞仅表现为两个不同连接串共享熔断状态）。</para>
-/// <para><b>容量</b>：P3-8 起有界（<see cref="MaxEntries"/>）——多租户按会话连接串轮换时
-/// 原静态字典永不淘汰；满员后插入新键前淘汰一个任意条目。被淘汰的熔断器若仍被在飞执行器
-/// 引用则继续工作，但后续会话会创建新实例（开闸状态重置 = 故障期短暂放行），这是有界
-/// 内存换取的已知取舍；键空间正常情况下远小于上限。</para></summary>
+/// <para><b>容量（S02，2026-12-10 修订）</b>：改为<b>软上限</b>——不再淘汰既有条目（删任一键
+/// 会把活跃熔断状态重置为 Closed，使快速失败窗口失效，比超限更危险）。键空间由
+/// （Provider, 连接指纹, 阈值, 冷却）决定，真实部署远小于任何硬上限；多租户轮换连接串
+/// 时条目数随租户数收敛，无增长失控面。</para></summary>
 internal static class CircuitBreakerRegistry
 {
-    private const int MaxEntries = 4096;
-
     private static readonly ConcurrentDictionary<Key, CircuitBreaker> Breakers = new();
 
     internal static CircuitBreaker GetOrAdd(Type providerType, DbOptions options)
@@ -30,13 +28,10 @@ internal static class CircuitBreakerRegistry
             options.CircuitBreakerResetAfter);
         if (Breakers.TryGetValue(key, out CircuitBreaker? existing))
             return existing;
-        // OPT-13（2026-12-03）：直接枚举 Breakers 取首项移除，消除 Breakers.Keys 的全表锁与 >128KB 拷贝
-        if (Breakers.Count >= MaxEntries)
-        {
-            using IEnumerator<KeyValuePair<Key, CircuitBreaker>> enumerator = Breakers.GetEnumerator();
-            if (enumerator.MoveNext())
-                Breakers.TryRemove(enumerator.Current.Key, out _);
-        }
+        // S02（2026-12-10）：满员不再淘汰既有熔断器——删除任一键会把活跃熔断状态重置为
+        // Closed，使快速失败窗口失效（删除活跃状态比超限更危险）。上限改为软上限：
+        // 键空间由（Provider, 连接指纹, 阈值, 重置期）决定，真实部署远小于 MaxEntries；
+        // 超限的新键照常登记（随连接串变体收敛，无增长失控面）。
         return Breakers.GetOrAdd(
             key,
             static k => new CircuitBreaker(k.Threshold, k.ResetAfter));

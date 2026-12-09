@@ -64,8 +64,20 @@ internal static class CapabilityProbeCache<T>
         }
 
         T value = await probe(ct).ConfigureAwait(false);
+        // S02（2026-12-10）：满员纪律与 BoundedQueryCache/SqlShapeCache 对齐——先淘汰过期条目，
+        // 仍满则拒写（本次探测结果不缓存，下一次重新探测，正确性中性）。
+        // 原实现整体 Clear：临界状态下全部探测重跑（抖动），且把并行测试的其它 T 条目一并清空。
         if (Cache.Count >= MaxEntries)
-            Cache.Clear();
+        {
+            long now = PalORMClock.Now;
+            foreach (KeyValuePair<ulong, ProbeEntry> pair in Cache)
+            {
+                if (now >= pair.Value.ExpiresAtTicks)
+                    Cache.TryRemove(pair.Key, out _);
+            }
+            if (Cache.Count >= MaxEntries)
+                return value;
+        }
         Cache[fingerprint] = new ProbeEntry(value, PalORMClock.Now + ttlMilliseconds);
         NegativeUntil.TryRemove(fingerprint, out _);   // R3：探测成功清除负结果标记
         return value;
