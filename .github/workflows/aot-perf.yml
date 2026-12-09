@@ -65,7 +65,9 @@ jobs:
             - uses: actions/upload-artifact@v4
               with:
                   name: aot-perf-net10
-                  path: artifacts/data
+                  path: |
+                      artifacts/data
+                      artifacts/aot-perf/AotPerf
 
     perf-net11:
         name: AOT Perf (.NET 11, main branch)
@@ -120,4 +122,49 @@ jobs:
             - uses: actions/upload-artifact@v4
               with:
                   name: aot-perf-net11
-                  path: artifacts/data
+                  path: |
+                      artifacts/data
+                      artifacts/aot-perf/AotPerf
+
+    # 同一 runner 内交替运行两个 AOT 二进制，消除跨 runner 的 CPU 型号/频率偏差。
+    # 两个前置 job 提供二进制（AOT 产物静态依赖少，同 ubuntu-24.04 可直接运行）。
+    perf-interleaved:
+        name: AOT Perf interleaved (same runner, both binaries)
+        needs: [perf-net10, perf-net11]
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - name: Report runner hardware
+              run: |
+                  lscpu | grep -E 'Model name|^CPU\(s\)|MHz' || true
+                  free -h
+                  cat /proc/loadavg
+
+            - uses: actions/download-artifact@v4
+              with:
+                  name: aot-perf-net10
+                  path: bin-net10
+
+            - uses: actions/download-artifact@v4
+              with:
+                  name: aot-perf-net11
+                  path: bin-net11
+
+            - name: Prepare binaries
+              run: |
+                  chmod +x bin-net10/AotPerf bin-net11/AotPerf
+                  file bin-net10/AotPerf bin-net11/AotPerf
+
+            - name: Interleaved benchmark (7 rounds, A/B back-to-back)
+              run: |
+                  mkdir -p data
+                  for r in $(seq 1 7); do
+                    ./bin-net10/AotPerf > "data/net10-r${r}.json"
+                    ./bin-net11/AotPerf > "data/net11-r${r}.json"
+                  done
+                  grep -h '"aot"' data/net10-r1.json data/net11-r1.json
+
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: aot-perf-interleaved
+                  path: data
