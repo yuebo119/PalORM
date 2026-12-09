@@ -8,9 +8,12 @@ namespace PalORM.MySql;
 public sealed class MySqlProvider : IDbProvider
 {
     /// <summary>连接判死（2026-11-04，FLT-4；M13 2026-12-03 补 1053 ServerShutdown）：
-    /// 1053 服务端关闭、2006 连接已断、2013 查询中丢失连接、2055 服务器端连接丢失。</summary>
+    /// 1053 服务端关闭、2006 连接已断、2013 查询中丢失连接、2055 服务器端连接丢失。
+    /// <para><b>D05（2026-12-09，P1-26）</b>：并入驱动 <c>IsTransient</c> 语义——连接超时
+    /// 此前不在判据内，一次超时使会话不自愈。transient 重试前重建物理连接是安全上界。</para></summary>
     public static bool IsConnectionFailure(Exception exception)
-        => (exception is MySqlException { Number: 1053 or 2006 or 2013 or 2055 })
+        => (exception is DbException { IsTransient: true })
+            || (exception is MySqlException { Number: 1053 or 2006 or 2013 or 2055 })
             // 连接被杀后驱动抛的是普通 InvalidOperationException（状态 Broken）
             // 连接被杀后读结果集：驱动抛 Number=0 的 MySqlException（无服务端错误码）
             || (exception is MySqlException mysql && mysql.Number == 0
@@ -65,16 +68,23 @@ public sealed class MySqlProvider : IDbProvider
             MySqlConnection.ClearPool(mySqlConnection);
     }
 
-    /// <summary>P2-2：池化空闲会话租出前的轻量探活。</summary>
+    /// <summary>P2-2：池化空闲会话租出前的轻量探活。
+    /// <para><b>D09（2026-12-09，P2）</b>：独立上限 <c>min(commandTimeout, 5s)</c>——CommandTimeout=0
+    /// （无限等待）时黑洞地址可让租出探活无界挂起。</para></summary>
     public static async Task ValidateConnectionAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
         await using DbCommand command = connection.CreateCommand();
-        command.CommandTimeout = commandTimeoutSeconds;
+        command.CommandTimeout = commandTimeoutSeconds > 0
+            ? Math.Min(commandTimeoutSeconds, ValidateTimeoutSeconds)
+            : ValidateTimeoutSeconds;
         command.CommandText = "SELECT 1";
         await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
     }
+
+    /// <summary>D09：池化探活的独立超时上限（秒）。</summary>
+    private const int ValidateTimeoutSeconds = 5;
 
     /// <summary>创建连接并把 <see cref="DbOptions"/> 池配置映射到 MySqlConnector 连接串:
     /// MaximumPoolSize / ConnectionIdleTimeout(秒)/ ConnectionLifeTime(分钟换算为秒);

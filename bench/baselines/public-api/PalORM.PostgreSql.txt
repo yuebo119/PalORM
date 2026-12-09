@@ -1,5 +1,6 @@
 E:PalORM.PostgreSql.PgNotificationListener|OnError
 E:PalORM.PostgreSql.PgNotificationListener|OnNotification
+E:PalORM.PostgreSql.PgNotificationListener|Reconnected
 I:PalORM.PostgreSql.PgNotificationListener|System.IAsyncDisposable
 I:PalORM.PostgreSql.PostgreSqlProvider|PalORM.IDbProvider
 M:PalORM.PostgreSql.AdvisoryLockExtensions|AcquireXactLockAsync(PalORM.DataSession`1[[PalORM.PostgreSql.PostgreSqlProvider, PalORM.PostgreSql]], System.Int32, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask|static

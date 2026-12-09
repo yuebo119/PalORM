@@ -242,19 +242,24 @@ internal static class MySqlBulkCopyInserter
             allColumns, layout.PrimaryKeyPrefixLength);
         MySqlBulkCopyResult result = await bulk.WriteToServerAsync(reader, ct).ConfigureAwait(false);
         // ITM-709(r20)：驱动文档明示"MySqlBulkCopy 用户应检查 Warnings 为非空，
-        // 否则可能因数据类型转换失败静默丢数据"。当前只取行数会把"截断/转换失败"
-        // 报成成功——非空即显式失败，避免静默数据损坏。
-        if (result.Warnings.Count > 0)
+        // D12（2026-12-09，P2）：按级别分级——只有 Error 级中止（Note/Warning 是 MySQL
+        // 正常路径的常见输出，如 "Records: N" 计数 Note；任意非致命提示杀掉整批过严）。
+        // Error 级仍显式失败，防静默数据损坏（ITM-709 原意保留）。
+        // 行数上界：驱动在失败批内部是否写过部分行不可知，维持"批语句级原子"假设
+        // （LOAD DATA 单语句原子）——失败批计零行，已写入行数由 BatchRange 精确给出。
+        MySqlError? fatalWarning = System.Linq.Enumerable.FirstOrDefault(
+            result.Warnings,
+            static warning => string.Equals(warning.Level, "Error", StringComparison.OrdinalIgnoreCase));
+        if (fatalWarning is not null)
         {
-            // ITM-777(r21)：不回显 Warnings[0].Message 原文——MySQL 1366 等告警内嵌
-            // 被拒原始值（"Incorrect integer value: '<value>'"），若该列是 [SensitiveData]，
-            // 真实值会随异常消息进日志（掩码只作用于参数面，不覆盖此路径）。
-            // 只报数量/错误码/Level，内容留给调用方按需自查。
-            var first = result.Warnings[0];
+            // ITM-777(r21)：不回显 Message 原文——MySQL 1366 等告警内嵌被拒原始值
+            //（"Incorrect integer value: '<value>'"），若该列是 [SensitiveData]，真实值
+            // 会随异常消息进日志（掩码只作用于参数面，不覆盖此路径）。只报数量/错误码/Level。
             throw new InvalidOperationException(
-                $"MySqlBulkCopy reported {result.Warnings.Count} warning(s); data may have been " +
-                $"truncated or converted incorrectly. First warning: ErrorCode={first.ErrorCode}, Level={first.Level} " +
-                "(message content redacted to avoid echoing rejected values).");
+                $"MySqlBulkCopy reported {result.Warnings.Count} warning(s) including an Error-level entry; "
+                + "data may have been truncated or converted incorrectly. "
+                + $"First error: ErrorCode={fatalWarning.ErrorCode}, Level={fatalWarning.Level} "
+                + "(message content redacted to avoid echoing rejected values).");
         }
         // ITM-656(r4)：MySqlConnector 服务端不报行数时返 -1——规范化为本批实体数
         long inserted = result.RowsInserted;

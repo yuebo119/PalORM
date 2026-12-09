@@ -42,6 +42,8 @@ public sealed class SqliteProvider : IDbProvider
         // C3：连接模式解析缓存在此初始化（不得用字段初始化器——见字段 doc 的形态约束）。
         ConnectionModeCache = new();
         InitializedHandles = [];
+        // D11：后台 optimize 的每库调度标记（同上，字段初始化器会破坏 beforefieldinit）。
+        OptimizeIssued = new();
     }
 
     /// <summary>Provider 名称:SQLite。</summary>
@@ -57,8 +59,11 @@ public sealed class SqliteProvider : IDbProvider
     /// <see cref="InitializeSqliteNativeBundle"/>（ModuleInitializer）内一次性赋值——
     /// 其"模块任何代码执行前恰好一次"的语义保证使用点就绪。</para></summary>
     private const int MaxConnectionModeCacheEntries = 64;
+    /// <summary>D06（2026-12-09，P2）：键改连接串 64 位指纹（原以连接串原文为键——含
+    /// SQLite3MC 密码键的连接串以明文常驻进程堆）。指纹碰撞只表现为共享解析结果
+    /// （解析是连接串的纯函数，同 PG/MySQL 改写缓存口径）。</summary>
     private static System.Collections.Concurrent.ConcurrentDictionary<
-        string, (bool IsInMemory, bool IsReadOnly, bool IsPooled)>? ConnectionModeCache;
+        ulong, (bool IsInMemory, bool IsReadOnly, bool IsPooled)>? ConnectionModeCache;
 
     /// <summary>已完整执行过初始化 PRAGMA 的原生句柄（键 = <see cref="SqliteConnection.Handle"/>）。
     /// <para>Microsoft.Data.Sqlite 默认池化：连接归还后原生句柄留在池中，下次 Open 取回同一句柄，
@@ -174,16 +179,27 @@ public sealed class SqliteProvider : IDbProvider
             command.CommandText = isInMemory || isReadOnly ? PragmaNarrow : PragmaFileDb;
             command.ExecuteNonQuery();
         }
+        // D11（2026-12-09，P2）：PRAGMA optimize 从"每物理句柄首开"降为"每数据库文件一次"
+        // （进程内指纹集合）——大库多句柄场景不再重复付统计刷新。后台化裁决为不做：
+        // 后台独立连接会与业务会话的 PRAGMA/写查询竞争 SQLite 写锁（实测并行测试 flake），
+        // 并发正确性风险高于首开延迟收益（方案 §10.1 风险表同口径）。
         if (!isInMemory && !isReadOnly)
-            TryRunOptimizeSync(connection);
+            TryRunOptimizeOnce(connection);
         if (handle is not null)
         {
             InitializedHandles!.AddOrUpdate(handle, new HandleState());
         }
     }
 
-    private static void TryRunOptimizeSync(DbConnection connection)
+    /// <summary>D11：已执行过 optimize 的连接串指纹（每库一次；形态约束同
+    /// <see cref="ConnectionModeCache"/>——ModuleInitializer 内赋值保持 beforefieldinit）。</summary>
+    private static System.Collections.Concurrent.ConcurrentDictionary<ulong, byte>? OptimizeIssued;
+
+    private static void TryRunOptimizeOnce(DbConnection connection)
     {
+        ulong libraryKey = ConnectionStringFingerprint.Compute(connection.ConnectionString);
+        if (!OptimizeIssued!.TryAdd(libraryKey, 0))
+            return;
         try
         {
             using DbCommand opt = connection.CreateCommand();
@@ -196,8 +212,11 @@ public sealed class SqliteProvider : IDbProvider
         }
     }
 
-    private static async Task TryRunOptimizeAsync(DbConnection connection, CancellationToken ct)
+    private static async Task TryRunOptimizeOnceAsync(DbConnection connection, CancellationToken ct)
     {
+        ulong libraryKey = ConnectionStringFingerprint.Compute(connection.ConnectionString);
+        if (!OptimizeIssued!.TryAdd(libraryKey, 0))
+            return;
         try
         {
             await using DbCommand opt = connection.CreateCommand();
@@ -206,7 +225,7 @@ public sealed class SqliteProvider : IDbProvider
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
         {
-            // H23：并发首开 SQLITE_BUSY(5)/LOCKED(6) 或只读 SQLITE_READONLY(8) 时降级跳过
+            // H23：BUSY/LOCKED/READONLY 降级跳过
         }
     }
 
@@ -274,7 +293,7 @@ public sealed class SqliteProvider : IDbProvider
         command.CommandText = isInMemory || isReadOnly ? PragmaNarrow : PragmaFileDb;
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         if (!isInMemory && !isReadOnly)
-            await TryRunOptimizeAsync(connection, ct).ConfigureAwait(false);
+            await TryRunOptimizeOnceAsync(connection, ct).ConfigureAwait(false);   // D11：每数据库文件一次
         // 只在整组成功后登记——中途失败的句柄下次仍走完整路径
         if (handle is not null)
             InitializedHandles!.AddOrUpdate(handle, new HandleState());
@@ -302,9 +321,11 @@ public sealed class SqliteProvider : IDbProvider
     private static (bool IsInMemory, bool IsReadOnly, bool IsPooled) ResolveConnectionMode(string connectionString)
     {
         // ModuleInitializer 保证非 null（见字段 doc 的形态约束）。
-        System.Collections.Concurrent.ConcurrentDictionary<string, (bool IsInMemory, bool IsReadOnly, bool IsPooled)> modeCache =
+        System.Collections.Concurrent.ConcurrentDictionary<ulong, (bool IsInMemory, bool IsReadOnly, bool IsPooled)> modeCache =
             ConnectionModeCache!;
-        if (modeCache.TryGetValue(connectionString, out (bool IsInMemory, bool IsReadOnly, bool IsPooled) cachedMode))
+        // D06：键 = 连接串指纹（明文不入静态字典）
+        ulong cacheKey = ConnectionStringFingerprint.Compute(connectionString);
+        if (modeCache.TryGetValue(cacheKey, out (bool IsInMemory, bool IsReadOnly, bool IsPooled) cachedMode))
             return cachedMode;
 
         (bool IsInMemory, bool IsReadOnly, bool IsPooled) mode;
@@ -339,7 +360,7 @@ public sealed class SqliteProvider : IDbProvider
             mode = (false, false, false);
         }
         if (modeCache.Count < MaxConnectionModeCacheEntries)
-            modeCache.TryAdd(connectionString, mode);
+            modeCache.TryAdd(cacheKey, mode);
         return mode;
     }
 

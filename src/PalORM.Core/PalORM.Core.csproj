@@ -31,6 +31,9 @@
     <!-- PG Provider 的 COPY 批超时 CTS 走 PooledCts 租借池（G7，2026-10-13 五轮微项包：
          F5 的 A3 纪律在 Provider 侧的补全），与 MySQL 同属一体发布的方言 Provider。 -->
     <InternalsVisibleTo Include="PalORM.PostgreSql" />
+    <!-- D06（2026-12-09）：SQLite 连接模式缓存键改连接串指纹——复用 Core 的
+         ConnectionStringFingerprint 单一实现（防两份 FNV-1a 漂移，与 PG/MySQL 同口径）。 -->
+    <InternalsVisibleTo Include="PalORM.Sqlite" />
     <!-- PerfHub 统一性能测试运行器：需复用调用方已打开的连接（避免建连口径不一致
          污染 ORM/地板比值，见 .ai/lessons.md B76），故需访问 internal ctor。 -->
     <InternalsVisibleTo Include="PalORM.PerfHub" />

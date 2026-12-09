@@ -32,8 +32,12 @@ public sealed class PgNotificationListenerTests
         await Assert.That(recovered.DisposeCount).IsEqualTo(1);
     }
 
+    /// <summary>D08（2026-12-09，P2）：请求级 ct 只约束 StartAsync 的等待阶段——取消后
+    /// 调用方收到 OCE，但监听生命周期不受影响（连接仍在 Open 等待中，未释放）。
+    /// 生命周期由 StopAsync/Dispose 控制（await using 收口时取消 owner 并释放连接）。
+    /// 修复前：ct 被链接进生命周期，取消即终止监听并释放连接。</summary>
     [Test]
-    public async Task StartAsync_Cancellation_PropagatesAndDisposesConnection()
+    public async Task StartAsync_Cancellation_OnlyStopsWaiting_NotTheListener()
     {
         var connection = new FakePgNotificationConnection { BlockOpen = true };
         await using var listener = new PgNotificationListener(
@@ -47,7 +51,8 @@ public sealed class PgNotificationListenerTests
         await cancellation.CancelAsync();
 
         await Assert.ThrowsAsync<OperationCanceledException>(async () => await start);
-        await Assert.That(connection.DisposeCount).IsEqualTo(1);
+        // 监听未终止：连接未被释放（Open 仍挂起，等生命周期令牌）
+        await Assert.That(connection.DisposeCount).IsEqualTo(0);
     }
 
     [Test]

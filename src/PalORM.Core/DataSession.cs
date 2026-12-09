@@ -1262,6 +1262,18 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
         try
         {
+            // D01/F02 交互（2026-12-10 修正）：MySQL 的 COM_RESET_CONNECTION 释放服务端语句但
+            // 不清 MySqlConnector 的客户端 prepared 映射——而 MySqlConnector 的连接池复用
+            // **连接对象**本身：复位后对象归还池、下一逻辑会话复用它，Prepare 命中旧映射发
+            // 已释放的 statement id（1243，真库测试实测复现 "Unknown prepared statement handler"）。
+            // 对不保留预编译的 Provider（MySQL），释放路径不执行复位——直接清池销毁脏对象，
+            // 下一次建连付一次重建（正确性优先；PG 的 RESET ALL 不销毁语句，原地复位安全）。
+            if (!TProvider.PreservesPreparedStatementsOnReset)
+            {
+                TProvider.ClearPool(_conn);
+                Volatile.Write(ref _connectionStateMayBeDirty, 0);
+                return null;
+            }
             await TProvider.ResetConnectionStateAsync(
                 _conn, ResolveSessionSetupTimeoutSeconds(), CancellationToken.None).ConfigureAwait(false);
             Volatile.Write(ref _connectionStateMayBeDirty, 0);

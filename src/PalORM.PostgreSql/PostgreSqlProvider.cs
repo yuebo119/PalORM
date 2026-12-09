@@ -16,9 +16,14 @@ namespace PalORM.PostgreSql;
 public sealed class PostgreSqlProvider : IDbProvider
 {
     /// <summary>连接判死（2026-11-04，FLT-4；M13 2026-12-03 补全）：57P01/57P02/57P03 = 管理命令终止、
-    /// 后端崩溃、无法连接；另覆盖 SqlState == null 时的底层 IOException/SocketException 断线。</summary>
+    /// 后端崩溃、无法连接；另覆盖 SqlState == null 时的底层 IOException/SocketException 断线。
+    /// <para><b>D05（2026-12-09，P1-26）</b>：并入驱动 <c>IsTransient</c> 语义——连接超时
+    /// （<c>NpgsqlException.IsTransient</c>）此前不在判据内，一次超时使 NOTIFY 监听永久终止、
+    /// DataSession 不自愈。transient 错误重试前重建物理连接是安全的上界（死锁等也走重建，
+    /// 略贵但正确）。</para></summary>
     public static bool IsConnectionFailure(Exception exception)
-        => (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" or "57P05" or "08003" or "08006" })
+        => (exception is DbException { IsTransient: true })
+            || (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" or "57P05" or "08003" or "08006" })
             || (exception is NpgsqlException { SqlState: null } npg
                 && (npg.InnerException is System.IO.IOException or System.Net.Sockets.SocketException
                     || npg.Message.Contains("Reading as fast as possible", System.StringComparison.Ordinal)
@@ -77,16 +82,24 @@ public sealed class PostgreSqlProvider : IDbProvider
             NpgsqlConnection.ClearPool(npgsqlConnection);
     }
 
-    /// <summary>P2-2：池化空闲会话租出前的轻量探活。</summary>
+    /// <summary>P2-2：池化空闲会话租出前的轻量探活。
+    /// <para><b>D09（2026-12-09，P2）</b>：独立上限 <c>min(commandTimeout, 5s)</c>——原实现
+    /// 透传 CommandTimeout，配置为 0（ADO.NET 无限等待）时黑洞地址/半开连接可让租出探活
+    /// 无界挂起。</para></summary>
     public static async Task ValidateConnectionAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
         await using DbCommand command = connection.CreateCommand();
-        command.CommandTimeout = commandTimeoutSeconds;
+        command.CommandTimeout = commandTimeoutSeconds > 0
+            ? Math.Min(commandTimeoutSeconds, ValidateTimeoutSeconds)
+            : ValidateTimeoutSeconds;
         command.CommandText = "SELECT 1";
         await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
     }
+
+    /// <summary>D09：池化探活的独立超时上限（秒）。</summary>
+    private const int ValidateTimeoutSeconds = 5;
 
     /// <summary>创建连接并把 <see cref="DbOptions"/> 池配置映射到 Npgsql 连接串:
     /// MaxPoolSize / ConnectionIdleLifetime(秒)/ ConnectionLifetime(分钟换算为秒,checked 防溢出)。
@@ -148,7 +161,12 @@ public sealed class PostgreSqlProvider : IDbProvider
             int PoolLifetimeMinutes, int PrepareCacheSize, int PrepareThreshold), string>
         RewrittenConnectionStringCache = new();
 
-    /// <summary>PG-6/D21：改写缓存容量上限——多租户连接串变体数封顶（含凭据副本的常驻量随之封顶）。</summary>
+    /// <summary>PG-6/D21：改写缓存容量上限——多租户连接串变体数封顶（含凭据副本的常驻量随之封顶）。
+    /// <para><b>D07（2026-12-09，P2）裁决</b>：值含完整连接串（含密码）副本——方案给出两条路径
+    /// "改存结构化状态重建"或"明确接受并修正注释"，此处选后者：结构化重建需每会话重新解析
+    /// 连接串（+12µs/会话），缓存初衷（PG-6 实测解析占会话税近半）丧失；键已是指纹（明文不入键），
+    /// 值副本数由本上限封顶（256）。<b>最终解是 M04（DataSource 化）删除本缓存</b>——届时
+    /// 凭据副本与 Keys 扫描一并消失；M04 受 AOT 矩阵复测门禁约束（方案 §1.4）。</para></summary>
     private const int RewrittenCacheCapacity = 256;
 
     /// <summary>PG-6：连接串旋钮改写的实际逻辑（从 CreateConnection 原样抽出，逻辑零变更）。</summary>
@@ -316,7 +334,13 @@ public sealed class PostgreSqlProvider : IDbProvider
         NormalizeParameterCollection(command.Parameters);
     }
 
-    /// <summary>OPT-9（2026-12-03）：PG 零装箱强类型参数创建（JIT 编译期按 typeof(T) 折叠分支）。</summary>
+    /// <summary>OPT-9（2026-12-03）：PG 零装箱强类型参数创建（JIT 编译期按 typeof(T) 折叠分支）。
+    /// <para><b>D03（2026-12-09，P1-24）</b>：null 语义按 Npgsql 实测修正——<c>NpgsqlParameter&lt;T&gt;</c>
+    /// 接受 null（TypedValue = null）但<b>拒绝</b> <c>DBNull.Value</c>（InvalidCastException）。
+    /// 原实现在 null 时构造非泛型 <c>NpgsqlParameter(name, DBNull.Value)</c>：编译查询传 null
+    /// 即崩，且 `SetParameterValue&lt;T&gt;` 的泛型类型判断因参数类型不匹配而失效。
+    /// 现在所有分支返回与 T 匹配的泛型参数，null 走 <c>TypedValue = default</c>；
+    /// <c>DateTime?</c> 非空也保持 <c>NpgsqlParameter&lt;DateTime?&gt;</c>（同因）。</para></summary>
     public static DbParameter? CreateTypedParameter<T>(string name, T value)
     {
         if (typeof(T) == typeof(DateTime))
@@ -327,12 +351,10 @@ public sealed class PostgreSqlProvider : IDbProvider
         if (typeof(T) == typeof(DateTime?))
         {
             DateTime? ndt = System.Runtime.CompilerServices.Unsafe.As<T, DateTime?>(ref value);
-            return ndt.HasValue
-                ? new NpgsqlParameter<DateTime>(name, NormalizeDateTimeValue(ndt.Value))
-                : new NpgsqlParameter(name, DBNull.Value);
+            return new NpgsqlParameter<DateTime?>(
+                name, ndt.HasValue ? NormalizeDateTimeValue(ndt.Value) : null);
         }
-        if (value is null)
-            return new NpgsqlParameter(name, DBNull.Value);
+        // D03：引用类型/可空类型 null → TypedValue = default(T)（= null），不写 DBNull
         return new NpgsqlParameter<T>(name, value);
     }
 
@@ -1024,7 +1046,12 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// <para><b>PG-4（2026-09-26）</b>：每列 NpgsqlDbType 由 <paramref name="columnTypes"/>
     /// 每次调用采样一次后传入——类型是列属性不是单元格值属性，原每单元格读
     /// <c>NpgsqlParameter.NpgsqlDbType</c> getter（探针：设 DbType 后仍 31ns/次，20000 行 × 13 列
-    /// ≈ 8ms，占 COPY 路径剩余耗时约四分之一）。</para></summary>
+    /// ≈ 8ms，占 COPY 路径剩余耗时约四分之一）。</para>
+    /// <para><b>D10（2026-12-09，P2）</b>：保留同步写在裁决时明确取舍——<b>行内不可中断</b>：
+    /// 取消/CommandTimeout 只在行边界检查（每列 2~8ns 的同步缓冲区写入不可取消，改 async
+    /// 会重新引入每列状态机，PROV-002 已证劣）。单行写入是 CPU 密集的内存拷贝，无真实 I/O
+    /// 等待；黑洞网络下的阻塞发生在首行/末行 flush（StartRowAsync/CompleteAsync 的异步面），
+    /// 不在本方法内。行内唯一可中断点在 <paramref name="ct"/> 检查之后的行边界。</para></summary>
     private static void WriteRow(
         NpgsqlBinaryImporter importer, DbCommand rowCommand, DbParameter[]? pool,
         NpgsqlDbType[] columnTypes, int columnCount, CancellationToken ct)

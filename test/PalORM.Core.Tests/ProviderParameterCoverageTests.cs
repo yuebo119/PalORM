@@ -30,27 +30,32 @@ public sealed class ProviderParameterCoverageTests
         await Assert.That(typed.TypedValue).IsEqualTo(local.ToUniversalTime());
     }
 
-    /// <summary>DateTime? 参数：有值走归一，null 落 DBNull。</summary>
+    /// <summary>DateTime? 参数：有值走归一，null 写 TypedValue = null。
+    /// D03（2026-12-09）：null 不再构造非泛型 DBNull 参数——NpgsqlParameter&lt;T&gt; 接受 null
+    /// 但拒绝 DBNull；泛型类型与 T 一致也是 SetParameterValue 类型判断的前提。</summary>
     [Test]
     public async Task PgCreateTypedParameter_NullableDateTime_HandlesBothBranches()
     {
         DateTime? hasValue = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
         DbParameter withValue = PostgreSqlProvider.CreateTypedParameter("p", hasValue)!;
-        await Assert.That(((NpgsqlParameter<DateTime>)withValue).TypedValue)
-            .IsEqualTo(hasValue.Value);
+        var typedWithValue = (NpgsqlParameter<DateTime?>)withValue;
+        await Assert.That(typedWithValue.TypedValue).IsEqualTo(hasValue);
 
         DateTime? noValue = null;
         DbParameter withNull = PostgreSqlProvider.CreateTypedParameter("p", noValue)!;
-        await Assert.That(withNull.Value).IsEqualTo(DBNull.Value);
+        var typedWithNull = (NpgsqlParameter<DateTime?>)withNull;
+        await Assert.That(typedWithNull.TypedValue).IsNull();
     }
 
-    /// <summary>引用类型 null：DBNull；普通值：NpgsqlParameter&lt;T&gt;。</summary>
+    /// <summary>引用类型 null：NpgsqlParameter&lt;T&gt; 且 TypedValue = null；普通值：NpgsqlParameter&lt;T&gt;。
+    /// D03（2026-12-09）：null 不再落 DBNull（驱动拒绝）——所有分支返回与 T 匹配的泛型参数。</summary>
     [Test]
     public async Task PgCreateTypedParameter_NullAndPlainValue_MapAsDocumented()
     {
         string? nullString = null;
         DbParameter nullParam = PostgreSqlProvider.CreateTypedParameter("p", nullString)!;
-        await Assert.That(nullParam.Value).IsEqualTo(DBNull.Value);
+        var typedNull = (NpgsqlParameter<string>)nullParam;
+        await Assert.That(typedNull.TypedValue).IsNull();
 
         DbParameter intParam = PostgreSqlProvider.CreateTypedParameter("p", 7L)!;
         await Assert.That(intParam).IsAssignableTo<NpgsqlParameter<long>>();
