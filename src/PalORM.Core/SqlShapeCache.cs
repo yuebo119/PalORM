@@ -61,6 +61,10 @@ internal static class SqlShapeCache
     // ITM-807①（r23 实修）：EntityType 参与键——SELECT 列清单由注册表的 (Type, Dialect)
     // 唯一决定而不在子句序列内，缺此维度时同 [Table] 名两实体的零子句查询互相复用条目，
     // 按 ordinal 物化静默串列（Type 引用相等即可判别；同表名多实体是合法形态）。
+    // S08a（2026-12-10）：末两参为语句种类维度——
+    // BuildKind：0=SELECT、1=COUNT、2=聚合、3=Any（四种语句共享桶哈希，靠本字段区分，
+    //            同 WHERE 的 SELECT 与 COUNT 不得互串）；
+    // AggregateSpec：聚合函数与列的复合键（如 "SUM:Amount"），COUNT/Any/Select 为 null。
     internal readonly record struct ShapeFields(
         SqlDialect Dialect,
         bool SplitQuery,
@@ -70,7 +74,9 @@ internal static class SqlShapeCache
         string? CteName,
         int TakeLiteral,
         System.Type EntityType,
-        int ParameterCount = 0);
+        int ParameterCount = 0,
+        byte BuildKind = 0,
+        string? AggregateSpec = null);
 
     internal sealed record SqlShapeEntry(
         string[] SqlSequence,

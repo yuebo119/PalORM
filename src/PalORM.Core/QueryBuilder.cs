@@ -1370,6 +1370,14 @@ public struct QueryBuilder<T> where T : class, new()
             throw new InvalidOperationException(
                 "This builder has Set() clauses; COUNT would silently discard them. " +
                 "Use ExecuteNonQueryAsync for UPDATE, or remove Set() for COUNT/paging.");
+        // S08a（2026-12-10）：COUNT SQL 接入形状缓存（BuildKind=1）——与 SELECT 共享桶哈希、
+        // 靠 BuildKind 区分；命中核对含子句序列与字段包，碰撞只回落重建不产出错误 SQL。
+        var countFields = new SqlShapeCache.ShapeFields(
+            _dialect, _splitQuery, HasTake: false, HasSkip: false,
+            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount, BuildKind: 1);
+        int countHash = ComputeShapeHash(literalTake: 0);
+        if (SqlShapeCache.FindMatch(countHash, _clauseChain, countFields) is { } cachedCountSql)
+            return cachedCountSql;
         var sb = new ValueStringBuilder(stackalloc char[384]);
         try
         {
@@ -1386,7 +1394,10 @@ public struct QueryBuilder<T> where T : class, new()
             // 后 ToPageAsync 的页查询生效而 Total 虚高（Raw 在 BuildSql 中位于 Having/OrderBy 后）。
             AppendClauses(ref sb, QueryClauseKind.Raw);
             sb.Append(") AS count_source");
-            sb.TrimEnd(); return sb.ToString();
+            sb.TrimEnd();
+            string builtCountSql = sb.ToString();
+            SqlShapeCache.Add(countHash, MaterializeClauses(), countFields, builtCountSql);
+            return builtCountSql;
         }
         finally { sb.Dispose(); }  // 构建中途异常时归还池数组；ToString 已释放则为幂等 no-op
     }
@@ -1398,6 +1409,14 @@ public struct QueryBuilder<T> where T : class, new()
     internal string BuildAggregateSql(string function, string? propertyName)
     {
         ThrowIfAggregateUnsupported();
+        // S08a（2026-12-10）：聚合 SQL 接入形状缓存（BuildKind=2，函数+列进 AggregateSpec）
+        var aggregateFields = new SqlShapeCache.ShapeFields(
+            _dialect, _splitQuery, HasTake: false, HasSkip: false,
+            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount,
+            BuildKind: 2, AggregateSpec: function + ":" + (propertyName ?? ""));
+        int aggregateHash = ComputeShapeHash(literalTake: 0);
+        if (SqlShapeCache.FindMatch(aggregateHash, _clauseChain, aggregateFields) is { } cachedAggregateSql)
+            return cachedAggregateSql;
         var sb = new ValueStringBuilder(stackalloc char[384]);
         try
         {
@@ -1424,7 +1443,10 @@ public struct QueryBuilder<T> where T : class, new()
             AppendWhereSection(ref sb);
             AppendClauses(ref sb, QueryClauseKind.Raw);
             sb.Append(") AS agg_source");
-            sb.TrimEnd(); return sb.ToString();
+            sb.TrimEnd();
+            string builtAggregateSql = sb.ToString();
+            SqlShapeCache.Add(aggregateHash, MaterializeClauses(), aggregateFields, builtAggregateSql);
+            return builtAggregateSql;
         }
         finally { sb.Dispose(); }
     }
@@ -1433,6 +1455,13 @@ public struct QueryBuilder<T> where T : class, new()
     internal string BuildAnySql()
     {
         ThrowIfAggregateUnsupported();
+        // S08a（2026-12-10）：Any SQL 接入形状缓存（BuildKind=3）
+        var anyFields = new SqlShapeCache.ShapeFields(
+            _dialect, _splitQuery, HasTake: false, HasSkip: false,
+            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount, BuildKind: 3);
+        int anyHash = ComputeShapeHash(literalTake: 0);
+        if (SqlShapeCache.FindMatch(anyHash, _clauseChain, anyFields) is { } cachedAnySql)
+            return cachedAnySql;
         var sb = new ValueStringBuilder(stackalloc char[256]);
         try
         {
@@ -1443,7 +1472,10 @@ public struct QueryBuilder<T> where T : class, new()
             AppendWhereSection(ref sb);
             AppendClauses(ref sb, QueryClauseKind.Raw);
             sb.Append(" LIMIT 1");
-            sb.TrimEnd(); return sb.ToString();
+            sb.TrimEnd();
+            string builtAnySql = sb.ToString();
+            SqlShapeCache.Add(anyHash, MaterializeClauses(), anyFields, builtAnySql);
+            return builtAnySql;
         }
         finally { sb.Dispose(); }
     }
