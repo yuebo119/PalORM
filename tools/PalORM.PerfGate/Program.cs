@@ -62,6 +62,7 @@ internal static class Program
                 "check-index" => CheckIndex(CommandLine.Parse(args[1..])),
                 "record-l0" => RecordL0(CommandLine.Parse(args[1..])),
                 "check-l0" => CheckL0(CommandLine.Parse(args[1..])),
+                "self-check" => IndexGate.SelfCheck(),
                 "tables" => Tables(CommandLine.Parse(args[1..])),
                 _ => Fail($"未知子命令: {args[0]}"),
             };
@@ -105,6 +106,8 @@ internal static class Program
         Console.WriteLine("         （L0 快线基线：只取 verify-l0 子集批次，记录比值与 PalORM 分配）");
         Console.WriteLine("  check-l0 --baseline <基线路径> [--results <结果库目录>]");
         Console.WriteLine("         （判定最新 verify-l0 批次：比值 +30% / 分配 +20% 超限即失败；三方言缺一即失败）");
+        Console.WriteLine("  self-check");
+        Console.WriteLine("         （判定逻辑自检：噪声水位两口径、三分类、判定入口、端到端注入；无参、失败 exit 1）");
     }
 
     /// <summary>结果库索引（规范 v2 §6）：默认目录与默认输出都可被命令行覆盖。</summary>
