@@ -48,6 +48,26 @@ internal static class FormattableSqlFormatter
     /// <c>SqlShapeCache</c> 同纪律）。并发窗口下可略超上限，偏差量为并发 Add 数，无害。</summary>
     private static int _shapeCacheCount;
 
+    /// <summary>S04（2026-12-10）：满员拒写计数（同 SqlShapeCache 纪律）——指标
+    /// <c>palorm.cache.format.rejections</c> 与测试读数。</summary>
+    private static long _rejections;
+
+    private static readonly System.Diagnostics.Metrics.Counter<long> _rejectionCounter =
+        PalORMMetrics.Meter.CreateCounter<long>(
+            "palorm.cache.format.rejections",
+            description: "Formattable SQL cache writes rejected because the entry limit was reached");
+
+    /// <summary>S04：进程内累计拒绝次数（测试观测点）。</summary>
+    internal static long RejectionsForTests => System.Threading.Volatile.Read(ref _rejections);
+
+    /// <summary>S04：清空形状缓存与计数（测试隔离专用，非线程安全）。</summary>
+    internal static void ClearForTests()
+    {
+        ShapeCache.Clear();
+        System.Threading.Volatile.Write(ref _shapeCacheCount, 0);
+        System.Threading.Volatile.Write(ref _rejections, 0);
+    }
+
     /// <summary>带形状缓存的格式化入口——QueryBuilder 热路径经此调用。
     /// P2-11：方言进键（MySQL 反斜杠转义改变引号状态机输出）。</summary>
     internal static string FormatCached(string format, int baseIndex, int argumentCount, SqlDialect dialect)
@@ -61,7 +81,12 @@ internal static class FormattableSqlFormatter
         if (ShapeCache.TryGetValue(key, out string? cached)) return cached;
         string built = BuildClauseValue(key);
         if (System.Threading.Volatile.Read(ref _shapeCacheCount) >= MaxEntries)
-            return built;   // 满员拒写：此后逐次重建，正确性不受影响
+        {
+            // S04（2026-12-10）：满员拒写计数——新形状逐次重建，既有条目继续命中
+            System.Threading.Interlocked.Increment(ref _rejections);
+            _rejectionCounter.Add(1);
+            return built;
+        }
         if (ShapeCache.TryAdd(key, built))
             System.Threading.Interlocked.Increment(ref _shapeCacheCount);
         return built;

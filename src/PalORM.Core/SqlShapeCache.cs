@@ -32,6 +32,19 @@ internal static class SqlShapeCache
 
     private static int _totalEntries;
 
+    /// <summary>S04（2026-12-10）：满员拒写计数——拒写本身是正确性中性的（新形状逐次重建），
+    /// 但"长期进程里一直拒写"意味着形状集已超上限（无界形状源回归的早期信号）。可经
+    /// Meter 指标 <c>palorm.cache.shape.rejections</c> 或测试读数观测。</summary>
+    private static long _rejections;
+
+    private static readonly System.Diagnostics.Metrics.Counter<long> _rejectionCounter =
+        PalORMMetrics.Meter.CreateCounter<long>(
+            "palorm.cache.shape.rejections",
+            description: "SQL shape cache writes rejected because the entry limit was reached");
+
+    /// <summary>S04：进程内累计拒绝次数（测试观测点）。</summary>
+    internal static long RejectionsForTests => Volatile.Read(ref _rejections);
+
     /// <summary>形状中"子句序列之外"的字段——全部参与键与核对。
     /// <para><b>Dialect 必须在内</b>：SELECT 列清单的引用符随方言不同（PG 双引号 / MySQL 反引号），
     /// 而用户手写的 WHERE 子句文本跨方言可能完全相同（无引用符差异）——缺方言会让
@@ -118,7 +131,13 @@ internal static class SqlShapeCache
         // 容量纪律（审计 A1）：满则拒写。被拒的形状此后逐次重建——行为等同于缓存不存在，
         // 正确性不受影响；动态 Tag/Raw 值等残余无界源由此兜底。
         // A5：先判容量再建桶——满员后不得为被拒的新形状留下空桶（桶表本身无上限）。
-        if (Volatile.Read(ref _totalEntries) >= MaxEntries) return;
+        // S04（2026-12-10）：拒写计数（指标 + 测试读数）——满员后持续拒写是无界形状源的信号。
+        if (Volatile.Read(ref _totalEntries) >= MaxEntries)
+        {
+            System.Threading.Interlocked.Increment(ref _rejections);
+            _rejectionCounter.Add(1);
+            return;
+        }
 
         var sequence = new string[clauses.Count];
         var kindSequence = new QueryClauseKind[clauses.Count];
@@ -172,11 +191,13 @@ internal static class SqlShapeCache
         }
     }
 
-    /// <summary>清空全部条目——测试隔离专用（非线程安全，仅测试单线程调用；与 CacheStore.Clear 同纪律）。</summary>
+    /// <summary>清空全部条目——测试隔离专用（非线程安全，仅测试单线程调用；与 CacheStore.Clear 同纪律）。
+    /// S04：拒绝计数一并清零，保证测试读数不受前序用例污染。</summary>
     internal static void Clear()
     {
         Buckets.Clear();
         Volatile.Write(ref _totalEntries, 0);
+        Volatile.Write(ref _rejections, 0);
     }
 }
 
