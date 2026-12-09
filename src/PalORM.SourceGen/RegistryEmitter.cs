@@ -556,7 +556,7 @@ internal static class RegistryEmitter
         builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(insertLastId)}){(isLast ? "" : ",")}");
     }
 
-    private static string BuildStringArrayLiteral(IEnumerable<string> values)
+    internal static string BuildStringArrayLiteral(IEnumerable<string> values)
     {
         string[] items = values.ToArray();
         if (items.Length == 0)

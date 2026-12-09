@@ -69,6 +69,13 @@ public sealed class RegistryFragment
     /// <summary>类型 → 列名数组。注册时做只读快照，片段可安全复用生成代码的静态数组。</summary>
     public required IReadOnlyDictionary<Type, string[]> ColumnNames { get; init; }
 
+    /// <summary>G09（2026-12-09，P1-23）：[Projection] 类型的列序注册（<b>可选键集</b>——
+    /// 投影不进 TableNames，不参与 required 键集校验）。注册时合并进
+    /// <see cref="PalORM_Runtime.ColumnNames"/>，使 <c>ColumnOrderValidator</c> 对投影类型
+    /// 的列序错位同样拦截（ADR-A 防线补齐；旧片段缺省 = 该防线对投影不生效）。</summary>
+    public IReadOnlyDictionary<Type, string[]> ProjectionColumnNames { get; init; }
+        = FrozenDictionary<Type, string[]>.Empty;
+
     /// <summary>类型 → (属性名→列名) 映射（用于 Include JOIN ON 子句翻译）。</summary>
     public required IReadOnlyDictionary<Type, IReadOnlyDictionary<string, string>> PropertyToColumn { get; init; }
 
@@ -335,6 +342,10 @@ public static class PalORM_Runtime
             var columnNames = new Dictionary<Type, IReadOnlyList<string>>(current._columnNames);
             foreach (var pair in fragment.ColumnNames)
                 columnNames.Add(pair.Key, Array.AsReadOnly((string[])pair.Value.Clone()));
+            // G09：投影列序并入同一查找面（不参与 required 键集校验——键必须是已注册实体，
+            // 投影不在 TableNames）；TryAdd 防与实体列集冲突（生成器保证键不重叠）。
+            foreach (var pair in fragment.ProjectionColumnNames)
+                columnNames.TryAdd(pair.Key, Array.AsReadOnly((string[])pair.Value.Clone()));
 
             var crudMetadatas = new Dictionary<Type, CrudMetadata>(current._crudMetadatas);
             foreach (var pair in fragment.CrudMetadatas)

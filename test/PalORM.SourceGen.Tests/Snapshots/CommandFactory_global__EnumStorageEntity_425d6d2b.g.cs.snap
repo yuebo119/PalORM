@@ -270,7 +270,8 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
         return value switch
         {
             global::SnapshotOrderStatus.Pending => "Pending", global::SnapshotOrderStatus.Paid => "Paid", global::SnapshotOrderStatus.Cancelled => "Cancelled", 
-            _ => value.ToString()
+            _ => throw new global::System.InvalidOperationException(
+                "Enum value '" + value + "' of global::SnapshotOrderStatus has no defined member; " + "string-stored enums require each written value to be a defined member. " + "Use [Column(StoreAs = AsInt32/AsInt64)] for numeric or [Flags] combination values.")
         };
     }
 
@@ -279,7 +280,8 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
         return value switch
         {
             global::SnapshotOrderStatus.Pending => "Pending", global::SnapshotOrderStatus.Paid => "Paid", global::SnapshotOrderStatus.Cancelled => "Cancelled", 
-            _ => value.ToString()
+            _ => throw new global::System.InvalidOperationException(
+                "Enum value '" + value + "' of global::SnapshotOrderStatus has no defined member; " + "string-stored enums require each written value to be a defined member. " + "Use [Column(StoreAs = AsInt32/AsInt64)] for numeric or [Flags] combination values.")
         };
     }
 }

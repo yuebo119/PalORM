@@ -254,7 +254,10 @@ internal sealed record TableModel(
                 columnLength, columnPrecision, columnScale, columnTypeName,
                 enumStorage, enumClrTypeName, enumParseSwitchBody, enumWriteSwitchBody,
                 IsTenantColumn: isTenantAware
-                    && string.Equals(columnName, "tenant_id", StringComparison.Ordinal),
+                    // G08（2026-12-09，P1-22）：租户列识别改大小写不敏感——原 Ordinal 精确匹配
+                    // 使 [Column("Tenant_Id")] 等大小写变体不进租户列语义（UPDATE SET 包含租户列，
+                    // 可跨租户改写归属）。SQLite 标识符大小写不敏感、PG 未引号标识符折叠小写。
+                    && string.Equals(columnName, "tenant_id", StringComparison.OrdinalIgnoreCase),
                 ConverterConcreteCall: HasPublicConcreteConverterMethods(converterType, prop.Type, providerType),
                 PreventIdReuse: preventIdReuse));
         }
@@ -298,10 +301,10 @@ internal sealed record TableModel(
         var seenIndexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (IndexModel index in indexes)
         {
-            if (index.Name.Length > SourceGenerationValidation.MaxIndexNameLength)
+            if (SourceGenerationValidation.ExceedsMaxIndexNameLength(index.Name))
                 return EntityModelResult.Skipped(entityTypeName,
                     $"index name '{index.Name}' exceeds the strictest supported limit of "
-                    + $"{SourceGenerationValidation.MaxIndexNameLength} characters (PALORM052)");
+                    + $"{SourceGenerationValidation.MaxIndexNameLength} UTF-8 bytes (PALORM052)");
             if (!seenIndexNames.Add(index.Name))
                 return EntityModelResult.Skipped(entityTypeName,
                     $"index name '{index.Name}' is declared more than once on this entity (PALORM020)");

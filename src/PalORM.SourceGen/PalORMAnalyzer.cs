@@ -284,13 +284,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         "PALORM051", "[Column] schema arguments have invalid values",
         "[Column] schema arguments on property '{0}' of type '{1}' are invalid: Length/Precision/Scale must be non-negative (0 = unset), Scale must not be greater than Precision, TypeName must not be whitespace, Length applies to string/char columns only, and Precision/Scale apply to decimal columns only", "PalORM", DiagnosticSeverity.Error, true);
 
-    // PALORM052：索引名长度上限（ITM-874，r23）——派生名 ux_{表}_{列} 与显式 [Index] 名
-    // 超过最严方言上限（PG NAMEDATALEN-1=63，MySQL 64）时迁移期报 1059/名称截断类错误
-    // （SQLite 无实际限制）。编译期 Warning 提示改用短表/列名或显式 [Index] 短名——
+    // PALORM052：索引名长度上限（ITM-874，r23；G06 2026-12-09 升级）——派生名 ux_{表}_{列}
+    // 与显式 [Index] 名超过最严方言上限（PG NAMEDATALEN-1=63 **字节**，MySQL 64）时迁移期
+    // 报 1059/截断撞名类错误（SQLite 无实际限制）。按 UTF-8 字节数判定（CJK 每字符 3 字节），
+    // 诊断级别 Error——此前 Warning 时实体仍会生成并被服务端截断（静默危险）。
     // 不做自动截断（截断有撞名风险，显式化由用户裁决）。
     public static readonly DiagnosticDescriptor IndexNameTooLong = new(
         "PALORM052", "Index name exceeds the identifier length limit",
-        "Index name '{0}' ({1} characters) on type '{2}' exceeds the strictest supported limit of {3} characters (PostgreSQL 63, MySQL 64) and CREATE INDEX fails at migration time on those dialects; use a shorter explicit [Index] name or shorter table/column names", "PalORM", DiagnosticSeverity.Warning, true);
+        "Index name '{0}' ({1} bytes) on type '{2}' exceeds the strictest supported limit of {3} bytes (PostgreSQL 63, MySQL 64) and CREATE INDEX fails or truncates at migration time on those dialects; use a shorter explicit [Index] name or shorter table/column names", "PalORM", DiagnosticSeverity.Error, true);
 
     /// <summary>索引名长度上限——最严方言口径（PG NAMEDATALEN-1）。ITM-874（r23）。
     /// 单一真源在 <see cref="SourceGenerationValidation.MaxIndexNameLength"/>（生成器自守卫共用，G-05）。</summary>
@@ -1101,7 +1102,12 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 break;
             }
         }
-        if (!hasInsertable)
+        // G10（2026-12-09，P2）：key-only 实体（全部映射属性都是主键）是产品有意支持的形态——
+        // UPSERT 走幂等冲突分支、查询/批量读正常（TableModel 的 F14 实施结论）；无插入列
+        // 不构成声明缺陷。R4 裁决 A：保留支持，PALORM023 放行；零列 INSERT 的运行期守卫保持。
+        bool isKeyOnly = mappedProperties.Length > 0
+            && mappedProperties.All(static property => IsPrimaryKey(property));
+        if (!hasInsertable && !isKeyOnly)
         {
             ctx.ReportDiagnostic(Diagnostic.Create(NoInsertableColumns,
                 type.Locations[0], type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
@@ -1125,7 +1131,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 break;
             }
         }
-        if (!hasUpdatable)
+        // G10（2026-12-09，P2）：key-only 实体放行（R4 裁决 A，理由同 CheckInsertableColumns）。
+        bool isKeyOnly = mappedProperties.Length > 0
+            && mappedProperties.All(static property => IsPrimaryKey(property));
+        if (!hasUpdatable && !isKeyOnly)
         {
             ctx.ReportDiagnostic(Diagnostic.Create(NoUpdatableColumns,
                 type.Locations[0], type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
@@ -2097,12 +2106,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));  // ITM-512
             string columnName = columnAttr?.ConstructorArguments.FirstOrDefault().Value as string ?? member.Name;
             string derivedName = $"ux_{tableName}_{columnName}";
-            // ITM-874（r23）：派生名超长——编译期提示（不自动截断，防撞名）
-            if (derivedName.Length > MaxIndexNameLength)
+            // ITM-874（r23）+ G06（2026-12-09）：派生名超长（UTF-8 字节数）——编译期报错
+            // （不自动截断，防撞名）
+            if (SourceGenerationValidation.ExceedsMaxIndexNameLength(derivedName))
             {
                 ctx.ReportDiagnostic(Diagnostic.Create(IndexNameTooLong,
                     member.Locations.FirstOrDefault() ?? type.Locations[0],
-                    derivedName, derivedName.Length, type.Name, MaxIndexNameLength));
+                    derivedName, SourceGenerationValidation.Utf8ByteCount(derivedName),
+                    type.Name, MaxIndexNameLength));
             }
             if (!seenNames.Add(derivedName))
             {
@@ -2135,11 +2146,12 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            // ITM-874（r23）：显式名超长——与派生名同型面一次覆盖（E3/E4 教训）
-            if (indexName.Length > MaxIndexNameLength)
+            // ITM-874（r23）+ G06（2026-12-09）：显式名超长（UTF-8 字节数）——与派生名同型面一次覆盖
+            if (SourceGenerationValidation.ExceedsMaxIndexNameLength(indexName))
             {
                 ctx.ReportDiagnostic(Diagnostic.Create(IndexNameTooLong, location,
-                    indexName, indexName.Length, type.Name, MaxIndexNameLength));
+                    indexName, SourceGenerationValidation.Utf8ByteCount(indexName),
+                    type.Name, MaxIndexNameLength));
             }
 
             if (!TryGetIndexColumns(indexAttr, out string[] columns))

@@ -52,7 +52,18 @@ internal static class ProjectionEmitter
         sb.AppendLine("            BindUpdate = global::System.Collections.Frozen.FrozenDictionary<global::System.Type, global::System.Action<global::System.Data.Common.DbCommand, object>>.Empty,");
         sb.AppendLine("            BindDelete = global::System.Collections.Frozen.FrozenDictionary<global::System.Type, global::System.Action<global::System.Data.Common.DbCommand, object>>.Empty,");
         sb.AppendLine("            PkColumns = global::System.Collections.Frozen.FrozenDictionary<global::System.Type, string>.Empty,");
+        // G09（2026-12-09，P1-23）：投影列序走可选注册面 ProjectionColumnNames——投影不进
+        // TableNames，required 的 ColumnNames 必须保持空集（注册协议：键集 = TableNames 键集）；
+        // 运行时把 ProjectionColumnNames 合并进同一列名查找面，ColumnOrderValidator 对投影生效。
         sb.AppendLine("            ColumnNames = global::System.Collections.Frozen.FrozenDictionary<global::System.Type, string[]>.Empty,");
+        sb.AppendLine("            ProjectionColumnNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string[]>");
+        sb.AppendLine("            {");
+        foreach (ProjectionModel model in models.AsSpan().ToArray()
+                     .OrderBy(static m => m.EntityTypeName, StringComparer.Ordinal))
+        {
+            sb.AppendLine($"                [typeof({model.EntityTypeName})] = {RegistryEmitter.BuildStringArrayLiteral(model.Columns.AsSpan().ToArray().Select(static c => c.ColumnName))},");
+        }
+        sb.AppendLine("            },");
         sb.AppendLine("            PropertyToColumn = global::System.Collections.Frozen.FrozenDictionary<global::System.Type, global::System.Collections.Generic.IReadOnlyDictionary<string, string>>.Empty,");
         sb.AppendLine("            CrudMetadatas = global::System.Collections.Frozen.FrozenDictionary<global::System.Type, global::PalORM.CrudMetadata>.Empty,");
         sb.AppendLine("            EntityFeatures = global::System.Collections.Frozen.FrozenDictionary<global::System.Type, global::PalORM.EntityFeatures>.Empty,");

@@ -122,7 +122,11 @@ internal static class SqlFileEmitter
             || method.ReturnsByRef
             || method.ReturnsByRefReadonly
             || method.DeclaredAccessibility != Accessibility.Public
-            || method.ReturnType.SpecialType != SpecialType.System_String)
+            || method.ReturnType.SpecialType != SpecialType.System_String
+            // G13（2026-12-09，P2）：方法必须是 partial 声明——生成侧发射 partial 实现，
+            // 用户方法缺 partial 修饰符时错误落在 .g.cs（CS0759/CS0111）。此前只在形状
+            // 不匹配时跳过；补 partial 声明校验后由 CS8795 定位回用户方法（与既有策略一致）。
+            || !method.IsPartialDefinition)
             return null;
 
         var attr = method.GetAttributes().FirstOrDefault(a =>
@@ -205,6 +209,12 @@ internal static class SqlFileEmitter
         // ITM-564：段全不匹配时此前静默回退整份原文（含全部异方言语句），运行期才炸；
         // 未识别的 provider 别名（如 "postgres"）也静默落入同路径——两者都转为编译期明确失败。
         SqlSectionResolution resolution = ResolveProviderSections(normalizedSql, model.TargetProvider);
+        if (resolution.UnrecognizedSection is not null)
+            // G05（2026-12-09，P1-19）：未识别段名显式失败——原实现静默切换段落（其后 SQL
+            // 全部丢弃，零诊断）。白名单：all, postgresql/pg, mysql/my, sqlite/sq。
+            return Failed(GenerateError(model,
+                $"SqlFile '{model.RelativePath}' 使用未识别的 provider 段 '-- @{resolution.UnrecognizedSection}'；" +
+                "支持: all, postgresql/pg, mysql/my, sqlite/sq（以 '-- @' 开头的行都会解析为 provider 指令）"));
         if (resolution.UnrecognizedProvider is not null)
             return Failed(GenerateError(model,
                 $"SqlFile Provider '{resolution.UnrecognizedProvider}' 不是有效的 provider 名；" +
@@ -373,7 +383,8 @@ internal static class SqlFileEmitter
         string Resolved,
         bool HasDirectives,
         string? UnrecognizedProvider,
-        int[] ResolvedLineToSourceLine);
+        int[] ResolvedLineToSourceLine,
+        string? UnrecognizedSection = null);
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -386,6 +397,9 @@ internal static class SqlFileEmitter
         // "未识别 Provider"，空白/空串按未指定处理（与特性默认值 null 等价）。
         string? trimmedProvider = targetProvider?.Trim();
         string? unrecognized = null;
+        // G05（2026-12-09，P1-19）：段名白名单——`-- @pgg` 等拼写错误此前静默切换段落
+        // （后续 SQL 全被丢弃且零诊断）；未识别段名记录后由调用方报编译错误。
+        string? unrecognizedSection = null;
         string? target = null;
         if (trimmedProvider is { Length: > 0 })
         {
@@ -426,6 +440,9 @@ internal static class SqlFileEmitter
                 // 匹配当前 provider 或 @all 段
                 inSection = sectionName == "all"
                     || (target is not null && sectionName == target);
+                // G05：段名必须在白名单内（all + 三方言及既有别名）——拼写错误显式失败
+                if (sectionName is not ("all" or "pg" or "postgresql" or "my" or "mysql" or "sq" or "sqlite"))
+                    unrecognizedSection ??= sectionName;
                 continue;
             }
 
@@ -441,7 +458,7 @@ internal static class SqlFileEmitter
         string resolved = result.ToString().TrimEnd('\r', '\n');
         // 无任何指令的普通文件：原样返回（ITM-564 只拦"有段但全不匹配"）
         if (!hasDirectives)
-            return new SqlSectionResolution(sql, false, unrecognized, IdentityLineMap(lines.Length));
+            return new SqlSectionResolution(sql, false, unrecognized, IdentityLineMap(lines.Length), unrecognizedSection);
 
         // 方案 §4.4：Resolved 行 → 原始文件行（0 基）。TrimEnd 会丢掉尾部空白行，
         // 行映射按 Resolved 实际行数截断（多出的条目对应的文本已被裁掉）。
@@ -453,7 +470,7 @@ internal static class SqlFileEmitter
                 ? includedLines[k]
                 : (includedLines.Count > 0 ? includedLines[includedLines.Count - 1] : 0);
         }
-        return new SqlSectionResolution(resolved, true, unrecognized, lineMap);
+        return new SqlSectionResolution(resolved, true, unrecognized, lineMap, unrecognizedSection);
 
         static string? Unrecognized(string value, ref string? slot)
         {
