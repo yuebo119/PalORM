@@ -551,14 +551,29 @@ else
     foreach (string file in new[] { "README.md", "README.en.md" })
     {
         if (!File.Exists(file)) continue;
+        // 两种声明形态都要核（2026-12-09 补）：表格行 `| PalORM | 29 |` 与概述列表
+        // `- **PalORM**：胜场 29/87`（中文）/ `- **PalORM**: wins 29/87`（英文）。
+        // 此前只解析表格行，英文版列表里的旧值（30/87）长期未被发现。
         foreach (string line in File.ReadLines(file))
         {
-            if (!line.StartsWith('|')) continue;
-            string[] cells = line.Split('|');
-            if (cells.Length < 3) continue;
-            string group = cells[1].Trim();
-            if (!nameMap.ContainsValue(group)) continue;
-            if (!int.TryParse(cells[2].Trim(), out int w)) continue;
+            string group;
+            int w;
+            if (line.StartsWith('|'))
+            {
+                string[] cells = line.Split('|');
+                if (cells.Length < 3) continue;
+                group = cells[1].Trim();
+                if (!nameMap.ContainsValue(group)) continue;
+                if (!int.TryParse(cells[2].Trim(), out w)) continue;
+            }
+            else
+            {
+                Match m = Regex.Match(line, @"^- \*\*(?<g>[^*]{1,32})\*\*(?:：胜场|:\s*wins)\s*(?<w>\d+)/87");
+                if (!m.Success) continue;
+                group = m.Groups["g"].Value.Trim();
+                if (!nameMap.ContainsValue(group)) continue;
+                w = int.Parse(m.Groups["w"].Value);
+            }
             string key = file + "|" + group;
             if (readmeWins.TryGetValue(key, out var prev) && prev != w)
                 winBad.Add($"{file} 组 {group} 胜场行出现两个值 {prev}/{w}");
