@@ -2319,10 +2319,17 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
 
     /// <summary>按操作新建会话——与 Dapper 无状态扩展方法对等的用法形态。
     /// 会话选项与池共用 <see cref="PoolOptions"/> 的完整凭据连接串（不用已打开连接的
-    /// <c>ConnectionString</c>，理由见 <see cref="PoolOptions"/>）。</summary>
+    /// <c>ConnectionString</c>，理由见 <see cref="PoolOptions"/>）。
+    /// <para>选项按方言缓存一次：<see cref="PoolOptions"/> 内含
+    /// <c>Connections.Resolve</c>（SQLite 分支每次执行目录创建等文件系统操作），
+    /// 每操作调用会把夹具自身开销（约 50µs/op）记进 PalORM 臂——
+    /// 2026-12-09 全量批复测定位（v7.2.0 6.2µs 对 v7.3.0 58.2µs，ADO/Dapper 两版一致）。</para></summary>
+    private DbOptions? _sessionOptions;
+    private DbOptions SessionOptions() => _sessionOptions ??= PoolOptions();
+
     private DataSession<TProvider> Session<TProvider>(DbConnection conn, bool ownsConnection = true)
         where TProvider : IDbProvider, new()
-        => new(conn, PoolOptions(), [], null, ownsConnection);
+        => new(conn, SessionOptions(), [], null, ownsConnection);
 
     // ── 池化租借臂（2026-10-13 二轮方案）：每方言一个进程级池 ──
     // 连接串来源：Connections.Resolve（环境变量/.env.test，含真实凭据）——已打开连接的

@@ -858,9 +858,15 @@ internal static class Connections
     private static string SqlitePath()
     {
         string dir = SqliteDirectory;
-        Directory.CreateDirectory(dir);
         string path = Path.Combine(dir, $"perf-{Environment.ProcessId}.db");
-        _sqlitePath = path;
+        // 目录创建只在首次/删除后执行：本方法被 PalormImpl.Session 的每操作选项解析
+        // 间接触发，每次 CreateDirectory 是一次文件系统系统调用（慢盘约 50µs/op），
+        // 会把夹具自身开销记进 PalORM 臂（2026-12-09 定位）。
+        if (_sqlitePath != path)
+        {
+            Directory.CreateDirectory(dir);
+            _sqlitePath = path;
+        }
         return $"Data Source={path}";
     }
 

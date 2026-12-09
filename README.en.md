@@ -98,9 +98,9 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 
 ## 📊 Performance
 
-> **Test environment**: AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 11 GA (environment of the historical batch; the `net10.0` branch has not re-recorded timings, absolute values are not comparable across runtimes) · SQLite temp-file database (WAL + 2 MB cache + mmap, default since 7.2.0) · PostgreSQL 18.6 / MySQL 8.4.11 local containers.
+> **Test environment**: AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 10.0.15 (measured on the `net10.0` single-target branch) · SQLite temp-file database (WAL + 2 MB cache + mmap, default since 7.2.0) · PostgreSQL 18.6 / MySQL 8.4.11 local containers.
 >
-> **Data source**: 9 groups measured in the same batch, 2026-12-06, batch `crossbench-20261206-152602.json` (783/783 measurement points, none missing); the PalORM column uses the 7.2.0 code baseline (7.3.0 changed no hot path, not re-run). The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Full report: [性能全量报告-2026-12-06.md](docs/性能全量报告-2026-12-06.md), charts: [横评图表-20261206.html](docs/perf/横评图表-20261206.html).
+> **Data source**: 9 groups measured in the same batch, 2026-12-09 (second run), batch `crossbench-20261209-094205.json` (783/783 measurement points, none missing); the PalORM column uses the 7.3.0 code baseline (net10 adaptation). The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Full report: [perf-report-20261209-100403.md](bench/reports/perf-report-20261209-100403.md).
 
 ### Overview
 
@@ -109,14 +109,14 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 | Group | Wins /87 | Median latency ratio | Median memory ratio |
 |---|---:|---:|---:|
 | ADO | — | 1.00 | 1.00 |
-| PalORM | 30 | 1.00 | 1.00 |
-| Dapper.AOT | 6 | 1.08 | 1.15 |
-| RepoDb | 5 | 1.16 | 1.52 |
-| EF Core | 8 | 3.30 | 8.78 |
-| Dapper | 5 | 1.10 | 1.69 |
-| FreeSql | 0 | 1.43 | 1.98 |
-| linq2db | 0 | 1.41 | 3.02 |
-| SqlSugar | 1 | 2.16 | 3.52 |
+| PalORM | 29 | 1.00 | 1.00 |
+| Dapper.AOT | 6 | 1.07 | 1.16 |
+| RepoDb | 4 | 1.14 | 1.46 |
+| EF Core | 8 | 3.04 | 8.71 |
+| Dapper | 2 | 1.10 | 1.66 |
+| FreeSql | 0 | 1.52 | 2.02 |
+| linq2db | 5 | 1.16 | 2.12 |
+| SqlSugar | 1 | 1.51 | 3.44 |
 
 - **PalORM**: wins 30/87 (34%), median latency ratio **1.00** (full range 0.45 ~ 1.16), median memory ratio **1.00**, no cell at 1.5x or worse.
 - **Largest outliers**: SqlSugar UpsertBatch (SQLite 112.1x, 107.4x) and EF Core single-row Insert (SQLite 66.5x, 64.1x, the per-operation DbContext shape).
