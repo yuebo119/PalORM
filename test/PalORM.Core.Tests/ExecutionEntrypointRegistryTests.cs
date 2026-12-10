@@ -3,29 +3,33 @@ using PalORM.Sqlite;
 
 namespace PalORM.Core.Tests;
 
-/// <summary>V11（2026-12-10）：执行入口注册表与架构门禁——S01 统一模板未落地期间的防漏网。
+/// <summary>V11（2026-12-10）：执行入口注册表与架构门禁——S01 统一模板落地期间的防漏网。
 /// <para><b>两条机械判据</b>：① 每个已登记的执行内核方法体必须含其门禁调用（读内核
-/// <c>EnterReadOnly</c>、写内核 <c>Enter()</c>）——删掉任一入口的门禁即红；② 公开 Async
-/// 终结符必须与登记表双向一致（新增入口漏登记即红，防"执行骨架按入口复制"的放大链）。
-/// 删除某入口的 <c>EnterReadOnly</c> 后本测试必须失败（变异探针纪律，方案 §11.10）。</para></summary>
+/// <c>EnterReadOnly</c>、写内核 <c>Enter()</c>），已迁移入口同时必须含模板调用——删掉任一
+/// 接线即红；② 公开 Async 终结符必须与登记表双向一致（新增入口漏登记即红，防"执行骨架
+/// 按入口复制"的放大链）。删除某入口的 <c>EnterReadOnly</c> 后本测试必须失败
+/// （变异探针纪律，方案 §11.10）。</para>
+/// <para><b>S01 租约形态（2026-12-10 第五批修正）</b>：Enter 族调用必须在 async 方法体内
+/// （EC 包含绊线，ArchitectureInvariantTests），因此租约由各 async 入口取得、值移交
+/// ExecutionTemplate 释放；模板本身不得调 Enter 族（其参数为已取得的租约）。</para></summary>
 public sealed class ExecutionEntrypointRegistryTests
 {
-    /// <summary>执行内核/模板 → 门禁标记（源码文件 + 方法名 + 方法体内必须出现的门禁接线）。
+    /// <summary>执行内核/模板 → 门禁接线（源码文件 + 方法名 + 方法体内必须出现的片段）。
     /// 新增执行内核时必须在此登记（第二项测试会因反射覆盖缺失而红）。
-    /// S01（2026-12-10）：ToList 已迁移到统一模板——门禁点收敛到 ExecutionTemplate.ExecuteEntryAsync，
-    /// 入口方法体必须含模板调用（删模板的 EnterReadOnly 或删入口的模板调用都会使本测试红）。</summary>
-    private static readonly (string File, string Method, string Gate)[] RegisteredKernels =
+    /// <para>第四列非 null 表示该入口已迁移到统一模板（必须同时含模板调用）；
+    /// null 表示尚未迁移或为编排模板本身。</para></summary>
+    private static readonly (string File, string Method, string Gate, string? Template)[] RegisteredKernels =
     [
-        ("ExecutionTemplate.cs", "ExecuteEntryAsync", "EnterReadOnly"),
-        ("QueryBuilderExtensions.cs", "ExecuteQueryAsync", "ExecutionTemplate.ExecuteEntryAsync"),
-        ("QueryBuilderExtensions.cs", "ExecuteForEachAsync", "ExecutionTemplate.ExecuteEntryAsync"),
-        ("QueryBuilderExtensions.cs", "ExecuteQueryRowsAsync", "ExecutionTemplate.ExecuteEntryAsync"),
-        ("QueryBuilderExtensions.cs", "ToPageEntryAsync", "EnterReadOnly"),
-        ("QueryBuilderExtensions.cs", "ExecuteWriteCoreAsync", ".Enter("),
-        ("QueryBuilderExtensions.cs", "ExecuteAggregateScalarAsync", "ExecutionTemplate.ExecuteEntryAsync"),
+        ("QueryBuilderExtensions.cs", "ExecuteQueryAsync", "EnterReadOnly", "ExecutionTemplate.ExecuteEntryAsync"),
+        ("QueryBuilderExtensions.cs", "ExecuteForEachAsync", "EnterReadOnly", "ExecutionTemplate.ExecuteEntryAsync"),
+        ("QueryBuilderExtensions.cs", "ExecuteQueryRowsAsync", "EnterReadOnly", "ExecutionTemplate.ExecuteEntryAsync"),
+        ("QueryBuilderExtensions.cs", "ExecuteAggregateScalarAsync", "EnterReadOnly", "ExecutionTemplate.ExecuteEntryAsync"),
+        ("QueryBuilderExtensions.cs", "ExecuteWriteCoreAsync", ".Enter()", "ExecutionTemplate.ExecuteEntryAsync"),
+        ("QueryBuilderExtensions.cs", "ToPageEntryAsync", "EnterReadOnly", null),
+        ("ExecutionTemplate.cs", "ExecuteEntryAsync", "using SessionOperationState.SessionOperationLease lease", null),
     ];
 
-    /// <summary>builder 公开终结符清单（反射抽取，与登记表双向对账）。</summary>
+    /// <summary>public builder 公开终结符清单（反射抽取，与登记表双向对账）。</summary>
     private static readonly string[] RegisteredPublicTerminals =
     [
         "ToListAsync", "ForEachAsync", "FirstAsync", "FirstOrDefaultAsync",
@@ -42,7 +46,7 @@ public sealed class ExecutionEntrypointRegistryTests
             directory = Path.GetDirectoryName(directory);
         await Assert.That(directory).IsNotNull().Because("未定位到 src/PalORM.Core");
 
-        foreach ((string file, string method, string gate) in RegisteredKernels)
+        foreach ((string file, string method, string gate, string? template) in RegisteredKernels)
         {
             string source = await File.ReadAllTextAsync(Path.Combine(directory!, "src", "PalORM.Core", file));
             string body = ExtractMethodBody(source, method);
@@ -50,6 +54,11 @@ public sealed class ExecutionEntrypointRegistryTests
                 .Because($"内核 {method} 未在 {file} 找到（重命名/移动后需同步登记表）");
             await Assert.That(body.Contains(gate, StringComparison.Ordinal)).IsTrue()
                 .Because($"执行内核 {method} 缺少门禁 {gate}——删除入口门禁必须使本测试红（V11 变异探针判据）");
+            if (template is not null)
+            {
+                await Assert.That(body.Contains(template, StringComparison.Ordinal)).IsTrue()
+                    .Because($"已迁移入口 {method} 缺少模板调用 {template}——绕过统一模板会脱离租约/观测/判死编排");
+            }
         }
     }
 

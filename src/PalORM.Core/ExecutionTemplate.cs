@@ -20,24 +20,38 @@ namespace PalORM;
 /// 异常不触发 OnError 与判死，与移到模板之后逐位等价）。</para></summary>
 internal static class ExecutionTemplate
 {
+    /// <summary>超时归一窗口（S01 第五批）。写路径的 catch 在 OnError 之后无条件调
+    /// <see cref="CommandTimeoutNormalizer.NormalizeOnce"/>（含 D4 解包，与 timeoutSeconds 无关），
+    /// 因此不能用 TimeoutSeconds==0 表达"不启用"——必须显式 Enabled，读入口传 default 保持原行为。</summary>
+    internal readonly record struct TimeoutWindow(bool Enabled, long StartTimestamp, int TimeoutSeconds)
+    {
+        internal TimeoutException? TryNormalize(Exception exception)
+            => Enabled ? CommandTimeoutNormalizer.NormalizeOnce(exception, StartTimestamp, TimeoutSeconds) : null;
+    }
+
     /// <summary>失败路径钩子——数据与既有委托字段，无每调用分配。</summary>
     internal readonly record struct FailureHooks(
         IQuerySessionResilience? Session,
         Func<ValueTask>? InvalidateReadConnection,
-        QueryBuilderExtensions.ResilienceContext Resilience)
+        QueryBuilderExtensions.ResilienceContext Resilience,
+        TimeoutWindow Timeout = default)
     {
         internal void MarkPoisoned(Exception exception) => Session?.MarkConnectionPoisoned(exception);
 
         internal bool IsTransient(Exception exception) => Resilience.IsTransientException(exception);
     }
 
-    /// <summary>执行入口的统一编排。语义见类文档的五条契约。</summary>
+    /// <summary>执行入口的统一编排。语义见类文档的五条契约。
+    /// <para><b>租约由入口取得并移交本方法释放</b>（S01 第五批修正）：Enter 族的 AsyncLocal 写
+    /// 必须在 async 方法体内（EC 包含绊线，G2 根因），而模板是 async、返回类型又要求零分配，
+    /// 无法把"取租约"做成静态抽象（async 方法不能返回 disposable struct）。因此入口在自身
+    /// async 方法体内取租约、把值传进来，模板在 try 内 using 释放——释放时机与原骨架一致
+    /// （异常展开先释放、再进 catch 调 OnError）。</para></summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S107:MethodsAndPropertiesShouldNotBeTooComplex",
-        Justification = "编排模板的 9 个参数是编排输入（门禁状态/拦截器/观测/失败钩子/取消），"
+        Justification = "编排模板的 8 个参数是编排输入（租约/策略状态/拦截器/观测/失败钩子/取消），"
             + "参数打包 struct 只会把同一组值换一个载体并增加一层间接；模板本身是单一调用点集合。")]
     internal static async ValueTask<TResult> ExecuteEntryAsync<TCore, TState, TResult>(
-        SessionOperationState operationState,
-        object? operationOwner,
+        SessionOperationState.SessionOperationLease operationLease,
         TState state,
         List<IQueryInterceptor> interceptors,
         QueryContext context,
@@ -50,8 +64,7 @@ internal static class ExecutionTemplate
         string outcome = "error";
         try
         {
-            using SessionOperationState.SessionOperationLease operationLease =
-                operationState.EnterReadOnly(operationOwner);
+            using SessionOperationState.SessionOperationLease lease = operationLease;
             // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对
             // 1 次 OnAfter 或 OnError
             QueryBuilderExtensions.NotifyInterceptorsOnBefore(interceptors, context);
@@ -77,6 +90,10 @@ internal static class ExecutionTemplate
                 await failureHooks.InvalidateReadConnection().ConfigureAwait(false);
             }
             QueryBuilderExtensions.NotifyInterceptorsOnError(interceptors, context, exception);
+            // S01 第五批：超时归一是模板职责（方案 §11.1 的六项编排之一）——写路径原实现
+            // 在 OnError 之后无条件归一（含 D4 解包），此处逐位承接；读入口 Enabled=false。
+            if (failureHooks.Timeout.TryNormalize(exception) is { } mappedTimeout)
+                throw mappedTimeout;
             throw;
         }
         finally
