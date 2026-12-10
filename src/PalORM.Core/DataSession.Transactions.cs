@@ -378,9 +378,10 @@ public sealed partial class DataSession<TProvider>
     /// honoring 会话隔离级别并经 PublishTransaction 登记（r9-S2/ITM-649），机制不同，
     /// 强行统一需策略参数化反而劣化可读性。</para>
     /// <para><b>ITM-905 登记（r24）</b>：本内核成功与异常路径均不调 DisposeTransactionResourcesAsync
-    /// （WithTransaction 双路径都调）——RegisterTransactionResource 的唯一调用方
-    /// （<c>QueryBuilderExtensions.ToPageAsync</c> 的 GridReader 分支）有意不走本内核，
-    /// 故本内核无触发路径；未来若把登记接入经过本内核的路径，必须同步两路径释放，否则资源泄漏只等
+    /// （WithTransaction 双路径都调）——RegisterTransactionResource 的生产调用方唯一：
+    /// <c>QueryBuilderExtensions.QueryMultipleCoreAsync</c> 的 GridReader 分支（公开入口
+    /// <c>QueryMultipleAsync</c>），该路径有意不走本内核；测试夹具另有直接调用。
+    /// 故本内核无触发路径，未来若把登记接入经过本内核的路径，必须同步两路径释放，否则资源泄漏只等
     /// ExitTransactionFlow 置 null 丢弃或会话 Dispose 兜底。</para>
     /// <para><b>唯一约束翻译</b>（2026-11-24）：默认把驱动唯一冲突翻译为
     /// <see cref="UniqueConstraintViolationException"/>，与单行 Insert/Save 同口径。迁移 DDL 是
