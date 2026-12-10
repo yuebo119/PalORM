@@ -394,11 +394,11 @@
     {
       "id": "R-C27",
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
-      "original": "                    if (mergeMetadata.HasDefaultKey(entity))",
-      "mutated": "                    if (!mergeMetadata.HasDefaultKey(entity))",
+      "original": "bool isDefaultKeySegment = mergeMetadata.HasDefaultKey(entities[segmentStart]);",
+      "mutated": "bool isDefaultKeySegment = !mergeMetadata.HasDefaultKey(entities[segmentStart]);",
       "filter": "/*/*/BulkMergeDefaultKeyBatchTests/MixedDefaultAndExistingKeys_InsertsAndUpdatesBothApplied",
       "testProject": "test/PalORM.Core.Tests",
-      "note": "BulkMerge 把已存在键当新增插入（主键冲突 / 不更新）"
+      "note": "BulkMerge 把已存在键当新增插入（主键冲突 / 不更新）；R1 分段实现（2026-12-10）后重锚到段判定行"
     },
     {
       "id": "R-C28",

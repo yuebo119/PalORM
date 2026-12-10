@@ -1318,7 +1318,8 @@ public partial class DataSession<TProvider>
                     return await RunInTransactionScopeAsync(
                         operation.Owner,
                         (tran, token) => ExecuteBulkUpdateArrayBatchesAsync(
-                            entities, routeMetadata, ctx, tran, arrayElementTypes!, token),
+                            entities, routeMetadata, ctx, tran, arrayElementTypes!, token,
+                            version: null, requestedBatchSize: batchSize),
                         ct).ConfigureAwait(false);
                 }
                 // BULK-001：方言参数上限 + 单批行数上限（文本规模）双约束
@@ -1341,7 +1342,7 @@ public partial class DataSession<TProvider>
             // 版本化实体：单语句路径（PG UNNEST / MySQL JoinValuesRow）在计数级保留乐观锁契约。
             // 能力不全时返回 null，回退下方逐条路径。
             if (await TryExecuteVersionedBulkUpdateAsync<T>(
-                    entities, state, routeMetadata, operation.Owner, ct).ConfigureAwait(false) is { } versionedTotal)
+                    entities, state, routeMetadata, operation.Owner, ct, batchSize).ConfigureAwait(false) is { } versionedTotal)
             {
                 return versionedTotal;
             }
@@ -1947,7 +1948,8 @@ public partial class DataSession<TProvider>
         DbTransaction? tran,
         IReadOnlyList<Type> arrayElementTypes,
         CancellationToken ct,
-        VersionArraySlot? version = null)
+        VersionArraySlot? version = null,
+        int requestedBatchSize = 0)
         where T : class, new()
     {
         Action<IReadOnlyList<object>, int, int, Array[], int> fillArrays = metadata.FillUpdateColumnArrays!;
@@ -1971,7 +1973,9 @@ public partial class DataSession<TProvider>
         int parameterCount = columnCount + (version is null ? 0 : 1);
         // 数组形态不受"语句内参数个数"约束（整批每列一个参数）。深挖轮批宽提升——
         // 5000→20000 实测 -36%（探针 B，见 UnnestArraysMaxRowsPerBatch）。
-        int batchSize = UnnestArraysMaxRowsPerBatch;
+        // R2（2026-12-10 裁决 A）：调用方显式 batchSize 在此生效（此前该路径忽略参数，静默）；
+        // 显式值只能收紧（BatchPlan.Clamp 语义）。
+        int batchSize = BatchPlan.Clamp(UnnestArraysMaxRowsPerBatch, requestedBatchSize);
         int fullBatchLen = Math.Min(batchSize, entities.Count);
 
         // 满批数组预建一次批间复用；末批不足满批时单独建一组短数组（UNNEST 按数组实际长度展开，
@@ -2056,7 +2060,8 @@ public partial class DataSession<TProvider>
         PalORM_Runtime.RuntimeRegistryState state,
         CrudMetadata metadata,
         object? operationOwner,
-        CancellationToken ct)
+        CancellationToken ct,
+        int requestedBatchSize = 0)
         where T : class, new()
     {
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
@@ -2082,7 +2087,8 @@ public partial class DataSession<TProvider>
                 operationOwner,
                 (tran, token) => ExecuteBulkUpdateArrayBatchesVersionedAsync(
                     entities, metadata, ctx, tran, arrayElementTypes!, quotedVersionColumn,
-                    info.CreateVersionArray, info.FillVersionArray, info.VersionArrayElementType, token),
+                    info.CreateVersionArray, info.FillVersionArray, info.VersionArrayElementType, token,
+                    requestedBatchSize),
                 ct).ConfigureAwait(false);
         }
         else if (TProvider.Dialect == SqlDialect.MySql)
@@ -2094,8 +2100,11 @@ public partial class DataSession<TProvider>
             if (form != BatchUpdateSqlBuilder.BatchUpdateForm.JoinValuesRow)
                 return null;
             int tenantParams = ctx.HasTenantFilter ? 1 : 0;
-            int rowsPerBatch = BatchPlan.RowsPerStatement(
-                TProvider.Dialect, tenantParams, ctx.SetColumnCount + 2, MaxRowsPerUpdateBatchFor(form));
+            // R2（2026-12-10 裁决 A）：显式 batchSize 在此路径生效（此前忽略）。
+            int rowsPerBatch = BatchPlan.Clamp(
+                BatchPlan.RowsPerStatement(
+                    TProvider.Dialect, tenantParams, ctx.SetColumnCount + 2, MaxRowsPerUpdateBatchFor(form)),
+                requestedBatchSize);
             total = await RunInTransactionScopeAsync(
                 operationOwner,
                 (tran, token) => ExecuteBulkUpdateBatchesVersionedAsync(
@@ -2141,11 +2150,13 @@ public partial class DataSession<TProvider>
         Func<int, Array> createVersionArray,
         Action<IReadOnlyList<object>, int, int, Array> fillVersionArray,
         Type versionElementType,
-        CancellationToken ct)
+        CancellationToken ct,
+        int requestedBatchSize = 0)
         where T : class, new()
         => ExecuteBulkUpdateArrayBatchesAsync(
             entities, metadata, ctx, tran, arrayElementTypes, ct,
-            new VersionArraySlot(quotedVersionColumn, createVersionArray, fillVersionArray, versionElementType));
+            new VersionArraySlot(quotedVersionColumn, createVersionArray, fillVersionArray, versionElementType),
+            requestedBatchSize);
 
     /// <summary>版本化 VALUES 形态的适配器（2026-11-23，D3 内核合一）：内核已并入
     /// <see cref="ExecuteBulkUpdateBatchesAsync{T}"/> 的可选槽 <see cref="VersionRowSlot"/>。
@@ -2441,34 +2452,43 @@ public partial class DataSession<TProvider>
                     return affected;
                 }
 
-                List<T>? insertBatch = batchDefaultKeyInserts ? new List<T>(defaultKeyCount) : null;
-                List<T> upsertBatch = new(entities.Count - defaultKeyCount);
-                for (int i = 0; i < entities.Count; i++)
+                // R1（2026-12-10 裁决 B）：按输入连续段分批——段内默认键行/既有键行各自批量，
+                // 段间严格保持输入顺序。原实现把全部默认键行前置、既有键行后置（重排输入序），
+                // 副作用顺序与调用方传入顺序不一致；分段实现下 INSERT…RETURNING 与 UPSERT 的
+                // 交替顺序与输入一致。段数 = 输入中「默认键/既有键」类型切换次数（通常 2~3），
+                // 每段一次 List 复制是常数级分配。
+                int segmentStart = 0;
+                while (segmentStart < entities.Count)
                 {
-                    T entity = entities[i];
-                    if (mergeMetadata.HasDefaultKey(entity))
+                    bool isDefaultKeySegment = mergeMetadata.HasDefaultKey(entities[segmentStart]);
+                    int segmentEnd = segmentStart + 1;
+                    while (segmentEnd < entities.Count
+                        && mergeMetadata.HasDefaultKey(entities[segmentEnd]) == isDefaultKeySegment)
                     {
-                        if (insertBatch is not null)
+                        segmentEnd++;
+                    }
+
+                    if (isDefaultKeySegment && !batchDefaultKeyInserts)
+                    {
+                        for (int i = segmentStart; i < segmentEnd; i++)
                         {
-                            insertBatch.Add(entity);
-                        }
-                        else
-                        {
-                            await SaveCoreAsync(entity, operation.Owner, token).ConfigureAwait(false);
+                            await SaveCoreAsync(entities[i], operation.Owner, token).ConfigureAwait(false);
                             affected++;
                         }
                     }
                     else
                     {
-                        upsertBatch.Add(entity);
+                        var segment = new List<T>(segmentEnd - segmentStart);
+                        for (int i = segmentStart; i < segmentEnd; i++)
+                            segment.Add(entities[i]);
+                        affected += isDefaultKeySegment
+                            ? await BatchInsertReturningAsync(
+                                transaction, segment, mergeMetadata, token, batchSize).ConfigureAwait(false)
+                            : await BatchUpsertAsync(
+                                transaction, segment, mergeMetadata, token, batchSize).ConfigureAwait(false);
                     }
+                    segmentStart = segmentEnd;
                 }
-
-                if (insertBatch is not null)
-                    affected += await BatchInsertReturningAsync(
-                        transaction, insertBatch, mergeMetadata, token, batchSize).ConfigureAwait(false);
-                affected += await BatchUpsertAsync(
-                    transaction, upsertBatch, mergeMetadata, token, batchSize).ConfigureAwait(false);
                 return affected;
             },
             ct).ConfigureAwait(false);
@@ -2818,8 +2838,12 @@ public partial class DataSession<TProvider>
         // 批内重复主键语义与既有形态一致：PG 对同语句影响同一行两次明确报错（见方法级文档）。
         if (UseUnnestArraysForUpsert<T>(metadata, out IReadOnlyList<Type>? upsertElementTypes))
         {
+            // R2（2026-12-10 裁决 A）：数组形态传「调用方原始批宽」——其基准是
+            // UnnestArraysMaxRowsPerBatch（成本结构无参数对象），外层按行×列口径算出的
+            // batchSize（PG/MySQL 1000）不适用于数组形态，传入会把批宽错误收紧。
             return await ExecuteUpsertArrayBatchesAsync(
-                entities, metadata, shape, upsertElementTypes!, transaction, tenantGuarded, ct).ConfigureAwait(false);
+                entities, metadata, shape, upsertElementTypes!, transaction, tenantGuarded, ct,
+                requestedBatchSize).ConfigureAwait(false);
         }
 
         // 绑定策略：BindUpsert 每行从 @p0 起命名且 MySQL 参数集合在 Add 时校验重名——
@@ -3030,6 +3054,10 @@ public partial class DataSession<TProvider>
     /// <para><b>返回值口径</b>（S-04，2026-12-04）：数组形态每批累加驱动
     /// <c>ExecuteNonQuery</c> 返回值（租户守卫未命中的冲突行计 0），与
     /// <see cref="BatchUpsertAsync"/> 同口径；方言计数差异见 BulkMergeAsync 的 returns 说明。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S107:MethodsShouldNotHaveTooManyParameters",
+        Justification = "参数集合是批量业务输入（实体/元数据/形状/元素类型/事务/租户/取消/批宽）；"
+            + "聚合为记录会为每批调用引入一次分配，与同文件批量内核的既有取舍一致。")]
     private async Task<long> ExecuteUpsertArrayBatchesAsync<T>(
         IReadOnlyList<T> entities,
         CrudMetadata metadata,
@@ -3037,7 +3065,8 @@ public partial class DataSession<TProvider>
         IReadOnlyList<Type> arrayElementTypes,
         DbTransaction? transaction,
         bool tenantGuarded,
-        CancellationToken ct)
+        CancellationToken ct,
+        int requestedBatchSize = 0)
         where T : class, new()
     {
         Action<IReadOnlyList<object>, int, int, Array[], int> fillArrays = metadata.FillUpsertColumnArrays!;
@@ -3057,7 +3086,8 @@ public partial class DataSession<TProvider>
         // 1000 行上限理由是"参数池按最大批建、行×列个参数对象"——数组形态的成本结构不同
         //（每列一个数组，元素总量 = 行×列但无参数对象），不适用该约束。深挖轮批宽提升
         //（探针 B 同机制，见 UnnestArraysMaxRowsPerBatch）。
-        int batchSize = UnnestArraysMaxRowsPerBatch;
+        // R2（2026-12-10 裁决 A）：调用方显式 batchSize 在此生效（此前忽略传参，静默）。
+        int batchSize = BatchPlan.Clamp(UnnestArraysMaxRowsPerBatch, requestedBatchSize);
         int fullBatchLen = Math.Min(batchSize, entities.Count);
 
         int lastBatchLen = entities.Count % fullBatchLen;
