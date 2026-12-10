@@ -77,7 +77,10 @@ public partial class DataSession<TProvider>
     /// 走多行 <c>INSERT ... RETURNING</c> 并按行序回填，代价是比 COPY 慢。</para>
     /// <para><b>MySQL 不支持</b>：<c>LAST_INSERT_ID</c> 只保证多行插入的首值，批内自增连续性在
     /// <c>auto_increment_increment</c> 与触发器下不成立，因此调用即抛 <see cref="NotSupportedException"/>。</para></summary>
-    /// <returns>数据库受影响行数（与 <see cref="BulkInsertAsync{T}(IReadOnlyList{T}, CancellationToken)"/> 同口径）。</returns>
+    /// <returns>已写入的<b>输入行数</b>（RETURNING 逐批核对返回行数等于提交行数，不符即抛；
+    /// 因此该值恒等于 <c>entities.Count</c>）。注意与 <see cref="BulkInsertAsync{T}(IReadOnlyList{T}, CancellationToken)"/>
+    /// 的差异：后者返回驱动受影响行数，S05（2026-12-10）盘点确认两者计数语义不同，原实现
+    /// 本注释写「数据库受影响行数」与返回值不符。</returns>
     public async ValueTask<long> BulkInsertReturningAsync<T>(
         IReadOnlyList<T> entities, CancellationToken ct = default)
         where T : class, new()

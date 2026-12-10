@@ -94,59 +94,18 @@ public static class MultiValueBulkInsert
         }
         long total = 0;
 
-        // r7-S1：自开事务遵从会话隔离级别——原裸调致 MySQL local_infile=OFF 回退路径
-        // 丢弃 isolationLevel（与 BulkCopy 分支同族，r6 只修了前者）
-        DbTransaction tran = transaction
-            ?? await conn.BeginTransactionAsync(ctx.IsolationLevel, ct).ConfigureAwait(false);
-        bool ownsTransaction = transaction is null;
-        Exception? primaryException = null;
-        // R1：提交尝试标志——只有 CommitAsync 自身失败才做"跳过回滚"裁决；
-        // 批执行失败时提交从未发生，必须照常回滚（旧代码把两种异常混在一起，
-        // 会把执行失败误判为"服务端已终止事务"而跳过回滚）
-        bool commitAttempted = false;
-        try
-        {
-            // v4.1：BindInsertToBatch 直接写入 batchCmd，不再需要 rowCommand scratch
-            total = await ExecuteBatchesAsync(
+        // S05（2026-12-10）：自开事务/提交/跳过回滚裁决/保留清理收敛到
+        // TransactionCleanup.RunInOwnedTransactionAsync（与 RowPreparedBulkInsert 原两份逐行同构的
+        // 骨架合一）。方言显式传 MySql——本骨架当前唯一调用方是 MySqlProvider（PG 走 Binary COPY，
+        // SQLite 走 RowPreparedBulkInsert）；SQLite 绝不可走本路径（BUSY 的 COMMIT 失败保留活动事务，
+        // 跳过回滚会让写锁持有到连接释放）。
+        total = await TransactionCleanup.RunInOwnedTransactionAsync(
+            conn, transaction, ctx.IsolationLevel, SqlDialect.MySql, commandTimeoutSeconds,
+            tran => ExecuteBatchesAsync(
                 conn, tran, entities, effectiveBatchSize, columnCount,
                 quotedTable, quotedColumns, binder, valuesBinder, metadata.InitInsertParameters,
-                commandTimeoutSeconds, typeof(T).Name, ct).ConfigureAwait(false);
-            if (ownsTransaction)
-            {
-                commitAttempted = true;
-                await TransactionCleanup.CommitWithTimeoutAsync(tran, commandTimeoutSeconds, ct: ct)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (Exception exception)
-        {
-            primaryException = exception;
-            // R1/T3：裁决只针对提交失败；批执行失败一律回滚。回滚本身有界
-            // （TransactionCleanup.DefaultRollbackTimeoutSeconds）。
-            // A3（2026-11-24）：方言必须显式声明——无方言版已删除。本骨架当前唯一调用方是
-            // MySqlProvider（PG 走 Binary COPY，SQLite 走 RowPreparedBulkInsert）。若未来新增
-            // 网络方言复用点，在此显式传该方言；SQLite 绝不可走本路径（BUSY 的 COMMIT 失败
-            // 保留活动事务，跳过回滚会让写锁持有到连接释放）。
-            if (ownsTransaction
-                && (!commitAttempted
-                    || !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
-                        SqlDialect.MySql, exception)))
-            {
-                // D3（2026-12-03）：回滚传 CancellationToken.None——与 DataSession 事务路径的
-                // H1 修复同口径。原传调用方 ct，取消触发的批失败会让回滚自身被取消（记
-                // RollbackCancelledException 后即弃），服务端事务悬置到连接归还并持续持锁。
-                // 回滚只受秒级超时约束，不受调用方取消影响。
-                await TransactionCleanup.RollbackPreservingAsync(
-                    tran, exception, commandTimeoutSeconds, ct: CancellationToken.None).ConfigureAwait(false);
-            }
-            throw;
-        }
-        finally
-        {
-            if (ownsTransaction)
-                await TransactionCleanup.DisposeTransactionPreservingAsync(tran, primaryException,
-                    "PalORM.TransactionCleanupException").ConfigureAwait(false);
-        }
+                commandTimeoutSeconds, typeof(T).Name, ct),
+            ct).ConfigureAwait(false);
         return total;
     }
 

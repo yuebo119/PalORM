@@ -439,7 +439,9 @@ public sealed class SqliteProvider : IDbProvider
             conn, transaction, entities,
             new BulkContext(
                 batchSize,
-                MaxParametersPerStatement: 999,
+                // S05（2026-12-10）：原硬编码 999 与 SqlLimits.MaxBindParametersFor(Sqlite) 同值但无同源
+                // 约束（两处各自可漂移）——收敛到单一真源。
+                MaxParametersPerStatement: SqlLimits.MaxBindParametersFor(SqlDialect.Sqlite),
                 QuoteIdentifier, CreateParameter, commandTimeoutSeconds, isolationLevel),
             ct);
 }
