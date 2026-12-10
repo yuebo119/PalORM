@@ -160,13 +160,17 @@ public static class QueryBuilderExtensions
     }
 
     /// <summary>S4：连接获取（与 QueryBuilder.AcquireExecutionConnectionAsync 同语义，
-    /// 但只依赖状态字段，不捕获 builder）。
+    /// 但只依赖状态字段，不捕获 builder）。M1（2026-12-10）：判定与 Builder 版共用
+    /// <see cref="ConnectionRouting.ShouldUsePrimaryConnection"/>（本路径恒只读）。
     /// <para><b>FLT-5（2026-11-23）</b>：主连接经会话取现值而非用构造期快照——判死重建会替换
     /// 会话的 <c>_conn</c>，快照随之失效；会话缺失（理论上的非 From&lt;T&gt;() 构造）退回快照。</para></summary>
     private static ValueTask<DbConnection> AcquireExecutionConnectionAsync<T>(
         in QueryExecutionState<T> state, CancellationToken token) where T : class, new()
-        => state.BoundTransaction is not null
-            || (!state.UseReadRoute && !state.OperationState.ParallelReadsEnabled)
+        => ConnectionRouting.ShouldUsePrimaryConnection(
+            state.BoundTransaction is not null,
+            writeOperation: false,
+            state.UseReadRoute,
+            state.OperationState.ParallelReadsEnabled)
             ? AcquirePrimaryConnectionAsync(state, token)
             : state.ReadConnProvider!(token);
 

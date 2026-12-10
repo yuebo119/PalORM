@@ -278,19 +278,20 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>S3b：执行期懒取弹性执行器——From&lt;T&gt;() 不再提前物化，成功的首次尝试
-    /// 零执行器；失败路径与显式配置路径在此取得会话实例。</summary>
+    /// 零执行器；失败路径与显式配置路径在此取得会话实例。
+    /// <para>M2（2026-12-10）：四级解析链与 <see cref="QueryBuilderExtensions.ResilienceContext.Resolve"/>
+    /// 共用同一实现（顺序：已有执行器 → 代际一致复用 → options 快照新建 → 回退会话）。
+    /// 顺序由参数化测试锁定，交换任一级会破坏 From 之后的 With* 快照语义。</para></summary>
     internal ResilienceExecutor GetResilience()
-    {
-        if (_resilience is not null)
-            return _resilience;
-        // 代际未变：会话当前配置仍是创建时的配置，可共享会话执行器（CB 状态一致）。
-        if (_session is { } session && session.ResilienceGeneration == _resilienceGeneration)
-            return session.GetResilienceExecutor();
-        // 配置在 From 之后被 With* 重建：按创建时 options 快照自建执行器（原快照语义）。
-        if (_optionsSnapshot is not null && _isTransient is not null)
-            return new ResilienceExecutor(_optionsSnapshot, _isTransient, _providerType);
-        return _session!.GetResilienceExecutor();
-    }
+        => new QueryBuilderExtensions.ResilienceContext(
+            Configured: SessionResilienceConfigured,
+            DirectFirst: SessionDirectFirstAllowed,
+            Existing: _resilience,
+            Session: _session,
+            Generation: _resilienceGeneration,
+            OptionsSnapshot: _optionsSnapshot,
+            IsTransient: _isTransient,
+            ProviderType: _providerType).Resolve();
 
     /// <summary>会话是否配置了任何弹性语义。优先用创建时的 options 快照（保留 From 之后的
     /// With* 不影响既有 builder 的原快照语义）；测试手工构造的 builder 走自带执行器。</summary>
@@ -1087,8 +1088,9 @@ public struct QueryBuilder<T> where T : class, new()
     {
         // ARCH-001（2026-09-23）：并行读作用域内只读操作必须走独立连接（同一连接无法承载并发
         // reader）——作用域本身就是"我要并行读"的声明，故不要求显式 ForRead()。
-        if (GetActiveTransaction() is not null || writeOperation
-            || (!_useReadRoute && !_operationState.ParallelReadsEnabled))
+        // M1（2026-12-10）：判定抽为 ConnectionRouting 纯函数，与 Extensions 版共用真值表。
+        if (ConnectionRouting.ShouldUsePrimaryConnection(
+            GetActiveTransaction() is not null, writeOperation, _useReadRoute, _operationState.ParallelReadsEnabled))
         {
             // FLT-5（2026-11-23）+ C7（2026-12-03）：主连接经会话取现值（若判死则异步带超时重建）。
             // 健康路径同步返回 ValueTask.FromResult(_conn)，零分配。

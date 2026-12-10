@@ -290,7 +290,7 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
     {
         string jsonTableSql = GetGetByKeyManyJsonTableSql<T>(info, columnType);
-        const int maxPerBatch = 20_000;
+        const int maxPerBatch = SqlLimits.KeySetBatchMaxRows;
         if (keys.Count <= maxPerBatch)
         {
             await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
@@ -379,7 +379,7 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
         where TKey : notnull
     {
-        const int maxPerBatch = 20_000;
+        const int maxPerBatch = SqlLimits.KeySetBatchMaxRows;
         if (keys.Count <= maxPerBatch)
         {
             await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
