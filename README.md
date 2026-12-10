@@ -38,7 +38,7 @@ Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象
 - **运维与可观测**：健康检查、跨方言统一异常族、OpenTelemetry tracing 与 metrics 内置。
 - **方言专属能力**：PG 的 UNNEST、咨询锁、LISTEN/NOTIFY、pgvector 文本边界（`VectorText` + `::vector` cast）与 JSONB 路径查询，MySQL 的 local_infile 降级与 UPDATE JOIN，SQLite 的驱动层 AES-256 静态加密与 PRAGMA 自动调优。
 - **Schema 与种子**：`MigrateAsync` 按外键拓扑序执行三方言 DDL，`SeedAsync` 事务内幂等种子，`ValidateSchemaAsync` 对照实体返回缺失列。
-- **零依赖核心**：PalORM.Core 无第三方运行时依赖，代码只用 BCL、ADO.NET 抽象与共享框架内的日志抽象；构建期仅 SourceLink 与 SonarAnalyzer（均为 `PrivateAssets=all`，不进消费方依赖）。
+- **零依赖核心**：PalORM.Core 无第三方运行时依赖，代码只用 BCL、ADO.NET 抽象与共享框架内的日志抽象；构建期仅 SonarAnalyzer（`PrivateAssets=all`，不进消费方依赖；SourceLink 由 .NET 10 SDK 内置，无显式包引用）。
 
 ## 🆚 与主流 ORM 对比
 

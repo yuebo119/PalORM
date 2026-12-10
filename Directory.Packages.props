@@ -8,8 +8,10 @@
   <ItemGroup>
     <!-- 2026-11-22 依赖升级轮：rc.2.26504.105 → 11.0.0 GA。NET10 分支复核：11.0.0 的
          nuget 依赖组只声明 net10.0（flatcontainer nuspec 实测），net10.0 目标可直接消费，
-         故不降 10.0.x 线（10.0.15 为 net10 线最新，保留作回退选项）。 -->
-    <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="11.0.0" />
+         故不降 10.0.x 线（10.0.15 为 net10 线最新，保留作回退选项）。
+         2026-12-10 依赖升级轮：11.0.0→11.0.1（补丁，依赖组仍为 net10.0，PCLRaw core
+         下界不变 3.0.5，与 SQLite3MC 2.7.1 的 core 线无变化）。 -->
+    <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="11.0.1" />
     <!-- 2026-11-22 依赖升级轮：2.6.1→2.7.1（引擎小版本；先例 2026-10-14 轮与本仓使用面
          Batteries_V2.Init + 标准 SQL 零交集，无初始化 API 变更）。 -->
     <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.7.1" />
@@ -33,9 +35,10 @@
   <!-- 基础依赖 (BCL 自带，无需 NuGet 引用) -->
   <!-- Microsoft.Extensions.Logging.Abstractions：net11.0 共享框架自带，net10.0 单目标须显式引用。
        版本与 Npgsql 11.0.0 的传递依赖同轨（11.0.0）；该包 nuget 依赖组声明 net10.0，
-       net10.0 目标可直接消费（本仓构建 0 警告实测）。低于 Npgsql 的下界会被 NU1605 判包降级。 -->
+       net10.0 目标可直接消费（本仓构建 0 警告实测）。低于 Npgsql 的下界会被 NU1605 判包降级。
+       2026-12-10：11.0.0→11.0.1（同线补丁，Npgsql 的下界仍是 11.0.0）。 -->
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
   </ItemGroup>
 
   <!-- 源生成器 -->
@@ -56,9 +59,10 @@
          2026-10-19 依赖升级轮：1.74.0→1.75.0（minor，测试框架）——升后 ci.slnf 构建 + 三测试套全量验证。 -->
     <!-- 2026-11-22 依赖升级轮：1.76.0→1.87.12（跨 11 个 minor，测试框架）——
          升后 ci.slnf 构建 + 三测试套全量验证。
-         2026-12-06 依赖升级轮：1.87.12→1.90.6（3 个 minor），升后 ci.slnf 构建 + 三测试套全量验证。 -->
-    <PackageVersion Include="TUnit" Version="1.90.6" />
-    <PackageVersion Include="TUnit.Assertions" Version="1.90.6" />
+         2026-12-06 依赖升级轮：1.87.12→1.90.6（3 个 minor），升后 ci.slnf 构建 + 三测试套全量验证。
+         2026-12-10 依赖升级轮：1.90.6→1.91.0（minor），同口径验证。 -->
+    <PackageVersion Include="TUnit" Version="1.91.0" />
+    <PackageVersion Include="TUnit.Assertions" Version="1.91.0" />
     <!-- v5.0 阶段 1.3：移除 Microsoft.NET.Test.Sdk——TUnit 1.x 走 MTP 模式，
          dotnet run 直接执行，不再需要 VSTest 桥接（dotnet test 入口）。 -->
   </ItemGroup>
@@ -86,51 +90,50 @@
     <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.38.0.16364" />
   </ItemGroup>
 
-  <!-- SourceLink（v5.0 发布管道：NuGet.org 包页源码链接 + F12 步入）。
-       NET10 分支：11.0.100 → 10.0.402（与 .NET 10 SDK 线同轨；11.0.100 是 .NET 11 SDK
-       附属工具包）。主线（dev/main）保持 11.0.100。 -->
-  <ItemGroup>
-    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.402" />
-  </ItemGroup>
+  <!-- SourceLink 显式包引用已移除（2026-12-10，用户裁决）：.NET 10 SDK 内置同名 targets 自动接管
+       （Microsoft.NET.Sdk.SourceLink.props），删包后 PDB 源链接与 nuspec repository 元数据不变；
+       显式引用反而会设 SuppressImplicitGitSourceLink=true 抑制 SDK 内置版本。SDK 9 及更早需恢复本条目。 -->
 
   <!-- 传递依赖稳定版固定（CentralPackageTransitivePinningEnabled）——只钉会改变解析结果的：
        主动提升上游下界的补丁/安全修复，或压制与 net10 共享框架冲突的 11.0.0。
        2026-12-06 依赖升级轮逐条钉住 outdated/transitive 报出的可升稳定版；2026-12-10
        清理上游下界已自然满足钉版值的 10 条（删前后 resolved 集合实测一致），改由上游
-       下界决定版本。NET10 分支：System.* / Extensions.* 统一钉 10.0.15（net10 线最新），
-       不升 11.0.0——11.0.0 与 net10 共享框架的 10.0.x 程序集版本冲突（MSB3277，RAR 强制
+       下界决定版本。NET10 分支：System.* / Extensions.* 统一钉 10.0.16（net10 线最新），
+       不升 11.0.1——11.x 与 net10 共享框架的 10.0.x 程序集版本冲突（MSB3277，RAR 强制
        选框架版，形同虚设）。OpenTelemetry.Extensions.Hosting 1.18.0→1.21.0、
-       PersistentStorage.FileSystem 1.1.1→1.2.0、Identity.Client.Extensions.Msal 4.90.0→4.93.0、
-       IdentityModel.Abstractions 8.23.0→8.25.0、DiaSymReader 2.2.13→3.0.0（MAJOR，Roslyn
-       依赖下界 2.0.0，升后随本轮构建验证）。ApplicationInsights 3.2.0 与
+       PersistentStorage.FileSystem 1.1.1→1.3.0、Identity.Client.Extensions.Msal 4.90.0→4.93.0、
+       IdentityModel.Abstractions 8.23.0→8.25.0、DiaSymReader 2.2.13→3.0.1（MAJOR→补丁，
+       Roslyn 依赖下界 2.0.0，升后随本轮构建验证）。ApplicationInsights 3.2.0 与
        Microsoft.NETCore.Platforms 7.0.4 已为最新稳定版。预览线（Roslyn 5.13-preview、
-       Testing 3.2-preview）不采用。 -->
+       Testing 3.2-preview）不采用。SourceGen 的 CodeAnalysis 5.9.0 受 .NET 10 SDK 自带
+       Roslyn 5.9.0 约束，不随本轮升 5.12.0（CS9057）。 -->
   <ItemGroup>
-    <PackageVersion Include="System.Reflection.Metadata" Version="10.0.15" />
-    <PackageVersion Include="System.Text.Encoding.CodePages" Version="10.0.15" />
+    <PackageVersion Include="System.Reflection.Metadata" Version="10.0.16" />
+    <PackageVersion Include="System.Text.Encoding.CodePages" Version="10.0.16" />
     <PackageVersion Include="Microsoft.NETCore.Platforms" Version="7.0.4" />
-    <PackageVersion Include="Microsoft.DiaSymReader" Version="3.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyModel" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.DiaSymReader" Version="3.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyModel" Version="10.0.16" />
     <PackageVersion Include="Microsoft.ApplicationInsights" Version="3.2.0" />
     <!-- 2026-11-09：10.0.13→10.0.14。BDN 上游要求 >= 10.0.14，CPM 钉 10.0.13 致 perf-gate
          Restore NU1109（package downgrade）连续红。补丁版；本仓单目标 net10.0 不用该包 API
          （IAsyncEnumerable/IAsyncDisposable 为 BCL 内置），属纯传递依赖固定。
          net10 分支：主线 11.0.0（满足 BDN fork 下界）与 net10 共享框架版本线冲突，回退
-         10.0.15。依赖此包 >= 11.0.0 的基准工程（PalORM.DapperSuite）退出 CPM 自行声明，
-         不走本钉版（同理 PalORM.Benchmarks）。 -->
-    <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Configuration" Version="10.0.15" />
+         10.0.x。依赖此包 >= 11.0.0 的基准工程（PalORM.DapperSuite）退出 CPM 自行声明，
+         不走本钉版（同理 PalORM.Benchmarks）。2026-12-10：10.0.15→10.0.16。 -->
+    <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Configuration" Version="10.0.16" />
     <!-- 2026-10-20 依赖复核：4.91.0→4.91.1（patch）。上游=Azure.Core 1.63.0（经
          Microsoft.ApplicationInsights 进入测试项目），仅测试图可见，产品包不受影响。
          2026-12-06：→4.93.0（两 minor）。 -->
     <PackageVersion Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.93.0" />
     <PackageVersion Include="Microsoft.IdentityModel.Abstractions" Version="8.25.0" />
-    <!-- 2026-12-06 依赖升级轮：Extensions.Hosting 1.18.0→1.21.0、PersistentStorage.FileSystem 1.1.1→1.2.0。 -->
+    <!-- 2026-12-06 依赖升级轮：Extensions.Hosting 1.18.0→1.21.0、PersistentStorage.FileSystem 1.1.1→1.2.0。
+         2026-12-10：PersistentStorage.FileSystem 1.2.0→1.3.0（测试图，小版本）。 -->
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.PersistentStorage.FileSystem" Version="1.2.0" />
-    <PackageVersion Include="System.Memory.Data" Version="10.0.15" />
-    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
+    <PackageVersion Include="OpenTelemetry.PersistentStorage.FileSystem" Version="1.3.0" />
+    <PackageVersion Include="System.Memory.Data" Version="10.0.16" />
+    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
   </ItemGroup>
 </Project>

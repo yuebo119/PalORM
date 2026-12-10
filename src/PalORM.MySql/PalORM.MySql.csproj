@@ -22,6 +22,5 @@
 
   <ItemGroup>
     <PackageReference Include="MySqlConnector" />
-    <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
   </ItemGroup>
 </Project>
