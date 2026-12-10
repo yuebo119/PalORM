@@ -146,5 +146,6 @@ partial class Program
         ["RowPreparedBulkInsert.cs"] = "Provider COPY 骨架（同上）",
         ["QueryBuilderExtensions.cs"] = "无会话直连形态（builder 直连/GridReader 流式集）——无 IQuerySessionResilience 可注入",
         ["StoredProcBuilder.cs"] = "无执行委托的裸构造形态（测试/直接构造；DataSession 路径已注入内核委托）",
+        ["ConnectionValidator.cs"] = "池化会话租出前的裸连接探活（2026-12-10 R1）——会话尚未建立、无 IQuerySessionResilience 可注入；PG/MySQL 共用一条 SELECT 1",
     };
 }

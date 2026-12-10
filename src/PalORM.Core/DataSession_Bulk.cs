@@ -150,11 +150,7 @@ public sealed partial class DataSession<TProvider>
         if (keys.Count == 0) return 0;
         // C3（2026-12-03）：入口拦截集合中的 null 键（与 GetByKeyManyAsync 同口径），
         // 防止 json_each 路径 Convert.ToInt64(null) == 0L 静默误删 id = 0 行或抛 NRE。
-        for (int i = 0; i < keys.Count; i++)
-        {
-            if (keys[i] is null)
-                throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-        }
+        KeyCollectionGuard.ThrowIfContainsNull(keys);
 
         string tableName = info.TableName;
         bool isSoftDelete = (info.Features & EntityFeatures.SoftDelete) != 0;
@@ -365,13 +361,7 @@ public sealed partial class DataSession<TProvider>
         where TKey : notnull
     {
         if (!typeof(TKey).IsValueType)
-        {
-            for (int i = 0; i < keys.Count; i++)
-            {
-                if (keys[i] is null)
-                    throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-            }
-        }
+            KeyCollectionGuard.ThrowIfContainsNull(keys);
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
         if (info.PkColumn is not { } pkCol)

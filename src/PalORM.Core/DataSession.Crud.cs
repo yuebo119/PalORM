@@ -1997,13 +1997,7 @@ public sealed partial class DataSession<TProvider>
         if (keys.Count == 0)
             return new ValueTask<List<T>>(new List<T>());
         if (!typeof(TKey).IsValueType)
-        {
-            for (int i = 0; i < keys.Count; i++)
-            {
-                if (keys[i] is null)
-                    throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-            }
-        }
+            KeyCollectionGuard.ThrowIfContainsNull(keys);
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
 
@@ -2051,13 +2045,7 @@ public sealed partial class DataSession<TProvider>
         {
             return new ValueTask<List<T>>(new List<T>());
         }
-        for (int i = 0; i < keys.Count; i++)
-        {
-            if (keys[i] is null)
-            {
-                throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-            }
-        }
+        KeyCollectionGuard.ThrowIfContainsNull(keys);
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
         return GetByKeyManyEntryAsync<T>(keys, ct);

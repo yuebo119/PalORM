@@ -69,11 +69,7 @@ public sealed partial class DataSession<TProvider>
                 $"Type '{typeof(T).Name}' has no [ConcurrencyCheck] version column; "
                 + "version conflict diagnosis requires an optimistic-lock entity.");
         }
-        for (int i = 0; i < keys.Count; i++)
-        {
-            if (keys[i] is null)
-                throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-        }
+        KeyCollectionGuard.ThrowIfContainsNull(keys);
 
         using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
         DbTransaction? activeTransaction = GetActiveTransaction();

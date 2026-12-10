@@ -90,21 +90,10 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// <summary>P2-2：池化空闲会话租出前的轻量探活。
     /// <para><b>D09（2026-12-09，P2）</b>：独立上限 <c>min(commandTimeout, 5s)</c>——原实现
     /// 透传 CommandTimeout，配置为 0（ADO.NET 无限等待）时黑洞地址/半开连接可让租出探活
-    /// 无界挂起。</para></summary>
-    public static async Task ValidateConnectionAsync(
+    /// 无界挂起。实现与 MySQL 共用 <see cref="ConnectionValidator"/>。</para></summary>
+    public static Task ValidateConnectionAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(connection);
-        await using DbCommand command = connection.CreateCommand();
-        command.CommandTimeout = commandTimeoutSeconds > 0
-            ? Math.Min(commandTimeoutSeconds, ValidateTimeoutSeconds)
-            : ValidateTimeoutSeconds;
-        command.CommandText = "SELECT 1";
-        await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
-    }
-
-    /// <summary>D09：池化探活的独立超时上限（秒）。</summary>
-    private const int ValidateTimeoutSeconds = 5;
+        => ConnectionValidator.ValidateAsync(connection, commandTimeoutSeconds, ct);
 
     /// <summary>创建连接并把 <see cref="DbOptions"/> 池配置映射到 Npgsql 连接串:
     /// MaxPoolSize / ConnectionIdleLifetime(秒)/ ConnectionLifetime(分钟换算为秒,checked 防溢出)。

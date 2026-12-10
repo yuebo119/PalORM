@@ -476,13 +476,7 @@ public sealed partial class DataSession<TProvider>
         where TKey : notnull
     {
         if (!typeof(TKey).IsValueType)
-        {
-            for (int i = 0; i < keys.Count; i++)
-            {
-                if (keys[i] is null)
-                    throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-            }
-        }
+            KeyCollectionGuard.ThrowIfContainsNull(keys);
 
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
