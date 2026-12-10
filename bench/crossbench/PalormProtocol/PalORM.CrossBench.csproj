@@ -63,11 +63,12 @@
     <PackageReference Include="FreeSql.Provider.MySqlConnector" Version="3.5.312" />
     <PackageReference Include="FreeSql.Provider.PostgreSQL" Version="3.5.312" />
 
-    <!-- 基础数据访问库。2026-11-22 依赖升级轮同步（CPM 之外本工程独立管理版本，
-         ManagePackageVersionsCentrally=false）：升级轮漏了本文件致 CrossBench NU1605
-         包降级冲突（PalORM.Sqlite/PostgreSql/MySql 传新版本、本工程钉旧版本）。
-         net10 分支：11.0.0 的 nuget 依赖组声明 net10.0，net10.0 目标直接消费。 -->
-    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.0" />
+    <!-- 基础数据访问库。本工程与 crossbench 六个 probe 退出 CPM 后独立管理版本
+         （ManagePackageVersionsCentrally=false），每次根 Directory.Packages.props 升级
+         ADO.NET 包都必须同步这 7 个文件，否则 PalORM.* 传新下界、本工程钉旧版本触发
+         NU1605 包降级（2026-11-22 与 2026-12-10 两轮各漏一次，均由 bench 构建现形）。
+         net10 分支：11.0.x 的 nuget 依赖组声明 net10.0，net10.0 目标直接消费。 -->
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.1" />
     <PackageReference Include="SQLite3MC.PCLRaw.bundle" Version="2.7.1" />
     <PackageReference Include="Dapper" Version="2.1.100" />
     <PackageReference Include="Dapper.AOT" Version="1.1.0" />
