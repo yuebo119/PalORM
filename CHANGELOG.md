@@ -1,7 +1,35 @@
 # PalORM 变更日志
 
-本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/) 规范。
+本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
+
+## [7.5.0] - 2026-12-10
+
+连接态管理修复与执行骨架统一：池化会话的复位不再破坏预编译语句，五个执行入口共用一份编排模板，批量路径的批宽与事务骨架收敛为单一真源。
+
+### 💔 破坏性/行为变更
+
+- **脏会话连接态复位（P0-02）**：池化租出与释放路径对脏连接执行复位。MySQL 池化会话改用「关闭重开」（驱动 prepared 缓存与服务端语句同时归零——原地 `COM_RESET_CONNECTION` 后驱动池复用的连接对象携带过期语句映射，下一会话 Prepare 会撞 1243）；PG 执行 `RESET ALL; RESET ROLE` 并重放连接串会话参数；SQLite 维持进程内无复位的语义。跨会话的 `search_path`/临时表不再泄漏；相对 7.4.0，每会话多一次复位往返（仅脏连接）。
+- **枚举字符串写入拒绝未定义值（G07）**：`[Column(StoreAs = AsString)]` 属性写入值不在枚举定义集时抛 `InvalidOperationException`（原静默 `ToString()` 写入）。`[Flags]` 组合值请改用 `AsInt32`/`AsInt64`。
+- **索引名超限诊断升级（G06）**：PALORM052 从 Warning 升为 Error（UTF-8 字节数超 63）。存量项目如有超长索引名需先改名或抑制。
+- **`WithCache` 事务与读路由守卫（F10）**：事务内与 `ForRead()` 查询不再读写共享缓存（原可读到回滚前的脏结果或污染主库缓存）。
+- **`PgNotificationListener.StartAsync(ct)` 语义变更（D08）**：`ct` 只取消启动等待，不再管理监听生命周期（原终止 ct 会使监听永久停止且不自愈）。监听断开后经新增的 `Reconnected` 事件通知调用方；停止请用返回句柄/`Dispose`。
+- **`MySqlBulkCopy` 告警分级（D12）**：只有 Error 级 Warning 中止批量复制，Note/Warning 级不再失败；`RowsWritten` 上界按当前批已写入数上报。
+- **`BulkMergeAsync` 混合输入的执行顺序（R1）**：按输入连续段分批（段内默认键行/既有键行各自批量），段间保持调用方传入顺序；7.4.0 及更早把全部默认键行前置、既有键行后置。
+- **`batchSize` 在三条路径上生效（R2）**：`BulkUpdateAsync` 的 PG UNNEST 数组/版本化数组路径与 `BulkMergeAsync` 的 UNNEST UPSERT 路径此前静默忽略显式批宽（硬编码 20000），现按调用方值切分（只能收紧，不能突破方言上限）。
+- **超宽实体批量写提前拒绝**：单行参数数超过方言参数上限时（如 SQLite 每行 >999 参数）在计划层抛 `InvalidOperationException` 并给出列数与上限（原在协议层失败，错误不可归因）。
+
+### 变更要点
+
+- **连接态管理**：`IDbProvider` 新增 `SessionResetStrategy`（None/ResetCommand/CloseAndReopen/DriverPoolReset）与 `PreservesPreparedStatementsOnReset` 能力声明（均有默认实现，第三方 Provider 不必改动）；三方言 × 池化/逐操作 × 干净/脏 的矩阵由池、泄漏与复位后旧语句用例锁定。
+- **执行骨架统一（S01）**：ToList/ForEach/First·Single（Rows）/聚合/写五个入口共用 `ExecutionTemplate` 编排（租约、拦截器三段式、观测收尾、连接判死与读连接失效、超时归一）。行为面：聚合入口补齐操作租约、读连接归还与拦截器事件（此前并发聚合与 ToList 可撞 "already open DataReader"、池连接不归还）；写路径的拦截器 OnBefore 前移到复用槽准备之前（OnBefore 抛出时不再有半建命令）。
+- **批量计划器（S05）**：批宽计算单一真源（参数上限/行数上限双约束、`Clamp` 只收紧、超宽显式拒绝）；`MultiValueBulkInsert` 与 `RowPreparedBulkInsert` 的事务骨架合一（提交裁决、跳过回滚方言、保留清理一份实现）；`BulkInsertReturningAsync` 返回值文档修正为输入行数（返回值的实际语义未变）。批量 15 个循环中 6 类驱动原生/强类型形态登记为例外（PG Binary COPY、MySQL LOAD DATA、DbBatch 打包、UNNEST 强类型数组、类型化删除、RETURNING 结果集消费）。
+- **缓存与注册代际（S02/S03/S04/S08a）**：批量 SQL 静态缓存键并入注册代际（热重载后不命中旧列集）；形状/格式化缓存满员先淘汰过期再拒写（原整体清空），拒写次数经 `palorm.cache.*.rejections` 指标可观测；COUNT/聚合/Any 接入形状缓存（`BuildKind` 维度隔离）；能力探测缓存满员拒绝新写、熔断登记改软上限。
+- **异常保留（S06）**：`SessionBatch`/`GridReader` 的清理异常不再覆盖在飞主异常（首异常为主、清理异常挂 `Data`）。
+- **生成器判别 14 项（G01-G17）**：枚举 `AsString` 值与字段类型精确匹配、`required` 非映射成员拒绝（PALORM022）、file-local 类型拒绝、索引名 UTF-8 字节判定、`[SqlFile]` 段名白名单与 partial 校验、`[SqlTemplate]` using 收集与非法模板名、词法括号状态、外键被引用列交叉校验（新增 PALORM064，诊断总数 55 = 50 分析器 + 5 生成器）、基类属性诊断去重、key-only 实体放行。
+- **方言 Provider（D 系列）**：PG `CreateTypedParameter` 全分支强类型（null 走 null 而非 DBNull）、`IsConnectionFailure` 并入驱动 `IsTransient`、连接校验超时上限 5s、`VectorText.TryParse` 维度溢出防护、`CreateConnection(null)` 统一参数异常；MySQL `IsUniqueViolation` 覆盖 1169/1586；SQLite `file::memory:?cache=shared` 识别为内存库、`PRAGMA optimize` 降为每数据库文件一次、连接模式缓存改指纹键。
+- **可复现探针**〔内部〕：批量绑定层与锁成本两个探针转 `scripts/` 参数化脚本，产品对照探针落 `bench/crossbench/BulkProductProbe`。
+- **门禁与文档**〔内部〕：V11 执行入口注册表（门禁 + 模板双判据）、V03 防御检查、V01/V05 归档与不做项入账本、V08 独立验收；测试地板随本版更新（Core 1166 / SourceGen 459 / Integration 797 + external 302）。
 
 ## [7.4.0] - 2026-12-09
 
