@@ -351,7 +351,11 @@ public static class QueryBuilderExtensions
         }
     }
 
-    /// <summary>S4：First/Single 单次尝试内核——最多 maxRows 行直读，不建 List。</summary>
+    /// <summary>S4：First/Single 单次尝试内核——最多 maxRows 行直读，不建 List。
+    /// <para>S01：内核与策略类型分离（S3398 豁免）——内核保留在类上便于与迁移前实现逐行对照。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3398:MembersShouldNotBeStatic",
+        Justification = "S01 两段式：策略 struct 只做 static abstract 分派薄壳；Rows 内核保留在类上，"
+            + "与迁移前实现逐行对照（方案 §1.9 的回退形态依赖该对照）。")]
     private static async Task<(T? Row, int Rows)> ExecuteRowsCoreAsync<T>(
         QueryExecutionState<T> state, int maxRows, CancellationToken token)
         where T : class, new()
@@ -852,7 +856,6 @@ public static class QueryBuilderExtensions
         long? swStart = needStopwatch ? Stopwatch.GetTimestamp() : null;
         SessionOperationState operationState = builder._operationState;
         DbTransaction? boundTransaction = builder.GetActiveTransaction();
-        Func<ValueTask>? readConnInvalidator = builder._readConnInvalidator;
         ResilienceContext resilience = builder.CreateResilienceContext();
         var state = new QueryExecutionState<T>(
             builder._conn, builder._useReadRoute, operationState,
@@ -862,47 +865,45 @@ public static class QueryBuilderExtensions
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
             BuildExecutionOptions(builder, operation));
-        string outcome = "error";
-        try
-        {
-            using SessionOperationState.SessionOperationLease operationLease =
-                operationState.EnterReadOnly(operationOwner);
-            // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对 1 次 OnAfter 或 OnError
-            NotifyInterceptorsOnBefore(interceptors, context);
-            (T? row, int rows) result = await ExecuteWithResilienceAsync(
-                resilience,
-                static (s, token) =>
+        var hooks = new ExecutionTemplate.FailureHooks(builder._session, builder._readConnInvalidator, resilience);
+        // S01（2026-12-10）：统一编排模板（Rows 第三批）——租约/拦截器三段式/观测收尾/
+        // 判死与读连接失效与其余入口共用一份实现。
+        return await ExecutionTemplate.ExecuteEntryAsync<
+            RowsEntryCore<T>, RowsEntryState<T>, (T? Row, int Rows)>(
+            operationState, operationOwner,
+            new RowsEntryState<T>(state, maxRows, resilience),
+            interceptors, context, localObservation, swStart, hooks, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>S01：Rows（First/Single）策略点状态包（执行状态 + maxRows + 弹性上下文）。</summary>
+    private readonly record struct RowsEntryState<T>(
+        QueryExecutionState<T> State, int MaxRows, ResilienceContext Resilience) where T : class, new();
+
+    /// <summary>S01：Rows 策略点——弹性编排与超时归一（core lambda 与原实现同形）。</summary>
+    private readonly struct RowsEntryCore<T> :
+        IEntryCore<RowsEntryState<T>, (T? Row, int Rows)>
+        where T : class, new()
+    {
+        public static ValueTask<(T? Row, int Rows)> ExecuteAsync(
+            RowsEntryState<T> s, CancellationToken ct)
+            => ExecuteWithResilienceAsync(
+                s.Resilience,
+                static (inner, token) =>
                 {
                     long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(s.State.Dialect, s.State.CommandTimeoutSeconds));
+                        CommandTimeoutNormalizer.RequiresElapsedCheck(inner.State.Dialect, inner.State.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
-                        ExecuteRowsCoreAsync(s.State, s.MaxRows, token),
-                        startTimestamp, s.State.CommandTimeoutSeconds);
+                        ExecuteRowsCoreAsync(inner.State, inner.MaxRows, token),
+                        startTimestamp, inner.State.CommandTimeoutSeconds);
                 },
-                (State: state, MaxRows: maxRows),
-                boundTransaction,
-                ct).ConfigureAwait(false);
-            outcome = "success";
-            NotifyInterceptorsOnAfter(interceptors, context, swStart, result.rows);
-            return result;
-        }
-        catch (Exception exception) when (outcome != "success")
-        {
-            if (exception is OperationCanceledException && ct.IsCancellationRequested)
-                outcome = "cancelled";
-            // FLT-5（2026-11-23）：LINQ 栈用裸连接建命令，不经会话的 CreateCommand——不在此置位
-            // 则判死标记恒 0、重建永不触发（过滤在实现内，非连接故障无副作用）。
-            builder._session?.MarkConnectionPoisoned(exception);
-            // READ-001（2026-09-23）：读路由下瞬时故障即丢弃会话缓存的读连接。
-            if (readConnInvalidator is not null && resilience.IsTransientException(exception))
-                await readConnInvalidator().ConfigureAwait(false);
-            NotifyInterceptorsOnError(interceptors, context, exception);
-            throw;
-        }
-        finally
-        {
-            localObservation?.Complete(outcome);
-        }
+                s,
+                s.State.BoundTransaction,
+                ct);
+
+        public static int RowCount((T? Row, int Rows) result) => result.Rows;
+
+        public static System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(
+            RowsEntryState<T> state, (T? Row, int Rows) result) => null;
     }
 
     /// <summary>键集（keyset）分页：返回一页数据与总行数。

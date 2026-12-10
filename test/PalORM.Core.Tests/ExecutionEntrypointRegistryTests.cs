@@ -19,7 +19,7 @@ public sealed class ExecutionEntrypointRegistryTests
         ("ExecutionTemplate.cs", "ExecuteEntryAsync", "EnterReadOnly"),
         ("QueryBuilderExtensions.cs", "ExecuteQueryAsync", "ExecutionTemplate.ExecuteEntryAsync"),
         ("QueryBuilderExtensions.cs", "ExecuteForEachAsync", "ExecutionTemplate.ExecuteEntryAsync"),
-        ("QueryBuilderExtensions.cs", "ExecuteQueryRowsAsync", "EnterReadOnly"),
+        ("QueryBuilderExtensions.cs", "ExecuteQueryRowsAsync", "ExecutionTemplate.ExecuteEntryAsync"),
         ("QueryBuilderExtensions.cs", "ToPageEntryAsync", "EnterReadOnly"),
         ("QueryBuilderExtensions.cs", "ExecuteWriteCoreAsync", ".Enter("),
         ("QueryBuilderExtensions.cs", "ExecuteAggregateScalarAsync", "EnterReadOnly"),
