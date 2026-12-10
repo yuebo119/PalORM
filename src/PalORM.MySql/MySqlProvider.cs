@@ -30,7 +30,15 @@ public sealed class MySqlProvider : IDbProvider
     /// 连接串 ConnectionReset=false 只跳过自动归还复位，显式调用不受影响。
     /// <para><b>F21（2026-12-04，P1-17）</b>：复位加超时——原实现忽略 <paramref name="commandTimeoutSeconds"/>
     /// 且只吃调用方 ct，黑洞/半开连接上 COM_RESET_CONNECTION 可无界挂起。超时归一为
-    /// <see cref="TimeoutException"/> 并打基础设施标记（与命令超时同口径）。</para></summary>
+    /// <see cref="TimeoutException"/> 并打基础设施标记（与命令超时同口径）。</para>
+    /// <para><b>7.5.0 弃用（S07）</b>：策略为 <see cref="SessionResetStrategy.CloseAndReopen"/> 后，
+    /// 租出路径走关闭重开、释放路径走清池，本方法在库内两条路径上都不可达（CI 覆盖率实测 0%）。
+    /// 直接调用仍可用，但驱动池复用的连接对象携带过期 prepared 映射的缺陷（P0-01）由策略层规避，
+    /// 调用方不应再依赖本方法复位。保留一个 MINOR 周期，8.0.0 删除。</para></summary>
+    [System.Obsolete(
+        "MySqlProvider.ResetConnectionStateAsync is not used by the session reset pipeline since 7.5.0 "
+        + "(SessionResetStrategy.CloseAndReopen). Direct calls still work, but the P0-01 prepared-statement "
+        + "reuse defect makes this reset insufficient; use the session-level reset path. Removed in 8.0.0.")]
     public static async Task ResetConnectionStateAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
     {

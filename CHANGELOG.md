@@ -18,6 +18,7 @@
 - **`BulkMergeAsync` 混合输入的执行顺序（R1）**：按输入连续段分批（段内默认键行/既有键行各自批量），段间保持调用方传入顺序；7.4.0 及更早把全部默认键行前置、既有键行后置。
 - **`batchSize` 在三条路径上生效（R2）**：`BulkUpdateAsync` 的 PG UNNEST 数组/版本化数组路径与 `BulkMergeAsync` 的 UNNEST UPSERT 路径此前静默忽略显式批宽（硬编码 20000），现按调用方值切分（只能收紧，不能突破方言上限）。
 - **超宽实体批量写提前拒绝**：单行参数数超过方言参数上限时（如 SQLite 每行 >999 参数）在计划层抛 `InvalidOperationException` 并给出列数与上限（原在协议层失败，错误不可归因）。
+- **`MySqlProvider.ResetConnectionStateAsync` 弃用**：标记 `[Obsolete]`（8.0.0 删除）。策略改为关闭重开后该方法在会话复位流程中不再被调用，直接调用仍可用，但 `COM_RESET_CONNECTION` 与驱动池复用连接对象的组合会产生过期 prepared 映射（P0-01），不应再依赖它复位。
 
 ### 变更要点
 

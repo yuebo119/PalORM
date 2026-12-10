@@ -106,21 +106,4 @@ public sealed class ProviderParameterCoverageTests
         await Assert.That(Convert.ToInt32(plainTarget.Value, System.Globalization.CultureInfo.InvariantCulture))
             .IsEqualTo(5);
     }
-
-    /// <summary>MySQL 复位守卫：非 MySQL 连接（SQLite）直接返回，不触碰驱动；
-    /// 命令超时 ≤ 0 走无超时分支（未打开连接上的复位异常原样抛出，不被包装成超时）。</summary>
-    [Test]
-    public async Task MySqlResetGuards_NonMySqlAndZeroTimeout_BehaveAsDocumented()
-    {
-        await using var sqlite = new SqliteConnection("Data Source=:memory:");
-        await sqlite.OpenAsync();
-        // 非 MySQL 连接：静默返回
-        await MySqlProvider.ResetConnectionStateAsync(sqlite, 5, CancellationToken.None);
-        await Assert.That(sqlite.State).IsEqualTo(System.Data.ConnectionState.Open);
-
-        // timeout ≤ 0：无超时包装——未打开连接的驱动异常原样抛出
-        await using var mysql = new MySqlConnector.MySqlConnection("Server=127.0.0.1;Port=1;User=probe;Database=probe");
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await MySqlProvider.ResetConnectionStateAsync(mysql, 0, CancellationToken.None));
-    }
 }

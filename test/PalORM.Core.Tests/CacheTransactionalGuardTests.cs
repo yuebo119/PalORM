@@ -105,6 +105,31 @@ public sealed class CacheTransactionalGuardTests
         await Assert.That(secondPage).IsEqualTo(2)
             .Because("同 key 不同 Take 不得互相命中（F17 前 Take 值不进缓存键 → 返回 1 行）");
     }
+
+    /// <summary>S05 后修正（2026-12-10，CI 暴露）：<see cref="ScopedQueryCache"/> 桶数满 32 时
+    /// 淘汰最久未用的桶，新连接仍拿到独立桶。原实现满员回退共享桶——>32 个并发连接时
+    /// 不同连接共享同一缓存桶，A 的 Evict 清掉 B 的缓存（CI 并行下
+    /// <see cref="EvictQueryCache_ClearsOnlyCurrentConnectionBucket"/> 实测 bAfter=2）。
+    /// 修复前本用例红：a.Clear() 清空共享桶后 b 的条目消失。</summary>
+    [Test]
+    public async Task ScopedQueryCache_OverCapacity_KeepsConnectionIsolation()
+    {
+        var cache = new ScopedQueryCache();
+        for (ulong seed = 1; seed <= ScopedQueryCache.MaxBuckets + 1; seed++)
+            _ = cache.Resolve(seed);
+
+        await Assert.That(cache.BucketCount).IsEqualTo(ScopedQueryCache.MaxBuckets)
+            .Because("桶数必须封顶（超限淘汰最旧，不无限增长）");
+
+        IQueryCache bucketA = cache.Resolve(0xA001);
+        IQueryCache bucketB = cache.Resolve(0xB002);
+        bucketB.Set("k", new object());
+
+        bucketA.Clear();
+
+        await Assert.That(bucketB.TryGet<object>("k", out _)).IsTrue()
+            .Because("满员时新连接必须拿到独立桶，A 的 Clear 不得波及 B（共享桶回退会清掉 B 的条目）");
+    }
 }
 
 [Table("cache_guard_probe")]
