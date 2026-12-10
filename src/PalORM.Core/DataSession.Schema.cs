@@ -178,6 +178,10 @@ public sealed partial class DataSession<TProvider>
             transactional,
             rolledBack);
 
+        // 迁移锁（2026-12-10）：DDL 段外层持有数据库级命名锁——多实例/多测试并发迁移时，
+        // 元数据锁竞争（MySQL 1213）与交错建表由串行化消除，不依赖 IF NOT EXISTS 兜底。
+        // 获取失败（超时）时 DDL 未执行，抛 MigrationLockTimeoutException 由调用方决定重试。
+        await using MigrationLockLease migrationLock = await AcquireMigrationLockAsync(ct).ConfigureAwait(false);
         try
         {
             await ExecuteMigrationDdlAsync(
@@ -423,6 +427,63 @@ public sealed partial class DataSession<TProvider>
         }
         ScopedQueryCache.ResolveDefaultBucket(
             QueryBuilderShared.ComputeCacheScopeKey(_conn, TProvider.Dialect)).Clear();
+    }
+
+    /// <summary>迁移锁获取（2026-12-11）：开关关闭或 Provider 无原语时返回默认租约（no-op）。
+    /// 锁必须落在迁移实际使用的连接上（PG advisory lock 与 MySQL GET_LOCK 均为连接级），
+    /// 故先走判死重建再获取；超时抛 <see cref="MigrationLockTimeoutException"/>（DDL 未执行）。</summary>
+    private async ValueTask<MigrationLockLease> AcquireMigrationLockAsync(CancellationToken ct)
+    {
+        if (!_options.EnableMigrationLock || !TProvider.SupportsMigrationLock)
+            return default;
+
+        await RebuildConnectionIfNeededAsync(ct).ConfigureAwait(false);
+        string lockKey = TProvider.GetMigrationLockKey(_conn);
+        long started = Stopwatch.GetTimestamp();
+        bool acquired = await TProvider.TryAcquireMigrationLockAsync(
+            _conn, lockKey, _options.MigrationLockTimeout, ct).ConfigureAwait(false);
+        if (!acquired)
+        {
+            throw new MigrationLockTimeoutException(
+                lockKey,
+                _options.MigrationLockTimeout,
+                TProvider.Name,
+                Stopwatch.GetElapsedTime(started));
+        }
+        return new MigrationLockLease(this, lockKey);
+    }
+
+    /// <summary>迁移锁租约（2026-12-11）：Dispose 时在持有连接上释放。默认实例
+    /// （开关关闭/Provider 不支持）为 no-op。释放不响应取消，失败不覆盖迁移异常：
+    /// 连接级锁在物理连接断开时由服务端回收。</summary>
+    private readonly struct MigrationLockLease : IAsyncDisposable
+    {
+        private readonly DataSession<TProvider>? _owner;
+        private readonly string? _lockKey;
+
+        internal MigrationLockLease(DataSession<TProvider> owner, string lockKey)
+        {
+            _owner = owner;
+            _lockKey = lockKey;
+        }
+
+        public ValueTask DisposeAsync()
+            => _owner is null || _lockKey is null
+                ? ValueTask.CompletedTask
+                : ReleaseAsync(_owner, _lockKey);
+
+        private static async ValueTask ReleaseAsync(DataSession<TProvider> owner, string lockKey)
+        {
+            try
+            {
+                await TProvider.ReleaseMigrationLockAsync(owner._conn, lockKey, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // 连接已断开或驱动拒绝：锁随会话释放；吞掉以免覆盖迁移本身的异常/结果。
+            }
+        }
     }
 
     /// <summary>迁移 DDL 执行编排（2026-10-31）：PG/SQLite 走单事务，MySQL 走逐条执行。

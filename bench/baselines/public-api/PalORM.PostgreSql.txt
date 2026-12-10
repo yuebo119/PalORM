@@ -26,6 +26,7 @@ M:PalORM.PostgreSql.PostgreSqlProvider|CreateConnection(System.String, PalORM.Db
 M:PalORM.PostgreSql.PostgreSqlProvider|CreateParameter(System.String, System.Object)|System.Data.Common.DbParameter|static
 M:PalORM.PostgreSql.PostgreSqlProvider|CreateTypedArrayParameter(System.String, System.Array, System.Type)|System.Data.Common.DbParameter|static
 M:PalORM.PostgreSql.PostgreSqlProvider|CreateTypedParameter<1>(System.String, T)|System.Data.Common.DbParameter|static
+M:PalORM.PostgreSql.PostgreSqlProvider|GetMigrationLockKey(System.Data.Common.DbConnection)|System.String|static
 M:PalORM.PostgreSql.PostgreSqlProvider|IsConnectionFailure(System.Exception)|System.Boolean|static
 M:PalORM.PostgreSql.PostgreSqlProvider|IsDuplicateSchemaObject(System.Exception)|System.Boolean|static
 M:PalORM.PostgreSql.PostgreSqlProvider|IsUniqueViolation(System.Exception)|System.Boolean|static
@@ -33,8 +34,10 @@ M:PalORM.PostgreSql.PostgreSqlProvider|NormalizeBatchCommandParameters(System.Da
 M:PalORM.PostgreSql.PostgreSqlProvider|NormalizeCommandParameters(System.Data.Common.DbCommand)|System.Void|static
 M:PalORM.PostgreSql.PostgreSqlProvider|QuoteIdentifier(System.String)|System.String|static
 M:PalORM.PostgreSql.PostgreSqlProvider|QuoteQualifiedIdentifier(System.String, System.String)|System.String|static
+M:PalORM.PostgreSql.PostgreSqlProvider|ReleaseMigrationLockAsync(System.Data.Common.DbConnection, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.PostgreSql.PostgreSqlProvider|ResetConnectionStateAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.PostgreSql.PostgreSqlProvider|SetParameterValue<1>(System.Data.Common.DbParameter, T)|System.Void|static
+M:PalORM.PostgreSql.PostgreSqlProvider|TryAcquireMigrationLockAsync(System.Data.Common.DbConnection, System.String, System.TimeSpan, System.Threading.CancellationToken)|System.Threading.Tasks.Task`1[[System.Boolean, System.Private.CoreLib]]|static
 M:PalORM.PostgreSql.PostgreSqlProvider|ValidateConnectionAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.PostgreSql.VectorText|Of(System.ReadOnlySpan`1[[System.Single, System.Private.CoreLib]], System.Int32)|System.String|static
 M:PalORM.PostgreSql.VectorText|TryParse(System.String, System.Int32, System.Single[]&)|System.Boolean|static
@@ -48,6 +51,7 @@ P:PalORM.PostgreSql.PostgreSqlProvider|Dialect|PalORM.SqlDialect
 P:PalORM.PostgreSql.PostgreSqlProvider|MaxPipelineCommands|System.Int32
 P:PalORM.PostgreSql.PostgreSqlProvider|Name|System.String
 P:PalORM.PostgreSql.PostgreSqlProvider|SessionResetStrategy|PalORM.SessionResetStrategy
+P:PalORM.PostgreSql.PostgreSqlProvider|SupportsMigrationLock|System.Boolean
 P:PalORM.PostgreSql.PostgreSqlProvider|SupportsQueryPipeline|System.Boolean
 P:PalORM.PostgreSql.PostgreSqlProvider|SupportsReturningClause|System.Boolean
 T:PalORM.PostgreSql.AdvisoryLockExtensions|base=System.Object

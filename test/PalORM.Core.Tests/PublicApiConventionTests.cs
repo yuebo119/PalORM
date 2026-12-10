@@ -140,7 +140,12 @@ public sealed class PublicApiConventionTests
     /// 公开实例方法（排除属性访问器）与公开实例属性数。</para>
     /// <para>2026-12-05 基线：DataSession 68/3（新增 AddCommandInterceptor 后）、
     /// QueryBuilder 49/1、DbOptions 9/30（新增 CommandInterceptors/InterceptInternalCommands/
-    /// EnableCommandTracing/EnableCommandMetrics 后）。</para></summary>
+    /// EnableCommandTracing/EnableCommandMetrics 后）。</para>
+    /// <para>2026-12-11 更新：DbOptions 9/32——迁移锁新增 EnableMigrationLock 与
+    /// MigrationLockTimeout。既有入口不可替代：前者的语义是「迁移 DDL 期间持库级命名锁」，
+    /// 与 CommandTimeout（单命令上限）、ConnectionTimeout（建连上限）不同；后者是锁等待上限，
+    /// 零值与无限值有独立语义（立即失败/无限等待），并入 CommandTimeout 会让迁移等待
+    /// 受执行超时配置牵制。</para></summary>
     [Test]
     public async Task EntryCountWithinBaseline()
     {
@@ -148,7 +153,7 @@ public sealed class PublicApiConventionTests
         {
             (typeof(DataSession<>), 68, 3),
             (typeof(QueryBuilder<>), 49, 1),
-            (typeof(DbOptions), 9, 30),
+            (typeof(DbOptions), 9, 32),
         };
         var overflows = new List<string>();
         foreach ((Type type, int maxMethods, int maxProperties) in baseline)

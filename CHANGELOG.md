@@ -3,6 +3,16 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [未发布]
+
+迁移锁：`MigrateAsync` 在 DDL 执行期间持有数据库级命名锁，多实例/多测试并发迁移由串行化取代竞态兜底。
+
+### 新增
+
+- **迁移锁（`DbOptions.EnableMigrationLock`，默认开启）**：`MigrateAsync` / `MigrateWithResultAsync` 在执行迁移 DDL 期间持有连接级命名锁，防止并发迁移撞元数据锁（MySQL 1213 死锁）与交错建表。PostgreSQL 用两级 `pg_try_advisory_lock`（classid 固定魔数 + `hashtext(current_database())`，库级隔离，100ms 轮询响应取消）；MySQL 用 `GET_LOCK('palorm:migrate:{database}')`（服务器级命名空间，键含库名，超时由服务端控制）；SQLite 无跨进程锁原语，Provider 声明不支持时自动跳过。锁在物理连接断开时由服务端回收。
+- **`DbOptions.MigrationLockTimeout`（默认 30 秒）**：等待上限。`TimeSpan.Zero` 立即失败，`Timeout.InfiniteTimeSpan` 无限等待。超时抛 `MigrationLockTimeoutException`（携带 `LockKey` / `Dialect` / `Waited`）；此时迁移 DDL 未执行，重试安全。
+- **Provider 扩展点（均有默认实现，第三方 Provider 不受影响）**：`IDbProvider.SupportsMigrationLock`、`GetMigrationLockKey`、`TryAcquireMigrationLockAsync`、`ReleaseMigrationLockAsync`。SQLite 保持默认 false。
+
 ## [7.5.0] - 2026-12-10
 
 连接态管理修复与执行骨架统一：池化会话的复位不再破坏预编译语句，五个执行入口共用一份编排模板，批量路径的批宽与事务骨架收敛为单一真源。
