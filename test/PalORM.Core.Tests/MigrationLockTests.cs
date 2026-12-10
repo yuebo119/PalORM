@@ -49,6 +49,22 @@ public sealed class MigrationLockTests
     }
 
     [Test]
+    public async Task SqliteMigration_WhenDdlFails_AttachesResultToException()
+    {
+        // query_only 让迁移 DDL 必然失败：覆盖 MigrateWithResultAsync 的 catch 分支
+        //（写 LastMigrationResult 与 Exception.Data["PalORM.MigrationResult"] 后重抛）。
+        await using var db = await DataSession<SqliteProvider>.CreateAsync(new DbOptions
+        {
+            ConnectionString = $"Data Source=palorm_migfail_{Guid.NewGuid():N};Mode=Memory;Cache=Shared",
+            SessionSetupSql = "PRAGMA query_only = ON;",
+        });
+        var error = await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(
+            async () => await db.MigrateWithResultAsync());
+        await Assert.That(error!.Data.Contains("PalORM.MigrationResult")).IsTrue();
+        await Assert.That(db.LastMigrationResult).IsNotNull();
+    }
+
+    [Test]
     public async Task SqliteMigration_WithLockDisabled_ShortCircuitsOption()
     {
         await using var db = await DataSession<SqliteProvider>.CreateAsync(new DbOptions

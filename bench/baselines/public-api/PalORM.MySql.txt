@@ -11,9 +11,9 @@ M:PalORM.MySql.MySqlProvider|IsDuplicateSchemaObject(System.Exception)|System.Bo
 M:PalORM.MySql.MySqlProvider|IsUniqueViolation(System.Exception)|System.Boolean|static
 M:PalORM.MySql.MySqlProvider|QuoteIdentifier(System.String)|System.String|static
 M:PalORM.MySql.MySqlProvider|QuoteQualifiedIdentifier(System.String, System.String)|System.String|static
-M:PalORM.MySql.MySqlProvider|ReleaseMigrationLockAsync(System.Data.Common.DbConnection, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
+M:PalORM.MySql.MySqlProvider|ReleaseMigrationLockAsync(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.MySql.MySqlProvider|ResetConnectionStateAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
-M:PalORM.MySql.MySqlProvider|TryAcquireMigrationLockAsync(System.Data.Common.DbConnection, System.String, System.TimeSpan, System.Threading.CancellationToken)|System.Threading.Tasks.Task`1[[System.Boolean, System.Private.CoreLib]]|static
+M:PalORM.MySql.MySqlProvider|TryAcquireMigrationLockAsync(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, System.String, System.TimeSpan, System.Threading.CancellationToken)|System.Threading.Tasks.Task`1[[System.Boolean, System.Private.CoreLib]]|static
 M:PalORM.MySql.MySqlProvider|ValidateConnectionAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 P:PalORM.MySql.MySqlProvider|CurrentTimestampExpression|System.String
 P:PalORM.MySql.MySqlProvider|Dialect|PalORM.SqlDialect

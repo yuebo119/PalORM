@@ -22,7 +22,7 @@ public sealed class MigrationLockTests
         await holder.OpenAsync();
         string key = PostgreSqlProvider.GetMigrationLockKey(holder);
         await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
-            holder, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+            holder, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
         try
         {
             await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(
@@ -34,7 +34,7 @@ public sealed class MigrationLockTests
         }
         finally
         {
-            await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+            await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, null, key, default);
         }
     }
 
@@ -48,8 +48,8 @@ public sealed class MigrationLockTests
             await holder.OpenAsync();
             string key = PostgreSqlProvider.GetMigrationLockKey(holder);
             await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
-                holder, key, TimeSpan.FromSeconds(5), default)).IsTrue();
-            await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+                holder, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+            await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, null, key, default);
         }
 
         await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(
@@ -66,7 +66,7 @@ public sealed class MigrationLockTests
         await holder.OpenAsync();
         string key = MySqlProvider.GetMigrationLockKey(holder);
         await Assert.That(await MySqlProvider.TryAcquireMigrationLockAsync(
-            holder, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+            holder, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
         try
         {
             await using var db = await DataSession<MySqlProvider>.CreateAsync(
@@ -78,7 +78,7 @@ public sealed class MigrationLockTests
         }
         finally
         {
-            await MySqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+            await MySqlProvider.ReleaseMigrationLockAsync(holder, null, key, default);
         }
     }
 
@@ -91,7 +91,7 @@ public sealed class MigrationLockTests
         await holder.OpenAsync();
         string key = MySqlProvider.GetMigrationLockKey(holder);
         await Assert.That(await MySqlProvider.TryAcquireMigrationLockAsync(
-            holder, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+            holder, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
         try
         {
             await using var db = await DataSession<MySqlProvider>.CreateAsync(new DbOptions
@@ -105,7 +105,7 @@ public sealed class MigrationLockTests
         }
         finally
         {
-            await MySqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+            await MySqlProvider.ReleaseMigrationLockAsync(holder, null, key, default);
         }
     }
 
@@ -158,8 +158,8 @@ public sealed class MigrationLockTests
         await holder.OpenAsync();
         string key = PostgreSqlProvider.GetMigrationLockKey(holder);
         await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
-            holder, key, Timeout.InfiniteTimeSpan, default)).IsTrue();
-        await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+            holder, null, key, Timeout.InfiniteTimeSpan, default)).IsTrue();
+        await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, null, key, default);
     }
 
     [Test]
@@ -173,8 +173,8 @@ public sealed class MigrationLockTests
         // 锁空闲时 -1（无限等待）必须立即返回 1；若服务端把负值当作「立即超时」，
         // 这里返回 false，覆盖 GET_LOCK 负数语义的版本兼容性。
         await Assert.That(await MySqlProvider.TryAcquireMigrationLockAsync(
-            holder, key, Timeout.InfiniteTimeSpan, default)).IsTrue();
-        await MySqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+            holder, null, key, Timeout.InfiniteTimeSpan, default)).IsTrue();
+        await MySqlProvider.ReleaseMigrationLockAsync(holder, null, key, default);
     }
 
     [Test]
@@ -186,19 +186,19 @@ public sealed class MigrationLockTests
         await holder.OpenAsync();
         string key = PostgreSqlProvider.GetMigrationLockKey(holder);
         await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
-            holder, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+            holder, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
         try
         {
             await using var probe = PostgreSqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
             await probe.OpenAsync();
             // 非零超时走 elapsed 检查 + 100ms 轮询 delay 分支，超时返回 false。
             bool acquired = await PostgreSqlProvider.TryAcquireMigrationLockAsync(
-                probe, key, TimeSpan.FromMilliseconds(100), default);
+                probe, null, key, TimeSpan.FromMilliseconds(100), default);
             await Assert.That(acquired).IsFalse();
         }
         finally
         {
-            await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+            await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, null, key, default);
         }
     }
 
@@ -213,9 +213,9 @@ public sealed class MigrationLockTests
         await connection.OpenAsync();
         string key = PostgreSqlProvider.GetMigrationLockKey(connection);
         await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
-            connection, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+            connection, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
         await connection.CloseAsync();  // 物理断开，锁随会话释放
-        await PostgreSqlProvider.ReleaseMigrationLockAsync(connection, key, default);
+        await PostgreSqlProvider.ReleaseMigrationLockAsync(connection, null, key, default);
         await Assert.That(connection.State).IsEqualTo(System.Data.ConnectionState.Closed);
         await connection.DisposeAsync();
     }
@@ -229,10 +229,42 @@ public sealed class MigrationLockTests
         await connection.OpenAsync();
         string key = MySqlProvider.GetMigrationLockKey(connection);
         await Assert.That(await MySqlProvider.TryAcquireMigrationLockAsync(
-            connection, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+            connection, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
         await connection.CloseAsync();  // 物理断开，锁随会话释放
-        await MySqlProvider.ReleaseMigrationLockAsync(connection, key, default);
+        await MySqlProvider.ReleaseMigrationLockAsync(connection, null, key, default);
         await Assert.That(connection.State).IsEqualTo(System.Data.ConnectionState.Closed);
         await connection.DisposeAsync();
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_MigrationLock_OversizedNameIsRejected()
+    {
+        string cs = TestEnvironment.ResolveMySqlConnectionString();
+        await using var connection = MySqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+        await connection.OpenAsync();
+        string oversized = new('x', 65);  // GET_LOCK 名称上限 64 字符
+        // MySqlConnector 在客户端前置校验锁名长度（不发往服务端），故异常是驱动 MySqlException；
+        // Provider 内的 NULL 分支保留为服务端拒绝时的防御（当前驱动下不可达）。
+        var error = await Assert.ThrowsAsync<MySqlConnector.MySqlException>(async () =>
+            await MySqlProvider.TryAcquireMigrationLockAsync(
+                connection, null, oversized, TimeSpan.Zero, default));
+        await Assert.That(error!.Message.Contains("64", StringComparison.Ordinal)).IsTrue();
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PostgreSql_MigrationLock_MigratesInsideCallerTransaction()
+    {
+        string cs = TestEnvironment.ResolvePostgreSqlConnectionString();
+        await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(
+            new DbOptions { ConnectionString = cs, MigrationLockTimeout = TimeSpan.FromSeconds(5) });
+        await using var transaction = await db.BeginTransactionAsync();
+        // 锁命令必须挂到调用方事务上（Npgsql 拒绝事务内执行未挂事务的命令）；
+        // DDL 复用同一事务，提交后结果可见。
+        MigrationResult result = await db.MigrateWithResultAsync();
+        await transaction.CommitAsync();
+        await Assert.That(result.Tables.Count).IsGreaterThan(0);
+        await Assert.That(result.RolledBack).IsFalse();
     }
 }

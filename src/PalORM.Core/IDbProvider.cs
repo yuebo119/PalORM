@@ -171,15 +171,18 @@ public interface IDbProvider
     /// <para><b>连接约束</b>：锁由该连接承载，必须在同一连接上调用
     /// <see cref="ReleaseMigrationLockAsync"/>（PG advisory lock 与 MySQL GET_LOCK 均为连接级）。
     /// <paramref name="timeout"/> 为 <see cref="Timeout.InfiniteTimeSpan"/> 时无限等待；
-    /// <see cref="TimeSpan.Zero"/> 表示单次非阻塞尝试。</para></summary>
+    /// <see cref="TimeSpan.Zero"/> 表示单次非阻塞尝试。</para>
+    /// <para><b>事务参数（2026-12-11）</b>：调用方已有活动事务时必须把它挂到锁命令上
+    /// （Npgsql 拒绝在事务中执行未挂事务的命令）；锁本身不受事务回滚影响。</para></summary>
     static virtual Task<bool> TryAcquireMigrationLockAsync(
-        DbConnection connection, string lockKey, TimeSpan timeout, CancellationToken ct)
+        DbConnection connection, DbTransaction? transaction,
+        string lockKey, TimeSpan timeout, CancellationToken ct)
         => Task.FromResult(true);
 
     /// <summary>释放迁移锁（2026-12-10）。连接已断开时允许静默失败（锁随会话释放），
-    /// 不得因此覆盖迁移本身抛出的异常。</summary>
+    /// 不得因此覆盖迁移本身抛出的异常。<paramref name="transaction"/> 与获取时保持一致。</summary>
     static virtual Task ReleaseMigrationLockAsync(
-        DbConnection connection, string lockKey, CancellationToken ct)
+        DbConnection connection, DbTransaction? transaction, string lockKey, CancellationToken ct)
         => Task.CompletedTask;
 
     /// <summary>会话层即将在连接上执行<b>可能改写连接态</b>的用户 SQL 时调用

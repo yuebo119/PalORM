@@ -320,7 +320,8 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// <summary>尝试获取 PG 迁移锁（轮询实现，见 <see cref="SupportsMigrationLock"/>）。
     /// <paramref name="timeout"/> 为零时单次尝试；<see cref="Timeout.InfiniteTimeSpan"/> 时无限轮询。</summary>
     public static async Task<bool> TryAcquireMigrationLockAsync(
-        DbConnection connection, string lockKey, TimeSpan timeout, CancellationToken ct)
+        DbConnection connection, DbTransaction? transaction,
+        string lockKey, TimeSpan timeout, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
         const string acquireSql = "SELECT pg_try_advisory_lock(@p0, hashtext(current_database()))";
@@ -330,6 +331,9 @@ public sealed class PostgreSqlProvider : IDbProvider
             ct.ThrowIfCancellationRequested();
             await using (DbCommand command = connection.CreateCommand())
             {
+                command.Transaction = transaction;
+                // 单次 try 是毫秒级；显式上限避免会话 CommandTimeout 零值（无限）时网络黑洞下永久挂起。
+                command.CommandTimeout = MigrationLockCommandTimeoutSeconds;
                 command.CommandText = acquireSql;
                 DbParameter classId = command.CreateParameter();
                 classId.ParameterName = "@p0";
@@ -352,23 +356,32 @@ public sealed class PostgreSqlProvider : IDbProvider
         }
     }
 
-    /// <summary>释放 PG 迁移锁；连接已断开时锁由服务端回收，不抛出。</summary>
+    /// <summary>释放 PG 迁移锁；连接已断开时锁由服务端回收，不抛出。
+    /// unlock 返回 false 表示本会话未持有该锁（计数不匹配或已被重置），抛出让 Core 记 Warning。</summary>
     public static async Task ReleaseMigrationLockAsync(
-        DbConnection connection, string lockKey, CancellationToken ct)
+        DbConnection connection, DbTransaction? transaction, string lockKey, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
         if (connection.State != System.Data.ConnectionState.Open)
             return;
         await using DbCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandTimeout = MigrationLockCommandTimeoutSeconds;
         command.CommandText = "SELECT pg_advisory_unlock(@p0, hashtext(current_database()))";
         DbParameter classId = command.CreateParameter();
         classId.ParameterName = "@p0";
         classId.Value = MigrationLockClassId;
         command.Parameters.Add(classId);
-        _ = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        object? unlocked = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        if (unlocked is false)
+        {
+            throw new InvalidOperationException(
+                $"pg_advisory_unlock returned false for migration lock '{lockKey}': the current session does not hold it.");
+        }
     }
 
     private const int MigrationLockClassId = 0x50414C4D; // "PALM"
+    private const int MigrationLockCommandTimeoutSeconds = 30;
     private static readonly TimeSpan MigrationLockPollInterval = TimeSpan.FromMilliseconds(100);
 
     /// <summary>用 information_schema.columns 查询列名(参数化,schema 为空时回退 current_schema()),列名位于结果集序号 0。</summary>

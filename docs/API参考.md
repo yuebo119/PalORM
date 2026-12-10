@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.3.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2295 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2298 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -481,8 +481,8 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `IsDuplicateSchemaObject(exception)` | static virtual | 架构对象已存在 |
 | `SupportsMigrationLock` | static virtual | 是否实现迁移锁原语（PG/MySQL true；SQLite 默认 false） |
 | `GetMigrationLockKey(conn)` | static virtual | 迁移锁键（PG 返回库名；MySQL 返回 `palorm:migrate:{database}`） |
-| `TryAcquireMigrationLockAsync(conn, key, timeout, ct)` | static virtual | 获取迁移锁：false = 超时，异常 = 原语失败（默认恒 true） |
-| `ReleaseMigrationLockAsync(conn, key, ct)` | static virtual | 释放迁移锁（连接已断开时静默；默认无操作） |
+| `TryAcquireMigrationLockAsync(conn, tx, key, timeout, ct)` | static virtual | 获取迁移锁：false = 超时，异常 = 原语失败（默认恒 true；tx 为调用方活动事务，事务内迁移必须传入） |
+| `ReleaseMigrationLockAsync(conn, tx, key, ct)` | static virtual | 释放迁移锁（连接已断开时静默；unlock 返回值异常时抛出，由 Core 记 Warning；默认无操作） |
 | `BulkInsertAsync(...)` | static virtual | Provider 原生批量 |
 | `ConfigureSchemaCommand(cmd, table, schema?)` | static abstract | 列信息查询 |
 

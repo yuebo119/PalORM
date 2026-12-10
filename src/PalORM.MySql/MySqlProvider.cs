@@ -344,13 +344,18 @@ public sealed class MySqlProvider : IDbProvider
     /// <para><b>超时语义</b>：GET_LOCK 以秒计，非零超时向上取整；<see cref="TimeSpan.Zero"/>
     /// 为单次非阻塞尝试；<see cref="Timeout.InfiniteTimeSpan"/> 传 -1（MySQL 8.0+ 负数表示无限等待）。</para></summary>
     public static async Task<bool> TryAcquireMigrationLockAsync(
-        DbConnection connection, string lockKey, TimeSpan timeout, CancellationToken ct)
+        DbConnection connection, DbTransaction? transaction,
+        string lockKey, TimeSpan timeout, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
         int timeoutSeconds = timeout == Timeout.InfiniteTimeSpan
             ? -1
             : (int)Math.Ceiling(Math.Max(0d, timeout.TotalSeconds));
         await using DbCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        // GET_LOCK 在服务端阻塞等待 timeoutSeconds；驱动超时必须晚于服务端，否则用户拿到的是
+        // 通用 MySqlException 超时而非 MigrationLockTimeoutException。无限等待时驱动也无限。
+        command.CommandTimeout = timeoutSeconds < 0 ? 0 : Math.Max(30, timeoutSeconds + 5);
         command.CommandText = "SELECT GET_LOCK(@p0, @p1)";
         DbParameter keyParam = command.CreateParameter();
         keyParam.ParameterName = "@p0";
@@ -369,20 +374,28 @@ public sealed class MySqlProvider : IDbProvider
         return Convert.ToInt64(result, CultureInfo.InvariantCulture) == 1L;
     }
 
-    /// <summary>释放 MySQL 迁移锁；连接已断开时锁由服务端回收，返回值忽略。</summary>
+    /// <summary>释放 MySQL 迁移锁；连接已断开时锁由服务端回收，不抛出。
+    /// RELEASE_LOCK 返回 0（锁不属于本连接）或 NULL（锁不存在）时抛出，由 Core 记 Warning。</summary>
     public static async Task ReleaseMigrationLockAsync(
-        DbConnection connection, string lockKey, CancellationToken ct)
+        DbConnection connection, DbTransaction? transaction, string lockKey, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
         if (connection.State != System.Data.ConnectionState.Open)
             return;
         await using DbCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "SELECT RELEASE_LOCK(@p0)";
         DbParameter keyParam = command.CreateParameter();
         keyParam.ParameterName = "@p0";
         keyParam.Value = lockKey;
         command.Parameters.Add(keyParam);
-        _ = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        object? released = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        if (released is null or DBNull
+            || Convert.ToInt64(released, CultureInfo.InvariantCulture) != 1L)
+        {
+            throw new InvalidOperationException(
+                $"RELEASE_LOCK('{lockKey}') did not release the lock: the current session does not hold it.");
+        }
     }
 
     /// <summary>1062 Duplicate entry——唯一约束冲突；1169/1586 是同一语义的另两条服务端错误码

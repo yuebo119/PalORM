@@ -260,10 +260,10 @@ M:PalORM.IDbProvider|NormalizeBatchCommandParameters(System.Data.Common.DbBatchC
 M:PalORM.IDbProvider|NormalizeCommandParameters(System.Data.Common.DbCommand)|System.Void|static
 M:PalORM.IDbProvider|QuoteIdentifier(System.String)|System.String|static
 M:PalORM.IDbProvider|QuoteQualifiedIdentifier(System.String, System.String)|System.String|static
-M:PalORM.IDbProvider|ReleaseMigrationLockAsync(System.Data.Common.DbConnection, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
+M:PalORM.IDbProvider|ReleaseMigrationLockAsync(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.IDbProvider|ResetConnectionStateAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.IDbProvider|SetParameterValue<1>(System.Data.Common.DbParameter, T)|System.Void|static
-M:PalORM.IDbProvider|TryAcquireMigrationLockAsync(System.Data.Common.DbConnection, System.String, System.TimeSpan, System.Threading.CancellationToken)|System.Threading.Tasks.Task`1[[System.Boolean, System.Private.CoreLib]]|static
+M:PalORM.IDbProvider|TryAcquireMigrationLockAsync(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, System.String, System.TimeSpan, System.Threading.CancellationToken)|System.Threading.Tasks.Task`1[[System.Boolean, System.Private.CoreLib]]|static
 M:PalORM.IDbProvider|ValidateConnectionAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.IQueryCache|Clear()|System.Void|instance
 M:PalORM.IQueryCache|Set<1>(System.String, T, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]])|System.Void|instance

@@ -445,9 +445,12 @@ public sealed partial class DataSession<TProvider>
 
         await RebuildConnectionIfNeededAsync(ct).ConfigureAwait(false);
         string lockKey = TProvider.GetMigrationLockKey(_conn);
+        // 调用方已开事务时必须把事务挂到锁命令上（Npgsql 拒绝事务内执行未挂事务的命令）；
+        // advisory lock / GET_LOCK 本身不受事务回滚影响。
+        DbTransaction? transaction = GetActiveTransaction();
         long started = Stopwatch.GetTimestamp();
         bool acquired = await TProvider.TryAcquireMigrationLockAsync(
-            _conn, lockKey, _options.MigrationLockTimeout, ct).ConfigureAwait(false);
+            _conn, transaction, lockKey, _options.MigrationLockTimeout, ct).ConfigureAwait(false);
         TimeSpan waited = Stopwatch.GetElapsedTime(started);
         if (!acquired)
         {
@@ -461,7 +464,7 @@ public sealed partial class DataSession<TProvider>
                 "Acquired migration lock {LockKey} after {WaitedMs:0}ms; another session was migrating.",
                 lockKey, waited.TotalMilliseconds);
         }
-        return new MigrationLockLease(this, lockKey);
+        return new MigrationLockLease(this, lockKey, transaction);
     }
 
     /// <summary>锁等待超过该毫秒数记 Information（const 避免泛型类型 static 字段按闭合类型分裂，S2743）。</summary>
@@ -474,24 +477,27 @@ public sealed partial class DataSession<TProvider>
     {
         private readonly DataSession<TProvider>? _owner;
         private readonly string? _lockKey;
+        private readonly DbTransaction? _transaction;
 
-        internal MigrationLockLease(DataSession<TProvider> owner, string lockKey)
+        internal MigrationLockLease(DataSession<TProvider> owner, string lockKey, DbTransaction? transaction)
         {
             _owner = owner;
             _lockKey = lockKey;
+            _transaction = transaction;
         }
 
         public ValueTask DisposeAsync()
             => _owner is null || _lockKey is null
                 ? ValueTask.CompletedTask
-                : ReleaseAsync(_owner, _lockKey);
+                : ReleaseAsync(_owner, _lockKey, _transaction);
 
-        private static async ValueTask ReleaseAsync(DataSession<TProvider> owner, string lockKey)
+        private static async ValueTask ReleaseAsync(
+            DataSession<TProvider> owner, string lockKey, DbTransaction? transaction)
         {
             try
             {
-                await TProvider.ReleaseMigrationLockAsync(owner._conn, lockKey, CancellationToken.None)
-                    .ConfigureAwait(false);
+                await TProvider.ReleaseMigrationLockAsync(
+                    owner._conn, transaction, lockKey, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
