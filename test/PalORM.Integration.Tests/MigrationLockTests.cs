@@ -116,4 +116,56 @@ public sealed class MigrationLockTests
         // SQLite 无跨进程锁原语：Provider 声明不支持，迁移正常执行且不阻塞。
         await db.MigrateAsync();
     }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PostgreSql_MigrationLock_SequentialMigratesDoNotSelfBlock()
+    {
+        string cs = TestEnvironment.ResolvePostgreSqlConnectionString();
+        await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(
+            new DbOptions { ConnectionString = cs, MigrationLockTimeout = TimeSpan.FromSeconds(5) });
+        await db.MigrateAsync();
+        // 第二次：首次迁移若未释放锁，这里会等待到 5s 超时并抛 MigrationLockTimeoutException。
+        // 这是 Release 生效的机械判据（unlock 参数不匹配、RELEASE_LOCK 未执行都会在此暴露）。
+        await db.MigrateAsync();
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_MigrationLock_SequentialMigratesDoNotSelfBlock()
+    {
+        string cs = TestEnvironment.ResolveMySqlConnectionString();
+        await using var db = await DataSession<MySqlProvider>.CreateAsync(
+            new DbOptions { ConnectionString = cs, MigrationLockTimeout = TimeSpan.FromSeconds(5) });
+        await db.MigrateAsync();
+        await db.MigrateAsync();
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PostgreSql_MigrationLock_InfiniteTimeoutAcquiresWhenFree()
+    {
+        string cs = TestEnvironment.ResolvePostgreSqlConnectionString();
+        await using var holder = PostgreSqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+        await holder.OpenAsync();
+        string key = PostgreSqlProvider.GetMigrationLockKey(holder);
+        await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
+            holder, key, Timeout.InfiniteTimeSpan, default)).IsTrue();
+        await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_MigrationLock_InfiniteTimeoutAcquiresWhenFree()
+    {
+        string cs = TestEnvironment.ResolveMySqlConnectionString();
+        await using var holder = MySqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+        await holder.OpenAsync();
+        string key = MySqlProvider.GetMigrationLockKey(holder);
+        // 锁空闲时 -1（无限等待）必须立即返回 1；若服务端把负值当作「立即超时」，
+        // 这里返回 false，覆盖 GET_LOCK 负数语义的版本兼容性。
+        await Assert.That(await MySqlProvider.TryAcquireMigrationLockAsync(
+            holder, key, Timeout.InfiniteTimeSpan, default)).IsTrue();
+        await MySqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+    }
 }

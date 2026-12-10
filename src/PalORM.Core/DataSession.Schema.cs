@@ -178,33 +178,46 @@ public sealed partial class DataSession<TProvider>
             transactional,
             rolledBack);
 
-        // 迁移锁（2026-12-10）：DDL 段外层持有数据库级命名锁——多实例/多测试并发迁移时，
-        // 元数据锁竞争（MySQL 1213）与交错建表由串行化消除，不依赖 IF NOT EXISTS 兜底。
-        // 获取失败（超时）时 DDL 未执行，抛 MigrationLockTimeoutException 由调用方决定重试。
-        await using MigrationLockLease migrationLock = await AcquireMigrationLockAsync(ct).ConfigureAwait(false);
-        try
+        // 迁移锁（2026-12-10）：覆盖 DDL 与漂移检测，不覆盖 ANALYZE——统计刷新允许滞后，
+        // 大表采样会无谓拉长持锁时间（EF Core 9+ 的锁覆盖 Migrate 全程，Flyway 覆盖 migrate 命令；
+        // 这里取「schema 一致性所需的最小集合」）。获取失败（超时）时 DDL 未执行。
+        MigrationResult result;
+        await using (MigrationLockLease migrationLock = await AcquireMigrationLockAsync(ct).ConfigureAwait(false))
         {
-            await ExecuteMigrationDdlAsync(
-                operation, tableDdls, indexDdlGroups, accumulator, transactional, ct)
-                .ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            MigrationResult failedResult = Snapshot(rolledBack: transactional);
-            _lastMigrationResult = failedResult;
-            exception.Data["PalORM.MigrationResult"] = failedResult;
-            throw;
+            try
+            {
+                await ExecuteMigrationDdlAsync(
+                    operation, tableDdls, indexDdlGroups, accumulator, transactional, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                MigrationResult failedResult = Snapshot(rolledBack: transactional);
+                _lastMigrationResult = failedResult;
+                exception.Data["PalORM.MigrationResult"] = failedResult;
+                throw;
+            }
+
+            result = Snapshot(rolledBack: false);
+            _lastMigrationResult = result;
+
+            // 漂移检测在锁内：列查询必须与本次 DDL 看到同一个 schema 视图；锁外执行会读到
+            // 并发迁移的中间态（另一实例正在建表）并误报漂移 Warning。
+            MigrationResult drifted = await ApplySchemaDriftAsync(result, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(drifted, result))
+            {
+                result = drifted;
+                _lastMigrationResult = result;
+            }
         }
 
-        MigrationResult result = Snapshot(rolledBack: false);
-        _lastMigrationResult = result;
-
-        // schema 变更后刷新计划器统计（各服务端/引擎的官方建议动作）：
+        // schema 变更后刷新计划器统计（锁外，各服务端/引擎的官方建议动作）：
         //   SQLite（2026-09-26）：PRAGMA optimize——官方对 schema 变更的建议；本引擎无 STAT4，
         //     sqlite_stat1 是计划器唯一统计来源，直接影响 keyset/大 IN 查询计划。采样成本由
         //     连接初始化预设的 analysis_limit=400 约束。
         //   PostgreSQL（2026-09-26 平移）：ANALYZE——同构对应物（见 step5 §九-E）。空库/空表
-        //     ANALYZE 近零成本（无采样页），建库首次迁移与后续幂等重迁都安全。
+        //     ANALYZE 近零成本（无采样页），建库首次迁移与后续幂等重迁都安全；大表采样可能
+        //     持续数十秒，放在锁外避免其他实例的迁移被统计刷新阻塞。
         //   MySQL：不自动执行——InnoDB ANALYZE TABLE 触发持久化统计重采样，大表上是显式运维
         //     操作而非迁移副作用；经 SessionSetupSql 按需手工执行（README 配方段载明）。
         // 方言静态判定（BATCH-002 同范式）。
@@ -216,14 +229,6 @@ public sealed partial class DataSession<TProvider>
         };
         if (analyzeSql is not null)
             await AnalyzeAfterMigrationAsync(analyzeSql, ct).ConfigureAwait(false);
-        // 漂移检测（默认关闭）：只建不改的迁移成功返回不等于 schema 已跟上实体声明。
-        // 放在 ANALYZE 之后：列查询要读到最新 schema，且 ANALYZE 不改变列集合。
-        MigrationResult drifted = await ApplySchemaDriftAsync(result, ct).ConfigureAwait(false);
-        if (!ReferenceEquals(drifted, result))
-        {
-            result = drifted;
-            _lastMigrationResult = result;
-        }
         return result;
     }
 
@@ -431,7 +436,8 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>迁移锁获取（2026-12-11）：开关关闭或 Provider 无原语时返回默认租约（no-op）。
     /// 锁必须落在迁移实际使用的连接上（PG advisory lock 与 MySQL GET_LOCK 均为连接级），
-    /// 故先走判死重建再获取；超时抛 <see cref="MigrationLockTimeoutException"/>（DDL 未执行）。</summary>
+    /// 故先走判死重建再获取；超时抛 <see cref="MigrationLockTimeoutException"/>（DDL 未执行）。
+    /// 等待超过 1 秒记 Information——生产多实例部署的「启动变慢」需要可归因信号。</summary>
     private async ValueTask<MigrationLockLease> AcquireMigrationLockAsync(CancellationToken ct)
     {
         if (!_options.EnableMigrationLock || !TProvider.SupportsMigrationLock)
@@ -442,16 +448,24 @@ public sealed partial class DataSession<TProvider>
         long started = Stopwatch.GetTimestamp();
         bool acquired = await TProvider.TryAcquireMigrationLockAsync(
             _conn, lockKey, _options.MigrationLockTimeout, ct).ConfigureAwait(false);
+        TimeSpan waited = Stopwatch.GetElapsedTime(started);
         if (!acquired)
         {
             throw new MigrationLockTimeoutException(
-                lockKey,
-                _options.MigrationLockTimeout,
-                TProvider.Name,
-                Stopwatch.GetElapsedTime(started));
+                lockKey, _options.MigrationLockTimeout, TProvider.Name, waited);
+        }
+        if (waited.TotalMilliseconds >= SlowMigrationLockThresholdMs
+            && _logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation(
+                "Acquired migration lock {LockKey} after {WaitedMs:0}ms; another session was migrating.",
+                lockKey, waited.TotalMilliseconds);
         }
         return new MigrationLockLease(this, lockKey);
     }
+
+    /// <summary>锁等待超过该毫秒数记 Information（const 避免泛型类型 static 字段按闭合类型分裂，S2743）。</summary>
+    private const double SlowMigrationLockThresholdMs = 1000;
 
     /// <summary>迁移锁租约（2026-12-11）：Dispose 时在持有连接上释放。默认实例
     /// （开关关闭/Provider 不支持）为 no-op。释放不响应取消，失败不覆盖迁移异常：
@@ -479,9 +493,14 @@ public sealed partial class DataSession<TProvider>
                 await TProvider.ReleaseMigrationLockAsync(owner._conn, lockKey, CancellationToken.None)
                     .ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                // 连接已断开或驱动拒绝：锁随会话释放；吞掉以免覆盖迁移本身的异常/结果。
+                // 连接已断开或驱动拒绝：锁随会话释放；记录 Warning 便于排查锁泄漏，
+                // 但不覆盖迁移本身的异常/结果。
+                owner._logger.LogWarning(
+                    exception,
+                    "Failed to release migration lock {LockKey}; the lock is released when the connection closes.",
+                    lockKey);
             }
         }
     }

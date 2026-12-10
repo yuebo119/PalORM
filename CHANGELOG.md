@@ -10,7 +10,9 @@
 ### 新增
 
 - **迁移锁（`DbOptions.EnableMigrationLock`，默认开启）**：`MigrateAsync` / `MigrateWithResultAsync` 在执行迁移 DDL 期间持有连接级命名锁，防止并发迁移撞元数据锁（MySQL 1213 死锁）与交错建表。PostgreSQL 用两级 `pg_try_advisory_lock`（classid 固定魔数 + `hashtext(current_database())`，库级隔离，100ms 轮询响应取消）；MySQL 用 `GET_LOCK('palorm:migrate:{database}')`（服务器级命名空间，键含库名，超时由服务端控制）；SQLite 无跨进程锁原语，Provider 声明不支持时自动跳过。锁在物理连接断开时由服务端回收。
-- **`DbOptions.MigrationLockTimeout`（默认 30 秒）**：等待上限。`TimeSpan.Zero` 立即失败，`Timeout.InfiniteTimeSpan` 无限等待。超时抛 `MigrationLockTimeoutException`（携带 `LockKey` / `Dialect` / `Waited`）；此时迁移 DDL 未执行，重试安全。
+  - **覆盖范围**：建表/索引 DDL 与迁移后漂移检测。`ANALYZE` / `PRAGMA optimize` 在锁外执行，大表统计采样不阻塞其他实例的迁移。锁只覆盖 `MigrateAsync` 自身的 DDL，并发手工 DDL（`ExecuteAsync("ALTER ...")`）需要外部协调。
+  - **启动迁移的部署建议**：并发部署时后启动实例会在超时后抛 `MigrationLockTimeoutException`（此时 DDL 未执行，重试安全）。启动路径应捕获该异常并重试，或在编排层把迁移拆成独立步骤先行执行（EF Core 9+ 官方文档同样推荐高可用场景使用独立迁移步骤）。
+- **`DbOptions.MigrationLockTimeout`（默认 30 秒）**：等待上限。`TimeSpan.Zero` 立即失败，`Timeout.InfiniteTimeSpan` 无限等待。超时抛 `MigrationLockTimeoutException`（携带 `LockKey` / `Dialect` / `Waited`）；此时迁移 DDL 未执行，重试安全。等待超过 1 秒记 Information（`LoggerFactory` 配置时），释放失败记 Warning。
 - **Provider 扩展点（均有默认实现，第三方 Provider 不受影响）**：`IDbProvider.SupportsMigrationLock`、`GetMigrationLockKey`、`TryAcquireMigrationLockAsync`、`ReleaseMigrationLockAsync`。SQLite 保持默认 false。
 
 ## [7.5.0] - 2026-12-10

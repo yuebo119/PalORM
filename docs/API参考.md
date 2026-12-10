@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.3.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2283 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2287 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -398,7 +398,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `QueryCache` | `IQueryCache?`——未注入时的默认实例由 internal `ScopedQueryCache.Default` 持有（按连接串指纹 + 方言分桶，每桶容量 1024，桶上限 32）。`BoundedQueryCache` 暴露 OTel 指标（对齐 MemoryCache 标准口径）：`palorm.cache.requests{outcome=hit\|miss}`、`palorm.cache.evictions`、`palorm.cache.entries`、`palorm.cache.estimated_size`，经 `PalORM` Meter 上游 OTLP 导出。需要跨请求共享/按租户隔离时注入自己的实例（ADR-C / ADR-L）。 |
 | `ValidateQueryColumnOrder` | ADR-A 列序契约 |
 | `ValidateMigrationDrift` | 迁移后 schema 漂移检测（默认 **true**，ADR-W）。`MigrateWithResultAsync` 比对实体声明列与库内实际列，结果写入 `MigrationResult.SchemaDrift` 并记 Warning。PostgreSQL/MySQL 一次 `information_schema` 查询，SQLite 逐表 `PRAGMA table_xinfo`；不需要的部署可显式关闭 |
-| `EnableMigrationLock` | 迁移锁（默认 **true**）：`MigrateAsync` 在 DDL 期间持有数据库级命名锁，防并发迁移元数据锁死锁（PG 两级 advisory lock / MySQL `GET_LOCK`；SQLite 无原语自动跳过）。连接断开时锁由服务端回收 |
+| `EnableMigrationLock` | 迁移锁（默认 **true**）：`MigrateAsync` 在 DDL 期间持有数据库级命名锁，防并发迁移元数据锁死锁（PG 两级 advisory lock / MySQL `GET_LOCK`；SQLite 无原语自动跳过）。覆盖建表/索引 DDL 与漂移检测，`ANALYZE`/`PRAGMA optimize` 在锁外；手工 DDL 不受保护。连接断开时锁由服务端回收 |
 | `MigrationLockTimeout` | 迁移锁等待上限（默认 30s）。`TimeSpan.Zero` 立即失败，`Timeout.InfiniteTimeSpan` 无限等待；超时抛 `MigrationLockTimeoutException`（DDL 未执行，重试安全） |
 | `UseSynchronousRowRead` | 全量物化逐行读走同步 `Read()`（MySQL 需开启；SQLite 恒同步；默认 false）。MySQL 实测约 998 vs 1846~2043 ns/行；流式 API 始终异步 |
 
