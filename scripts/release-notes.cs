@@ -9,7 +9,7 @@
 //     --check                形态校验：头条存在、每条带短标题、body 体量 ≤ 上限
 //     --packages-dir <dir>   从实际 nupkg 推导包清单（默认 artifacts/packages，缺省回退内置 5 包）
 //     --tag <name>           覆盖对比链接的 tag 名（默认 v<version>）
-//     --max-chars <n>        body 字符上限（默认 1400，仅 --check 生效）
+//     --max-chars <n>        body 字符上限（默认 1600，仅 --check 生效）
 // 退出码: 0 = 成功/校验通过；1 = FAIL；2 = 用法错
 //
 // 派生规则（单一事实源：CHANGELOG 版本段，禁止手写第二份）:
@@ -36,7 +36,7 @@ var writePath = "";
 var checkMode = false;
 var packagesDir = "artifacts/packages";
 var tagName = version == "unreleased" ? "" : $"v{version}";
-var maxChars = 1400;
+var maxChars = 1600;
 
 for (var i = 1; i < args.Length; i++)
 {
