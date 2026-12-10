@@ -56,6 +56,11 @@ internal static class ExecutionTemplate
             // 1 次 OnAfter 或 OnError
             QueryBuilderExtensions.NotifyInterceptorsOnBefore(interceptors, context);
             TResult result = await TCore.ExecuteAsync(state, ct).ConfigureAwait(false);
+            // H16（2026-12-03）：后置检查（ForEach 的回调异常 holder）——core 以正常返回绕过
+            // 弹性重试（避免重放已交付行），模板在此按原栈重抛，进入下方 catch 走 OnError 与
+            // outcome=error（与迁移前"成功路径前置检查 + captured.Throw()"逐位等价）。
+            if (TCore.PostCheck(state, result) is { } postFailure)
+                postFailure.Throw();
             outcome = "success";
             QueryBuilderExtensions.NotifyInterceptorsOnAfter(
                 interceptors, context, swStart, TCore.RowCount(result));
@@ -91,4 +96,8 @@ internal interface IEntryCore<TState, TResult>
 
     /// <summary>OnAfter 的行数参数（列表=Count、流式=行数、标量=0）。</summary>
     static abstract int RowCount(TResult result);
+
+    /// <summary>core 正常返回后的异常后置检查（ForEach 的回调异常 holder；其余入口返回 null）。
+    /// 非 null 时模板按原栈重抛并走失败路径（OnError + 观测 error）。</summary>
+    static abstract System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(TState state, TResult result);
 }

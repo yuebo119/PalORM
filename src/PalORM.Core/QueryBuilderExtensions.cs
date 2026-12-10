@@ -267,7 +267,11 @@ public static class QueryBuilderExtensions
         }
     }
 
-    /// <summary>S4：ForEach 单次尝试内核——不物化列表，逐行回调。</summary>
+    /// <summary>S4：ForEach 单次尝试内核——不物化列表，逐行回调。
+    /// <para>S01：内核与策略类型分离（S3398 豁免）——内核保留在类上便于与迁移前实现逐行对照。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3398:MembersShouldNotBeStatic",
+        Justification = "S01 两段式：策略 struct 只做 static abstract 分派薄壳；ForEach 内核保留在类上，"
+            + "与迁移前实现逐行对照（方案 §1.9 的回退形态依赖该对照）。")]
     private static async Task<long> ExecuteForEachCoreAsync<T>(
         QueryExecutionState<T> state,
         Func<T, CancellationToken, ValueTask> action,
@@ -557,7 +561,6 @@ public static class QueryBuilderExtensions
         long? swStart = needStopwatch ? Stopwatch.GetTimestamp() : null;
         SessionOperationState operationState = builder._operationState;
         DbTransaction? boundTransaction = builder.GetActiveTransaction();
-        Func<ValueTask>? readConnInvalidator = builder._readConnInvalidator;
         ResilienceContext resilience = builder.CreateResilienceContext();
         var state = new QueryExecutionState<T>(
             builder._conn, builder._useReadRoute, operationState,
@@ -567,57 +570,49 @@ public static class QueryBuilderExtensions
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
             BuildExecutionOptions(builder, operation));
-        string outcome = "error";
-        try
-        {
-            // ITM-811（r22 登记，r23 实修）：内层租约与 ExecuteQueryAsync 同型走 EnterReadOnly
-            // ——作用域内复用外层读租约（SessionOperationState 的重入不双计语义），不再
-            // 以独占 Enter(null) 击穿（原形态使 ForParallelReads 作用域内 ForEachAsync
-            // 结构性必抛，AuditProbeTests.Probe1 锁定）。
-            using SessionOperationState.SessionOperationLease operationStateLease =
-                operationState.EnterReadOnly(operationOwner);
-            // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对 1 次 OnAfter 或 OnError
-            NotifyInterceptorsOnBefore(interceptors, context);
-            var callbackFailure = new CallbackFailureHolder();
-            long count = await ExecuteWithResilienceAsync(
-                resilience,
-                static (s, token) =>
+        var hooks = new ExecutionTemplate.FailureHooks(builder._session, builder._readConnInvalidator, resilience);
+        var callbackFailure = new CallbackFailureHolder();
+        // S01（2026-12-10）：统一编排模板——租约/拦截器三段式/观测收尾/判死与读连接失效；
+        // 回调异常经 PostCheck 后置检查按原栈重抛（H16：不触发弹性重放已交付行）。
+        return await ExecutionTemplate.ExecuteEntryAsync<
+            ForEachEntryCore<T>, ForEachEntryState<T>, long>(
+            operationState, operationOwner,
+            new ForEachEntryState<T>(state, action, callbackFailure, resilience),
+            interceptors, context, localObservation, swStart, hooks, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>S01：ForEach 策略点的状态包（执行状态 + 回调 + 回调异常 holder + 弹性上下文）。</summary>
+    private readonly record struct ForEachEntryState<T>(
+        QueryExecutionState<T> State,
+        Func<T, CancellationToken, ValueTask> Action,
+        CallbackFailureHolder CallbackFailure,
+        ResilienceContext Resilience) where T : class, new();
+
+    /// <summary>S01：ForEach 策略点——弹性编排与超时归一（core lambda 与原实现同形，
+    /// 分配面不变；模板内零新增分配）。</summary>
+    private readonly struct ForEachEntryCore<T> :
+        IEntryCore<ForEachEntryState<T>, long>
+        where T : class, new()
+    {
+        public static ValueTask<long> ExecuteAsync(ForEachEntryState<T> s, CancellationToken ct)
+            => ExecuteWithResilienceAsync(
+                s.Resilience,
+                static (inner, token) =>
                 {
                     long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(s.State.Dialect, s.State.CommandTimeoutSeconds));
+                        CommandTimeoutNormalizer.RequiresElapsedCheck(inner.State.Dialect, inner.State.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
-                        ExecuteForEachCoreAsync(s.State, s.Action, s.CallbackFailure, token),
-                        startTimestamp, s.State.CommandTimeoutSeconds);
+                        ExecuteForEachCoreAsync(inner.State, inner.Action, inner.CallbackFailure, token),
+                        startTimestamp, inner.State.CommandTimeoutSeconds);
                 },
-                (State: state, Action: action, CallbackFailure: callbackFailure),
-                boundTransaction,
-                ct).ConfigureAwait(false);
-            if (callbackFailure.Failure is { } captured)
-            {
-                NotifyInterceptorsOnError(interceptors, context, captured.SourceException);
-                captured.Throw();
-            }
-            outcome = "success";
-            NotifyInterceptorsOnAfter(interceptors, context, swStart, (int)count);
-            return count;
-        }
-        catch (Exception exception) when (outcome != "success")
-        {
-            if (exception is OperationCanceledException && ct.IsCancellationRequested)
-                outcome = "cancelled";
-            // FLT-5（2026-11-23）：LINQ 栈用裸连接建命令，不经会话的 CreateCommand——不在此置位
-            // 则判死标记恒 0、重建永不触发（过滤在实现内，非连接故障无副作用）。
-            builder._session?.MarkConnectionPoisoned(exception);
-            // READ-001（2026-09-23）：读路由下瞬时故障即丢弃会话缓存的读连接。
-            if (readConnInvalidator is not null && resilience.IsTransientException(exception))
-                await readConnInvalidator().ConfigureAwait(false);
-            NotifyInterceptorsOnError(interceptors, context, exception);
-            throw;
-        }
-        finally
-        {
-            localObservation?.Complete(outcome);
-        }
+                s,
+                s.State.BoundTransaction,
+                ct);
+
+        public static int RowCount(long result) => (int)result;
+
+        public static System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(
+            ForEachEntryState<T> state, long result) => state.CallbackFailure.Failure;
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
@@ -711,6 +706,9 @@ public static class QueryBuilderExtensions
                 ct);
 
         public static int RowCount(List<T> result) => result.Count;
+
+        public static System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(
+            ListEntryState<T> state, List<T> result) => null;
     }
 
     /// <summary>通知所有拦截器 OnError——单个拦截器抛出的异常被吞掉，
