@@ -399,6 +399,20 @@ public sealed class ProviderTests
     }
 
     [Test]
+    public async Task SqliteConnection_Pragmas_SharedMemoryUri_StaysNarrow()
+    {
+        // V03（2026-12-10）锁定测试：file::memory:?cache=shared 是 SQLite 官方共享内存库写法，
+        // 探针实测 Microsoft.Data.Sqlite 把 DataSource 保留为整个 URI 且 Mode 仍是 ReadWriteCreate——
+        // 修复前被当文件库（对内存库执行 WAL/mmap PRAGMA 且判可池化）。本用例守住窄分支口径；
+        // 修复前 journal_mode 会是 wal，用例红。
+        await using var session = await PalORM.DataSession<PalORM.Sqlite.SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = "Data Source=file::memory:?cache=shared" });
+        await Assert.That(await session.ScalarAsync<long>($"PRAGMA foreign_keys")).IsEqualTo(1);
+        await Assert.That(await session.ScalarAsync<string>($"PRAGMA journal_mode")).IsEqualTo("memory");
+        await Assert.That(await session.ScalarAsync<long>($"PRAGMA busy_timeout")).IsEqualTo(5000);
+    }
+
+    [Test]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100",
         Justification = "测试种子与探查 SQL 均为固定字面量（循环变量为受控整数），非用户输入。")]
     public async Task SqliteProvider_OptimizePragma_BuildsQueryPlannerStats()

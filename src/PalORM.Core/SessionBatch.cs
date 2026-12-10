@@ -127,6 +127,9 @@ public sealed class SessionBatch<TProvider> : IDisposable
             // 实为误读——DbBatch.Timeout 自 .NET 8 起存在（8.0/9.0/10.0/11.0 参考程序集均有该属性），
             // 缺的是"设值"而非"API 面"：不设即按驱动默认（Npgsql 30s），会话 WithTimeout 在批路径静默失效。
             // 与回退路径同口径（含显式 Zero = 无限等待）。
+            // S06（2026-12-10）：清理异常不得覆盖在飞异常——catch 记录主异常，finally 的
+            // Dispose 失败按 ExceptionBag 挂 Data（无主异常时清理异常照常成为主异常）。
+            Exception? primary = null;
             try
             {
                 // ITM-832（r23 实修）：Timeout 赋值移入 try——setter 抛异常（驱动验证拒绝）
@@ -144,9 +147,18 @@ public sealed class SessionBatch<TProvider> : IDisposable
                 }
                 return await _session.ExecuteBatchWithPoisonAsync(batch, _kind, ct, isInternal: _isInternal).ConfigureAwait(false);
             }
+            catch (Exception exception)
+            {
+                primary = exception;
+                throw;
+            }
             finally
             {
-                await batch.DisposeAsync().ConfigureAwait(false);
+                try { await batch.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception cleanup) when (primary is not null)
+                {
+                    _ = ExceptionBag.Attach(primary, cleanup);
+                }
             }
         }
 
@@ -205,6 +217,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
         // （2026-10-06，10-05 审计 P3 边界收口）
         bool reuseSafe = TProvider.Dialect == SqlDialect.Sqlite;
         DbCommand? shared = reuseSafe ? connection.CreateCommand() : null;
+        Exception? primary = null;   // S06：主异常引用（finally 的清理失败挂链用）
         try
         {
             int total = 0;
@@ -235,10 +248,24 @@ public sealed class SessionBatch<TProvider> : IDisposable
             }
             return total;
         }
+        catch (Exception exception)
+        {
+            primary = exception;
+            throw;
+        }
         finally
         {
-            if (shared is not null)
-                await shared.DisposeAsync().ConfigureAwait(false);
+            // S06（2026-12-10）：共享命令释放失败不覆盖在飞异常（同批路径 finally 口径）；
+            // 无主异常时清理异常照常成为主异常。
+            try
+            {
+                if (shared is not null)
+                    await shared.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception cleanup) when (primary is not null)
+            {
+                _ = ExceptionBag.Attach(primary, cleanup);
+            }
         }
     }
 

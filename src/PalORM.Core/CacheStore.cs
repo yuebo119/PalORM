@@ -253,8 +253,10 @@ public sealed class BoundedQueryCache : IQueryCache
 /// 指纹碰撞仅表现为两个连接共享桶（回退到现状语义，不会错误命中——桶内键仍含形状哈希与
 /// 租户作用域；形状哈希含方言）。</para>
 /// <para><b>容量纪律</b>：每桶继承 <see cref="BoundedQueryCache"/> 的 1024 上限；
-/// 桶总数上限 <see cref="MaxBuckets"/>，超限的新连接回退到共享桶（退化为现状，不会更差）。
-/// 桶表本身以 <see cref="ConcurrentDictionary{TKey,TValue}"/> 承载，稳态命中零锁。</para>
+/// 桶总数上限 <see cref="MaxBuckets"/>，超限时淘汰最久未用的桶（2026-12-10 修正：原实现
+/// 超限回退共享桶，>32 个并发连接时不同连接共享同一桶，「Evict 只清当前连接」的隔离语义
+/// 失效——CI 并行测试实测 A 的 Evict 清掉了 B 的缓存）。桶表本身以
+/// <see cref="ConcurrentDictionary{TKey,TValue}"/> 承载，稳态命中零锁。</para>
 /// <para><b>7.2.0 收敛（P2-6/T28）</b>：本版起改为 internal——公共形态误导外部注入
 ///（接口方法只读写共享桶，<c>Resolve</c> 是 internal，外部 <c>new ScopedQueryCache()</c>
 /// 永远拿不到分桶能力）。默认实例由 <see cref="Default"/> 内部持有，用户无需创建。</para></summary>
@@ -267,28 +269,64 @@ internal sealed class ScopedQueryCache : IQueryCache
     /// <summary>解析默认缓存的连接桶——QueryBuilder 构造时按主连接串指纹 + 方言调用。</summary>
     internal static IQueryCache ResolveDefaultBucket(ulong scopeKey) => Default.Resolve(scopeKey);
 
-    /// <summary>桶总数上限——超限的新连接回退共享桶。</summary>
+    /// <summary>桶总数上限——超限时淘汰最久未用的桶（每桶 1024 条，32 桶上限内存在界）。</summary>
     internal const int MaxBuckets = 32;
 
-    private readonly ConcurrentDictionary<ulong, BoundedQueryCache> _buckets = new();
+    /// <summary>桶条目：缓存本体 + 最近使用时间（满员淘汰依据）。</summary>
+    private sealed class BucketEntry(BoundedQueryCache cache)
+    {
+        internal BoundedQueryCache Cache { get; } = cache;
+
+        private long _lastUsedTicks = Environment.TickCount64;
+
+        internal void Touch() => Interlocked.Exchange(ref _lastUsedTicks, Environment.TickCount64);
+
+        internal long LastUsedTicks => Interlocked.Read(ref _lastUsedTicks);
+    }
+
+    private readonly ConcurrentDictionary<ulong, BucketEntry> _buckets = new();
     private readonly BoundedQueryCache _shared = new();
     private readonly Lock _bucketGate = new();
 
     /// <summary>解析（或创建）连接指纹对应的桶。稳态路径零锁。</summary>
     internal IQueryCache Resolve(ulong scopeKey)
     {
-        if (_buckets.TryGetValue(scopeKey, out BoundedQueryCache? existing))
-            return existing;
+        if (_buckets.TryGetValue(scopeKey, out BucketEntry? existing))
+        {
+            existing.Touch();
+            return existing.Cache;
+        }
         lock (_bucketGate)
         {
             if (_buckets.TryGetValue(scopeKey, out existing))
-                return existing;
+            {
+                existing.Touch();
+                return existing.Cache;
+            }
             if (_buckets.Count >= MaxBuckets)
-                return _shared;
-            var created = new BoundedQueryCache();
-            _buckets[scopeKey] = created;
-            return created;
+                EvictLeastRecentlyUsedBucket();
+            var entry = new BucketEntry(new BoundedQueryCache());
+            _buckets[scopeKey] = entry;
+            return entry.Cache;
         }
+    }
+
+    /// <summary>满员时淘汰最久未用的桶（调用方持 <see cref="_bucketGate"/>，桶数 ≤32 扫描成本可忽略）。</summary>
+    private void EvictLeastRecentlyUsedBucket()
+    {
+        ulong oldestKey = 0;
+        long oldestTicks = long.MaxValue;
+        foreach (KeyValuePair<ulong, BucketEntry> pair in _buckets)
+        {
+            long ticks = pair.Value.LastUsedTicks;
+            if (ticks < oldestTicks)
+            {
+                oldestTicks = ticks;
+                oldestKey = pair.Key;
+            }
+        }
+        if (_buckets.TryRemove(oldestKey, out BucketEntry? evicted))
+            evicted.Cache.Clear();
     }
 
     /// <summary>当前桶数（诊断与测试观测）。</summary>
@@ -306,8 +344,8 @@ internal sealed class ScopedQueryCache : IQueryCache
     public void Clear()
     {
         _shared.Clear();
-        foreach (BoundedQueryCache bucket in _buckets.Values)
-            bucket.Clear();
+        foreach (BucketEntry entry in _buckets.Values)
+            entry.Cache.Clear();
         _buckets.Clear();
     }
 }

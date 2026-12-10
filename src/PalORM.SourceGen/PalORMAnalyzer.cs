@@ -40,6 +40,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         "PALORM003", "Foreign key references unknown table",
         "[ForeignKey] references table '{0}' but no [Table] attribute is found in the current assembly; this can be a false positive if the entity lives in a referenced assembly", "PalORM", DiagnosticSeverity.Warning, true);
 
+    // G14（2026-12-10，P2）：外键被引用列交叉校验——表在当前程序集内存在时，列名拼错是确定
+    // 用户错误（迁移期 FK 约束引用不存在的列，DDL 失败）。[Column] 重命名参与口径（列名 =
+    // [Column] 值 ?? 属性名，与 TableModel 一致）。
+    public static readonly DiagnosticDescriptor UnknownForeignKeyColumn = new(
+        "PALORM064", "Foreign key references unknown column",
+        "[ForeignKey] on '{0}.{1}' references column '{2}' of table '{3}', but that table does not map such a column in the current assembly; fix the column name or its [Column] mapping",
+        "PalORM", DiagnosticSeverity.Error, true);
+
     // ADR-B 补充实施：FK 约束 DDL 已随 CREATE TABLE 内联生成（MigrationEmitter.BuildForeignKeyClauses）。
     // 本诊断只提示 OnDelete 未声明；缺省 NO ACTION 会写入 DDL，不再声称“无运行时效果”。
     public static readonly DiagnosticDescriptor MissingForeignKey = new(
@@ -284,13 +292,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         "PALORM051", "[Column] schema arguments have invalid values",
         "[Column] schema arguments on property '{0}' of type '{1}' are invalid: Length/Precision/Scale must be non-negative (0 = unset), Scale must not be greater than Precision, TypeName must not be whitespace, Length applies to string/char columns only, and Precision/Scale apply to decimal columns only", "PalORM", DiagnosticSeverity.Error, true);
 
-    // PALORM052：索引名长度上限（ITM-874，r23）——派生名 ux_{表}_{列} 与显式 [Index] 名
-    // 超过最严方言上限（PG NAMEDATALEN-1=63，MySQL 64）时迁移期报 1059/名称截断类错误
-    // （SQLite 无实际限制）。编译期 Warning 提示改用短表/列名或显式 [Index] 短名——
+    // PALORM052：索引名长度上限（ITM-874，r23；G06 2026-12-09 升级）——派生名 ux_{表}_{列}
+    // 与显式 [Index] 名超过最严方言上限（PG NAMEDATALEN-1=63 **字节**，MySQL 64）时迁移期
+    // 报 1059/截断撞名类错误（SQLite 无实际限制）。按 UTF-8 字节数判定（CJK 每字符 3 字节），
+    // 诊断级别 Error——此前 Warning 时实体仍会生成并被服务端截断（静默危险）。
     // 不做自动截断（截断有撞名风险，显式化由用户裁决）。
     public static readonly DiagnosticDescriptor IndexNameTooLong = new(
         "PALORM052", "Index name exceeds the identifier length limit",
-        "Index name '{0}' ({1} characters) on type '{2}' exceeds the strictest supported limit of {3} characters (PostgreSQL 63, MySQL 64) and CREATE INDEX fails at migration time on those dialects; use a shorter explicit [Index] name or shorter table/column names", "PalORM", DiagnosticSeverity.Warning, true);
+        "Index name '{0}' ({1} bytes) on type '{2}' exceeds the strictest supported limit of {3} bytes (PostgreSQL 63, MySQL 64) and CREATE INDEX fails or truncates at migration time on those dialects; use a shorter explicit [Index] name or shorter table/column names", "PalORM", DiagnosticSeverity.Error, true);
 
     /// <summary>索引名长度上限——最严方言口径（PG NAMEDATALEN-1）。ITM-874（r23）。
     /// 单一真源在 <see cref="SourceGenerationValidation.MaxIndexNameLength"/>（生成器自守卫共用，G-05）。</summary>
@@ -308,8 +317,9 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     // 报 1071（Specified key was too long）。仅当目标方言含 MySQL 时报告（PG/SQLite 无此限制）。
     public static readonly DiagnosticDescriptor MySqlIndexColumnTooLong = new(
         "PALORM056", "Indexed string column exceeds the MySQL index key limit",
-        "Column '{0}' on type '{1}' is indexed with [Column(Length = {2})]; MySQL utf8mb4 limits an index key to 3072 bytes "
-        + "(4 × {2} = {3}), so CREATE INDEX fails with error 1071. Reduce Length to 768 or less, or exclude the long column from the index.",
+        "Column '{0}' on type '{1}' is indexed with a string storage length of {2}; MySQL utf8mb4 limits an index key to 3072 bytes "
+        + "(4 × {2} = {3}), so CREATE INDEX fails with error 1071. Reduce the declared length "
+        + "(Length ≤ 768, or TypeName like VARCHAR(768)) or exclude the long column from the index.",
         "PalORM", DiagnosticSeverity.Error, true);
 
     // PALORM057（G-07，2026-12-04）：[Computed]（GENERATED ALWAYS AS）与自增 [Key]
@@ -392,7 +402,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
          InvalidColumnSchemaArgs,
          IndexNameTooLong, StoreAsMisuse, KeyPreventIdReuseWithoutAutoIncrement,
          MySqlIndexColumnTooLong, ComputedAutoIncrementConflict, MySqlIndexColumnMissingLength,
-         ChainedResultDiscarded, SelectPreviewOnly, CompileSqlLiteralInvalid];
+         ChainedResultDiscarded, SelectPreviewOnly, CompileSqlLiteralInvalid, UnknownForeignKeyColumn];
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -439,6 +449,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 ? StringComparer.Ordinal
                 : StringComparer.OrdinalIgnoreCase;
             HashSet<string>? assemblyTables = null;
+            // G14：表名 → 列名集（外键被引用列校验；与 assemblyTables 同生命周期惰性构建）
+            Dictionary<string, HashSet<string>>? assemblyColumns = null;
+            // G11：属性级检查的编译级去重集合（闭包持有，随编译生命周期回收）
+            var analyzedProperties = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             startContext.RegisterSymbolAction(ctx =>
             {
                 if (ctx.Symbol is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type) return;
@@ -450,7 +464,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 bool isSupported = SourceGenerationValidation.IsSupportedEntity(type);
                 if (isSupported)
                     AnalyzePrimaryKey(ctx, type);
-                AnalyzeEntityDiagnostics(ctx, type, isSupported, ref assemblyTables, identifierComparer, dialects);
+                AnalyzeEntityDiagnostics(ctx, type, isSupported, ref assemblyTables, ref assemblyColumns, identifierComparer, dialects, analyzedProperties);
             }, SymbolKind.NamedType);
         });
 
@@ -958,8 +972,9 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// 主方法只负责按"实体级 → 属性级"顺序调度。</summary>
     private static void AnalyzeEntityDiagnostics(
         SymbolAnalysisContext ctx, INamedTypeSymbol type, bool isSupportedEntity,
-        ref HashSet<string>? assemblyTables, StringComparer identifierComparer,
-        DialectSelection dialects)
+        ref HashSet<string>? assemblyTables, ref Dictionary<string, HashSet<string>>? assemblyColumns,
+        StringComparer identifierComparer,
+        DialectSelection dialects, HashSet<ISymbol> analyzedProperties)
     {
         if (!isSupportedEntity)
         {
@@ -985,7 +1000,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         CheckInsertableColumns(ctx, type, mappedProperties);    // PALORM023
         CheckUpdatableColumns(ctx, type, mappedProperties);     // PALORM024
         CheckNullableContext(ctx, type, mappedProperties);      // PALORM036
-        CheckPropertyLevelDiagnostics(ctx, type, mappedProperties, ref assemblyTables, identifierComparer); // PALORM002/003/004/017/019/025/026/027/034/035/037
+        CheckPropertyLevelDiagnostics(ctx, type, mappedProperties, ref assemblyTables, ref assemblyColumns, identifierComparer, analyzedProperties, dialects); // PALORM002/003/004/017/019/025/026/027/034/035/037
     }
 
     /// <summary>PALORM014：[SoftDelete] 实体必须映射 deleted_at 列。
@@ -1101,7 +1116,12 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 break;
             }
         }
-        if (!hasInsertable)
+        // G10（2026-12-09，P2）：key-only 实体（全部映射属性都是主键）是产品有意支持的形态——
+        // UPSERT 走幂等冲突分支、查询/批量读正常（TableModel 的 F14 实施结论）；无插入列
+        // 不构成声明缺陷。R4 裁决 A：保留支持，PALORM023 放行；零列 INSERT 的运行期守卫保持。
+        bool isKeyOnly = mappedProperties.Length > 0
+            && mappedProperties.All(static property => IsPrimaryKey(property));
+        if (!hasInsertable && !isKeyOnly)
         {
             ctx.ReportDiagnostic(Diagnostic.Create(NoInsertableColumns,
                 type.Locations[0], type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
@@ -1125,7 +1145,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 break;
             }
         }
-        if (!hasUpdatable)
+        // G10（2026-12-09，P2）：key-only 实体放行（R4 裁决 A，理由同 CheckInsertableColumns）。
+        bool isKeyOnly = mappedProperties.Length > 0
+            && mappedProperties.All(static property => IsPrimaryKey(property));
+        if (!hasUpdatable && !isKeyOnly)
         {
             ctx.ReportDiagnostic(Diagnostic.Create(NoUpdatableColumns,
                 type.Locations[0], type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
@@ -1290,12 +1313,20 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// EnumerateMappedProperties 过滤前扫一遍（否则 [NotMapped] 被滤掉检测不到）。</summary>
     private static void CheckPropertyLevelDiagnostics(
         SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties,
-        ref HashSet<string>? assemblyTables, StringComparer identifierComparer)
+        ref HashSet<string>? assemblyTables, ref Dictionary<string, HashSet<string>>? assemblyColumns,
+        StringComparer identifierComparer,
+        HashSet<ISymbol> analyzedProperties, DialectSelection dialects)
     {
+        _ = dialects;
         CheckNotMappedConflicts(ctx, type);
 
         foreach (var member in mappedProperties)
         {
+            // G11（2026-12-10，P2）：基类属性诊断去重——mappedProperties 沿基类链展开，
+            // 同一基类属性会随每个派生实体重复进入本循环，其自身缺陷（类型/特性非法等）
+            // 因此按派生实体数重复上报。同一编译内同一属性符号只做一次属性级检查。
+            if (!TryBeginPropertyAnalysis(analyzedProperties, member))
+                continue;
             var memberLocation = member.Locations.FirstOrDefault() ?? type.Locations[0];
             // G-01（2026-12-04）：每属性特性集单次物化并向下传参——此前下面 17 个 Check
             // 各自调用 member.GetAttributes()（合计 20 余次），每次都会重建特性数组视图。
@@ -1304,7 +1335,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             CheckOwnedJson(ctx, type, member, memberAttributes);                  // PALORM008/009/010（r11.5-D2 订正：019 是复合主键）
             CheckValueMapping(ctx, member, memberAttributes);                     // 值映射
             CheckColumnNameMismatch(ctx, member, type, memberAttributes);         // PALORM002
-            CheckForeignKey(ctx, member, type, memberLocation, memberAttributes, ref assemblyTables, identifierComparer); // PALORM003/004
+            CheckForeignKey(ctx, member, type, memberLocation, memberAttributes, ref assemblyTables, ref assemblyColumns, identifierComparer); // PALORM003/004/064
             CheckTimestampType(ctx, type, member, memberAttributes);              // PALORM025
             CheckTimestampComputedConflict(ctx, type, member, memberAttributes);  // PALORM042（ITM-640 收口）
             CheckComputedAutoIncrementConflict(ctx, type, member, memberAttributes); // PALORM057（G-07）
@@ -1330,6 +1361,16 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     /// <summary>PALORM026：[NotMapped] 与映射特性互斥。
     /// 用 type.GetMembers()（非 EnumerateMappedProperties）——后者跳过 [NotMapped] 属性。
     /// 互斥清单见 <see cref="NotMappedConflictAttributes"/>（14 个）。</summary>
+    /// <summary>G11（2026-12-10，P2）：属性级检查的编译级去重——集合由
+    /// CompilationStartAction 闭包持有（分析器字段不得存 per-compilation 数据，RS1008），
+    /// 同一属性符号（单编译内实例唯一）只分析一次：基类属性被 N 个派生实体映射时，
+    /// 其自身缺陷此前按派生实体数重复上报。</summary>
+    private static bool TryBeginPropertyAnalysis(HashSet<ISymbol> analyzed, IPropertySymbol member)
+    {
+        lock (analyzed)
+            return analyzed.Add(member);
+    }
+
     private static void CheckNotMappedConflicts(SymbolAnalysisContext ctx, INamedTypeSymbol type)    {
         // 走基类链，但用 GetMembers 而非 EnumerateMappedProperties——保留 [NotMapped] 属性
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1935,16 +1976,18 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     private static void CheckForeignKey(
         SymbolAnalysisContext ctx, IPropertySymbol member, INamedTypeSymbol type,
         Location memberLocation, ImmutableArray<AttributeData> attributes,
-        ref HashSet<string>? assemblyTables, StringComparer identifierComparer)
+        ref HashSet<string>? assemblyTables, ref Dictionary<string, HashSet<string>>? assemblyColumns,
+        StringComparer identifierComparer)
     {
         var fkAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.ForeignKey));  // ITM-512
         if (fkAttr is null) return;
 
-        // PALORM003：引用不存在的表
+        // PALORM003：引用不存在的表；G14：表存在但列不存在（1071 类 DDL 失败的编译期定位）
         if (fkAttr.ConstructorArguments.Length >= 2)
         {
             string? refTable = fkAttr.ConstructorArguments[0].Value as string;
+            string? refColumn = fkAttr.ConstructorArguments[1].Value as string;
             if (assemblyTables is null)
                 Interlocked.CompareExchange(
                     ref assemblyTables,
@@ -1954,6 +1997,23 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             {
                 ctx.ReportDiagnostic(Diagnostic.Create(UnknownTable,
                     member.Locations.FirstOrDefault() ?? type.Locations[0], refTable));
+            }
+            else if (refTable is not null && refColumn is not null)
+            {
+                // G14（2026-12-10，P2）：被引用列交叉校验——列集取 [Column] 值 ?? 属性名
+                //（与 TableModel 同一列名推导）；表在当前程序集内存在时按 Error 报告。
+                if (assemblyColumns is null)
+                    Interlocked.CompareExchange(
+                        ref assemblyColumns,
+                        BuildAssemblyColumnMap(type.ContainingAssembly, identifierComparer),
+                        null);
+                if (assemblyColumns!.TryGetValue(refTable, out HashSet<string>? columns)
+                    && !columns.Contains(refColumn))
+                {
+                    ctx.ReportDiagnostic(Diagnostic.Create(UnknownForeignKeyColumn,
+                        member.Locations.FirstOrDefault() ?? type.Locations[0],
+                        type.Name, member.Name, refColumn, refTable));
+                }
             }
         }
 
@@ -2000,6 +2060,25 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    /// <summary>G15（2026-12-10，P2）：从 <c>[Column(TypeName)]</c> 解析 MySQL 字符串列长度——
+    /// <c>VARCHAR(n)</c>/<c>NVARCHAR(n)</c>/<c>CHAR(n)</c>/<c>NCHAR(n)</c> → n；
+    /// TEXT 家族 → <see cref="int.MaxValue"/>（无界，视为超限）；其它类型返回 null（不参与检查）。</summary>
+    private static int? TryParseMySqlStringTypeLength(string typeName)
+    {
+        string upper = typeName.Trim().ToUpperInvariant();
+        if (upper is "TEXT" or "TINYTEXT" or "MEDIUMTEXT" or "LONGTEXT")
+            return int.MaxValue;
+        int open = upper.IndexOf('(');
+        if (open <= 0) return null;
+        string baseName = upper.Substring(0, open).Trim();   // netstandard2.0 无 Range
+        if (baseName is not ("VARCHAR" or "NVARCHAR" or "CHAR" or "NCHAR"))
+            return null;
+        int close = upper.IndexOf(')', open + 1);
+        if (close < 0) return null;
+        string digits = upper.Substring(open + 1, close - open - 1).Trim();
+        return int.TryParse(digits, out int length) && length > 0 ? length : null;
+    }
+
     /// <summary>PALORM056（G-06）：MySQL utf8mb4 索引键上限 3072 字节——字符串/char 列声明
     /// <c>[Column(Length = n)]</c> 且被 [Index]/[Unique] 引用时，DDL 生成 <c>VARCHAR(n)</c>，
     /// <c>4×n &gt; 3072</c> 的 CREATE INDEX 在迁移期报 1071。每列最多报一次。</summary>
@@ -2015,8 +2094,20 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             var columnAttr = attributes.FirstOrDefault(a =>
                 SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
             if (columnAttr is null) continue;
+            // G15（2026-12-10，P2）：Length 未设时解析 [Column(TypeName)]——TypeName 直通路径
+            // 此前绕过本检查（VARCHAR(4000) 索引列静默生成，迁移期 1071）。
+            int? declaredLength = null;
             if (columnAttr.NamedArguments.FirstOrDefault(static na => na.Key == "Length").Value.Value
-                is not int length || length <= 0)
+                is int explicitLength && explicitLength > 0)
+            {
+                declaredLength = explicitLength;
+            }
+            else if (columnAttr.NamedArguments.FirstOrDefault(static na => na.Key == "TypeName").Value.Value
+                is string typeName && TryParseMySqlStringTypeLength(typeName) is { } parsedLength)
+            {
+                declaredLength = parsedLength;
+            }
+            if (declaredLength is not { } length)
                 continue;
             ITypeSymbol providerType = ResolveProviderType(property, columnAttr, ctx.Compilation);
             if (providerType.SpecialType is not (SpecialType.System_String or SpecialType.System_Char))
@@ -2035,7 +2126,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         {
             if (!stringLengths.TryGetValue(columnName, out int length)) return;
             if (!reported.Add(columnName)) return;
-            int bytes = length * 4;
+            long bytes = (long)length * 4;
             if (bytes <= 3072) return;
             ctx.ReportDiagnostic(Diagnostic.Create(MySqlIndexColumnTooLong,
                 location, columnName, type.Name, length, bytes));
@@ -2097,12 +2188,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));  // ITM-512
             string columnName = columnAttr?.ConstructorArguments.FirstOrDefault().Value as string ?? member.Name;
             string derivedName = $"ux_{tableName}_{columnName}";
-            // ITM-874（r23）：派生名超长——编译期提示（不自动截断，防撞名）
-            if (derivedName.Length > MaxIndexNameLength)
+            // ITM-874（r23）+ G06（2026-12-09）：派生名超长（UTF-8 字节数）——编译期报错
+            // （不自动截断，防撞名）
+            if (SourceGenerationValidation.ExceedsMaxIndexNameLength(derivedName))
             {
                 ctx.ReportDiagnostic(Diagnostic.Create(IndexNameTooLong,
                     member.Locations.FirstOrDefault() ?? type.Locations[0],
-                    derivedName, derivedName.Length, type.Name, MaxIndexNameLength));
+                    derivedName, SourceGenerationValidation.Utf8ByteCount(derivedName),
+                    type.Name, MaxIndexNameLength));
             }
             if (!seenNames.Add(derivedName))
             {
@@ -2135,11 +2228,12 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            // ITM-874（r23）：显式名超长——与派生名同型面一次覆盖（E3/E4 教训）
-            if (indexName.Length > MaxIndexNameLength)
+            // ITM-874（r23）+ G06（2026-12-09）：显式名超长（UTF-8 字节数）——与派生名同型面一次覆盖
+            if (SourceGenerationValidation.ExceedsMaxIndexNameLength(indexName))
             {
                 ctx.ReportDiagnostic(Diagnostic.Create(IndexNameTooLong, location,
-                    indexName, indexName.Length, type.Name, MaxIndexNameLength));
+                    indexName, SourceGenerationValidation.Utf8ByteCount(indexName),
+                    type.Name, MaxIndexNameLength));
             }
 
             if (!TryGetIndexColumns(indexAttr, out string[] columns))
@@ -2213,6 +2307,40 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             }
         }
         return names;
+    }
+
+    /// <summary>G14（2026-12-10，P2）：表名 → 列名集合（当前程序集内全部 [Table] 实体）——
+    /// 列名推导 = <c>[Column] 值 ?? 属性名</c>（与 TableModel 单一口径），走基类链。
+    /// 同表名多实体（运行时 Registry 会拒绝重复注册）时列集合并，校验只做宽松超集判定。</summary>
+    private static Dictionary<string, HashSet<string>> BuildAssemblyColumnMap(
+        IAssemblySymbol assembly, StringComparer identifierComparer)
+    {
+        var map = new Dictionary<string, HashSet<string>>(identifierComparer);
+        foreach (var module in assembly.Modules)
+        {
+            foreach (var type in GetAllTypes(module.GlobalNamespace))
+            {
+                var tableAttr = type.GetAttributes().FirstOrDefault(a =>
+                    SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Table));
+                if (tableAttr is null) continue;
+                string tableName = tableAttr.ConstructorArguments.FirstOrDefault().Value as string
+                    ?? type.Name;
+                if (!map.TryGetValue(tableName, out HashSet<string>? columns))
+                {
+                    columns = new HashSet<string>(identifierComparer);
+                    map.Add(tableName, columns);
+                }
+                foreach (IPropertySymbol property in SourceGenerationValidation.EnumerateMappedProperties(type))
+                {
+                    var columnAttr = property.GetAttributes().FirstOrDefault(a =>
+                        SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
+                    string columnName = columnAttr?.ConstructorArguments.FirstOrDefault().Value as string
+                        ?? property.Name;
+                    columns.Add(columnName);
+                }
+            }
+        }
+        return map;
     }
 
     private static IEnumerable<INamedTypeSymbol> GetAllTypes(INamespaceSymbol ns)

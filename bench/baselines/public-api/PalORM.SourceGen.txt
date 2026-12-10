@@ -41,6 +41,7 @@ F:PalORM.SourceGen.PalORMAnalyzer|SelectProjectionWithToList|Microsoft.CodeAnaly
 F:PalORM.SourceGen.PalORMAnalyzer|StoreAsMisuse|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|TenantColumnNullable|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|TimestampComputedConflict|Microsoft.CodeAnalysis.DiagnosticDescriptor
+F:PalORM.SourceGen.PalORMAnalyzer|UnknownForeignKeyColumn|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|UnknownTable|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|UnsafeIdentifierName|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|UnsupportedEntityDeclaration|Microsoft.CodeAnalysis.DiagnosticDescriptor

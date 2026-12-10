@@ -50,6 +50,15 @@ PalORM 的"热路径" = 物化器（QueryAll/StreamAll 按序号取列）与 SQL
 | `QueryBuilder<T>` 49 字段栈拷贝改 `in` 参数 | 方案 §4.5 未纳入项：无基线约束、结果未知，需先 A/B |
 | MySQL `JSON_TABLE` 键集合形态（C01） | **已实现（2026-12-06）**：探针（tmp/probe-json-table）MySQL 8.4 真库、20K 键、5 轮交替（验证 20000/20000 行数一致）——JSON_TABLE 单条 23.34 ms vs IN 分批 1000 键 48.90 ms，**0.48×（快 2.1 倍）**，分配 0.8 KB → 0。实现覆盖多键读、批量删除/软删、类型化重载（单参数键集构造单一真源）；MySQL < 8.0.4 与非白名单键形态回退 IN。锁定测试 `test/PalORM.Integration.Tests/MySqlJsonTableKeySetTests.cs`（8 用例，含强制回退等价与 SQL 形态断言） |
 | 单批批量操作免事务（C04） | 依赖 C01/A01 结论（C01 探针已支持）；语义（失败不留部分行）需单独裁决，未裁决前不实施 |
+| SQLite 参数上限提到 32766（V05，方案 §10.2） | 同轮 A/B 证伪：BulkInsert 6.08×、UpsertBatch 15.80×、BulkDelete 1.84× 负优化；证据 `SqlLimits.cs` 注释与 2026-10 批量实测 |
+| 引入运行时反射或表达式编译（V05） | AOT 红线（IL3050），与 `IsAotCompatible` 承诺冲突；见 `docs/AOT部署指南.md` |
+| 为消除 `DbParameter.Value` 每列装箱生成 provider 专属绑定（V05） | 与"生成物方言无关"架构冲突；每列 24B 装箱在批量分配中占比小，收益不抵生成器复杂度 |
+| 把方言作为 transform 输入（V05，本版） | 属性变更触发全量再生成，与 MINOR 节奏冲突；条件满足时由 S09 承接（方案 §1.2 决策七） |
+| 基于未完成的 SQLite 批量归因做改动（V05） | 已排除分配、委托层、固定开销；剩余候选需 ETW 证据（M10 采样结论） |
+| 引入第三方批处理抽象（V05） | 批量性能依赖对驱动协议的精确控制（LOAD DATA 分片、COPY 二进制、SQLite 语句缓存），第三方层会挡在中间 |
+| 重写 ORM 主循环（放弃 SessionOperationState 门禁）（V05） | 门禁是并发正确性的唯一载体，单 CAS 快路径已把成本压到可忽略；重写收益无法证明 |
+| 把 `ValidateQueryColumnOrder` 默认关闭以省成本（V05） | 它是 ADR-A 的静默错配防线，成本是每查询一次 O(列数) 比较；见 `DbOptions.cs` |
+| 大改 SQLite WAL/PRAGMA 默认值（V05） | 已有双轴实测与 ADR 定案（mmap 是收益项、cache 64MB→2MB）；WAL 变更无测量支持 |
 
 ## 6. 门禁接线表
 

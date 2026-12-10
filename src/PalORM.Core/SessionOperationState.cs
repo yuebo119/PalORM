@@ -1249,14 +1249,10 @@ internal sealed class SessionOperationState
 
     /// <summary>ITM-830（r23 实修）：清理异常挂 Data 的键名去重——原以 Data.Count 推导索引，
     /// 主异常已带其它键（InfrastructureTimeout/RollbackSkipped 等）时两次清理异常可能算出同名键
-    /// 互相覆盖、静默丢一条诊断。空闲后缀探测保证每条清理异常独立可追溯。</summary>
+    /// 互相覆盖、静默丢一条诊断。空闲后缀探测保证每条清理异常独立可追溯。
+    /// S06（2026-12-10）：委托 <see cref="ExceptionBag"/> 单点实现（与 DataSession/GridReader 同源）。</summary>
     private static void AttachCleanupException(Exception primary, Exception cleanup)
-    {
-        int suffix = 0;
-        while (primary.Data.Contains($"PalORM.CleanupException{suffix}"))
-            suffix++;
-        primary.Data[$"PalORM.CleanupException{suffix}"] = cleanup;
-    }
+        => _ = ExceptionBag.Attach(primary, cleanup);
 
     internal readonly struct SessionOperationLease : IAsyncDisposable, IDisposable
     {

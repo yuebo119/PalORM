@@ -17,15 +17,27 @@ internal static class BatchPlan
     /// <summary>单语句批宽：参数上限与行数上限双约束取较小者，至少 1 行。
     /// <para><paramref name="tenantParams"/> 必须包含该语句<b>所有</b>非行参数（租户过滤位于池尾，
     /// 不扣减则租户实体在参数恰好满批时越界一个）。</para>
-    /// <para><paramref name="parametersPerRow"/> 为每行占用的参数个数（含每行内的主键/版本列）。</para></summary>
+    /// <para><paramref name="parametersPerRow"/> 为每行占用的参数个数（含每行内的主键/版本列）。</para>
+    /// <para><b>S05（2026-12-10）</b>：单行参数数超过方言参数上限时显式拒绝——原实现对
+    /// <c>parameterLimited &lt;= 0</c> 走 <c>Math.Max(1, …)</c> 强推 1 行，仍生成超出协议上限的
+    /// 语句（Debug 仅断言 <c>parametersPerRow &gt; 0</c>，Release 无检查，失败点在协议层且消息不可归因）。
+    /// 与 <c>MultiValueBulkInsert</c> 的列数守卫同口径。</para></summary>
     internal static int RowsPerStatement(
         SqlDialect dialect, int tenantParams, int parametersPerRow, int rowCap)
     {
-        System.Diagnostics.Debug.Assert(parametersPerRow > 0, "每行参数个数必须为正");
-        System.Diagnostics.Debug.Assert(rowCap > 0, "行数上限必须为正");
-        int parameterLimited = (SqlLimits.MaxBindParametersFor(dialect) - tenantParams) / parametersPerRow;
-        int rows = Math.Min(Math.Max(1, parameterLimited), rowCap);
-        return rows;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(parametersPerRow);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rowCap);
+        int available = SqlLimits.MaxBindParametersFor(dialect) - tenantParams;
+        if (parametersPerRow > available)
+        {
+            throw new InvalidOperationException(
+                $"A single statement row needs {parametersPerRow} parameters with {tenantParams} fixed "
+                + $"parameter(s), exceeding the {SqlLimits.MaxBindParametersFor(dialect)}-parameter limit "
+                + $"for {dialect}; no split can satisfy the protocol limit. Reduce the mapped column count "
+                + "or use the driver bulk-copy path.");
+        }
+        int parameterLimited = available / parametersPerRow;
+        return Math.Min(parameterLimited, rowCap);
     }
 
     /// <summary>API-28（2026-12-05）：调用方显式批宽（0 = 自动）在内部计算值上取较小者——

@@ -28,6 +28,11 @@ F:PalORM.DeleteAction|SetNull|PalORM.DeleteAction
 F:PalORM.DeleteAction|value__|System.Int32
 F:PalORM.PalORMMetrics|ActivitySourceName|System.String
 F:PalORM.PalORMMetrics|MeterName|System.String
+F:PalORM.SessionResetStrategy|CloseAndReopen|PalORM.SessionResetStrategy
+F:PalORM.SessionResetStrategy|DriverPoolReset|PalORM.SessionResetStrategy
+F:PalORM.SessionResetStrategy|None|PalORM.SessionResetStrategy
+F:PalORM.SessionResetStrategy|ResetCommand|PalORM.SessionResetStrategy
+F:PalORM.SessionResetStrategy|value__|System.Int32
 F:PalORM.SqlDialect|MySql|PalORM.SqlDialect
 F:PalORM.SqlDialect|PostgreSql|PalORM.SqlDialect
 F:PalORM.SqlDialect|Sqlite|PalORM.SqlDialect
@@ -74,6 +79,10 @@ I:PalORM.PalORMException|System.Runtime.Serialization.ISerializable
 I:PalORM.QueryContext|System.IEquatable`1[[PalORM.QueryContext, PalORM.Core]]
 I:PalORM.QueryPipeline`1|System.IDisposable
 I:PalORM.SessionBatch`1|System.IDisposable
+I:PalORM.SessionResetStrategy|System.IComparable
+I:PalORM.SessionResetStrategy|System.IConvertible
+I:PalORM.SessionResetStrategy|System.IFormattable
+I:PalORM.SessionResetStrategy|System.ISpanFormattable
 I:PalORM.SqlDialect|System.IComparable
 I:PalORM.SqlDialect|System.IConvertible
 I:PalORM.SqlDialect|System.IFormattable
@@ -228,6 +237,7 @@ M:PalORM.ICommandInterceptor|OnExecuting(PalORM.CommandContext&)|System.Void|ins
 M:PalORM.ICommandInterceptor|OnFailed(PalORM.CommandContext&, System.Exception)|System.Void|instance
 M:PalORM.IDataSessionFactory`1|RentAsync(System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.IDbProvider|BulkInsertAsync<1>(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, IReadOnlyList`1, System.Int32, System.Int32, System.Threading.CancellationToken, System.Data.IsolationLevel)|System.Threading.Tasks.Task`1[[System.Int64, System.Private.CoreLib]]|static
+M:PalORM.IDbProvider|ClearPool(System.Data.Common.DbConnection)|System.Void|static
 M:PalORM.IDbProvider|ConfigureSchemaCommand(System.Data.Common.DbCommand, System.String, System.String)|System.Int32|static
 M:PalORM.IDbProvider|CopyParameterValue(System.Data.Common.DbParameter, System.Data.Common.DbParameter)|System.Void|static
 M:PalORM.IDbProvider|CreateArrayParameter(System.String, System.Array)|System.Data.Common.DbParameter|static
@@ -447,6 +457,8 @@ P:PalORM.IDbProvider|MaxPipelineCommands|System.Int32
 P:PalORM.IDbProvider|Name|System.String
 P:PalORM.IDbProvider|PreferSynchronousIo|System.Boolean
 P:PalORM.IDbProvider|PrepareReusedCommands|System.Boolean
+P:PalORM.IDbProvider|PreservesPreparedStatementsOnReset|System.Boolean
+P:PalORM.IDbProvider|SessionResetStrategy|PalORM.SessionResetStrategy
 P:PalORM.IDbProvider|SupportsQueryPipeline|System.Boolean
 P:PalORM.IDbProvider|SupportsReturningClause|System.Boolean
 P:PalORM.IDbProvider|SupportsSynchronousRowRead|System.Boolean
@@ -532,6 +544,7 @@ T:PalORM.QueryPipeline`1|base=System.Object
 T:PalORM.RequiredAttribute|base=System.Attribute
 T:PalORM.SensitiveDataAttribute|base=System.Attribute
 T:PalORM.SessionBatch`1|base=System.Object
+T:PalORM.SessionResetStrategy|base=System.Enum
 T:PalORM.SoftDeleteAttribute|base=System.Attribute
 T:PalORM.SqlDialect|base=System.Enum
 T:PalORM.SqlFileAttribute|base=System.Attribute

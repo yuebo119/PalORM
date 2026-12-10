@@ -14,9 +14,11 @@ namespace PalORM.Testing;
 /// <b>缺失</b>的 <c>PALORM_*</c> 环境变量，见 <see cref="LoadDotEnvIfPresent"/>。此前该文件只能靠
 /// 手工 <c>source scripts/set-test-env.sh</c> 生效——漏做时集成测试以"环境变量未设置"失败，
 /// 而该报错容易被误读为"没有可用数据库实例"（实测已发生一次误判）。</para>
-/// <para><b>查找路径</b>：从 <see cref="AppContext.BaseDirectory"/> 向上回溯最多 6 层；
-/// 找到第一个 appsettings.test.json 即停止（便于从 test/&lt;proj&gt;/bin/Debug/net10.0/ 反向定位到仓库根）。
-/// 上限 8 层：常规输出路径需 6 层（net10.0→Release→bin→&lt;proj&gt;→test→仓库根），RID 特定输出或 AOT publish 会再深一层。</para>
+/// <para><b>查找路径</b>：从 <see cref="AppContext.BaseDirectory"/> 向上回溯，上限 8 层
+/// （<c>_maxDirectoryDepth</c>）；找到第一个 appsettings.test.json 即停止（便于从
+/// test/&lt;proj&gt;/bin/Debug/net10.0/ 反向定位到仓库根）。常规输出路径需 6 层
+/// （net10.0→Release→bin→&lt;proj&gt;→test→仓库根），RID 特定输出或 AOT publish 会再深一层。
+/// V03（2026-12-10）：原文「最多 6 层」与「上限 8 层」同段并存，口径统一到常量值 8。</para>
 /// <para>线程安全：首次调用懒加载并缓存；进程内同一实例返回。</para></summary>
 public static class TestEnvironment
 {

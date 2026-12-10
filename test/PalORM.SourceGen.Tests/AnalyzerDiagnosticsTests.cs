@@ -2005,6 +2005,103 @@ public sealed class AnalyzerDiagnosticsTests
             .IsEqualTo(DiagnosticSeverity.Error);
     }
 
+    /// <summary>G15（2026-12-10，P2）：[Column(TypeName)] 直通路径绕过索引键长检查——
+    /// VARCHAR(4000) 索引列必然在迁移期报 1071，编译期须与 Length 路径同口径拦截。</summary>
+    [Test]
+    public async Task PALORM056_MySqlTarget_TypeNameOverLimit_Reports()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            [Index("ix_payload", "payload")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", TypeName = "VARCHAR(4000)")]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM056")).IsTrue()
+            .Because("TypeName 直通路径必须与 Length 路径同口径（VARCHAR(4000) 索引列迁移期 1071）");
+    }
+
+    [Test]
+    public async Task PALORM056_MySqlTarget_TypeNameAtLimit_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            [Index("ix_payload", "payload")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("payload", TypeName = "VARCHAR(768)")]
+                public string Payload { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(
+            source, analyzerConfigOptions: MySqlDialects);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM056")).IsFalse();
+    }
+
+    /// <summary>G14（2026-12-10，P2）：外键被引用列交叉校验——表存在但列名拼错是确定用户错误
+    ///（迁移期 FK 约束引用不存在的列，DDL 失败），编译期按 Error 定位。</summary>
+    [Test]
+    public async Task PALORM064_KnownTableUnknownColumn_ReportsError()
+    {
+        const string source = """
+            using PalORM;
+            [Table("fk_parent")]
+            public sealed class FkParent
+            {
+                [Key(AutoIncrement = false)] public long Id { get; set; }
+                [Column("code")] public string Code { get; set; } = "";
+            }
+            [Table("fk_child")]
+            public sealed class FkChild
+            {
+                [Key(AutoIncrement = false)] public long Id { get; set; }
+                [Column("parent_code")]
+                [ForeignKey("fk_parent", "nope", OnDelete = "Cascade")]
+                public string ParentCode { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM064")).IsTrue();
+        await Assert.That(diagnostics.Single(d => d.Id == "PALORM064").Severity)
+            .IsEqualTo(DiagnosticSeverity.Error);
+    }
+
+    [Test]
+    public async Task PALORM064_KnownTableKnownColumn_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("fk_parent2")]
+            public sealed class FkParent2
+            {
+                [Key(AutoIncrement = false)] public long Id { get; set; }
+                [Column("code")] public string Code { get; set; } = "";
+            }
+            [Table("fk_child2")]
+            public sealed class FkChild2
+            {
+                [Key(AutoIncrement = false)] public long Id { get; set; }
+                [Column("parent_code")]
+                [ForeignKey("fk_parent2", "code", OnDelete = "Cascade")]
+                public string ParentCode { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM064")).IsFalse();
+    }
+
     [Test]
     public async Task PALORM058_MySqlTarget_IndexedStringWithoutLength_Reports()
     {

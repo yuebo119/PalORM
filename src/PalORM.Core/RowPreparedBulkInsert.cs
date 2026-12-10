@@ -23,11 +23,13 @@ namespace PalORM;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class RowPreparedBulkInsert
 {
-    /// <summary>单行 INSERT 文本缓存——键 (实体类型, quotedTable)，值恒定
+    /// <summary>单行 INSERT 文本缓存——键 (实体类型, quotedTable, 注册代际)，值恒定
     /// （列集来自编译期注册表、引用符由 Provider 决定；与
-    /// <see cref="MultiValueBulkInsert"/> 的 QuotedColumnsCache 同键空间纪律）。</summary>
+    /// <see cref="MultiValueBulkInsert"/> 的 QuotedColumnsCache 同键空间纪律）。
+    /// S03（2026-12-10）：并入 <see cref="PalORM_Runtime.RegistryGeneration"/>——热重载后列集
+    /// 变化时旧代际条目不再命中。</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Type EntityType, string QuotedTable), string> SingleRowSqlCache = new();
+        (Type EntityType, string QuotedTable, int Generation), string> SingleRowSqlCache = new();
 
     /// <summary>行预编译批量写入实体列表，返回受影响总行数（每行 1，驱动口径）。
     /// <paramref name="transaction"/> 为 null 时自建事务并在全部行成功后提交，
@@ -71,7 +73,8 @@ public static class RowPreparedBulkInsert
 
         string quotedTable = ctx.QuoteIdentifier(tableName);
         string sql;
-        if (SingleRowSqlCache.TryGetValue((typeof(T), quotedTable), out string? cached))
+        var sqlCacheKey = (typeof(T), quotedTable, PalORM_Runtime.RegistryGeneration);   // S03：代际入键
+        if (SingleRowSqlCache.TryGetValue(sqlCacheKey, out string? cached))
         {
             sql = cached;
         }
@@ -91,55 +94,19 @@ public static class RowPreparedBulkInsert
                 sb.Dispose();
             }
 
-            SingleRowSqlCache.TryAdd((typeof(T), quotedTable), sql);
+            SingleRowSqlCache.TryAdd(sqlCacheKey, sql);
         }
 
-        // r7-S1 同族：自开事务遵从会话隔离级别；R1/T3 提交裁决与异常保留清理镜像多值骨架
-        DbTransaction tran = transaction
-            ?? await conn.BeginTransactionAsync(ctx.IsolationLevel, ct).ConfigureAwait(false);
-        bool ownsTransaction = transaction is null;
-        Exception? primaryException = null;
-        bool commitAttempted = false;
-        long total;
-        try
-        {
-            total = await ExecuteRowsAsync(conn, tran, entities, sql, binder, valuesBinder,
+        // S05（2026-12-10）：骨架收敛到 TransactionCleanup.RunInOwnedTransactionAsync（原与
+        // 多值骨架逐行同构）。方言显式传 Sqlite——本骨架是 SQLite 专用（行预编译形态），
+        // 无方言版会把 SQLITE_BUSY 的提交失败误判为"服务端已终止事务"而跳过回滚（事务悬置、
+        // 写锁持有到连接释放）。r7-S1 的隔离级别透传由共享方法承接。
+        return await TransactionCleanup.RunInOwnedTransactionAsync(
+            conn, transaction, ctx.IsolationLevel, SqlDialect.Sqlite, ctx.CommandTimeoutSeconds,
+            tran => ExecuteRowsAsync(conn, tran, entities, sql, binder, valuesBinder,
                 metadata.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct,
-                ctx.NormalizeParameters).ConfigureAwait(false);
-            if (ownsTransaction)
-            {
-                commitAttempted = true;
-                await TransactionCleanup.CommitWithTimeoutAsync(tran, ctx.CommandTimeoutSeconds, ct: ct)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (Exception exception)
-        {
-            primaryException = exception;
-            // R1 同族：批执行失败一律回滚；仅 CommitAsync 自身失败走"跳过回滚"裁决。
-            // A3（2026-11-24）：裁决按方言分派。本骨架是 SQLite 专用（行预编译形态，仅
-            // SqliteProvider.BulkInsertAsync 调用），无方言版会把 SQLITE_BUSY 的提交失败
-            // 误判为"服务端已终止事务"而跳过回滚，使事务悬置、写锁持有到连接释放。
-            if (ownsTransaction
-                && (!commitAttempted
-                    || !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
-                        SqlDialect.Sqlite, exception)))
-            {
-                // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
-                // H1 修复同口径）——调用方取消时不得让回滚自身被取消，否则事务悬置到连接归还。
-                await TransactionCleanup.RollbackPreservingAsync(
-                    tran, exception, ctx.CommandTimeoutSeconds, ct: CancellationToken.None).ConfigureAwait(false);
-            }
-            throw;
-        }
-        finally
-        {
-            if (ownsTransaction)
-                await TransactionCleanup.DisposeTransactionPreservingAsync(tran, primaryException,
-                    "PalORM.TransactionCleanupException").ConfigureAwait(false);
-        }
-
-        return total;
+                ctx.NormalizeParameters),
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>单行语句逐行执行——命令文本恒定，参数池（v4.6 契约）建后只写 Value；

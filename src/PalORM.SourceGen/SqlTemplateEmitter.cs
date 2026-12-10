@@ -59,7 +59,8 @@ internal static class SqlTemplateEmitter
     internal sealed record SqlTemplateModel(
         string Namespace, string TemplateName, string Literal, string MethodIdentity,
         string? InvalidReason = null,
-        LocationInfo? DeclarationLocation = null);
+        LocationInfo? DeclarationLocation = null,
+        EquatableArray<string>? AdditionalUsings = null);
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -90,26 +91,22 @@ internal static class SqlTemplateEmitter
 
         if (string.IsNullOrEmpty(templateName)
             || !SyntaxFacts.IsValidIdentifier(templateName))
-            return null;  // 未填有效名——保持原"不生成"语义（非用户误以为合法的形态）
+            // G12（2026-12-09，P2）：非法模板名显式定位诊断——原实现静默不生成（用户以为合法）。
+            return Invalid("the template name must be a non-empty valid C# identifier (it becomes a generated field name)");
         if (SyntaxFacts.GetKeywordKind(templateName) != SyntaxKind.None)
             return Invalid($"'{templateName}' is a C# keyword and cannot be used as a generated field name");
         // 2026-10-22 终审 P2-10：Render 的宿主类名固定为 SqlTemplates，同名字段会 CS0542。
         if (string.Equals(templateName, "SqlTemplates", StringComparison.Ordinal))
             return Invalid("'SqlTemplates' conflicts with the generated host class name");
 
-        // ITM-719(r20)：宿主形状——Render 硬编码 `public static partial class SqlTemplates`，
-        // 方法须为无参非泛型且宿主支持 partial class（record/struct 宿主会 CS0261/CS0111，
-        // 错误落在 .g.cs）。此处显式报诊断并拒绝生成。
+        // ITM-719(r20)：方法须为无参非泛型（生成字段是 static readonly const）。
+        // G12（2026-12-09，P2）：去掉 record/struct 宿主拒绝——模板常量发射在
+        // <c>public static partial class SqlTemplates</c>（命名空间级，与宿主类型无关），
+        // 宿主为 record/struct 时同样可用；原拒绝属过度限制。
         if (method.Parameters.Length != 0)
             return Invalid("the method must have no parameters (the generated field is a static readonly const)");
         if (method.IsGenericMethod)
             return Invalid("the method must not be generic (the generated field is a static readonly const)");
-        // ITM-755(r21)：原条件 `{ TypeKind: not TypeKind.Class } host && host.TypeKind != TypeKind.Class`
-        // 的第二合取恒为真（模式已保证），属冗余；简化为单模式匹配。
-        if (method.ContainingType is { TypeKind: not TypeKind.Class } host)
-            return Invalid($"the containing type '{host.Name}' must be a class (the generated partial declaration is a class)");
-        if (method.ContainingType is { IsRecord: true })
-            return Invalid("the containing type must be a plain class, not a record (the generated partial declaration is a class)");
         // ITM-754(r21)：生成类名硬编码为 SqlTemplates（Render）。同命名空间若已存在**非 partial**
         // 的同名类型，生成的 partial 声明会报 CS0260（错误仍落在 .g.cs，正是 ITM-573 家族要消灭的形态）。
         // 探针实证：`public class SqlTemplates {}` + 任意 [SqlTemplate] → CS0260 且无 PALORM046。
@@ -136,6 +133,10 @@ internal static class SqlTemplateEmitter
         // 提升为静态字段会产生 CS0103/CS0120——语义模型逐符号判定，命中即拒绝生成
         // （此前只查参数名集合，局部变量漏网，生成物编译失败且错误指向 .g.cs 难定位）。
         SemanticModel semanticModel = ctx.SemanticModel;
+        // G04（2026-12-09，P1-18）：洞表达式引用任意类型/静态成员时，生成文件必须补全其
+        // 命名空间 using（原实现只 `using System;`——`new StringBuilder()`/`File.Exists`
+        // 会以 CS0103 落在 .g.cs）。
+        SortedSet<string>? additionalUsings = null;
         foreach (var interpolation in interpolated.Contents.OfType<InterpolationSyntax>())
         {
             foreach (var identifier in interpolation.Expression
@@ -144,6 +145,15 @@ internal static class SqlTemplateEmitter
                 .DescendantNodesAndSelf().OfType<SyntaxNode>()
                 .Where(n => n is IdentifierNameSyntax or GenericNameSyntax))
             {
+                // G04：`this.X`/`base.X` 在生成物（namespace 级静态类静态字段）内必为
+                // CS0026/CS1511——显式拒绝并定位到方法（原实现走"限定引用放行"分支）。
+                if (identifier.Parent is MemberAccessExpressionSyntax
+                    { Expression: ThisExpressionSyntax or BaseExpressionSyntax } thisBase)
+                {
+                    return Invalid($"'{thisBase.Expression}' member access is not supported in SQL templates "
+                        + "(the template is lifted to a static field of a generated static class)");
+                }
+
                 ISymbol? symbol = semanticModel.GetSymbolInfo(identifier, ct).Symbol;
                 // r11.5-D1(P2)：所在类静态成员的非限定引用（{TablePrefix}）同样在生成物
                 // SqlTemplates（namespace 级静态类）内不可解析——CS0103 仍是 ITM-573 要
@@ -166,6 +176,14 @@ internal static class SqlTemplateEmitter
                 {
                     return null;
                 }
+
+                // G04：收集洞引用符号的命名空间（跳过 System 与全局），供生成物补 using
+                if (symbol is not null && symbol.ContainingNamespace is { IsGlobalNamespace: false } symbolNamespace)
+                {
+                    string namespaceText = symbolNamespace.ToDisplayString();
+                    if (namespaceText != "System")
+                        (additionalUsings ??= new SortedSet<string>(StringComparer.Ordinal)).Add(namespaceText);
+                }
             }
         }
 
@@ -175,17 +193,28 @@ internal static class SqlTemplateEmitter
         // 用 `ToString()` 只取插值串本体（不含外层 trivia），并在无 trivia 后 Trim。
         string literal = interpolated.ToString().Trim();
         return new SqlTemplateModel(ns, templateName, literal, methodIdentity,
-            DeclarationLocation: declarationLocation);
+            DeclarationLocation: declarationLocation,
+            AdditionalUsings: additionalUsings is { Count: > 0 }
+                ? new EquatableArray<string>(additionalUsings.ToArray())
+                : null);
     }
 
     /// <summary>渲染单个模板文件（去重后由生成器逐个调用）。</summary>
     internal static string Render(SqlTemplateModel model)
-        => $@"// <auto-generated/>
+    {
+        // G04：洞引用的命名空间逐行输出（System 恒有；其余来自 AdditionalUsings，排序去重）
+        var usings = new System.Text.StringBuilder("using System;\n");
+        if (model.AdditionalUsings is { } extraUsings)
+        {
+            foreach (string extraNamespace in extraUsings.AsSpan())
+                usings.Append("using ").Append(extraNamespace).Append(";\n");
+        }
+        return $@"// <auto-generated/>
 #nullable enable
 // r13-B + M14（2026-12-03）：限定引用依赖 using System 解析（{{Math.PI}}/{{DayOfWeek.Monday}}），
 // 改为文件级 using System 避免 global using 污染消费程序集全局命名空间。
-using System;
-
+// G04（2026-12-09）：洞引用的其它命名空间（System.Text/System.IO 等）按符号收集后补齐。
+{usings}
 namespace {CSharpNaming.EscapeKeywordIdentifiers(model.Namespace)};
 
 /// <summary>编译期 SQL 模板——与 QueryBuilder.AsPrepared() 配合调用 DbCommand.PrepareAsync。</summary>
@@ -195,6 +224,7 @@ public static partial class SqlTemplates
     public static readonly global::System.FormattableString {model.TemplateName} = {model.Literal};
 }}
 ";
+    }
 
     /// <summary>取方法返回值中的插值串（ITM-521）：仅接受"返回表达式直接是单个插值串"
     /// 的单一形态。ITM-661：条件表达式（b ? $"A" : $"B"）或多 return 会静默取首个、

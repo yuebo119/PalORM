@@ -65,6 +65,9 @@ public sealed class PoolResetCompletenessTests
         // F10（2026-12-04）：异步重建单飞完成信号——只在重建进行中非 null，重建 finally
         // 即置 null；Park 前置校验保证归还时无活动操作（重建是操作内行为），故恒 null。
         "_rebuildCompletion",
+        // F08（2026-12-09）：编译计划清册——跨租期保留（计划对象归调用方，池化归还不清；
+        // 命令按连接引用一致性自行重建）。会话真实释放时经 DisposeLeakedCompiledQueriesAsync 清理。
+        "_compiledQueries",
         "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseCommandInterceptors", "_poolBaseResilience",
         "ResilienceGeneration",
     ];

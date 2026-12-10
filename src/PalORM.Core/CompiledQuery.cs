@@ -2,6 +2,14 @@ using System.Data.Common;
 
 namespace PalORM;
 
+/// <summary>Internal contract: not a public API. 会话计划清册的注销/兜底释放面——
+/// <see cref="CompiledQuery{T, TProvider}"/> 实现，会话在真实释放时经此清理调用方遗忘 Dispose 的计划。</summary>
+internal interface ISessionCompiledQuery
+{
+    /// <summary>会话释放兜底路径：无条件释放命令（不走配置门禁——会话已处于释放生命周期）。</summary>
+    void DisposeFromSession();
+}
+
 /// <summary>会话级预编译查询计划（API-27：名字里的 Compiled 指运行期预编译，不是编译期生成）——
 /// 把 SQL 文本与参数模板固定为会话级对象，
 /// 执行时只写参数值、复用命令、物化结果。适用于同形状、稳定参数类型的重复查询。
@@ -16,7 +24,7 @@ namespace PalORM;
 /// 与读路由，计划始终使用主连接。</para></summary>
 /// <typeparam name="T">实体或投影类型（需经源生成器注册行工厂）。</typeparam>
 /// <typeparam name="TProvider">数据库 Provider 类型。</typeparam>
-public sealed class CompiledQuery<T, TProvider> : IDisposable
+public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQuery
     where T : class, new()
     where TProvider : IDbProvider
 {
@@ -366,6 +374,10 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 _prepareRetryAfterMilliseconds = PalORMClock.Now + PrepareRetryDelayMilliseconds;
+                // F08（2026-12-09）：Release 可观测信号——Meter 计数（原实现只写 Debug.WriteLine，
+                // Release 下静默）。指标名 palorm.compiledquery.prepare.failures，增长即有计划
+                // 在退避重试（30 秒窗口）。
+                PalORMMetrics.RecordCompiledQueryPrepareFailure();
                 System.Diagnostics.Debug.WriteLine(
                     $"[PalORM] CompiledQuery prepare failed; retry in {PrepareRetryDelayMilliseconds}ms: "
                     + $"{ex.GetType().Name}: {ex.Message}");
@@ -458,14 +470,30 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable
         return true;
     }
 
-    /// <summary>释放计划持有的命令。计划不被会话自动释放，须在会话释放前调用。</summary>
+    /// <summary>释放计划持有的命令。计划不被会话自动释放，须在会话释放前调用。
+    /// <para><b>F08（2026-12-09，P1-06）</b>：走会话配置门禁——并发 ExecuteAsync 持操作租约时
+    /// 拒绝释放（原实现无条件 Dispose，飞行中的命令被释放后 reader 读到已释放对象）。
+    /// 门禁拒绝抛 <see cref="InvalidOperationException"/>（"active database operation"），
+    /// 把"边执行边释放"的误用变成明确失败而非未定义行为。</para></summary>
     public void Dispose()
+    {
+        // F08：幂等——会话释放兜底清理已置 _disposed 时直接返回（此时会话门禁已不可用）
+        if (_disposed) return;
+        using SessionOperationState.SessionOperationLease gate = _session.EnterConfigGate();
+        DisposeCore();
+        _session.UnregisterCompiledQuery(this);
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>F08：会话释放兜底路径（不经门禁——会话已处于释放生命周期，门禁必拒）。</summary>
+    void ISessionCompiledQuery.DisposeFromSession() => DisposeCore();
+
+    private void DisposeCore()
     {
         _disposed = true;
         _command?.Dispose();
         _command = null;
         _parameters = null;
         _parameterTypes = null;
-        GC.SuppressFinalize(this);
     }
 }

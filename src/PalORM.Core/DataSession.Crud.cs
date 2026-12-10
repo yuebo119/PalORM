@@ -515,7 +515,9 @@ public sealed partial class DataSession<TProvider>
         {
             // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
             // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableUpdate.Clear();
+            // F07（2026-12-09，P1-05）：只清本槽——原实现 Upsert 晋升路径误清 Update 槽
+            //（槽位互换），被误清槽的健康命令被无谓丢弃，而本槽的坏命令反而留在槽位。
+            _reusableUpsert.Clear();
             cmd.Dispose();
             throw;
         }
@@ -581,7 +583,8 @@ public sealed partial class DataSession<TProvider>
         {
             // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
             // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableUpsert.Clear();
+            // F07（2026-12-09，P1-05）：只清本槽——原实现 Update 晋升路径误清 Upsert 槽（槽位互换）。
+            _reusableUpdate.Clear();
             cmd.Dispose();
             throw;
         }
@@ -2581,6 +2584,16 @@ public sealed partial class DataSession<TProvider>
         T entity,
         object? operationOwner,
         CancellationToken ct) where T : class, new()
+        => (await SaveCoreWithCountAsync(entity, operationOwner, ct).ConfigureAwait(false)).Entity;
+
+    /// <summary>F14（2026-12-09，P1-12）：带受影响行数的 Save（批量逐条回退路径用）。
+    /// 行数口径与集合化路径对齐：默认键插入恒 1 行；非默认键 UPSERT 在 PG/SQLite 上以
+    /// RETURNING 是否返回行判定（租户/软删守卫未命中 = 0 行）。MySQL ODKU 无 WHERE 可判，
+    /// 恒计 1 行（该形态仅租户/软删守卫 + 逐条回退同时出现时偏差，登记于 CHANGELOG）。</summary>
+    private async ValueTask<(T Entity, int Rows)> SaveCoreWithCountAsync<T>(
+        T entity,
+        object? operationOwner,
+        CancellationToken ct) where T : class, new()
     {
         using SessionOperationState.SessionOperationLease operation =
             EnterOperation(operationOwner);
@@ -2591,8 +2604,8 @@ public sealed partial class DataSession<TProvider>
 
         if (plan.HasDefaultKey(entity))
         {
-            return await InsertCoreAsync(
-                entity, effectiveOperationOwner, ct).ConfigureAwait(false);
+            return (await InsertCoreAsync(
+                entity, effectiveOperationOwner, ct).ConfigureAwait(false), 1);
         }
 
         // UPSERT 与乐观锁语义冲突（ITM-503）：ON CONFLICT DO UPDATE 无条件覆盖，
@@ -2645,16 +2658,17 @@ public sealed partial class DataSession<TProvider>
             .ConfigureAwait(false);
     }
 
-    private async ValueTask<T> ExecuteUpsertCommandAsync<T>(
+    private async ValueTask<(T Entity, int Rows)> ExecuteUpsertCommandAsync<T>(
         DbCommand cmd, CommandSqlSet sqls, CrudPlan plan, T entity,
         bool tenantGuarded, bool softDeleteGuarded, CancellationToken ct)
         where T : class, new()
     {
         try
         {
-            return TProvider.SupportsReturningClause
+            (T saved, bool hasRow) = TProvider.SupportsReturningClause
                 ? await UpsertWithReturningAsync(cmd, sqls, plan, entity, tenantGuarded, softDeleteGuarded, ct).ConfigureAwait(false)
                 : await UpsertWithMySqlAsync(cmd, sqls, entity, tenantGuarded, softDeleteGuarded, ct).ConfigureAwait(false);
+            return (saved, hasRow ? 1 : 0);
         }
         catch (Exception ex) when (TProvider.IsUniqueViolation(ex))
         {
@@ -2673,7 +2687,7 @@ public sealed partial class DataSession<TProvider>
     /// 守卫（2026-10-06 租户 + 2026-12-04 软删）：任一位开启时经
     /// <see cref="DataSession{TProvider}.UpsertGuardedSql"/> 在 RETURNING 前插 WHERE 谓词
     /// （冲突不命中=0 行=静默跳过，返回实体回显）。</summary>
-    private async ValueTask<T> UpsertWithReturningAsync<T>(
+    private async ValueTask<(T Entity, bool HasRow)> UpsertWithReturningAsync<T>(
         DbCommand cmd, CommandSqlSet sqls, CrudPlan plan, T entity,
         bool tenantGuarded, bool softDeleteGuarded, CancellationToken ct)
         where T : class, new()
@@ -2686,7 +2700,7 @@ public sealed partial class DataSession<TProvider>
         {
             bool hasRow = await ReadRowAsync(reader, ct).ConfigureAwait(false);
             execution.Completion.Complete(hasRow ? 1 : 0);
-            return hasRow ? ((Func<DbDataReader, T>)plan.RowFactory)(reader) : entity;
+            return (hasRow ? ((Func<DbDataReader, T>)plan.RowFactory)(reader) : entity, hasRow);
         }
     }
 
@@ -2696,7 +2710,7 @@ public sealed partial class DataSession<TProvider>
     /// 并让后续 SaveAsync 覆盖该行）。
     /// v4.1：SQL 改用编译期预构建的 const（sqls.UpsertMySql）。
     /// 租户护栏（2026-10-06）：tenantGuarded 时逐赋值项包 IF(tenant_id = @p, …)（ODKU 无 WHERE）。</summary>
-    private async ValueTask<T> UpsertWithMySqlAsync<T>(
+    private async ValueTask<(T Entity, bool HasRow)> UpsertWithMySqlAsync<T>(
         DbCommand cmd, CommandSqlSet sqls,
         T entity, bool tenantGuarded, bool softDeleteGuarded, CancellationToken ct)
         where T : class, new()
@@ -2711,7 +2725,8 @@ public sealed partial class DataSession<TProvider>
         // 消费结果集但不回填：非默认键 UPSERT 的实体键已由入参确定，LAST_INSERT_ID 在
         // 租户护栏假分支下是会话陈旧值。ExecuteScalar 与既有 SQL 后缀保持兼容。
         _ = await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Upsert, ct).ConfigureAwait(false);
-        return entity;
+        // F14：ODKU 无 WHERE 可判，恒计 1 行（守卫假分支的偏差登记于 CHANGELOG）。
+        return (entity, true);
     }
 
     /// <summary>快路径：静态槽命中时零注册表读取。未命中才取 CurrentState 快照走冷路径

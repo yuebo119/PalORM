@@ -5,9 +5,18 @@ namespace PalORM.SourceGen;
 
 internal static class SourceGenerationValidation
 {
-    /// <summary>索引名长度上限——最严方言口径（PG NAMEDATALEN-1 = 63）。
+    /// <summary>索引名长度上限——最严方言口径（PG NAMEDATALEN-1 = 63）<b>字节</b>。
     /// 单一真源：分析器 PALORM052 与生成器 PALORM020/052 自守卫共用（G-05/G-06）。</summary>
     internal const int MaxIndexNameLength = 63;
+
+    /// <summary>G06（2026-12-09，P1-20）：标识符长度按 <b>UTF-8 字节数</b>计——PG 的
+    /// NAMEDATALEN-1 是 63 字节上限（多字节字符占 2-4 字节），字符数判定会放行 40 个 CJK
+    /// 字符（120 字节）的索引名，迁移期被服务端截断（截断后可能撞名）或报 1059。
+    /// 生成器自守卫与分析器 PALORM052 共用本单点。</summary>
+    internal static int Utf8ByteCount(string value) => System.Text.Encoding.UTF8.GetByteCount(value);
+
+    internal static bool ExceedsMaxIndexNameLength(string name)
+        => Utf8ByteCount(name) > MaxIndexNameLength;
 
     /// <summary>C# 特性类名后缀——`IsPalORMAttribute` 的短名匹配用它代替字符串拼接（G-02）。</summary>
     private const string AttributeSuffix = "Attribute";
@@ -18,10 +27,21 @@ internal static class SourceGenerationValidation
             || type.ContainingType is not null
             || type.IsAbstract
             || type.IsStatic
+            // G03（2026-12-09，P1-17）：file-local 类型不可作为生成实体——生成物位于另一文件，
+            // 跨文件的 `new FileLocalEntity` / 类型名引用是 CS0234/CS0246；此前静默进入生成
+            // 导致整实体编译失败。拒绝后由 PALORM042 定位报错。
+            || type.IsFileLocal
             || (type.TypeKind != TypeKind.Struct && !HasPublicParameterlessConstructor(type)))
         {
             return false;
         }
+
+        // G02（2026-12-09，P1-16）：required 非映射成员——RowFactory 用对象初始化器逐列赋值，
+        // 未映射成员不在初始化器内 → CS9035。R3 裁决 A（required 的语义就是必须初始化，
+        // 生成器不伪造值）：生成器拒绝，PALORM042 定位报错（该描述符的语义即"实体无法被
+        // 源生成处理"，与 required 非映射成员吻合）。
+        if (HasUnmappedRequiredMember(type))
+            return false;
 
         // ITM-617：setter 校验走基类链（与列收集同源）——声明成员判定会让基类 get-only/
         // protected-set 属性流入 ColumnModel，生成 `entity.Prop = ...` 的 RowFactory 不可编译。
@@ -31,6 +51,27 @@ internal static class SourceGenerationValidation
                 DeclaredAccessibility: Accessibility.Public
                     or Accessibility.Internal
             });
+    }
+
+    /// <summary>G02：沿基类链查找 required 且 [NotMapped] 的实例属性（含派生类覆盖语义）。</summary>
+    private static bool HasUnmappedRequiredMember(INamedTypeSymbol type)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (INamedTypeSymbol? current = type;
+             current is not null && current.SpecialType != SpecialType.System_Object;
+             current = current.BaseType)
+        {
+            foreach (ISymbol member in current.GetMembers())
+            {
+                if (member is not IPropertySymbol property) continue;
+                if (property.IsStatic || property.IsIndexer || property.IsImplicitlyDeclared
+                    || !property.CanBeReferencedByName) continue;
+                if (!seen.Add(property.Name)) continue;
+                if (property.IsRequired && IsNotMapped(property))
+                    return true;
+            }
+        }
+        return false;
     }
 
     internal static bool CanGenerateEntity(INamedTypeSymbol type)
@@ -275,21 +316,30 @@ internal static class SourceGenerationValidation
     /// 现按 SQL 词法跳过各区间（不验证其闭合性，只保证括号不计入）。</para>
     /// <para>ITM-753(r21)：补三类漏判方言形态——① MySQL 反斜杠转义单引号 <c>'it\'s'</c>；
     /// ② 方括号标识符 <c>[we(ird]</c>（SQLite/T-SQL）；③ PG dollar-quoting <c>$$a(b$$</c>。
-    /// 三者此前被当作未闭合区间吞掉后续括号，导致合法计算列被判不平衡（PALORM044 Error 误拒）。</para></summary>
+    /// 三者此前被当作未闭合区间吞掉后续括号，导致合法计算列被判不平衡（PALORM044 Error 误拒）。</para>
+    /// <para><b>G17（2026-12-09，P2）</b>：[Computed] 表达式三方言共用，反斜杠语义随方言不同——
+    /// MySQL 默认把 <c>\'</c> 当转义，PG 标准字符串（standard_conforming_strings=on）不转义。
+    /// 原实现固定按 MySQL 语义扫描，PG 合法表达式 <c>'a\' || 'b'</c> 被误判未闭合（PALORM044 误拒）。
+    /// 现两级尝试：MySQL 语义优先，未闭合时按标准 SQL 语义复扫——两种合法方言形态都放行，
+    /// 仅两种语义都不闭合才拒绝。</para></summary>
     internal static bool IsBalancedParentheses(string expression)
+        => IsBalancedParenthesesCore(expression, backslashEscapes: true)
+            || IsBalancedParenthesesCore(expression, backslashEscapes: false);
+
+    private static bool IsBalancedParenthesesCore(string expression, bool backslashEscapes)
     {
         int depth = 0;
         for (int i = 0; i < expression.Length; i++)
         {
             char c = expression[i];
-            // 单引号字符串——SQL 以 '' 续写；MySQL 还支持反斜杠转义 \'
+            // 单引号字符串——SQL 以 '' 续写；MySQL 还支持反斜杠转义 \'（G17：按调用方语义开关）
             if (c == '\'')
             {
                 i++;
                 bool closed = false;
                 while (i < expression.Length)
                 {
-                    if (expression[i] == '\\' && i + 1 < expression.Length) { i += 2; continue; }  // MySQL \'
+                    if (backslashEscapes && expression[i] == '\\' && i + 1 < expression.Length) { i += 2; continue; }  // MySQL \'
                     if (expression[i] == '\'')
                     {
                         if (i + 1 < expression.Length && expression[i + 1] == '\'') { i += 2; continue; }

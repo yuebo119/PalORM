@@ -28,6 +28,10 @@ public static class QueryBuilderExtensions
     private static string EffectiveCacheKey<T>(in QueryBuilder<T> builder) where T : class, new()
     {
         int shapeHash = builder.ComputeShapeHash();
+        // F17（2026-12-09，P2）：结果缓存键并入 Take/Skip 实际值——参数化分页的 SQL 文本相同
+        //（形状哈希只标"有分页"），同 key 不同分页会互相命中（文档已声明 key 须含参数值，
+        //属边界误用）。SQL 形状缓存不受影响（其键仍需参数化形状忽略值）。
+        shapeHash = System.HashCode.Combine(shapeHash, builder._take ?? 0, builder._skip ?? 0);
         return builder._cacheTenantScope is { } scope
             ? $"#c{builder._cacheScopeKey:x8}s{shapeHash:x8}:{scope}:{builder._cacheKey}"
             : $"#c{builder._cacheScopeKey:x8}s{shapeHash:x8}:{builder._cacheKey}";
@@ -187,7 +191,12 @@ public static class QueryBuilderExtensions
             ? CommandTimeoutNormalizer.RunAsync(attempt, startTimestamp, timeoutSeconds)
             : attempt;
 
-    /// <summary>S4：ToList 单次尝试内核——复用命令、物化、缓存写入、连接归还。</summary>
+    /// <summary>S4：ToList 单次尝试内核——复用命令、物化、缓存写入、连接归还。
+    /// <para>S01：内核与策略类型分离（S3398 豁免）——内核保留在类上便于与迁移前实现逐行对照，
+    /// 策略 struct 只做 static abstract 分派薄壳。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3398:MembersShouldNotBeStatic",
+        Justification = "S01 两段式：策略 struct 只做 static abstract 分派薄壳；ToList 内核保留在类上，"
+            + "与迁移前实现逐行对照（方案 §1.9 的回退形态依赖该对照）。")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
         Justification = "单次尝试内核的复用/新建命令分支、参数绑定、物化、缓存与连接归还为顺序语义；"
@@ -258,7 +267,11 @@ public static class QueryBuilderExtensions
         }
     }
 
-    /// <summary>S4：ForEach 单次尝试内核——不物化列表，逐行回调。</summary>
+    /// <summary>S4：ForEach 单次尝试内核——不物化列表，逐行回调。
+    /// <para>S01：内核与策略类型分离（S3398 豁免）——内核保留在类上便于与迁移前实现逐行对照。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3398:MembersShouldNotBeStatic",
+        Justification = "S01 两段式：策略 struct 只做 static abstract 分派薄壳；ForEach 内核保留在类上，"
+            + "与迁移前实现逐行对照（方案 §1.9 的回退形态依赖该对照）。")]
     private static async Task<long> ExecuteForEachCoreAsync<T>(
         QueryExecutionState<T> state,
         Func<T, CancellationToken, ValueTask> action,
@@ -338,7 +351,11 @@ public static class QueryBuilderExtensions
         }
     }
 
-    /// <summary>S4：First/Single 单次尝试内核——最多 maxRows 行直读，不建 List。</summary>
+    /// <summary>S4：First/Single 单次尝试内核——最多 maxRows 行直读，不建 List。
+    /// <para>S01：内核与策略类型分离（S3398 豁免）——内核保留在类上便于与迁移前实现逐行对照。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3398:MembersShouldNotBeStatic",
+        Justification = "S01 两段式：策略 struct 只做 static abstract 分派薄壳；Rows 内核保留在类上，"
+            + "与迁移前实现逐行对照（方案 §1.9 的回退形态依赖该对照）。")]
     private static async Task<(T? Row, int Rows)> ExecuteRowsCoreAsync<T>(
         QueryExecutionState<T> state, int maxRows, CancellationToken token)
         where T : class, new()
@@ -479,7 +496,12 @@ public static class QueryBuilderExtensions
         // A8（2026-10-01 全 API 逐项轮）：key 单次组装贯穿 TryGet 与 Set——原实现未命中
         // 路径（TryGet 一次 + Set 一次）在租户会话下每次查询拼两次前缀串。
         string? effectiveCacheKey = builder._cacheKey is not null ? EffectiveCacheKey(builder) : null;
+        // F10（2026-12-09，P1-08）：事务内与读路由查询不读共享结果缓存——缓存键不含事务身份/
+        // 隔离级别，事务内读到的未提交/回滚前状态会被事务外同 key 命中（读路由则可能拿到副本库
+        // 写入的条目污染主库缓存）。命中路径与写入路径同一守卫。
         if (effectiveCacheKey is not null
+            && builder.GetActiveTransaction() is null
+            && !builder._useReadRoute
             && builder._queryCache.TryGet(effectiveCacheKey, out List<T>? cached) && cached is not null)
             return new List<T>(cached);
 
@@ -520,6 +542,8 @@ public static class QueryBuilderExtensions
         object? operationOwner = null) where T : class, new()
     {
         builder.ThrowIfUninitialized();
+        // F06：Raw 子句的连接态标脏在执行期（构建期 ToSql/快照不再误标）
+        builder.MarkRawSqlStateUnknownIfNeeded();
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Partial Select projection is not supported for entity queries; use the full entity query or an explicit QueryAsync projection type.");
@@ -541,7 +565,6 @@ public static class QueryBuilderExtensions
         long? swStart = needStopwatch ? Stopwatch.GetTimestamp() : null;
         SessionOperationState operationState = builder._operationState;
         DbTransaction? boundTransaction = builder.GetActiveTransaction();
-        Func<ValueTask>? readConnInvalidator = builder._readConnInvalidator;
         ResilienceContext resilience = builder.CreateResilienceContext();
         var state = new QueryExecutionState<T>(
             builder._conn, builder._useReadRoute, operationState,
@@ -551,57 +574,53 @@ public static class QueryBuilderExtensions
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
             BuildExecutionOptions(builder, operation));
-        string outcome = "error";
-        try
-        {
-            // ITM-811（r22 登记，r23 实修）：内层租约与 ExecuteQueryAsync 同型走 EnterReadOnly
-            // ——作用域内复用外层读租约（SessionOperationState 的重入不双计语义），不再
-            // 以独占 Enter(null) 击穿（原形态使 ForParallelReads 作用域内 ForEachAsync
-            // 结构性必抛，AuditProbeTests.Probe1 锁定）。
-            using SessionOperationState.SessionOperationLease operationStateLease =
-                operationState.EnterReadOnly(operationOwner);
-            // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对 1 次 OnAfter 或 OnError
-            NotifyInterceptorsOnBefore(interceptors, context);
-            var callbackFailure = new CallbackFailureHolder();
-            long count = await ExecuteWithResilienceAsync(
-                resilience,
-                static (s, token) =>
+        var hooks = new ExecutionTemplate.FailureHooks(builder._session, builder._readConnInvalidator, resilience);
+        var callbackFailure = new CallbackFailureHolder();
+        // S01（2026-12-10）：统一编排模板——租约/拦截器三段式/观测收尾/判死与读连接失效；
+        // 回调异常经 PostCheck 后置检查按原栈重抛（H16：不触发弹性重放已交付行）。
+        // S01：租约在入口的 async 方法体内取得（Enter 族必须处于 async 方法体外层调用链的
+        // async 边界内，EC 包含绊线见 ArchitectureInvariantTests），释放移交模板（时机同原骨架）。
+        SessionOperationState.SessionOperationLease operationLease =
+            operationState.EnterReadOnly(operationOwner);
+        return await ExecutionTemplate.ExecuteEntryAsync<
+            ForEachEntryCore<T>, ForEachEntryState<T>, long>(
+            operationLease,
+            new ForEachEntryState<T>(state, action, callbackFailure, resilience),
+            interceptors, context, localObservation, swStart, hooks, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>S01：ForEach 策略点的状态包（执行状态 + 回调 + 回调异常 holder + 弹性上下文）。</summary>
+    private readonly record struct ForEachEntryState<T>(
+        QueryExecutionState<T> State,
+        Func<T, CancellationToken, ValueTask> Action,
+        CallbackFailureHolder CallbackFailure,
+        ResilienceContext Resilience) where T : class, new();
+
+    /// <summary>S01：ForEach 策略点——弹性编排与超时归一（core lambda 与原实现同形，
+    /// 分配面不变；模板内零新增分配）。</summary>
+    private readonly struct ForEachEntryCore<T> :
+        IEntryCore<ForEachEntryState<T>, long>
+        where T : class, new()
+    {
+        public static ValueTask<long> ExecuteAsync(ForEachEntryState<T> s, CancellationToken ct)
+            => ExecuteWithResilienceAsync(
+                s.Resilience,
+                static (inner, token) =>
                 {
                     long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(s.State.Dialect, s.State.CommandTimeoutSeconds));
+                        CommandTimeoutNormalizer.RequiresElapsedCheck(inner.State.Dialect, inner.State.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
-                        ExecuteForEachCoreAsync(s.State, s.Action, s.CallbackFailure, token),
-                        startTimestamp, s.State.CommandTimeoutSeconds);
+                        ExecuteForEachCoreAsync(inner.State, inner.Action, inner.CallbackFailure, token),
+                        startTimestamp, inner.State.CommandTimeoutSeconds);
                 },
-                (State: state, Action: action, CallbackFailure: callbackFailure),
-                boundTransaction,
-                ct).ConfigureAwait(false);
-            if (callbackFailure.Failure is { } captured)
-            {
-                NotifyInterceptorsOnError(interceptors, context, captured.SourceException);
-                captured.Throw();
-            }
-            outcome = "success";
-            NotifyInterceptorsOnAfter(interceptors, context, swStart, (int)count);
-            return count;
-        }
-        catch (Exception exception) when (outcome != "success")
-        {
-            if (exception is OperationCanceledException && ct.IsCancellationRequested)
-                outcome = "cancelled";
-            // FLT-5（2026-11-23）：LINQ 栈用裸连接建命令，不经会话的 CreateCommand——不在此置位
-            // 则判死标记恒 0、重建永不触发（过滤在实现内，非连接故障无副作用）。
-            builder._session?.MarkConnectionPoisoned(exception);
-            // READ-001（2026-09-23）：读路由下瞬时故障即丢弃会话缓存的读连接。
-            if (readConnInvalidator is not null && resilience.IsTransientException(exception))
-                await readConnInvalidator().ConfigureAwait(false);
-            NotifyInterceptorsOnError(interceptors, context, exception);
-            throw;
-        }
-        finally
-        {
-            localObservation?.Complete(outcome);
-        }
+                s,
+                s.State.BoundTransaction,
+                ct);
+
+        public static int RowCount(long result) => (int)result;
+
+        public static System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(
+            ForEachEntryState<T> state, long result) => state.CallbackFailure.Failure;
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
@@ -614,6 +633,8 @@ public static class QueryBuilderExtensions
         object? operationOwner = null,
         string? effectiveCacheKey = null) where T : class, new()
     {
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Partial Select projection is not supported for entity queries; use the full entity query or an explicit QueryAsync projection type.");
@@ -635,7 +656,6 @@ public static class QueryBuilderExtensions
         long? swStart = needStopwatch ? Stopwatch.GetTimestamp() : null;
         SessionOperationState operationState = builder._operationState;
         DbTransaction? boundTransaction = builder.GetActiveTransaction();
-        Func<ValueTask>? readConnInvalidator = builder._readConnInvalidator;
         ResilienceContext resilience = builder.CreateResilienceContext();
         var state = new QueryExecutionState<T>(
             builder._conn, builder._useReadRoute, operationState,
@@ -645,58 +665,61 @@ public static class QueryBuilderExtensions
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
             BuildExecutionOptions(builder, operation));
-        string outcome = "error";
-        try
+        var hooks = new ExecutionTemplate.FailureHooks(builder._session, builder._readConnInvalidator, resilience);
+        // S01（2026-12-10）：统一编排模板——租约/拦截器三段式/观测收尾/判死与读连接失效
+        // 与其余骨架共用一份实现（模板内零分配：策略点为 static abstract 泛型静态分派）。
+        // S01：租约在入口的 async 方法体内取得、移交模板释放（时机同原骨架）。
+        SessionOperationState.SessionOperationLease operationLease =
+            operationState.EnterReadOnly(operationOwner);
+        List<T> list = await ExecutionTemplate.ExecuteEntryAsync<
+            ListEntryCore<T>, ListEntryState<T>, List<T>>(
+            operationLease, new ListEntryState<T>(state, resilience), interceptors, context,
+            localObservation, swStart, hooks, ct).ConfigureAwait(false);
+        // 成功附加动作留在入口（模板返回之后）：OnAfter 之后的缓存写入异常原语义即不触发
+        // OnError 与判死，与迁移前逐位等价。
+        string? key = effectiveCacheKey;
+        if (key is null && state.CacheKey is not null)
         {
-            using SessionOperationState.SessionOperationLease operationLease =
-                operationState.EnterReadOnly(operationOwner);
-            // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对 1 次 OnAfter 或 OnError
-            NotifyInterceptorsOnBefore(interceptors, context);
-            // 操作门禁横跨全部重试尝试持有——一次用户操作仍是一次门禁占用。
-            List<T> list = await ExecuteWithResilienceAsync(
-                resilience,
-                static (s, token) =>
+            // F01：键组装单一真源——分页续页等不预计算的入口也并入形状哈希，
+            // 原实现按"租户作用域 + 用户 key"直接拼装，缺形状维度。
+            key = EffectiveCacheKey(builder);
+        }
+        if (key is not null && boundTransaction is null && !state.UseReadRoute)
+            state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
+        return list;
+    }
+
+    /// <summary>S01：ToList 策略点的状态包（执行状态 + 弹性上下文，值类型零分配）。
+    /// 用具名 struct 而非元组：元组类型实参的内层括号会干扰门禁 G25 的签名解析。</summary>
+    private readonly record struct ListEntryState<T>(
+        QueryExecutionState<T> State, ResilienceContext Resilience) where T : class, new();
+
+    /// <summary>S01：ToList 策略点——弹性编排与每次尝试的超时归一（原 ExecuteQueryAsync
+    /// 的 core lambda 原样迁入；lambda 分配面与迁移前一致，模板内零新增分配）。</summary>
+    private readonly struct ListEntryCore<T> :
+        IEntryCore<ListEntryState<T>, List<T>>
+        where T : class, new()
+    {
+        public static ValueTask<List<T>> ExecuteAsync(
+            ListEntryState<T> s, CancellationToken ct)
+            => ExecuteWithResilienceAsync(
+                s.Resilience,
+                static (inner, token) =>
                 {
                     long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(s.Dialect, s.CommandTimeoutSeconds));
+                        CommandTimeoutNormalizer.RequiresElapsedCheck(inner.Dialect, inner.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
-                        ExecuteListCoreAsync(s, token),
-                        startTimestamp, s.CommandTimeoutSeconds);
+                        ExecuteListCoreAsync(inner, token),
+                        startTimestamp, inner.CommandTimeoutSeconds);
                 },
-                state,
-                boundTransaction,
-                ct).ConfigureAwait(false);
-            outcome = "success";
-            // H16：OnAfter 与缓存写入在数据库成功之后执行，异常不再触发 OnError 或误判死连接
-            NotifyInterceptorsOnAfter(interceptors, context, swStart, list.Count);
-            string? key = effectiveCacheKey;
-            if (key is null && state.CacheKey is not null)
-            {
-                // F01：键组装单一真源——分页续页等不预计算的入口也并入形状哈希，
-                // 原实现按"租户作用域 + 用户 key"直接拼装，缺形状维度。
-                key = EffectiveCacheKey(builder);
-            }
-            if (key is not null)
-                state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
-            return list;
-        }
-        catch (Exception exception) when (outcome != "success")
-        {
-            if (exception is OperationCanceledException && ct.IsCancellationRequested)
-                outcome = "cancelled";
-            // FLT-5（2026-11-23）：LINQ 栈用裸连接建命令，不经会话的 CreateCommand——不在此置位
-            // 则判死标记恒 0、重建永不触发（过滤在实现内，非连接故障无副作用）。
-            builder._session?.MarkConnectionPoisoned(exception);
-            // READ-001（2026-09-23）：读路由下瞬时故障即丢弃会话缓存的读连接。
-            if (readConnInvalidator is not null && resilience.IsTransientException(exception))
-                await readConnInvalidator().ConfigureAwait(false);
-            NotifyInterceptorsOnError(interceptors, context, exception);
-            throw;
-        }
-        finally
-        {
-            localObservation?.Complete(outcome);
-        }
+                s.State,
+                s.State.BoundTransaction,
+                ct);
+
+        public static int RowCount(List<T> result) => result.Count;
+
+        public static System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(
+            ListEntryState<T> state, List<T> result) => null;
     }
 
     /// <summary>通知所有拦截器 OnError——单个拦截器抛出的异常被吞掉，
@@ -817,6 +840,8 @@ public static class QueryBuilderExtensions
         where T : class, new()
     {
         builder.ThrowIfUninitialized();
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Partial Select projection is not supported for entity queries; use the full entity query or an explicit QueryAsync projection type.");
@@ -838,7 +863,6 @@ public static class QueryBuilderExtensions
         long? swStart = needStopwatch ? Stopwatch.GetTimestamp() : null;
         SessionOperationState operationState = builder._operationState;
         DbTransaction? boundTransaction = builder.GetActiveTransaction();
-        Func<ValueTask>? readConnInvalidator = builder._readConnInvalidator;
         ResilienceContext resilience = builder.CreateResilienceContext();
         var state = new QueryExecutionState<T>(
             builder._conn, builder._useReadRoute, operationState,
@@ -848,47 +872,48 @@ public static class QueryBuilderExtensions
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
             BuildExecutionOptions(builder, operation));
-        string outcome = "error";
-        try
-        {
-            using SessionOperationState.SessionOperationLease operationLease =
-                operationState.EnterReadOnly(operationOwner);
-            // H16（2026-12-03）：OnBefore 移出单次重试核，保证 1 次 OnBefore 严格配对 1 次 OnAfter 或 OnError
-            NotifyInterceptorsOnBefore(interceptors, context);
-            (T? row, int rows) result = await ExecuteWithResilienceAsync(
-                resilience,
-                static (s, token) =>
+        var hooks = new ExecutionTemplate.FailureHooks(builder._session, builder._readConnInvalidator, resilience);
+        // S01（2026-12-10）：统一编排模板（Rows 第三批）——租约/拦截器三段式/观测收尾/
+        // 判死与读连接失效与其余入口共用一份实现。
+        // S01：租约在入口的 async 方法体内取得、移交模板释放（时机同原骨架）。
+        SessionOperationState.SessionOperationLease operationLease =
+            operationState.EnterReadOnly(operationOwner);
+        return await ExecutionTemplate.ExecuteEntryAsync<
+            RowsEntryCore<T>, RowsEntryState<T>, (T? Row, int Rows)>(
+            operationLease,
+            new RowsEntryState<T>(state, maxRows, resilience),
+            interceptors, context, localObservation, swStart, hooks, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>S01：Rows（First/Single）策略点状态包（执行状态 + maxRows + 弹性上下文）。</summary>
+    private readonly record struct RowsEntryState<T>(
+        QueryExecutionState<T> State, int MaxRows, ResilienceContext Resilience) where T : class, new();
+
+    /// <summary>S01：Rows 策略点——弹性编排与超时归一（core lambda 与原实现同形）。</summary>
+    private readonly struct RowsEntryCore<T> :
+        IEntryCore<RowsEntryState<T>, (T? Row, int Rows)>
+        where T : class, new()
+    {
+        public static ValueTask<(T? Row, int Rows)> ExecuteAsync(
+            RowsEntryState<T> s, CancellationToken ct)
+            => ExecuteWithResilienceAsync(
+                s.Resilience,
+                static (inner, token) =>
                 {
                     long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(s.State.Dialect, s.State.CommandTimeoutSeconds));
+                        CommandTimeoutNormalizer.RequiresElapsedCheck(inner.State.Dialect, inner.State.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
-                        ExecuteRowsCoreAsync(s.State, s.MaxRows, token),
-                        startTimestamp, s.State.CommandTimeoutSeconds);
+                        ExecuteRowsCoreAsync(inner.State, inner.MaxRows, token),
+                        startTimestamp, inner.State.CommandTimeoutSeconds);
                 },
-                (State: state, MaxRows: maxRows),
-                boundTransaction,
-                ct).ConfigureAwait(false);
-            outcome = "success";
-            NotifyInterceptorsOnAfter(interceptors, context, swStart, result.rows);
-            return result;
-        }
-        catch (Exception exception) when (outcome != "success")
-        {
-            if (exception is OperationCanceledException && ct.IsCancellationRequested)
-                outcome = "cancelled";
-            // FLT-5（2026-11-23）：LINQ 栈用裸连接建命令，不经会话的 CreateCommand——不在此置位
-            // 则判死标记恒 0、重建永不触发（过滤在实现内，非连接故障无副作用）。
-            builder._session?.MarkConnectionPoisoned(exception);
-            // READ-001（2026-09-23）：读路由下瞬时故障即丢弃会话缓存的读连接。
-            if (readConnInvalidator is not null && resilience.IsTransientException(exception))
-                await readConnInvalidator().ConfigureAwait(false);
-            NotifyInterceptorsOnError(interceptors, context, exception);
-            throw;
-        }
-        finally
-        {
-            localObservation?.Complete(outcome);
-        }
+                s,
+                s.State.BoundTransaction,
+                ct);
+
+        public static int RowCount((T? Row, int Rows) result) => result.Rows;
+
+        public static System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(
+            RowsEntryState<T> state, (T? Row, int Rows) result) => null;
     }
 
     /// <summary>键集（keyset）分页：返回一页数据与总行数。
@@ -964,6 +989,8 @@ public static class QueryBuilderExtensions
         builder.ThrowIfUninitialized();
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
         // DIG-B2（2026-11-24）：ToPageAsync 是第五个执行入口，投影守卫必须与 ToList/
         // ForEach/ExecuteList/ExecuteQueryRows 四入口同口径。批分页内核直接用 _factory 物化
         // 全列实体而不过 ExecuteListAsync，且 PALORM033 对链式调用无能为力——缺此守卫时
@@ -1331,6 +1358,8 @@ public static class QueryBuilderExtensions
     {
         builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(sql);
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
         // ITM-523: 守卫只统计"用户实质子句"——Tag/TagWithCaller 产生的 Comment 类别与
         // From<T>() 注入的 DefaultFilter 均应豁免，否则加个 Tag 就误触误用异常。
         // ITM-715(r20)：Take/Skip/Select/AsSplitQuery/WithCache 是字段不是子句，
@@ -1549,25 +1578,83 @@ public static class QueryBuilderExtensions
             : Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    /// <summary>API-19 聚合标量执行内核（六终结符单一定义点）：判死重建连接 → 参数绑定与
-    /// 方言归一 → 观测封装（tracing/metrics/拦截器 OnBefore/OnAfter/OnError）执行。</summary>
+    /// <summary>API-19 聚合标量执行内核（六终结符单一定义点）：操作租约 → 拦截器三段式 →
+    /// 判死重建连接 → 参数绑定与方言归一 → 观测封装执行 → 读连接归还。
+    /// <para><b>F03（2026-12-09，P1-01）</b>：原实现缺操作租约、读连接归还与查询拦截器——
+    /// 并行读作用域内聚合泄漏池连接（不归还），并发聚合与 ToList 可撞 "already open DataReader"；
+    /// 拦截器对聚合事件不可见。本方法现与 ToListAsync 同骨架（S01 统一模板落地后迁移）。</para></summary>
     private static async ValueTask<object?> ExecuteAggregateScalarAsync<T>(
         QueryBuilder<T> builder, string sql, string operation, CancellationToken ct)
         where T : class, new()
     {
         builder.ThrowIfUninitialized();
-        DbConnection connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
-        await using DbCommand command = connection.CreateCommand();
-        command.Transaction = builder.GetActiveTransaction();
-        command.CommandText = sql;
-        command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout);
-        AddParameters(command, builder.GetAggregateParameterBindings(), builder._paramFactory, builder._copyParameter);
-        builder._session?.NormalizeCommandParameters(command);
-        await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
-        QueryExecutionOptions options = ReferenceEquals(connection, builder._conn)
-            ? BuildExecutionOptions(builder, operation)
-            : BuildExecutionOptions(builder, operation) with { IsReadRoute = true };
-        return await ExecuteScalarObservedAsync(command, builder, operation, options, ct).ConfigureAwait(false);
+        // F06：Raw 子句的连接态标脏在执行期
+        builder.MarkRawSqlStateUnknownIfNeeded();
+        List<IQueryInterceptor> interceptors = builder._interceptors;
+        IReadOnlyList<ParameterBinding> parameters = builder.GetAggregateParameterBindings();
+        QueryContext context = interceptors.Count > 0
+            ? new QueryContext(sql, QueryBuilderShared.Materialize(parameters, builder._paramFactory), builder._sensitiveMasks)
+            : default;
+        long? swStart = interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
+        ResilienceContext resilience = builder.CreateResilienceContext();
+        var hooks = new ExecutionTemplate.FailureHooks(builder._session, builder._readConnInvalidator, resilience);
+        // S01（2026-12-10）：统一编排模板（Aggregate 第四批）——租约/拦截器三段式/判死与
+        // 读连接失效由模板承担；连接获取与归还、命令构建、观测（ExecuteScalarObservedAsync
+        // 单点）留在策略内核。观测由 ExecuteScalarObservedAsync 负责，模板 localObservation 传 null。
+        // S01：租约在入口的 async 方法体内取得、移交模板释放（时机同原骨架）。
+        SessionOperationState.SessionOperationLease operationLease =
+            builder._operationState.EnterReadOnly();
+        return await ExecutionTemplate.ExecuteEntryAsync<
+            AggregateEntryCore<T>, AggregateEntryState<T>, object?>(
+            operationLease,
+            new AggregateEntryState<T>(builder, sql, operation, parameters, resilience),
+            interceptors, context, localObservation: null, swStart, hooks, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>S01：Aggregate 策略点状态包（builder 引用 + SQL/操作名 + 参数 + 弹性上下文）。</summary>
+    private readonly record struct AggregateEntryState<T>(
+        QueryBuilder<T> Builder, string Sql, string Operation,
+        IReadOnlyList<ParameterBinding> Parameters,
+        ResilienceContext Resilience) where T : class, new();
+
+    /// <summary>S01：Aggregate 策略点——连接获取/归还、命令构建与观测执行
+    /// （与迁移前方法体逐行对应；模板承担租约与拦截器编排）。</summary>
+    private readonly struct AggregateEntryCore<T> :
+        IEntryCore<AggregateEntryState<T>, object?>
+        where T : class, new()
+    {
+        public static async ValueTask<object?> ExecuteAsync(
+            AggregateEntryState<T> s, CancellationToken ct)
+        {
+            DbConnection? connection = null;
+            bool healthy = false;
+            try
+            {
+                connection = await s.Builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
+                await using DbCommand command = connection.CreateCommand();
+                command.Transaction = s.Builder.GetActiveTransaction();
+                command.CommandText = s.Sql;
+                command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(s.Builder._commandTimeout);
+                AddParameters(command, s.Parameters, s.Builder._paramFactory, s.Builder._copyParameter);
+                QueryExecutionOptions options = ReferenceEquals(connection, s.Builder._conn)
+                    ? BuildExecutionOptions(s.Builder, s.Operation)
+                    : BuildExecutionOptions(s.Builder, s.Operation) with { IsReadRoute = true };
+                object? result = await ExecuteScalarObservedAsync(
+                    command, s.Builder, s.Operation, options, ct).ConfigureAwait(false);
+                healthy = true;
+                return result;
+            }
+            finally
+            {
+                if (connection is not null && s.Builder._readConnReturner is not null)
+                    await s.Builder._readConnReturner(connection, healthy).ConfigureAwait(false);
+            }
+        }
+
+        public static int RowCount(object? result) => 0;
+
+        public static System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(
+            AggregateEntryState<T> state, object? result) => null;
     }
 
     /// <summary>与 DataSession.ConvertScalar 同语义（ITM-711 可空解包 + InvariantCulture）。
@@ -1579,18 +1666,21 @@ public static class QueryBuilderExtensions
             System.Globalization.CultureInfo.InvariantCulture);
 
 
-    /// <summary>UPDATE 与 DELETE 共用的写执行内核（单一定义点：复用槽、参数就地写、拦截器三段式、
-    /// tracing/metrics、超时与命令所有权只在这里实现一次）。语句类型由调用方经
-    /// <paramref name="operation"/>、<paramref name="sql"/> 与 <paramref name="updateParameters"/> 决定。</summary>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
-        "S3776:CognitiveComplexity",
-        Justification = "写管线的命令复用/新建分支与拦截器/观测性三段式是必然复杂度；"
-            + "拆分需跨方法传递命令所有权与参数绑定状态。UPDATE 与 DELETE 共用本内核，避免两份热路径。")]
+    /// <summary>UPDATE 与 DELETE 共用的写执行内核（单一定义点：复用槽、参数就地写、tracing/metrics、
+    /// 超时与命令所有权只在这里实现一次）。语句类型由调用方经 <paramref name="operation"/>、
+    /// <paramref name="sql"/> 与 <paramref name="updateParameters"/> 决定。
+    /// <para><b>S01 第五批（2026-12-10）</b>：编排（租约/拦截器三段式/观测收尾/判死/超时归一）
+    /// 迁入 <see cref="ExecutionTemplate"/>，本方法退化为"快照 + 模板调用"。行为差异两处：
+    /// ① OnBefore 由「复用槽准备之后」前移到「租约之后、core 之前」——拦截器入参（QueryContext）
+    /// 不变，差异仅在 OnBefore 抛出时复用槽与命令尚未准备（资源语义更干净、OnError 配对更严格）；
+    /// ② 超时归一位移进模板（顺序仍在 OnError 之后，异常类型与标记不变）。</para></summary>
     private static async ValueTask<int> ExecuteWriteCoreAsync<T>(
         QueryBuilder<T> builder, string operation, CommandKind kind, string sql,
         IReadOnlyList<ParameterBinding> updateParameters, CancellationToken ct) where T : class, new()
     {
         builder.ThrowIfUninitialized();
+        // F06：Raw 子句的连接态标脏在执行期（UPDATE/DELETE 也可携带 Raw 片段）
+        builder.MarkRawSqlStateUnknownIfNeeded();
         List<IQueryInterceptor> interceptors = builder._interceptors;
         bool observed = builder._tracing || builder._metrics;
         // P1-6（2026-12-06）：观测归内核单点（同 select 管线）——有会话时内核按合并开关发射，
@@ -1600,24 +1690,51 @@ public static class QueryBuilderExtensions
             ? StartObservation(builder, operation)
             : null;
         // v3.1：Stopwatch 延迟创建——与 ExecuteQueryAsync 同构（拦截器 OnAfter 需要 Elapsed）。
-        // A7（2026-10-01 全 API 逐项轮）：同改时间戳形态。
         long? swStart = observed || interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
-        string outcome = "error";
         // ITM-513: 写执行管线补齐拦截器，与 SELECT 一致覆盖 OnBefore/OnAfter/OnError。
         // 参数路由由调用方决定：UPDATE 为 Set+Where+Raw，DELETE 为 Where+Raw。
         QueryContext context = interceptors.Count > 0
             ? new QueryContext(sql, QueryBuilderShared.Materialize(updateParameters, builder._paramFactory), builder._sensitiveMasks)
             : default;
-        bool prepared = builder._prepared;
-        TimeSpan commandTimeout = builder._commandTimeout;
-        int timeoutSeconds = DbOptions.ToCommandTimeoutSeconds(commandTimeout);
-        // L4：D7 耗时判定——超时后归一为 TimeoutException（MySQL ExecuteNonQuery 抛 MySqlException）
+        int timeoutSeconds = DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout);
+        // L4：D7 耗时判定——超时后归一为 TimeoutException（MySQL ExecuteNonQuery 抛 MySqlException）。
+        // 计时起点在模板调用前取（与本方法原实现同位置，不把同步前置段排除在窗口外）。
         long startTimestamp = CommandTimeoutNormalizer.Begin(
             CommandTimeoutNormalizer.RequiresElapsedCheck(builder._dialect, timeoutSeconds));
-        try
+        var state = new WriteEntryState<T>(builder, kind, sql, updateParameters, timeoutSeconds);
+        // 写路径原实现无读连接失效（Write 恒走主连接）：InvalidateReadConnection 显式 null。
+        var hooks = new ExecutionTemplate.FailureHooks(
+            builder._session, null, builder.CreateResilienceContext(),
+            new ExecutionTemplate.TimeoutWindow(true, startTimestamp, timeoutSeconds));
+        // S01：写租约（Enter()，独占）在入口的 async 方法体内取得、移交模板释放（时机同原骨架）。
+        SessionOperationState.SessionOperationLease operationLease = builder._operationState.Enter();
+        return await ExecutionTemplate.ExecuteEntryAsync<
+            WriteEntryCore<T>, WriteEntryState<T>, int>(
+            operationLease, state, interceptors, context,
+            localObservation, swStart, hooks, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>S01 第五批：Write 策略点状态包（入口已快照的构建产物 + builder 引用）。
+    /// builder 引用用于复用槽与内核调用——这两个调用在原实现中就发生在异步段，读取时序不变。</summary>
+    private readonly record struct WriteEntryState<T>(
+        QueryBuilder<T> Builder, CommandKind Kind, string Sql,
+        IReadOnlyList<ParameterBinding> UpdateParameters, int TimeoutSeconds)
+        where T : class, new();
+
+    /// <summary>S01 第五批：Write 策略点——连接获取、复用槽命令、参数就地写与执行
+    /// （与迁移前方法体逐行对应；租约/拦截器/观测/判死/超时归一由模板承担）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3776:CognitiveComplexity",
+        Justification = "写管线的命令复用/新建分支与参数绑定是必然复杂度；"
+            + "拆分需跨方法传递命令所有权与参数绑定状态。UPDATE 与 DELETE 共用本内核，避免两份热路径。")]
+    private readonly struct WriteEntryCore<T> :
+        IEntryCore<WriteEntryState<T>, int>
+        where T : class, new()
+    {
+        public static async ValueTask<int> ExecuteAsync(
+            WriteEntryState<T> s, CancellationToken ct)
         {
-            using SessionOperationState.SessionOperationLease operationLease =
-                builder._operationState.Enter();
+            QueryBuilder<T> builder = s.Builder;
             DbConnection connection = await builder.AcquireExecutionConnectionAsync(true, ct).ConfigureAwait(false);
             // PT-1（2026-12-03）：移除执行前无条件标脏——UPDATE/DELETE 的 SQL 由构建器生成
             // （SET 值参数化、WHERE 参数化），不改变连接级会话状态；可能改写连接态的 Raw 片段
@@ -1626,12 +1743,12 @@ public static class QueryBuilderExtensions
             DbTransaction? transaction = builder.GetActiveTransaction();
             // S5：写形态接查询槽复用。槽晋升时命令参数集合为空，本次 AddParameters 后
             // 集合持久持有；后续同形状只就地写 Value（R-UNNESTB 同纪律）。
-            DbCommand? reusable = builder.TryAcquireReusableCommand(connection, sql);
+            DbCommand? reusable = builder.TryAcquireReusableCommand(connection, s.Sql);
             DbCommand command;
             bool ownsCommand;
             bool parametersBound;
             if (reusable is not null
-                && (reusable.Parameters.Count == 0 || TryCopyParameterValues(builder._querySlot, reusable, updateParameters)))
+                && (reusable.Parameters.Count == 0 || TryCopyParameterValues(builder._querySlot, reusable, s.UpdateParameters)))
             {
                 command = reusable;
                 ownsCommand = false;
@@ -1647,51 +1764,35 @@ public static class QueryBuilderExtensions
             {
                 if (!ReferenceEquals(command.Transaction, transaction))
                     command.Transaction = transaction;
-                if (command.CommandTimeout != timeoutSeconds)
-                    command.CommandTimeout = timeoutSeconds;
-                if (!string.Equals(command.CommandText, sql, StringComparison.Ordinal))
-                    command.CommandText = sql;
+                if (command.CommandTimeout != s.TimeoutSeconds)
+                    command.CommandTimeout = s.TimeoutSeconds;
+                if (!string.Equals(command.CommandText, s.Sql, StringComparison.Ordinal))
+                    command.CommandText = s.Sql;
                 if (!parametersBound)
                 {
-                    AddParameters(command, updateParameters, builder._paramFactory);
+                    AddParameters(command, s.UpdateParameters, builder._paramFactory);
                     if (!ownsCommand)
                         builder._querySlot?.CaptureParameterTypes(command);
                 }
                 builder._session?.NormalizeCommandParameters(command);
                 await EnsureReusablePreparedAsync(builder._querySlot, !ownsCommand, ct)
                     .ConfigureAwait(false);
-                NotifyInterceptorsOnBefore(interceptors, context);
-                await PrepareCommandAsync(command, prepared, ct).ConfigureAwait(false);
-                int affectedRows = builder._session is { } updateSession
+                await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
+                return builder._session is { } updateSession
                     ? await updateSession.ExecuteRowsCommandAsync(
-                        command, kind, ct, BuildExecutionOptions(builder)).ConfigureAwait(false)
+                        command, s.Kind, ct, BuildExecutionOptions(builder)).ConfigureAwait(false)
                     : await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                outcome = "success";
-                NotifyInterceptorsOnAfter(interceptors, context, swStart, affectedRows);
-                return affectedRows;
             }
             finally
             {
                 if (ownsCommand) await command.DisposeAsync().ConfigureAwait(false);
             }
         }
-        catch (Exception exception) when (outcome != "success")
-        {
-            // ITM-513: 与 SELECT 管线一致——取消归类 cancelled，任何异常都通知拦截器 OnError
-            if (exception is OperationCanceledException && ct.IsCancellationRequested)
-                outcome = "cancelled";
-            // FLT-5（2026-11-23）：写路径（ExecuteNonQuery/ExecuteDelete）判死置位。
-            builder._session?.MarkConnectionPoisoned(exception);
-            NotifyInterceptorsOnError(interceptors, context, exception);
-            // L4：超时归一——MySQL ExecuteNonQuery 超时抛 MySqlException，归一为 TimeoutException
-            if (CommandTimeoutNormalizer.NormalizeOnce(exception, startTimestamp, timeoutSeconds) is { } mapped)
-                throw mapped;
-            throw;
-        }
-        finally
-        {
-            localObservation?.Complete(outcome);
-        }
+
+        public static int RowCount(int result) => result;
+
+        public static System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(
+            WriteEntryState<T> state, int result) => null;
     }
 
     /// <summary>标量执行：有会话走命令内核（S2b），无会话直执行（builder 直连形态）。</summary>

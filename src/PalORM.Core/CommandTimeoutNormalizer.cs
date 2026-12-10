@@ -82,7 +82,12 @@ internal static class CommandTimeoutNormalizer
             return null;
         if (ex is TimeoutException)
             return null;
-        if (ex.InnerException is TimeoutException timeout)
+        // F05（2026-12-09，P1-03）：解包只针对"驱动异常包裹的内层超时"——用户业务异常
+        //（如 InvalidOperationException）内层恰为 TimeoutException 时原样传播，不被改写成
+        // 基础设施超时；内层已带 PalORM.InfrastructureTimeout 标记的不重复解包（幂等）。
+        if (ex is System.Data.Common.DbException
+            && ex.InnerException is TimeoutException timeout
+            && !timeout.Data.Contains("PalORM.InfrastructureTimeout"))
         {
             var unwrapped = new TimeoutException(timeout.Message, ex);
             unwrapped.Data["PalORM.InfrastructureTimeout"] = true;

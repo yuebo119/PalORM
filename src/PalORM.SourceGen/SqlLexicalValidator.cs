@@ -27,13 +27,16 @@ internal static class SqlLexicalValidator
         int SourceLine,
         int SourceColumn);
 
-    /// <summary>词法状态（正常 / 单引号 / 双引号 / 反引号 / 行注释 / 块注释 / 美元引号）。</summary>
+    /// <summary>词法状态（正常 / 单引号 / 双引号 / 反引号 / 方括号 / 行注释 / 块注释 / 美元引号）。</summary>
     private enum LexState
     {
         Normal,
         SingleQuote,
         DoubleQuote,
         Backtick,
+        /// <summary>G16（2026-12-09）：方括号标识符 <c>[a(b]</c>（SQLite/T-SQL）——原词法器
+        /// 不识别，内含括号计入 L5 配对、引号内容被当普通字符，合法 SQL 误报 L2/L5。</summary>
+        Bracket,
         LineComment,
         BlockComment,
         DollarQuote,
@@ -188,6 +191,14 @@ internal static class SqlLexicalValidator
                             i++;
                             break;
 
+                        // G16（2026-12-09）：方括号标识符（SQLite/T-SQL）——`[` 到 `]` 的内容
+                        // 全部跳过（括号/引号不计入词法），`]]` 按 T-SQL 转义处理。
+                        case '[':
+                            state = LexState.Bracket;
+                            delimiterStart = i;
+                            i++;
+                            break;
+
                         case '-' when i + 1 < length && sql[i + 1] == '-'
                             && (!dialect.LineCommentRequiresWhitespace
                                 || i + 2 >= length
@@ -309,6 +320,23 @@ internal static class SqlLexicalValidator
                     }
                     break;
 
+                case LexState.Bracket:
+                    if (current == ']')
+                    {
+                        if (i + 1 < length && sql[i + 1] == ']')
+                            i += 2;  // T-SQL ]] 转义
+                        else
+                        {
+                            state = LexState.Normal;
+                            i++;
+                        }
+                    }
+                    else
+                    {
+                        i++;
+                    }
+                    break;
+
                 case LexState.LineComment:
                     if (current == '\n')
                         state = LexState.Normal;
@@ -371,6 +399,11 @@ internal static class SqlLexicalValidator
             case LexState.Backtick when !largeFileMode:
                 Add(ref issues, sql, lineStarts, lineMap, delimiterStart, 1, "L4",
                     "SQL backtick-quoted identifier is not closed.");
+                break;
+            // G16（2026-12-09）：方括号标识符未闭合——复用 L4（标识符未闭合）码，消息按方括号形态
+            case LexState.Bracket when !largeFileMode:
+                Add(ref issues, sql, lineStarts, lineMap, delimiterStart, 1, "L4",
+                    "SQL bracket-quoted identifier is not closed.");
                 break;
             case LexState.BlockComment:
                 Add(ref issues, sql, lineStarts, lineMap, delimiterStart, 1, "L1",

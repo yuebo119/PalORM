@@ -58,6 +58,10 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
     /// <summary>首次启动成功后，后台监听因非取消异常终止时触发。</summary>
     public event EventHandler<PgNotificationErrorEventArgs>? OnError;
 
+    /// <summary>D08（2026-12-09，P2）：断线重连成功后触发——重连窗口内到达的 NOTIFY 会丢失，
+    /// 业务应据此对账补偿（连接代际变化）。首次连接成功不触发。回调异常被吞掉（不终止监听）。</summary>
+    public event EventHandler? Reconnected;
+
     /// <summary>可选兜底日志。未订阅 <see cref="OnError"/> 时，后台监听终止原因
     /// 经此记录，避免监听器静默死亡后 NOTIFY 丢失无痕。
     /// ITM-880（r23）：Volatile 发布——后台线程读、外部线程写，与同文件 <see cref="_lastError"/>
@@ -171,7 +175,11 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
             // 语义变为「本次启动尝试前的清零」，与 ITM-761 的成功路径清零不冲突
             // （成功后此处已清零，运行期故障仍会写入新值）。
             LastError = null;
-            cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            // D08（2026-12-09，P2）：生命周期令牌独立于请求级 ct——原实现
+            // CreateLinkedTokenSource(ct) 把调用方请求令牌链接到整个监听生命周期，
+            // 请求结束取消即永久终止监听（典型形态：HTTP 请求内启动监听）。
+            // ct 现在只约束 StartAsync 的等待阶段（见下方 WaitAsync）；监听由 StopAsync/Dispose 控制。
+            cts = new CancellationTokenSource();
             _cts = cts;
             runTask = RunAsync(cts, started);
             _runTask = runTask;
@@ -179,8 +187,14 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
 
         try
         {
-            await started.Task.ConfigureAwait(false);
+            // D08：请求级 ct 只覆盖"等待启动完成"，到期不终止已运行的监听
+            await started.Task.WaitAsync(ct).ConfigureAwait(false);
             // H22：入口锁内已清零 LastError，此处不再重复清零（避免擦除启动后瞬间发生的运行期异常）
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // 调用方取消等待——监听生命周期不受影响（错误经 RaiseError/LastError 上报）
+            throw;
         }
         catch
         {
@@ -229,10 +243,18 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
                     // r5-S1：完成信号锚定 startupPhase（与异常路径判定一致）——原 wasInitial 在
                     // R9 提前置 false 后，"首连 LISTEN 瞬态失败→重连成功"路径永不 TrySetResult，
                     // StartAsync 永久挂起而监听器实际正常（最隐蔽形态）。
+                    bool wasReconnect = reconnectAttempt > 0;
                     if (startupPhase)
                     {
                         started.TrySetResult();
                         startupPhase = false;
+                    }
+                    else if (wasReconnect)
+                    {
+                        // D08（2026-12-09，P2）：重连成功信号——断线窗口内 NOTIFY 可能丢失，
+                        // 业务据此做补偿对账（重连期间无其他可观察信号）。
+                        try { Reconnected?.Invoke(this, EventArgs.Empty); }
+                        catch { /* 业务回调异常不得终止监听 */ }
                     }
                     // ITM-567：重连成功（Open+LISTEN 全通过）即清零——此前仅收到 NOTIFY 才清零，
                     // 静默通道 + 周期性断连（LB 空闲切断）下每次成功重连仍累加计数，

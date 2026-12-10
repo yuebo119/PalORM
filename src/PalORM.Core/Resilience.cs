@@ -242,7 +242,12 @@ public sealed class ResilienceExecutor
             // 驱动把命令超时包在自身异常里：Npgsql 的 NpgsqlException 内层是超时异常。
             // 在此解包，使调用方按超时类型捕获时能同时覆盖连接超时与命令超时两条路径。
             // 熔断计数已按原异常算完，解包不影响判定。
-            if (exception is not TimeoutException && exception.InnerException is TimeoutException timeout)
+            // F05（2026-12-09，P1-03）：只解包驱动异常（DbException）包裹的未标记内层超时——
+            // 用户业务异常内层恰为 TimeoutException 时原样传播，不被改写成基础设施超时。
+            if (exception is not TimeoutException
+                && exception is System.Data.Common.DbException
+                && exception.InnerException is TimeoutException timeout
+                && !timeout.Data.Contains("PalORM.InfrastructureTimeout"))
             {
                 var unwrapped = new TimeoutException(timeout.Message, exception);
                 unwrapped.Data["PalORM.InfrastructureTimeout"] = true;
@@ -379,9 +384,13 @@ public sealed class ResilienceExecutor
             wrappedTimeout.Data["PalORM.InfrastructureTimeout"] = true;
             throw wrappedTimeout;
         }
-        catch (Exception exception) when (exception.InnerException is TimeoutException innerTimeout)
+        catch (Exception exception) when (exception is System.Data.Common.DbException
+            && exception.InnerException is TimeoutException innerTimeout
+            && !innerTimeout.Data.Contains("PalORM.InfrastructureTimeout"))
         {
-            // 驱动级 CommandTimeout 先于 CTS 定时器触发：统一解包为带标记的 TimeoutException
+            // 驱动级 CommandTimeout 先于 CTS 定时器触发：统一解包为带标记的 TimeoutException。
+            // F05（2026-12-09，P1-03）：只对驱动异常解包——用户业务异常的 TimeoutException 内层
+            // 原样上抛（非驱动包装不在此归类）。
             var wrappedTimeout = new TimeoutException(
                 $"Command timed out after {_timeout} (non-idempotent write; no retry attempted).",
                 innerTimeout);

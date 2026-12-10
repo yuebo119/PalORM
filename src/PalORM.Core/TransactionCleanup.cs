@@ -152,6 +152,62 @@ internal static class TransactionCleanup
     /// <summary>回滚的有界上限默认值（秒）——正常回滚是毫秒级本地往返；触发即异常路径。</summary>
     internal const int DefaultRollbackTimeoutSeconds = 30;
 
+    /// <summary>S05（2026-12-10）：批量路径「自开事务 + 提交 + 跳过回滚裁决 + 保留清理」骨架的
+    /// 单一实现。<c>MultiValueBulkInsert</c> 与 <c>RowPreparedBulkInsert</c> 原各有一份逐行同构的
+    /// 复制（唯一差异是 <see cref="TrySkipRollbackAfterCommitFailure"/> 的方言参数），方言差异
+    /// 收敛为入参。执行体经委托传入（批量入口每调用一次、非每行，一次委托分配可忽略）。
+    /// <para>语义与两份原骨架逐位一致：提交尝试标志区分提交失败与执行失败；回滚传
+    /// <see cref="CancellationToken.None"/>（D3：调用方取消不得让回滚自身被取消）；仅自开事务
+    /// 才提交/回滚/处置，外部事务的提交权归调用方；处置异常挂 Data 不覆盖主异常。</para></summary>
+    internal static async ValueTask<long> RunInOwnedTransactionAsync(
+        DbConnection connection,
+        DbTransaction? transaction,
+        System.Data.IsolationLevel isolationLevel,
+        SqlDialect dialect,
+        int commandTimeoutSeconds,
+        Func<DbTransaction, Task<long>> body,
+        CancellationToken ct)
+    {
+        DbTransaction activeTransaction = transaction
+            ?? await connection.BeginTransactionAsync(isolationLevel, ct).ConfigureAwait(false);
+        bool ownsTransaction = transaction is null;
+        Exception? primaryException = null;
+        bool commitAttempted = false;
+        try
+        {
+            long total = await body(activeTransaction).ConfigureAwait(false);
+            if (ownsTransaction)
+            {
+                commitAttempted = true;
+                await CommitWithTimeoutAsync(activeTransaction, commandTimeoutSeconds, ct: ct)
+                    .ConfigureAwait(false);
+            }
+            return total;
+        }
+        catch (Exception exception)
+        {
+            primaryException = exception;
+            if (ownsTransaction
+                && (!commitAttempted
+                    || !TrySkipRollbackAfterCommitFailure(dialect, exception)))
+            {
+                await RollbackPreservingAsync(
+                    activeTransaction, exception, commandTimeoutSeconds, ct: CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            throw;
+        }
+        finally
+        {
+            if (ownsTransaction)
+            {
+                await DisposeTransactionPreservingAsync(
+                    activeTransaction, primaryException, "PalORM.TransactionCleanupException")
+                    .ConfigureAwait(false);
+            }
+        }
+    }
+
     /// <summary>提交的超时包装（T1/TX-003，2026-09-22）：事务提交不受 CommandTimeout 治理，
     /// 调用方 ct 为 default 时网络黑洞会让提交永久挂起。Provider 批量路径早已为同一问题实现
     /// 同款包装（PostgreSqlProvider / MySqlProvider 的 CommitWithTimeoutAsync），事务主 API
@@ -169,8 +225,7 @@ internal static class TransactionCleanup
         if (preferSynchronousIo)
         {
             ct.ThrowIfCancellationRequested();
-            CommitSynchronously(transaction);
-            return;
+            CommitSynchronously(transaction);            return;
         }
         if (commandTimeoutSeconds <= 0)
         {

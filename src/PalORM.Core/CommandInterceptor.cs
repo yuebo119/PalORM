@@ -170,6 +170,10 @@ internal readonly struct CommandCompletion
 
     internal void Complete(int? rows)
     {
+        // F04（2026-12-09，P1-02）：观测收尾先行——OnExecuted 抛异常时 Activity/指标不得悬挂
+        //（命令已成功，收尾为 success 是事实）。OnExecuted 的异常按契约继续传播给调用方，
+        //但不触发 OnFailed、不把已成功命令误判为失败。
+        _observation?.Complete("success");
         if (_interceptors is { Count: > 0 } interceptors)
         {
             var result = new CommandResult
@@ -180,7 +184,6 @@ internal readonly struct CommandCompletion
             for (int i = 0; i < interceptors.Count; i++)
                 interceptors[i].OnExecuted(in _context, in result);
         }
-        _observation?.Complete("success");
     }
 
     internal void Fail(Exception exception, bool cancelled = false)

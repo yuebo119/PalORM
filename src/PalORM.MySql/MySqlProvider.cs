@@ -8,9 +8,12 @@ namespace PalORM.MySql;
 public sealed class MySqlProvider : IDbProvider
 {
     /// <summary>连接判死（2026-11-04，FLT-4；M13 2026-12-03 补 1053 ServerShutdown）：
-    /// 1053 服务端关闭、2006 连接已断、2013 查询中丢失连接、2055 服务器端连接丢失。</summary>
+    /// 1053 服务端关闭、2006 连接已断、2013 查询中丢失连接、2055 服务器端连接丢失。
+    /// <para><b>D05（2026-12-09，P1-26）</b>：并入驱动 <c>IsTransient</c> 语义——连接超时
+    /// 此前不在判据内，一次超时使会话不自愈。transient 重试前重建物理连接是安全上界。</para></summary>
     public static bool IsConnectionFailure(Exception exception)
-        => (exception is MySqlException { Number: 1053 or 2006 or 2013 or 2055 })
+        => (exception is DbException { IsTransient: true })
+            || (exception is MySqlException { Number: 1053 or 2006 or 2013 or 2055 })
             // 连接被杀后驱动抛的是普通 InvalidOperationException（状态 Broken）
             // 连接被杀后读结果集：驱动抛 Number=0 的 MySqlException（无服务端错误码）
             || (exception is MySqlException mysql && mysql.Number == 0
@@ -27,7 +30,15 @@ public sealed class MySqlProvider : IDbProvider
     /// 连接串 ConnectionReset=false 只跳过自动归还复位，显式调用不受影响。
     /// <para><b>F21（2026-12-04，P1-17）</b>：复位加超时——原实现忽略 <paramref name="commandTimeoutSeconds"/>
     /// 且只吃调用方 ct，黑洞/半开连接上 COM_RESET_CONNECTION 可无界挂起。超时归一为
-    /// <see cref="TimeoutException"/> 并打基础设施标记（与命令超时同口径）。</para></summary>
+    /// <see cref="TimeoutException"/> 并打基础设施标记（与命令超时同口径）。</para>
+    /// <para><b>7.5.0 弃用（S07）</b>：策略为 <see cref="SessionResetStrategy.CloseAndReopen"/> 后，
+    /// 租出路径走关闭重开、释放路径走清池，本方法在库内两条路径上都不可达（CI 覆盖率实测 0%）。
+    /// 直接调用仍可用，但驱动池复用的连接对象携带过期 prepared 映射的缺陷（P0-01）由策略层规避，
+    /// 调用方不应再依赖本方法复位。保留一个 MINOR 周期，8.0.0 删除。</para></summary>
+    [System.Obsolete(
+        "MySqlProvider.ResetConnectionStateAsync is not used by the session reset pipeline since 7.5.0 "
+        + "(SessionResetStrategy.CloseAndReopen). Direct calls still work, but the P0-01 prepared-statement "
+        + "reuse defect makes this reset insufficient; use the session-level reset path. Removed in 8.0.0.")]
     public static async Task ResetConnectionStateAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
     {
@@ -53,16 +64,39 @@ public sealed class MySqlProvider : IDbProvider
         }
     }
 
-    /// <summary>P2-2：池化空闲会话租出前的轻量探活。</summary>
+    /// <summary>D01（2026-12-09）：COM_RESET_CONNECTION 释放服务端语句但不清 MySqlConnector
+    /// 客户端预编译映射——复位后复用槽的旧语句 id 会持续发往服务端报 1243（P0-01）。覆盖为
+    /// false 使复位路径改走"关闭重开连接"（驱动缓存与服务端语句同时归零）。</summary>
+    public static bool PreservesPreparedStatementsOnReset => false;
+
+    /// <summary>S07（2026-12-10）：MySQL 的复位动作是"租出关闭重开 + 释放清池"——
+    /// COM_RESET_CONNECTION 与驱动池复用连接对象的组合会产出过期 prepared 映射（见枚举文档）。</summary>
+    public static SessionResetStrategy SessionResetStrategy => SessionResetStrategy.CloseAndReopen;
+
+    /// <summary>D02（2026-12-09）：释放路径复位失败时清池——脏物理连接不再被下一逻辑会话取用。</summary>
+    public static void ClearPool(DbConnection connection)
+    {
+        if (connection is MySqlConnection mySqlConnection)
+            MySqlConnection.ClearPool(mySqlConnection);
+    }
+
+    /// <summary>P2-2：池化空闲会话租出前的轻量探活。
+    /// <para><b>D09（2026-12-09，P2）</b>：独立上限 <c>min(commandTimeout, 5s)</c>——CommandTimeout=0
+    /// （无限等待）时黑洞地址可让租出探活无界挂起。</para></summary>
     public static async Task ValidateConnectionAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
         await using DbCommand command = connection.CreateCommand();
-        command.CommandTimeout = commandTimeoutSeconds;
+        command.CommandTimeout = commandTimeoutSeconds > 0
+            ? Math.Min(commandTimeoutSeconds, ValidateTimeoutSeconds)
+            : ValidateTimeoutSeconds;
         command.CommandText = "SELECT 1";
         await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
     }
+
+    /// <summary>D09：池化探活的独立超时上限（秒）。</summary>
+    private const int ValidateTimeoutSeconds = 5;
 
     /// <summary>创建连接并把 <see cref="DbOptions"/> 池配置映射到 MySqlConnector 连接串:
     /// MaximumPoolSize / ConnectionIdleTimeout(秒)/ ConnectionLifeTime(分钟换算为秒);
@@ -89,6 +123,8 @@ public sealed class MySqlProvider : IDbProvider
             + "拆分会把 ITM-612 的'单点覆盖口径'打散到多处，反而增加漂移风险。")]
     public static DbConnection CreateConnection(string connectionString, DbOptions options)
     {
+        // V03（2026-12-10）：null 连接串此前落到指纹计算才失败（NRE 而非参数异常）
+        ArgumentNullException.ThrowIfNull(connectionString);
         ArgumentNullException.ThrowIfNull(options);
         // MySQL-6（2026-09-27，PG-6 同构移植）：改写结果按全部输入缓存——本方法输入只有
         // (连接串, 4 个 options 池参数字段)（旋钮清单只读 MaxPoolSize/MinPoolSize/
@@ -291,11 +327,19 @@ public sealed class MySqlProvider : IDbProvider
     public static bool IsDuplicateSchemaObject(Exception exception)
         => exception is MySqlException { ErrorCode: MySqlErrorCode.DuplicateKeyName };
 
-    /// <summary>1062 Duplicate entry——唯一约束冲突。
-    /// R4（v6.0）：对统一翻译异常幂等（UniqueConstraintViolationException 的 Inner 为 1062）。</summary>
+    /// <summary>1062 Duplicate entry——唯一约束冲突；1169/1586 是同一语义的另两条服务端错误码
+    /// （1169 无索引名、1586 带索引名）。
+    /// R4（v6.0）：对统一翻译异常幂等（UniqueConstraintViolationException 的 Inner 为 1062）。
+    /// V03（2026-12-10）：补 1169/1586——复合唯一键与命名索引冲突此前不被识别为唯一冲突，
+    /// 落入通用失败分支（重试/错误分类失准）。</summary>
     public static bool IsUniqueViolation(Exception exception)
         => exception is UniqueConstraintViolationException
-            or MySqlException { ErrorCode: MySqlErrorCode.DuplicateKeyEntry };
+            or MySqlException
+            {
+                ErrorCode: MySqlErrorCode.DuplicateKeyEntry
+                    or MySqlErrorCode.DuplicateUnique
+                    or MySqlErrorCode.DuplicateEntryWithKeyName
+            };
 
     /// <summary>用 SHOW COLUMNS 查询列信息(表名/库名经反引号引用内联),列名位于结果集序号 0。</summary>
     public static int ConfigureSchemaCommand(DbCommand command, string tableName, string? schema = null)

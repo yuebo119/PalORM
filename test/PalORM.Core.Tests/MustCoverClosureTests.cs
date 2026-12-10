@@ -131,10 +131,6 @@ internal sealed class MustCoverClosureTests
             (1.5d, System.Data.DbType.Double, null),
             ((short)1, System.Data.DbType.Int16, null),
             ((byte)1, System.Data.DbType.Byte, null),
-            ((sbyte)1, System.Data.DbType.SByte, null),
-            ((ushort)1, System.Data.DbType.UInt16, null),
-            (1u, System.Data.DbType.UInt32, null),
-            (1ul, System.Data.DbType.UInt64, null),
             (1.5f, System.Data.DbType.Single, null),
             ('c', System.Data.DbType.String, null),
             (new DateTimeOffset(2026, 12, 7, 0, 0, 0, TimeSpan.Zero), System.Data.DbType.DateTimeOffset, null),
@@ -146,6 +142,16 @@ internal sealed class MustCoverClosureTests
                 .Because($"value type {value.GetType().Name}");
             if (npgsqlType is { } expectedNpgsql)
                 await Assert.That(((NpgsqlParameter)parameter).NpgsqlDbType).IsEqualTo(expectedNpgsql);
+        }
+
+        // V03（2026-12-10）：sbyte/ushort/uint/ulong 无 PG 映射——探针实测 Npgsql 11 对这四个
+        // DbType 的 NpgsqlDbType 恒 Unknown（设置只改属性读回值、不产生有效映射）。CreateParameter
+        // 不再设置它们（此前会让调用方误以为映射有效）；实体侧 uint 列由 PALORM016 生成期拒绝。
+        foreach (object unmapped in new object[] { (sbyte)1, (ushort)1, 1u, 1ul })
+        {
+            NpgsqlParameter parameter = (NpgsqlParameter)PostgreSqlProvider.CreateParameter("p", unmapped);
+            await Assert.That(parameter.NpgsqlDbType).IsEqualTo(NpgsqlDbType.Unknown)
+                .Because($"value type {unmapped.GetType().Name} 在 Npgsql 上无有效类型映射");
         }
 
         // DateTime 走 NpgsqlDbType.TimestampTz（DEC-4：不依赖服务端时区隐式转换）

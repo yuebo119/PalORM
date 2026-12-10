@@ -298,7 +298,16 @@ internal static class CommandFactoryEmitter
             sb.AppendLine("        {");
             if (!string.IsNullOrEmpty(col.EnumWriteSwitchBody))
                 sb.Append("            ").AppendLine(col.EnumWriteSwitchBody);
-            sb.AppendLine("            _ => value.ToString()");
+            // G07（2026-12-09，P1-21）：未定义数值不再 ToString() 兜底——读侧只认具名常量，
+            // 写侧放行未定义值会形成"写入成功、查询必抛"的不对称（[Flags] 组合值同理：
+            // "A, B" 在写侧可存、读侧无法解析）。写侧显式拒绝使值域闭环（可写 = 可读 =
+            // 具名成员）；数值存储请用 [Column(StoreAs = AsInt32/AsInt64)]。
+            string defineMemberMessage =
+                $"\"Enum value '\" + value + \"' of {col.EnumClrTypeName} has no defined member; \""
+                + " + \"string-stored enums require each written value to be a defined member. \""
+                + " + \"Use [Column(StoreAs = AsInt32/AsInt64)] for numeric or [Flags] combination values.\"";
+            sb.AppendLine("            _ => throw new global::System.InvalidOperationException(");
+            sb.AppendLine("                " + defineMemberMessage + ")");
             sb.AppendLine("        };");
             sb.AppendLine("    }");
         }
@@ -684,11 +693,15 @@ internal static class CommandFactoryEmitter
             return;
         }
         string pkExpression = $"entity.{pkColumn.EscapedPropertyName}";
-        bool isStringKey = pkColumn.ClrTypeName.Contains("String", StringComparison.OrdinalIgnoreCase);
-        bool isIntKey = pkColumn.ClrTypeName == "int"
-            || pkColumn.ClrTypeName.Contains("Int32", StringComparison.OrdinalIgnoreCase);
-        bool isLongKey = pkColumn.ClrTypeName == "long"
-            || pkColumn.ClrTypeName.Contains("Int64", StringComparison.OrdinalIgnoreCase);
+        // G01（2026-12-09，P1-15）：类型判别改规范化后的精确匹配——原实现用
+        // ClrTypeName.Contains("String"/"Int32"/"Int64")，自定义主键类型（如 StringId/Int32Key）
+        // 会命中子串并生成 string.IsNullOrEmpty(entity.Id)，整实体编译失败（CS1503）。
+        // ColumnModel 只保存 ToDisplayString 文本（无 ITypeSymbol），规范化后精确比较等价于
+        // 符号级 SpecialType 判定。
+        string normalizedKeyType = NormalizeClrType(pkColumn.ClrTypeName);
+        bool isStringKey = normalizedKeyType is "string" or "global::System.String";
+        bool isIntKey = normalizedKeyType is "int" or "global::System.Int32";
+        bool isLongKey = normalizedKeyType is "long" or "global::System.Int64";
         if (isStringKey)
             sb.AppendLine($"        return string.IsNullOrEmpty({pkExpression});");
         else if (isIntKey)
