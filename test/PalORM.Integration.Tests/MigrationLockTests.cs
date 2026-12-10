@@ -114,7 +114,9 @@ public sealed class MigrationLockTests
     {
         await using var db = await TestDb.SqliteAsync();
         // SQLite 无跨进程锁原语：Provider 声明不支持，迁移正常执行且不阻塞。
-        await db.MigrateAsync();
+        MigrationResult result = await db.MigrateWithResultAsync();
+        await Assert.That(result.Tables.Count).IsGreaterThan(0);
+        await Assert.That(result.RolledBack).IsFalse();
     }
 
     [Test]
@@ -124,10 +126,13 @@ public sealed class MigrationLockTests
         string cs = TestEnvironment.ResolvePostgreSqlConnectionString();
         await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(
             new DbOptions { ConnectionString = cs, MigrationLockTimeout = TimeSpan.FromSeconds(5) });
-        await db.MigrateAsync();
+        MigrationResult first = await db.MigrateWithResultAsync();
         // 第二次：首次迁移若未释放锁，这里会等待到 5s 超时并抛 MigrationLockTimeoutException。
         // 这是 Release 生效的机械判据（unlock 参数不匹配、RELEASE_LOCK 未执行都会在此暴露）。
-        await db.MigrateAsync();
+        MigrationResult second = await db.MigrateWithResultAsync();
+        await Assert.That(first.Tables.Count).IsGreaterThan(0);
+        await Assert.That(second.Tables.Count).IsGreaterThan(0);
+        await Assert.That(second.RolledBack).IsFalse();
     }
 
     [Test]
@@ -137,8 +142,11 @@ public sealed class MigrationLockTests
         string cs = TestEnvironment.ResolveMySqlConnectionString();
         await using var db = await DataSession<MySqlProvider>.CreateAsync(
             new DbOptions { ConnectionString = cs, MigrationLockTimeout = TimeSpan.FromSeconds(5) });
-        await db.MigrateAsync();
-        await db.MigrateAsync();
+        MigrationResult first = await db.MigrateWithResultAsync();
+        MigrationResult second = await db.MigrateWithResultAsync();
+        await Assert.That(first.Tables.Count).IsGreaterThan(0);
+        await Assert.That(second.Tables.Count).IsGreaterThan(0);
+        await Assert.That(second.RolledBack).IsFalse();
     }
 
     [Test]
@@ -167,5 +175,64 @@ public sealed class MigrationLockTests
         await Assert.That(await MySqlProvider.TryAcquireMigrationLockAsync(
             holder, key, Timeout.InfiniteTimeSpan, default)).IsTrue();
         await MySqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PostgreSql_MigrationLock_PollsUntilTimeoutWhenHeld()
+    {
+        string cs = TestEnvironment.ResolvePostgreSqlConnectionString();
+        await using var holder = PostgreSqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+        await holder.OpenAsync();
+        string key = PostgreSqlProvider.GetMigrationLockKey(holder);
+        await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
+            holder, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+        try
+        {
+            await using var probe = PostgreSqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+            await probe.OpenAsync();
+            // 非零超时走 elapsed 检查 + 100ms 轮询 delay 分支，超时返回 false。
+            bool acquired = await PostgreSqlProvider.TryAcquireMigrationLockAsync(
+                probe, key, TimeSpan.FromMilliseconds(100), default);
+            await Assert.That(acquired).IsFalse();
+        }
+        finally
+        {
+            await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, key, default);
+        }
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PostgreSql_MigrationLock_ReleaseOnClosedConnectionIsNoop()
+    {
+        // Pooling=false：Close 必须物理断开，锁随会话释放。池化连接 Close 只是归还池，
+        // advisory lock 会被池中会话继续持有，后续测试全部等锁超时（实测泄漏形态）。
+        string cs = TestEnvironment.ResolvePostgreSqlConnectionString() + ";Pooling=false";
+        var connection = PostgreSqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+        await connection.OpenAsync();
+        string key = PostgreSqlProvider.GetMigrationLockKey(connection);
+        await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
+            connection, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+        await connection.CloseAsync();  // 物理断开，锁随会话释放
+        await PostgreSqlProvider.ReleaseMigrationLockAsync(connection, key, default);
+        await Assert.That(connection.State).IsEqualTo(System.Data.ConnectionState.Closed);
+        await connection.DisposeAsync();
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_MigrationLock_ReleaseOnClosedConnectionIsNoop()
+    {
+        string cs = TestEnvironment.ResolveMySqlConnectionString() + ";Pooling=false";
+        var connection = MySqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+        await connection.OpenAsync();
+        string key = MySqlProvider.GetMigrationLockKey(connection);
+        await Assert.That(await MySqlProvider.TryAcquireMigrationLockAsync(
+            connection, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+        await connection.CloseAsync();  // 物理断开，锁随会话释放
+        await MySqlProvider.ReleaseMigrationLockAsync(connection, key, default);
+        await Assert.That(connection.State).IsEqualTo(System.Data.ConnectionState.Closed);
+        await connection.DisposeAsync();
     }
 }
