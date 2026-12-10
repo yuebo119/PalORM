@@ -109,16 +109,16 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 | Group | Wins /87 | Median latency ratio | Median memory ratio |
 |---|---:|---:|---:|
 | ADO | — | 1.00 | 1.00 |
-| PalORM | 27 | 1.01 | 1.00 |
-| Dapper.AOT | 7 | 1.08 | 1.16 |
-| RepoDb | 2 | 1.14 | 1.46 |
+| PalORM | 18 | 1.01 | 1.00 |
+| Dapper.AOT | 9 | 1.08 | 1.16 |
+| RepoDb | 0 | 1.14 | 1.46 |
 | EF Core | 8 | 3.03 | 8.69 |
-| Dapper | 5 | 1.12 | 1.69 |
+| Dapper | 3 | 1.12 | 1.69 |
 | FreeSql | 0 | 1.46 | 2.02 |
-| linq2db | 7 | 1.19 | 2.12 |
+| linq2db | 8 | 1.19 | 2.12 |
 | SqlSugar | 1 | 1.56 | 3.39 |
 
-- **PalORM**: wins 27/87 (31%), median latency ratio **1.01** (full range 0.39 ~ 1.77), median memory ratio **1.00**; worst cell MySQL/QueryAll/20000 at 1.77x.
+- **PalORM**: wins 18/87 (21%), median latency ratio **1.01** (full range 0.39 ~ 1.77), median memory ratio **1.00**; worst cell MySQL/QueryAll/20000 at 1.77x.
 - **Largest outliers**: SqlSugar UpsertBatch (SQLite 123.6x, 114.1x) and EF Core UpsertBatch (SQLite 57.1x, the per-operation DbContext shape).
 
 ### Operation comparison (latency [ratio] and memory [relative to baseline]; colors follow the six percentage bands via MathJax)
