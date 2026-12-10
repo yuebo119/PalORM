@@ -65,6 +65,8 @@
 | `platform-diff.cs` | CFG-3 平台差异对账：比对 Windows 与 Linux 两份 TUnit 报告的用例 ID 集合；非空差异列方向与 ID、附原因字段 | nightly windows lane |
 | `fuzz-promote.cs` | FUZ-6 失败固化：把 fuzz 语料（`artifacts/fuzz-corpus/*.txt`）或失败样本（`artifacts/fuzz-failures-*.txt`）转成可粘贴的 `[Test]` 草稿（含去重种子集与零差异断言），人工确认后并入固定集 | 夜间 fuzz 发现差异后 |
 | `probe-pgvector.cs` | pgvector 向量门核对清单（在有扩展的 PG 库上验证 Raw 配方六项形态；无扩展时退出 2） | 向量场景变更 |
+| `probe-bulk-binding.cs` | SQLite 行预编译批量插入「委托间接层 vs 内联赋值」每行成本探针（`--rows --rounds` 可参数化；V01 归档） | 批量绑定层归因复现 |
+| `probe-lock.cs` | `HasUsableTransaction` 的 lock vs volatile 快路径成本探针（`--iterations --rounds` 可参数化；V01 归档） | 会话租约快路径评估 |
 
 ## 发布
 
