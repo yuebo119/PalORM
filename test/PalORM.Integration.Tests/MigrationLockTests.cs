@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using PalORM.MySql;
 using PalORM.PostgreSql;
 using PalORM.Testing;
@@ -266,5 +267,92 @@ public sealed class MigrationLockTests
         await transaction.CommitAsync();
         await Assert.That(result.Tables.Count).IsGreaterThan(0);
         await Assert.That(result.RolledBack).IsFalse();
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PostgreSql_MigrationLock_SecondReleaseThrows()
+    {
+        string cs = TestEnvironment.ResolvePostgreSqlConnectionString() + ";Pooling=false";
+        await using var connection = PostgreSqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+        await connection.OpenAsync();
+        string key = PostgreSqlProvider.GetMigrationLockKey(connection);
+        await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
+            connection, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+        await PostgreSqlProvider.ReleaseMigrationLockAsync(connection, null, key, default);
+        // 二次释放：本会话已不持有，pg_advisory_unlock 返回 false → 抛出。
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await PostgreSqlProvider.ReleaseMigrationLockAsync(connection, null, key, default));
+        await Assert.That(error!.Message.Contains("does not hold", StringComparison.Ordinal)).IsTrue();
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_MigrationLock_SecondReleaseThrows()
+    {
+        string cs = TestEnvironment.ResolveMySqlConnectionString() + ";Pooling=false";
+        await using var connection = MySqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+        await connection.OpenAsync();
+        string key = MySqlProvider.GetMigrationLockKey(connection);
+        await Assert.That(await MySqlProvider.TryAcquireMigrationLockAsync(
+            connection, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+        await MySqlProvider.ReleaseMigrationLockAsync(connection, null, key, default);
+        // 二次释放：RELEASE_LOCK 返回 NULL（锁不存在）→ 抛出。
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await MySqlProvider.ReleaseMigrationLockAsync(connection, null, key, default));
+        await Assert.That(error!.Message.Contains("did not release", StringComparison.Ordinal)).IsTrue();
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PostgreSql_MigrationLock_LogsWhenWaitExceedsOneSecond()
+    {
+        string cs = TestEnvironment.ResolvePostgreSqlConnectionString();
+        await using var holder = PostgreSqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
+        await holder.OpenAsync();
+        string key = PostgreSqlProvider.GetMigrationLockKey(holder);
+        await Assert.That(await PostgreSqlProvider.TryAcquireMigrationLockAsync(
+            holder, null, key, TimeSpan.FromSeconds(5), default)).IsTrue();
+        var logs = new CapturingLoggerFactory();
+        await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(new DbOptions
+        {
+            ConnectionString = cs,
+            MigrationLockTimeout = TimeSpan.FromSeconds(10),
+            LoggerFactory = logs,
+        });
+        Task release = Task.Run(async () =>
+        {
+            await Task.Delay(1200).ConfigureAwait(false);
+            await PostgreSqlProvider.ReleaseMigrationLockAsync(holder, null, key, default).ConfigureAwait(false);
+        });
+        await db.MigrateAsync();
+        await release;
+        // 等待 1.2s 超过 1s 阈值：升级为 Information 的可归因信号。
+        await Assert.That(logs.Messages.Any(
+            m => m.Contains("Acquired migration lock", StringComparison.Ordinal))).IsTrue();
+    }
+
+    /// <summary>捕获日志消息的 ILoggerFactory——不依赖具体日志实现包，验证 Core 的可观测性分支。</summary>
+    private sealed class CapturingLoggerFactory : ILoggerFactory
+    {
+        internal List<string> Messages { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) => new CapturingLogger(this);
+
+        public void AddProvider(ILoggerProvider provider) { }
+
+        public void Dispose() { }
+
+        private sealed class CapturingLogger(CapturingLoggerFactory owner) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+                Func<TState, Exception?, string> formatter)
+                => owner.Messages.Add(formatter(state, exception));
+        }
     }
 }

@@ -163,7 +163,10 @@ public interface IDbProvider
 
     /// <summary>迁移锁键。默认空串；实现方返回能区分目标库的稳定键。
     /// <para>MySQL 的 <c>GET_LOCK</c> 命名空间是<b>服务器级</b>，不同库必须用不同键，
-    /// 否则同实例上的两个库会互相阻塞；PostgreSQL advisory lock 本身库级隔离，键只需恒定。</para></summary>
+    /// 否则同实例上的两个库会互相阻塞；PostgreSQL advisory lock 本身库级隔离，键只需恒定。</para>
+    /// <para><b>跨版本契约</b>：键格式一旦发布必须保持不可变——不同 PalORM 版本的实例只有
+    /// 生成相同键才能互斥；变更格式须启用新前缀并保留旧格式的获取路径，否则滚动发布期间
+    /// 新旧实例会同时迁移。</para></summary>
     static virtual string GetMigrationLockKey(DbConnection connection) => string.Empty;
 
     /// <summary>尝试获取迁移锁（2026-12-10）。返回 false 表示在 <paramref name="timeout"/> 内未获取；
