@@ -1175,6 +1175,11 @@ static (int Code, string Output) RunCaptureWithCode(string fileName, string argu
         StandardOutputEncoding = Encoding.UTF8,
         StandardErrorEncoding = Encoding.UTF8,
     };
+    // git hook 会设置绝对路径 GIT_DIR（worktree 场景为 .git/worktrees/<name>），该变量优先级高于
+    // `git -C .ai`，会让双仓验存退化成"只查主仓"并误报假红。仓库目标由 cwd/-C 表达，环境变量一律清除。
+    if (string.Equals(Path.GetFileNameWithoutExtension(fileName), "git", StringComparison.OrdinalIgnoreCase))
+        foreach (var gitEnv in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES" })
+            psi.Environment.Remove(gitEnv);
     using var p = Process.Start(psi)!;
     var output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
     p.WaitForExit();

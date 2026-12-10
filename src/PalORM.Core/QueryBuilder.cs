@@ -2493,8 +2493,8 @@ internal readonly record struct QueryBuilderContext<T>(
     Func<DbConnection, bool, ValueTask>? ReadConnReturner = null,
     ReusableQuerySlot? QuerySlot = null) where T : class, new();
 
-/// <summary>F2a（2026-11-06）：BuildSql 命中必走的「表名限定列清单」缓存，迁自
-/// <c>DataSessionCache.QualifiedSelectColumnsCache</c> 的 (Type, SqlDialect) 字典。
+/// <summary>F2a（2026-11-06）：BuildSql 命中必走的「表名限定列清单」缓存；F2a 之前由
+/// 会话级 <c>DataSessionCache</c> 内按 (Type, SqlDialect) 键的 ConcurrentDictionary 承载。
 /// <para><b>形态</b>：按 T 闭式分片的定长数组（3 方言值直接作索引），命中路径 =
 /// 一次数组读 + 一次不可变槽引用读 + 一次 Volatile.Read，零哈希、零键元组装箱、零
 /// ConcurrentDictionary 桶同步。泛型按 T 天然隔离不同实体，方言由数组下标隔离。</para>

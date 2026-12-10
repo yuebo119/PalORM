@@ -2741,6 +2741,17 @@ public partial class DataSession<TProvider>
             pool[rowBase + c].Value = scratch.Parameters[c].Value;
     }
 
+    /// <summary>MySQL-9：ODKU 单批行数上限——探针二十实测 1000 行/批比 5000 行快
+    /// 1.13~1.22× 且 SQL 文本 -82%；低于 ODKU 不再改善（500 行 204.5ms vs 1000 行 197.1ms，
+    /// 批数增加反超收益）。非 MySQL 方言不用此值（PG ON CONFLICT/SQLite 维持上限）。</summary>
+    private const int MySqlOdkuMaxRowsPerBatch = 1000;
+
+    /// <summary>PG ON CONFLICT 单批行数上限（2026-10-02）：时延对批宽不敏感，分配随批宽线性增长——
+    /// 参数池按"本调用最大批"建，5000 行批宽下 2000 行即 1 万个参数对象、2 万行 2.5 万个。
+    /// PerfHub UpsertBatch/PG 同批对照：产品（5000）对 ADO 地板（1000）时延 1.01×/1.02×、
+    /// 分配 4.31MB 对 2.79MB（2000 行）、19.77MB 对 12.41MB（2 万行）。</summary>
+    private const int PostgreSqlMaxRowsPerUpsertBatch = 1000;
+
     /// <summary>多行 UPSERT 分批执行——PG/SQLite 走 ON CONFLICT (...) DO UPDATE SET c=excluded.c，
     /// MySQL 走 ON DUPLICATE KEY UPDATE c=VALUES(c)（与单行 upsert 的既有 SQL 形态一致）。
     /// <para><b>批次上限</b>：每语句参数总数按方言取上限（SQLite 999 保守值——32766 大值
@@ -2754,17 +2765,6 @@ public partial class DataSession<TProvider>
     /// 变成明确失败。需要确定性 last-wins 时请先按主键去重再调用。</para>
     /// <para><b>返回值</b>：与原实现一致，返回处理的行数（不依赖驱动的 affectedRows——
     /// MySQL ON DUPLICATE KEY 的 affectedRows 对 insert/update 取值不同，不可比）。</para></summary>
-    /// <summary>MySQL-9：ODKU 单批行数上限——探针二十实测 1000 行/批比 5000 行快
-    /// 1.13~1.22× 且 SQL 文本 -82%；低于 ODKU 不再改善（500 行 204.5ms vs 1000 行 197.1ms，
-    /// 批数增加反超收益）。非 MySQL 方言不用此值（PG ON CONFLICT/SQLite 维持上限）。</summary>
-    private const int MySqlOdkuMaxRowsPerBatch = 1000;
-
-    /// <summary>PG ON CONFLICT 单批行数上限（2026-10-02）：时延对批宽不敏感，分配随批宽线性增长——
-    /// 参数池按"本调用最大批"建，5000 行批宽下 2000 行即 1 万个参数对象、2 万行 2.5 万个。
-    /// PerfHub UpsertBatch/PG 同批对照：产品（5000）对 ADO 地板（1000）时延 1.01×/1.02×、
-    /// 分配 4.31MB 对 2.79MB（2000 行）、19.77MB 对 12.41MB（2 万行）。</summary>
-    private const int PostgreSqlMaxRowsPerUpsertBatch = 1000;
-
     private async Task<long> BatchUpsertAsync<T>(
         DbTransaction transaction,
         IReadOnlyList<T> entities,
