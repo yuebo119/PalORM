@@ -95,6 +95,8 @@ public sealed class SqliteProvider : IDbProvider
     /// 原生 bundle 由 <see cref="InitializeSqliteNativeBundle"/>（ModuleInitializer）保证就绪。</summary>
     public static DbConnection CreateConnection(string connectionString, DbOptions options)
     {
+        // V03（2026-12-10）：null 连接串统一按参数异常（与两方言 Provider 同口径）
+        ArgumentNullException.ThrowIfNull(connectionString);
         ArgumentNullException.ThrowIfNull(options);
         // v5.6：池参数在此被忽略，不再抛 NotSupportedException。
         //
@@ -338,15 +340,21 @@ public sealed class SqliteProvider : IDbProvider
             var builder = new SqliteConnectionStringBuilder(connectionString);
             string dataSource = builder.DataSource ?? string.Empty;
             // H23（2026-12-03）：识别 file: URI 的 mode=ro / mode=memory 参数
+            // V03（2026-12-10）：file::memory:?cache=shared 是 SQLite 官方共享内存库写法——探针实测
+            // Microsoft.Data.Sqlite 把 DataSource 保留为整个 URI（Mode 仍是 ReadWriteCreate），
+            // 原判定只看 mode=memory 参数，此形态被当文件库（对内存库执行 WAL/mmap PRAGMA 且判可池化）。
             bool uriMemory = false;
             bool uriReadOnly = false;
             if (dataSource.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
             {
                 int q = dataSource.IndexOf('?', StringComparison.Ordinal);
+                ReadOnlySpan<char> path = q >= 0 ? dataSource.AsSpan(0, q) : dataSource.AsSpan();
+                // 去掉 file: 前缀后的主体恰为 :memory:（file::memory: 与 file::memory:?cache=shared 两形态）
+                uriMemory = path["file:".Length..].Equals(":memory:", StringComparison.OrdinalIgnoreCase);
                 if (q >= 0)
                 {
                     ReadOnlySpan<char> query = dataSource.AsSpan(q + 1);
-                    uriMemory = query.Contains("mode=memory", StringComparison.OrdinalIgnoreCase);
+                    uriMemory |= query.Contains("mode=memory", StringComparison.OrdinalIgnoreCase);
                     uriReadOnly = query.Contains("mode=ro", StringComparison.OrdinalIgnoreCase)
                         && !query.Contains("mode=rw", StringComparison.OrdinalIgnoreCase);
                 }

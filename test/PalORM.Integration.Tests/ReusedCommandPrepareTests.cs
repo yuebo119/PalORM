@@ -15,8 +15,10 @@ internal sealed partial class PrepareProbeRow
 [Projection]
 internal sealed class GlobalStatusRow
 {
-    public string VariableName { get; set; } = "";
-    public string VariableValue { get; set; } = "";
+    // G09（P1-23，2026-12-10）：投影列序校验生效后必须声明列名——SHOW GLOBAL STATUS 的两列是
+    // Variable_name / Value，与属性名不同（ADR-A 契约：SELECT 列序 = 声明序，按 [Column] 映射）。
+    [Column("Variable_name")] public string VariableName { get; set; } = "";
+    [Column("Value")] public string VariableValue { get; set; } = "";
 }
 
 /// <summary>MySQL 复用命令晋升后的服务端预编译：同形态第 3 次操作触发一次

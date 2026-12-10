@@ -115,6 +115,8 @@ public sealed class MySqlProvider : IDbProvider
             + "拆分会把 ITM-612 的'单点覆盖口径'打散到多处，反而增加漂移风险。")]
     public static DbConnection CreateConnection(string connectionString, DbOptions options)
     {
+        // V03（2026-12-10）：null 连接串此前落到指纹计算才失败（NRE 而非参数异常）
+        ArgumentNullException.ThrowIfNull(connectionString);
         ArgumentNullException.ThrowIfNull(options);
         // MySQL-6（2026-09-27，PG-6 同构移植）：改写结果按全部输入缓存——本方法输入只有
         // (连接串, 4 个 options 池参数字段)（旋钮清单只读 MaxPoolSize/MinPoolSize/
@@ -317,11 +319,19 @@ public sealed class MySqlProvider : IDbProvider
     public static bool IsDuplicateSchemaObject(Exception exception)
         => exception is MySqlException { ErrorCode: MySqlErrorCode.DuplicateKeyName };
 
-    /// <summary>1062 Duplicate entry——唯一约束冲突。
-    /// R4（v6.0）：对统一翻译异常幂等（UniqueConstraintViolationException 的 Inner 为 1062）。</summary>
+    /// <summary>1062 Duplicate entry——唯一约束冲突；1169/1586 是同一语义的另两条服务端错误码
+    /// （1169 无索引名、1586 带索引名）。
+    /// R4（v6.0）：对统一翻译异常幂等（UniqueConstraintViolationException 的 Inner 为 1062）。
+    /// V03（2026-12-10）：补 1169/1586——复合唯一键与命名索引冲突此前不被识别为唯一冲突，
+    /// 落入通用失败分支（重试/错误分类失准）。</summary>
     public static bool IsUniqueViolation(Exception exception)
         => exception is UniqueConstraintViolationException
-            or MySqlException { ErrorCode: MySqlErrorCode.DuplicateKeyEntry };
+            or MySqlException
+            {
+                ErrorCode: MySqlErrorCode.DuplicateKeyEntry
+                    or MySqlErrorCode.DuplicateUnique
+                    or MySqlErrorCode.DuplicateEntryWithKeyName
+            };
 
     /// <summary>用 SHOW COLUMNS 查询列信息(表名/库名经反引号引用内联),列名位于结果集序号 0。</summary>
     public static int ConfigureSchemaCommand(DbCommand command, string tableName, string? schema = null)

@@ -234,7 +234,8 @@ public sealed class PostgreSqlIntegrationTests
             Exception? ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
                 await db.BulkMergeAsync(rows));
 
-            await Assert.That(ex!.Message).Contains("NULL primary key");
+            // F13（eb515871）：RETURNING 回填对非正主键的定向错误文案为 "non-positive primary key"
+            await Assert.That(ex!.Message).Contains("non-positive primary key");
             await Assert.That(rows.All(static r => r.Id == 0L)).IsTrue();
         }
         finally

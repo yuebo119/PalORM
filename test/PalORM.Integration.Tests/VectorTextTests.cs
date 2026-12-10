@@ -52,6 +52,16 @@ public sealed class VectorTextTests
     }
 
     [Test]
+    public async Task TryParse_HugeDim_ReturnsFalseWithoutOverflow()
+    {
+        // V03（2026-12-10）锁定测试：expectedDim * 2 在 int 上限附近溢出为负值，长度前置校验
+        // 失真后落到 new float[expectedDim] 的 OOM。修复后按 long 比较直接返回 false。
+        // 修复前本用例以 OutOfMemoryException 结束（进程级风险），故用短文本 + int.MaxValue 形态。
+        await Assert.That(VectorText.TryParse("[0.1]", int.MaxValue, out _)).IsFalse();
+        await Assert.That(VectorText.TryParse("[0.1]", int.MaxValue / 2 + 1, out _)).IsFalse();
+    }
+
+    [Test]
     public async Task Of_TryParse_RoundTripsLongVector()
     {
         float[] source = [.. Enumerable.Range(0, 1536).Select(i => i * 0.001f)];

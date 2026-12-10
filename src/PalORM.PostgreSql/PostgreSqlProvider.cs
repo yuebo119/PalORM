@@ -126,6 +126,8 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// 脱离 ITM-643）。</para></summary>
     public static DbConnection CreateConnection(string connectionString, DbOptions options)
     {
+        // V03（2026-12-10）：null 连接串此前落到后续 builder 解析才失败（NRE 而非参数异常）
+        ArgumentNullException.ThrowIfNull(connectionString);
         ArgumentNullException.ThrowIfNull(options);        // PG-6（2026-09-27）：改写结果按全部输入缓存——本方法的输入只有 (连接串, 4 个
         // options 池参数字段)（旋钮清单只读 options.MaxPoolSize/MinPoolSize/
         // PoolIdleTimeoutSeconds/PoolLifetimeMinutes，其余为常量）。实测（探针十二）
@@ -514,10 +516,10 @@ public sealed class PostgreSqlProvider : IDbProvider
             case double: parameter.DbType = System.Data.DbType.Double; break;
             case short: parameter.DbType = System.Data.DbType.Int16; break;
             case byte: parameter.DbType = System.Data.DbType.Byte; break;
-            case sbyte: parameter.DbType = System.Data.DbType.SByte; break;
-            case ushort: parameter.DbType = System.Data.DbType.UInt16; break;
-            case uint: parameter.DbType = System.Data.DbType.UInt32; break;
-            case ulong: parameter.DbType = System.Data.DbType.UInt64; break;
+            // V03（2026-12-10）：删除 sbyte/ushort/uint/ulong 的 DbType 映射——探针实测 Npgsql 11 对
+            // 这四个 DbType 的 NpgsqlDbType 均为 Unknown（DbType 设置只改属性读回值、不产生有效映射），
+            // 且 Npgsql 无无符号整型参数支持：执行期由驱动报错与不设映射等价。实体侧 uint 列已由
+            // PALORM016 在生成期拒绝，保留这些 case 只会让调用方误以为映射有效。
             case float: parameter.DbType = System.Data.DbType.Single; break;
             case char: parameter.DbType = System.Data.DbType.String; break;
             case DateTimeOffset: parameter.DbType = System.Data.DbType.DateTimeOffset; break;

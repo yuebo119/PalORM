@@ -67,7 +67,9 @@ public static class VectorText
         values = [];
         ArgumentNullException.ThrowIfNull(text);
         // H22：最小长度前置校验（expectedDim 个至少 1 字符数字 + expectedDim-1 个逗号 + 2 个括号）
-        if (expectedDim <= 0 || text.Length < (expectedDim * 2) + 1 || text[0] != '[' || text[^1] != ']')
+        // V03（2026-12-10）：乘法改 long——expectedDim 接近 int.MaxValue 时 expectedDim * 2 溢出为负，
+        // 长度校验失真后落到 new float[expectedDim] 的 OOM（应返回 false）。
+        if (expectedDim <= 0 || text.Length < ((long)expectedDim * 2) + 1 || text[0] != '[' || text[^1] != ']')
             return false;
 
         ReadOnlySpan<char> body = text.AsSpan(1, text.Length - 2);
