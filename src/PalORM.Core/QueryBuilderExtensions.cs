@@ -1573,13 +1573,11 @@ public static class QueryBuilderExtensions
     /// <para><b>F03（2026-12-09，P1-01）</b>：原实现缺操作租约、读连接归还与查询拦截器——
     /// 并行读作用域内聚合泄漏池连接（不归还），并发聚合与 ToList 可撞 "already open DataReader"；
     /// 拦截器对聚合事件不可见。本方法现与 ToListAsync 同骨架（S01 统一模板落地后迁移）。</para></summary>
-    private static async ValueTask<object?> ExecuteAggregateScalarAsync<T>(
+    private static ValueTask<object?> ExecuteAggregateScalarAsync<T>(
         QueryBuilder<T> builder, string sql, string operation, CancellationToken ct)
         where T : class, new()
     {
         builder.ThrowIfUninitialized();
-        using SessionOperationState.SessionOperationLease operationLease =
-            builder._operationState.EnterReadOnly();
         // F06：Raw 子句的连接态标脏在执行期
         builder.MarkRawSqlStateUnknownIfNeeded();
         List<IQueryInterceptor> interceptors = builder._interceptors;
@@ -1588,39 +1586,62 @@ public static class QueryBuilderExtensions
             ? new QueryContext(sql, QueryBuilderShared.Materialize(parameters, builder._paramFactory), builder._sensitiveMasks)
             : default;
         long? swStart = interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
-        DbConnection? connection = null;
-        bool healthy = false;
-        try
+        ResilienceContext resilience = builder.CreateResilienceContext();
+        var hooks = new ExecutionTemplate.FailureHooks(builder._session, builder._readConnInvalidator, resilience);
+        // S01（2026-12-10）：统一编排模板（Aggregate 第四批）——租约/拦截器三段式/判死与
+        // 读连接失效由模板承担；连接获取与归还、命令构建、观测（ExecuteScalarObservedAsync
+        // 单点）留在策略内核。观测由 ExecuteScalarObservedAsync 负责，模板 localObservation 传 null。
+        return ExecutionTemplate.ExecuteEntryAsync<
+            AggregateEntryCore<T>, AggregateEntryState<T>, object?>(
+            builder._operationState, null,
+            new AggregateEntryState<T>(builder, sql, operation, parameters, resilience),
+            interceptors, context, localObservation: null, swStart, hooks, ct);
+    }
+
+    /// <summary>S01：Aggregate 策略点状态包（builder 引用 + SQL/操作名 + 参数 + 弹性上下文）。</summary>
+    private readonly record struct AggregateEntryState<T>(
+        QueryBuilder<T> Builder, string Sql, string Operation,
+        IReadOnlyList<ParameterBinding> Parameters,
+        ResilienceContext Resilience) where T : class, new();
+
+    /// <summary>S01：Aggregate 策略点——连接获取/归还、命令构建与观测执行
+    /// （与迁移前方法体逐行对应；模板承担租约与拦截器编排）。</summary>
+    private readonly struct AggregateEntryCore<T> :
+        IEntryCore<AggregateEntryState<T>, object?>
+        where T : class, new()
+    {
+        public static async ValueTask<object?> ExecuteAsync(
+            AggregateEntryState<T> s, CancellationToken ct)
         {
-            // H16（2026-12-03）同口径：OnBefore 与 1 次 OnAfter/OnError 严格配对（建连失败也走 OnError）
-            NotifyInterceptorsOnBefore(interceptors, context);
-            connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
-            await using DbCommand command = connection.CreateCommand();
-            command.Transaction = builder.GetActiveTransaction();
-            command.CommandText = sql;
-            command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout);
-            AddParameters(command, parameters, builder._paramFactory, builder._copyParameter);
-            QueryExecutionOptions options = ReferenceEquals(connection, builder._conn)
-                ? BuildExecutionOptions(builder, operation)
-                : BuildExecutionOptions(builder, operation) with { IsReadRoute = true };
-            object? result = await ExecuteScalarObservedAsync(command, builder, operation, options, ct).ConfigureAwait(false);
-            healthy = true;
-            NotifyInterceptorsOnAfter(interceptors, context, swStart, 0);
-            return result;
+            DbConnection? connection = null;
+            bool healthy = false;
+            try
+            {
+                connection = await s.Builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
+                await using DbCommand command = connection.CreateCommand();
+                command.Transaction = s.Builder.GetActiveTransaction();
+                command.CommandText = s.Sql;
+                command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(s.Builder._commandTimeout);
+                AddParameters(command, s.Parameters, s.Builder._paramFactory, s.Builder._copyParameter);
+                QueryExecutionOptions options = ReferenceEquals(connection, s.Builder._conn)
+                    ? BuildExecutionOptions(s.Builder, s.Operation)
+                    : BuildExecutionOptions(s.Builder, s.Operation) with { IsReadRoute = true };
+                object? result = await ExecuteScalarObservedAsync(
+                    command, s.Builder, s.Operation, options, ct).ConfigureAwait(false);
+                healthy = true;
+                return result;
+            }
+            finally
+            {
+                if (connection is not null && s.Builder._readConnReturner is not null)
+                    await s.Builder._readConnReturner(connection, healthy).ConfigureAwait(false);
+            }
         }
-        catch (Exception exception)
-        {
-            builder._session?.MarkConnectionPoisoned(exception);
-            if (builder._readConnInvalidator is not null && builder.GetResilience().IsTransient(exception))
-                await builder.InvalidateReadConnectionAsync().ConfigureAwait(false);
-            NotifyInterceptorsOnError(interceptors, context, exception);
-            throw;
-        }
-        finally
-        {
-            if (connection is not null && builder._readConnReturner is not null)
-                await builder._readConnReturner(connection, healthy).ConfigureAwait(false);
-        }
+
+        public static int RowCount(object? result) => 0;
+
+        public static System.Runtime.ExceptionServices.ExceptionDispatchInfo? PostCheck(
+            AggregateEntryState<T> state, object? result) => null;
     }
 
     /// <summary>与 DataSession.ConvertScalar 同语义（ITM-711 可空解包 + InvariantCulture）。

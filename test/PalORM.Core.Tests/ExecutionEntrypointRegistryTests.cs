@@ -22,7 +22,7 @@ public sealed class ExecutionEntrypointRegistryTests
         ("QueryBuilderExtensions.cs", "ExecuteQueryRowsAsync", "ExecutionTemplate.ExecuteEntryAsync"),
         ("QueryBuilderExtensions.cs", "ToPageEntryAsync", "EnterReadOnly"),
         ("QueryBuilderExtensions.cs", "ExecuteWriteCoreAsync", ".Enter("),
-        ("QueryBuilderExtensions.cs", "ExecuteAggregateScalarAsync", "EnterReadOnly"),
+        ("QueryBuilderExtensions.cs", "ExecuteAggregateScalarAsync", "ExecutionTemplate.ExecuteEntryAsync"),
     ];
 
     /// <summary>builder 公开终结符清单（反射抽取，与登记表双向对账）。</summary>
