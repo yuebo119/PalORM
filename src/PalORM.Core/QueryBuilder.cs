@@ -1112,12 +1112,6 @@ public struct QueryBuilder<T> where T : class, new()
     internal ValueTask InvalidateReadConnectionAsync()
         => _readConnInvalidator is null ? default : _readConnInvalidator();
 
-    /// <summary>归还并行读连接（ARCH-001，2026-09-23）：读操作执行完成后调用，把作用域内池连接
-    /// 交回空闲栈；读失败（<paramref name="healthy"/> 为 false）则丢弃（A1）。
-    /// 会话侧仅在并行读作用域内对池内连接生效，其余为空操作。</summary>
-    internal ValueTask ReleaseReadConnectionAsync(DbConnection connection, bool healthy)
-        => _readConnReturner is null ? default : _readConnReturner(connection, healthy);
-
     internal DbTransaction? GetActiveTransaction()
     {
         // ITM-524: 用户经 WithTransaction 显式绑定的事务若已释放，不得静默回退到

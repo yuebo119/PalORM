@@ -110,17 +110,6 @@ public static class TestEnvironment
             ?? throw new InvalidDataException(
                 $"{_settingsFileName}: ConnectionStrings.Sqlite is null (explicit JSON null).");
 
-    /// <summary>获取默认连接参数（超时/重试/池大小）。JSON 未配置时返回内置默认值。</summary>
-    public static DefaultsSection Defaults => Settings.Defaults ?? new DefaultsSection();
-
-    /// <summary>获取 PG 通知监听器默认配置。</summary>
-    public static NotificationSection Notification
-        => Settings.Notification ?? new NotificationSection();
-
-    /// <summary>获取 Scaffold CLI 默认命名空间。</summary>
-    public static string ScaffoldDefaultNamespace
-        => Settings.Scaffold?.DefaultNamespace ?? "Models";
-
     private static TestSettings Load()
     {
         string path = FindFileUpwards(_settingsFileName)
@@ -264,15 +253,6 @@ internal sealed class TestSettings
 {
     [JsonPropertyName("ConnectionStrings")]
     public ConnectionStringsSection ConnectionStrings { get; set; } = new();
-
-    [JsonPropertyName("Defaults")]
-    public DefaultsSection? Defaults { get; set; }
-
-    [JsonPropertyName("Notification")]
-    public NotificationSection? Notification { get; set; }
-
-    [JsonPropertyName("Scaffold")]
-    public ScaffoldSection? Scaffold { get; set; }
 }
 
 internal sealed class ConnectionStringsSection
@@ -285,44 +265,6 @@ internal sealed class ConnectionStringsSection
 
     [JsonPropertyName("Sqlite")]
     public string Sqlite { get; set; } = "Data Source=:memory:";
-}
-
-/// <summary>默认连接参数（来自 JSON 的 Defaults 段）。</summary>
-public sealed class DefaultsSection
-{
-    /// <summary>连接超时秒数（默认 15）。</summary>
-    [JsonPropertyName("ConnectionTimeoutSeconds")]
-    public int ConnectionTimeoutSeconds { get; set; } = 15;
-
-    /// <summary>命令超时秒数（默认 30）。</summary>
-    [JsonPropertyName("CommandTimeoutSeconds")]
-    public int CommandTimeoutSeconds { get; set; } = 30;
-
-    /// <summary>最大重试次数（默认 3）。</summary>
-    [JsonPropertyName("MaxRetries")]
-    public int MaxRetries { get; set; } = 3;
-
-    /// <summary>连接池最大连接数（默认 100）。</summary>
-    [JsonPropertyName("MaxPoolSize")]
-    public int MaxPoolSize { get; set; } = 100;
-}
-
-/// <summary>PG 通知监听器默认配置（来自 JSON 的 Notification 段）。</summary>
-public sealed class NotificationSection
-{
-    /// <summary>最大重连尝试次数（默认 5）。</summary>
-    [JsonPropertyName("ReconnectMaxAttempts")]
-    public int ReconnectMaxAttempts { get; set; } = 5;
-
-    /// <summary>重连基础退避秒数（默认 1，每次线性递增）。</summary>
-    [JsonPropertyName("ReconnectBaseDelaySeconds")]
-    public int ReconnectBaseDelaySeconds { get; set; } = 1;
-}
-
-internal sealed class ScaffoldSection
-{
-    [JsonPropertyName("DefaultNamespace")]
-    public string DefaultNamespace { get; set; } = "Models";
 }
 
 [JsonSourceGenerationOptions(
