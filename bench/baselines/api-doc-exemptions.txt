@@ -40,6 +40,10 @@ ResolveConnectionString
 ResolveReadConnectionString
 ValidateConnectionAsync
 ResetConnectionStateAsync
+ClearPool
+GetMigrationLockKey
+TryAcquireMigrationLockAsync
+ReleaseMigrationLockAsync
 GetLoggableValue
 GetName
 ToCommandTimeoutSeconds
