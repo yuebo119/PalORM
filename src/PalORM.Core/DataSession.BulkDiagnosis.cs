@@ -14,7 +14,7 @@ namespace PalORM;
 /// <para><b>与更新的同视角</b>：查询沿用会话默认过滤（软删 + 租户），与 <c>BulkUpdateAsync</c>
 /// 的 WHERE 语义逐条对应——更新会 0 行命中的键必为 <see cref="BulkUpdateConflictKind.Missing"/>。</para>
 /// </content>
-public partial class DataSession<TProvider>
+public sealed partial class DataSession<TProvider>
 {
     /// <summary>版本化批量更新的行级冲突诊断（ADR-P v2）。对每个输入键返回一条冲突记录：
     /// 行不可见（删除 / 已软删 / 跨租户）为 <see cref="BulkUpdateConflictKind.Missing"/>；

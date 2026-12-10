@@ -13,7 +13,7 @@ namespace PalORM;
 /// <para><b>单一定义点</b>：键集子查询由 <see cref="AppendJsonTableKeySetClause"/> 唯一构造，
 /// 读/删/类型化三族共用；<c>@ids</c> 参数名与键数无关，语句文本跨批恒定。</para>
 /// </content>
-public partial class DataSession<TProvider>
+public sealed partial class DataSession<TProvider>
 {
     /// <summary>JSON_TABLE COLUMNS 的列类型单点（与键形态绑定）：整型族统一 <c>BIGINT</c>
     ///（JSON 数值无宽度，<c>1</c> 与 <c>1L</c> 序列化逐字节相同，数值比较必然成立）；

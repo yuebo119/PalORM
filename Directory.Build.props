@@ -96,6 +96,11 @@
          （dotnet/roslyn#55860）。测试项目强制 false，src/ 发布包仍享受确定性构建。 -->
     <ContinuousIntegrationBuild>false</ContinuousIntegrationBuild>
     <!-- CS1591: 测试代码非公共 API 面，不强制 XML 文档（src/ 全域强制）。
+         CA2007: 测试代码不捕获同步上下文，对测试辅助方法要求 ConfigureAwait 无收益（src/ 仍启用）。
+         CA1062: 公开方法参数空检查——测试辅助方法由 nullable 注解与流分析保障，不逐方法抛 ArgumentNullException。
+         CA1031: 故障注入与负向用例需捕获任意异常类型做断言（src/ 仍为 error）。
+         S8969: 冗余 null-forgiving 算符（rule: Null-forgiving operators should not be redundant）——
+         测试夹具惯用 `!` 消除流分析，逐处消除的收益低于噪声。
          CS0618: A1 退役接口（IQueryInterceptor/AuditInterceptor/DbOptions.Interceptors）自 7.2.0
          标 Obsolete、v9 删除；约 20 个测试文件仍在验证其既有行为，逐文件 pragma 噪声大于收益。
          继承义务：v9 删除接口时移除本项与对应测试。发布包（src/）不豁免，包内警告仍阻断。 -->

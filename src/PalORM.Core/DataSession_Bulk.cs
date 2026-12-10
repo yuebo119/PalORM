@@ -3,8 +3,11 @@ using System.Text;
 
 namespace PalORM;
 
-// Bulk operations (partial class — 从 DataSession.cs 拆分)
-public partial class DataSession<TProvider>
+// 命名说明：本文件刻意保留 DataSession_Bulk.cs 文件名（非 DataSession.Bulk.cs）。
+// 下划线不是疏忽：5 个门禁耦合点、20 处路径字面量硬编码此名——architecture-guard 白名单、
+// gate-check G31、verify-ai-system V17 探针、sibling-map 轴 C、mutation-rules.json 12 条锚点。
+// 改名前必须同步上述全部引用并自跑这 5 段门禁，否则会变红或静默空转（2026-12-10 评估）。
+public sealed partial class DataSession<TProvider>
 {
 
     /// <summary>S6：批量插入的方言推荐批宽——PG 的 <c>batchSize</c> 是每次 COPY 会话的行数
