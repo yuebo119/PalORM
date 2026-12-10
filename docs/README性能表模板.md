@@ -23,9 +23,9 @@
 
 ## 📊 性能
 
-> **测试环境**：AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 11 GA（历史批次采集环境；`net10.0` 分支未重录性能数据，跨运行时绝对值不可比）· SQLite 临时文件库（WAL + 2 MB cache + mmap，7.2.0 起默认）· PostgreSQL 18.6 / MySQL 8.4.11 本机容器。
+> **测试环境**：AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 10.0.15 · SQLite 临时文件库（WAL + 2 MB cache + mmap，7.2.0 起默认）· PostgreSQL 18.6 / MySQL 8.4.11 本机容器。
 >
-> **数据来源**：9 组同批同轮采集，2026-12-09（第二轮），批次 `crossbench-20261209-094205.json`（783/783 测量点，缺 0）。9 组为 PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb 与 ADO.NET 手写 SQL（基准），各用生态惯用写法。完整报告见 [perf-report-20261209-100403.md](../bench/reports/perf-report-20261209-100403.md)。
+> **数据来源**：9 组同批同轮采集，2026-12-10，批次 `crossbench-20261210-160516.json`（1566 条测量，两遍反序）。9 组为 PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb 与 ADO.NET 手写 SQL（基准），各用生态惯用写法。完整报告见 [perf-report-20261210-162903.md](../bench/reports/perf-report-20261210-162903.md)。
 
 ### 总览
 
@@ -34,17 +34,17 @@
 | 组 | 胜场 /87 | 时延中位比 | 内存中位比 |
 |---|---:|---:|---:|
 | ADO | — | 1.00 | 1.00 |
-| PalORM | 29 | 1.00 | 1.00 |
-| Dapper.AOT | 6 | 1.07 | 1.16 |
-| RepoDb | 4 | 1.14 | 1.46 |
-| EF Core | 8 | 3.04 | 8.71 |
-| Dapper | 2 | 1.10 | 1.66 |
-| FreeSql | 0 | 1.52 | 2.02 |
-| linq2db | 5 | 1.16 | 2.12 |
-| SqlSugar | 1 | 1.51 | 3.44 |
+| PalORM | 27 | 1.01 | 1.00 |
+| Dapper.AOT | 7 | 1.08 | 1.16 |
+| RepoDb | 2 | 1.14 | 1.46 |
+| EF Core | 8 | 3.03 | 8.69 |
+| Dapper | 5 | 1.12 | 1.69 |
+| FreeSql | 0 | 1.46 | 2.02 |
+| linq2db | 7 | 1.19 | 2.12 |
+| SqlSugar | 1 | 1.56 | 3.39 |
 
-- **PalORM**：胜场 29/87（33%），时延中位比 **1.00**，内存中位比 **1.00**；单行读写与批量写与 ADO 地板持平（批量删除 0.97 至 1.16 倍、内存 0.53 倍），无 1.5 倍以上劣化格。
-- **最大离群**：SqlSugar UpsertBatch（SQLite 123.6 倍、114.1 倍）、EF Core UpsertBatch（SQLite 57.1 倍，每操作 DbContext 形态）。
+- **PalORM**：胜场 27/87（31%），时延中位比 **1.01**，内存中位比 **1.00**；单行读写与批量写与 ADO 地板持平（批量删除 0.39 至 1.01 倍、内存 0.10 倍），最差格 MySQL/QueryAll/20000 为 1.77 倍。
+- **最大离群**：SqlSugar UpsertBatch（SQLite 124.7 倍、116.1 倍）、EF Core UpsertBatch（SQLite 58.2 倍，每操作 DbContext 形态）。
 
 ### 操作对照（时延 [倍数] 与内存 [相对基准]，颜色同百分比六档）
 
