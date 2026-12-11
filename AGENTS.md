@@ -14,8 +14,8 @@
 | 事实 | 影响 |
 |---|---|
 | 运行时与测试项目统一 `net10.0` 单目标（`Directory.Build.props`；SourceGen 分析器按 Roslyn 要求为 `netstandard2.0`） | 不加多目标、不降 net8/net9；同一包在 net10 与 net11 运行时均可用，net11 靠向上兼容 |
-| 版本真源 `Directory.Build.props`（当前 7.4.0） | 不手改其他位置的版本字面量；发版按 `docs/发布规范.md` §1.3 完成三方一致扫描 |
-| `PackageValidationBaselineVersion` 保持前一发布版（当前 7.4.0，不随版本升） | 跟升会让 ApiCompat 拿自己比自己，破坏性变更假绿 |
+| 版本真源 `Directory.Build.props`（当前 7.6.0） | 不手改其他位置的版本字面量；发版按 `docs/发布规范.md` §1.3 完成三方一致扫描 |
+| `PackageValidationBaselineVersion` 保持前一发布版（当前 7.6.0，发版提交不跟升，发版后收口推进） | 跟升会让 ApiCompat 拿自己比自己，破坏性变更假绿 |
 | `.ai/` 是独立嵌套 git 仓库 | 主仓 `git status` 看不到它的改动；改 `.ai/` 须在 `.ai` 内单独提交 |
 | dev push 不触发 CI（`ci.yml` 的 push 只监听 main） | 验证 dev 用 `gh workflow run Verify --ref dev`（`verify.yml` 支持 workflow_dispatch）；PR 到 dev/main 才自动跑 |
 | 隔离任务用 git worktree 原生 | `git worktree add` / `remove` / `prune`，不用目录副本或工具封装 |
