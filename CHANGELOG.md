@@ -3,7 +3,7 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
-## [未发布]
+## [7.6.0] - 2026-12-11
 
 迁移锁：`MigrateAsync` 在 DDL 执行期间持有数据库级命名锁，多实例/多测试并发迁移由串行化取代竞态兜底。
 
