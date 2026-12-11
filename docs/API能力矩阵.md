@@ -21,7 +21,7 @@
 | 能力 | 约束 | 说明 |
 |---|---|---|
 | `QueryBuilder.ToPageAsync` 键集分页 | 与预配置 `OrderBy` 互斥；`lastValue` 0 值的首页歧义用可空重载区分 | `InvalidOperationException` 在入口 |
-| `WithCache` | 有界缓存，超容量先剔过期、仍满则拒绝写入（非 LRU） | `DbOptions.QueryCache` 可注入 |
+| `WithCache` | 有界缓存，超容量先剔过期、仍满则拒绝写入（非 LRU）；事务内与 `ForRead()` 查询不读写共享缓存（7.5.0） | `DbOptions.QueryCache` 可注入 |
 | `WithTracing` / `WithMetrics` | 仅按查询开启，无全局开关 | 全局埋点走 `AddInterceptor` 或 OTel 订阅；见 API 参考 |
 | `BulkDeleteAsync<T>(IReadOnlyList<object>)` | 值类型主键逐键装箱 | 优先泛型重载 `BulkDeleteAsync<T, TKey>` |
 | `UpdateColumnsAsync` | 只按主键定位；并发令牌实体走版本化路径 | 条件更新用 `Set(...).ExecuteUpdateAsync()` |

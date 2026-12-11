@@ -1,8 +1,12 @@
 namespace PalORM.Core.Tests;
 
 /// <summary>S04（2026-12-10）：形状缓存与格式化缓存的容量行为——满员拒写不失败、
-/// 拒绝可观测（计数）、Clear 后归零。两个缓存都是进程级，本组串行执行并在用后清空。</summary>
-[NotInParallel("ShapeCacheCapacity")]
+/// 拒绝可观测（计数）、Clear 后归零。两个缓存都是进程级，本组串行执行并在用后清空。
+/// <para>2026-12-11：NotInParallel key 统一为 "SqlShapeCache"——原独立 key 允许与
+/// FirstSingleLimitLiteralTests/SqlShapeCacheGrowthTests 并行，本类的 Clear() 会在
+/// 对方断言前清空共享缓存（Core 套件偶发 1 红，实测复现于
+/// LiteralTakeValues_OccupyDistinctCacheEntries）。</para></summary>
+[NotInParallel("SqlShapeCache")]
 public sealed class ShapeCacheCapacityTests
 {
     private static readonly SqlShapeCache.ShapeFields Fields = new(

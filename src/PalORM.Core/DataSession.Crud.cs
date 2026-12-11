@@ -1997,13 +1997,7 @@ public sealed partial class DataSession<TProvider>
         if (keys.Count == 0)
             return new ValueTask<List<T>>(new List<T>());
         if (!typeof(TKey).IsValueType)
-        {
-            for (int i = 0; i < keys.Count; i++)
-            {
-                if (keys[i] is null)
-                    throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-            }
-        }
+            KeyCollectionGuard.ThrowIfContainsNull(keys);
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
 
@@ -2051,13 +2045,7 @@ public sealed partial class DataSession<TProvider>
         {
             return new ValueTask<List<T>>(new List<T>());
         }
-        for (int i = 0; i < keys.Count; i++)
-        {
-            if (keys[i] is null)
-            {
-                throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-            }
-        }
+        KeyCollectionGuard.ThrowIfContainsNull(keys);
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
         return GetByKeyManyEntryAsync<T>(keys, ct);
@@ -2121,8 +2109,9 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
         where TKey : notnull
     {
-        // M9（2026-12-03）：超大键集按 UnnestArraysMaxRowsPerBatch 分批，避免单条 JSON/数组参数过大
-        const int maxPerBatch = 20_000;
+        // M9（2026-12-03）：超大键集按 KeySetBatchMaxRows 分批（M3：独立于 UNNEST 数组形态批宽），
+        // 避免单条 JSON/数组参数过大
+        const int maxPerBatch = SqlLimits.KeySetBatchMaxRows;
         if (keys.Count <= maxPerBatch)
         {
             await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
@@ -2197,7 +2186,7 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
         where TKey : notnull
     {
-        const int maxPerBatch = 20_000;
+        const int maxPerBatch = SqlLimits.KeySetBatchMaxRows;
         if (keys.Count <= maxPerBatch)
         {
             TKey[] keyArray = keys is TKey[] direct ? direct : [.. keys];
@@ -2324,7 +2313,7 @@ public sealed partial class DataSession<TProvider>
             Func<object, object?>? convertKey = info.Crud.ConvertDeleteKey;
 
             // ① SQLite：json_each 单参数（键形态与引擎能力双门控，见 UseJsonEachReadForm）
-            const int maxPerBatch = 20_000;
+            const int maxPerBatch = SqlLimits.KeySetBatchMaxRows;
             if (await UseJsonEachReadForm<T>(info, keys, token).ConfigureAwait(false))
             {
                 string jsonEachSql = GetGetByKeyManySql<T>(info, jsonEachForm: true);

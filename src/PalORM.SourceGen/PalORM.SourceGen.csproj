@@ -47,10 +47,4 @@
          消费侧设 <PalORMAutoTagging>true</PalORMAutoTagging> 后自动注入 Interceptors 配置 -->
     <None Include="buildTransitive\**\*.targets" Pack="true" PackagePath="buildTransitive" />
   </ItemGroup>
-
-  <!-- SourceLink：PrivateAssets=all。SourceGen 跑在 netstandard2.0+Roslyn 分析器上下文，
-       SourceLink 是 build-time target 包（不进 analyzer load 路径），无 RS1036 风险。 -->
-  <ItemGroup>
-    <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
-  </ItemGroup>
 </Project>

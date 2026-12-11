@@ -3,6 +3,24 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [7.6.0] - 2026-12-11
+
+迁移锁：`MigrateAsync` 在 DDL 执行期间持有数据库级命名锁，多实例/多测试并发迁移由串行化取代竞态兜底。
+
+### 新增
+
+- **迁移锁（`DbOptions.EnableMigrationLock`，默认开启）**：`MigrateAsync` / `MigrateWithResultAsync` 在执行迁移 DDL 期间持有连接级命名锁，防止并发迁移撞元数据锁（MySQL 1213 死锁）与交错建表。PostgreSQL 用两级 `pg_try_advisory_lock`（classid 固定魔数 + `hashtext(current_database())`，库级隔离，100ms 轮询响应取消）；MySQL 用 `GET_LOCK('palorm:migrate:{database}')`（服务器级命名空间，键含库名，超时由服务端控制）；SQLite 无跨进程锁原语，Provider 声明不支持时自动跳过。锁在物理连接断开时由服务端回收。
+  - **覆盖范围**：建表/索引 DDL 与迁移后漂移检测。`ANALYZE` / `PRAGMA optimize` 在锁外执行，大表统计采样不阻塞其他实例的迁移。锁只覆盖 `MigrateAsync` 自身的 DDL，并发手工 DDL（`ExecuteAsync("ALTER ...")`）需要外部协调；与 Flyway/Liquibase 等外部迁移工具的锁键不同、互不感知，共存时由外部工具负责串行化。
+  - **事务内迁移**：调用方已有事务时锁命令挂在该事务上（Npgsql 拒绝事务内执行未挂事务的命令），DDL 复用同一事务；advisory lock / `GET_LOCK` 本身不受事务回滚影响。
+  - **超时语义**：MySQL 的锁等待由服务端 `GET_LOCK` 控制，驱动 `CommandTimeout` 自动设为服务端超时 +5 秒（默认 30 秒下限），避免用户拿到驱动通用超时而非 `MigrationLockTimeoutException`；PG 的轮询单次查询设 30 秒上限。
+  - **启动迁移的部署建议**：并发部署时后启动实例会在超时后抛 `MigrationLockTimeoutException`（此时 DDL 未执行，重试安全）。启动路径应捕获该异常并重试，或在编排层把迁移拆成独立步骤先行执行（EF Core 9+ 官方文档同样推荐高可用场景使用独立迁移步骤）。
+- **`DbOptions.MigrationLockTimeout`（默认 30 秒）**：等待上限。`TimeSpan.Zero` 立即失败，`Timeout.InfiniteTimeSpan` 无限等待。超时抛 `MigrationLockTimeoutException`（携带 `LockKey` / `Dialect` / `Waited`）；此时迁移 DDL 未执行，重试安全。等待超过 1 秒记 Information（`LoggerFactory` 配置时），释放失败记 Warning。
+- **Provider 扩展点（均有默认实现，第三方 Provider 不受影响）**：`IDbProvider.SupportsMigrationLock`、`GetMigrationLockKey`、`TryAcquireMigrationLockAsync`、`ReleaseMigrationLockAsync`。SQLite 保持默认 false。
+
+### 优化
+
+- **依赖补丁轮（2026-12-10）**：`Microsoft.Data.Sqlite.Core` 11.0.0→11.0.1、`Microsoft.Extensions.Logging.Abstractions` 11.0.0→11.0.1、`TUnit` 1.90.6→1.91.0、`System.*` 与其余 `Microsoft.Extensions.*` 10.0.15→10.0.16（均为 net10 线最新补丁，与 net10 共享框架程序集版本同轨）、`Microsoft.DiaSymReader` 3.0.0→3.0.1、`OpenTelemetry.PersistentStorage.FileSystem` 1.2.0→1.3.0。产品代码零改动。受约束不升：`Microsoft.CodeAnalysis` 保持 5.9.0（.NET 10 SDK 自带 Roslyn 同版，5.12 会触发 CS9057）；横评 EF Core 臂保持 10 线（EF Core 11 与 Npgsql.EntityFrameworkCore.PostgreSQL 11 的包只声明 net11.0，net10.0 项目无法引用）。
+
 ## [7.5.0] - 2026-12-10
 
 连接态管理修复与执行骨架统一：池化会话的复位不再破坏预编译语句，五个执行入口共用一份编排模板，批量路径的批宽与事务骨架收敛为单一真源。

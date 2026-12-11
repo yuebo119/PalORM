@@ -282,7 +282,7 @@ var sMin = suppIds.Length > 0 ? suppIds[0].ToString() : "";
 var sMax = suppIds.Length > 0 ? suppIds[^1].ToString() : "";
 var declMain = string.Join(' ', Regex.Match(spec, @"^## 缺陷登记（T-DEF-([0-9]+) ~ T-DEF-([0-9]+)）", RegexOptions.Multiline).Groups.OfType<Group>().Skip(1).Select(g => g.Value)) + " ";
 var declSupp = string.Join(' ', Regex.Match(spec, @"^## 缺陷登记补充（T-DEF-([0-9]+) ~ T-DEF-([0-9]+)）", RegexOptions.Multiline).Groups.OfType<Group>().Skip(1).Select(g => g.Value)) + " ";
-var agentsLine = File.ReadLines("AGENTS.md").FirstOrDefault(l => l.Contains("ai/test/prompt.md`")) ?? "";
+var agentsLine = File.ReadLines("AGENTS.md").FirstOrDefault(l => l.Contains("铁律") && l.Contains("T-DEF")) ?? "";
 var declRules = Regex.Match(agentsLine, @"([0-9]+) 铁律").Groups[1].Value;
 var declDefects = Regex.Match(agentsLine, @"\+ ([0-9]+) 缺陷").Groups[1].Value;
 var actualRules = Regex.Matches(spec, @"^\| T[0-9]+ \|", RegexOptions.Multiline).Count;
@@ -290,8 +290,13 @@ var specFail = "";
 if (declMain != $"{mMin} {mMax} ") specFail += $" 主节标题[{declMain.Trim()}]≠实测[{mMin} {mMax}]";
 if (declSupp != $"{sMin} {sMax} ") specFail += $" 补充节标题[{declSupp.Trim()}]≠实测[{sMin} {sMax}]";
 if (mMax.Length > 0 && sMin.Length > 0 && int.Parse(mMax) + 1 != int.Parse(sMin)) specFail += $" 两节不连续(主max={mMax} 补min={sMin})";
-if (declRules.Length > 0 && declRules != actualRules.ToString()) specFail += $" 铁律声明{declRules}≠实测{actualRules}";
-if (declDefects.Length > 0 && declDefects != globalCount.ToString()) specFail += $" 缺陷声明{declDefects}≠实测{globalCount}";
+// 2026-12-11：空声明改为 FAIL（fail-closed）——原 `Length > 0 &&` 让行选择器失效时
+// 静默跳过铁律/缺陷两项检查（V17 变异探针实测判 V18 为无声 no-op：它命中了启动清单
+// 第 10 行的「6 条铁律」，正则不匹配后空值被跳过，真正的声明行从未被核对）。
+if (declRules.Length == 0) specFail += " 未在 AGENTS.md 找到「N 铁律」声明行";
+else if (declRules != actualRules.ToString()) specFail += $" 铁律声明{declRules}≠实测{actualRules}";
+if (declDefects.Length == 0) specFail += " 未在 AGENTS.md 找到「+ N 缺陷」声明";
+else if (declDefects != globalCount.ToString()) specFail += $" 缺陷声明{declDefects}≠实测{globalCount}";
 if (specFail.Length == 0) Pass(18, $"test/prompt.md 声明与实测一致（{actualRules} 铁律 + {globalCount} 缺陷，主{mMin}-{mMax}／补{sMin}-{sMax}）");
 else Fail(18, "test/prompt.md 计数/标题声明漂移（B103 同族）", specFail.Trim());
 
@@ -1175,6 +1180,11 @@ static (int Code, string Output) RunCaptureWithCode(string fileName, string argu
         StandardOutputEncoding = Encoding.UTF8,
         StandardErrorEncoding = Encoding.UTF8,
     };
+    // git hook 会设置绝对路径 GIT_DIR（worktree 场景为 .git/worktrees/<name>），该变量优先级高于
+    // `git -C .ai`，会让双仓验存退化成"只查主仓"并误报假红。仓库目标由 cwd/-C 表达，环境变量一律清除。
+    if (string.Equals(Path.GetFileNameWithoutExtension(fileName), "git", StringComparison.OrdinalIgnoreCase))
+        foreach (var gitEnv in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES" })
+            psi.Environment.Remove(gitEnv);
     using var p = Process.Start(psi)!;
     var output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
     p.WaitForExit();

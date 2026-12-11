@@ -1,4 +1,4 @@
-﻿using Microsoft.Data.Sqlite;
+using Microsoft.Data.Sqlite;
 using PalORM.Sqlite;
 
 namespace PalORM.Core.Tests;

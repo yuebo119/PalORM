@@ -74,6 +74,7 @@ I:PalORM.DryRunResult|System.IEquatable`1[[PalORM.DryRunResult, PalORM.Core]]
 I:PalORM.GridReader|System.IAsyncDisposable
 I:PalORM.HealthResult|System.IEquatable`1[[PalORM.HealthResult, PalORM.Core]]
 I:PalORM.MigrationFailure|System.IEquatable`1[[PalORM.MigrationFailure, PalORM.Core]]
+I:PalORM.MigrationLockTimeoutException|System.Runtime.Serialization.ISerializable
 I:PalORM.MigrationResult|System.IEquatable`1[[PalORM.MigrationResult, PalORM.Core]]
 I:PalORM.PalORMException|System.Runtime.Serialization.ISerializable
 I:PalORM.QueryContext|System.IEquatable`1[[PalORM.QueryContext, PalORM.Core]]
@@ -245,6 +246,7 @@ M:PalORM.IDbProvider|CreateConnection(System.String, PalORM.DbOptions)|System.Da
 M:PalORM.IDbProvider|CreateParameter(System.String, System.Object)|System.Data.Common.DbParameter|static
 M:PalORM.IDbProvider|CreateTypedArrayParameter(System.String, System.Array, System.Type)|System.Data.Common.DbParameter|static
 M:PalORM.IDbProvider|CreateTypedParameter<1>(System.String, T)|System.Data.Common.DbParameter|static
+M:PalORM.IDbProvider|GetMigrationLockKey(System.Data.Common.DbConnection)|System.String|static
 M:PalORM.IDbProvider|GetParameterPlaceholder(System.Int32)|System.String|static
 M:PalORM.IDbProvider|InitializeConnection(System.Data.Common.DbConnection)|System.Void|static
 M:PalORM.IDbProvider|InitializeConnectionAsync(System.Data.Common.DbConnection, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
@@ -258,8 +260,10 @@ M:PalORM.IDbProvider|NormalizeBatchCommandParameters(System.Data.Common.DbBatchC
 M:PalORM.IDbProvider|NormalizeCommandParameters(System.Data.Common.DbCommand)|System.Void|static
 M:PalORM.IDbProvider|QuoteIdentifier(System.String)|System.String|static
 M:PalORM.IDbProvider|QuoteQualifiedIdentifier(System.String, System.String)|System.String|static
+M:PalORM.IDbProvider|ReleaseMigrationLockAsync(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.IDbProvider|ResetConnectionStateAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.IDbProvider|SetParameterValue<1>(System.Data.Common.DbParameter, T)|System.Void|static
+M:PalORM.IDbProvider|TryAcquireMigrationLockAsync(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, System.String, System.TimeSpan, System.Threading.CancellationToken)|System.Threading.Tasks.Task`1[[System.Boolean, System.Private.CoreLib]]|static
 M:PalORM.IDbProvider|ValidateConnectionAsync(System.Data.Common.DbConnection, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.Task|static
 M:PalORM.IQueryCache|Clear()|System.Void|instance
 M:PalORM.IQueryCache|Set<1>(System.String, T, System.Nullable`1[[System.TimeSpan, System.Private.CoreLib]])|System.Void|instance
@@ -279,6 +283,7 @@ M:PalORM.MigrationFailure|Equals(PalORM.MigrationFailure)|System.Boolean|instanc
 M:PalORM.MigrationFailure|Equals(System.Object)|System.Boolean|instance
 M:PalORM.MigrationFailure|GetHashCode()|System.Int32|instance
 M:PalORM.MigrationFailure|ToString()|System.String|instance
+M:PalORM.MigrationLockTimeoutException|.ctor(System.String, System.TimeSpan, System.String, System.TimeSpan)
 M:PalORM.MigrationResult|.ctor(System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[PalORM.MigrationFailure, PalORM.Core]], System.Boolean, System.Boolean)
 M:PalORM.MigrationResult|<Clone>$()|PalORM.MigrationResult|instance
 M:PalORM.MigrationResult|Deconstruct(System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]&, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]&, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]&, System.Collections.Generic.IReadOnlyList`1[[PalORM.MigrationFailure, PalORM.Core]]&, System.Boolean&, System.Boolean&)|System.Void|instance
@@ -419,12 +424,14 @@ P:PalORM.DbOptions|ConnectionString|System.String
 P:PalORM.DbOptions|ConnectionTimeout|System.TimeSpan
 P:PalORM.DbOptions|EnableCommandMetrics|System.Boolean
 P:PalORM.DbOptions|EnableCommandTracing|System.Boolean
+P:PalORM.DbOptions|EnableMigrationLock|System.Boolean
 P:PalORM.DbOptions|IgnoreSoftDeleteOnUpdate|System.Boolean
 P:PalORM.DbOptions|InterceptInternalCommands|System.Boolean
 P:PalORM.DbOptions|Interceptors|System.Collections.Generic.IReadOnlyList`1[[PalORM.IQueryInterceptor, PalORM.Core]]
 P:PalORM.DbOptions|LoggerFactory|Microsoft.Extensions.Logging.ILoggerFactory
 P:PalORM.DbOptions|MaxPoolSize|System.Int32
 P:PalORM.DbOptions|MaxRetries|System.Int32
+P:PalORM.DbOptions|MigrationLockTimeout|System.TimeSpan
 P:PalORM.DbOptions|MinPoolSize|System.Int32
 P:PalORM.DbOptions|OverallDeadline|System.TimeSpan
 P:PalORM.DbOptions|PoolConnectionValidationInterval|System.TimeSpan
@@ -459,6 +466,7 @@ P:PalORM.IDbProvider|PreferSynchronousIo|System.Boolean
 P:PalORM.IDbProvider|PrepareReusedCommands|System.Boolean
 P:PalORM.IDbProvider|PreservesPreparedStatementsOnReset|System.Boolean
 P:PalORM.IDbProvider|SessionResetStrategy|PalORM.SessionResetStrategy
+P:PalORM.IDbProvider|SupportsMigrationLock|System.Boolean
 P:PalORM.IDbProvider|SupportsQueryPipeline|System.Boolean
 P:PalORM.IDbProvider|SupportsReturningClause|System.Boolean
 P:PalORM.IDbProvider|SupportsSynchronousRowRead|System.Boolean
@@ -470,6 +478,10 @@ P:PalORM.KeyAttribute|AutoIncrement|System.Boolean
 P:PalORM.KeyAttribute|PreventIdReuse|System.Boolean
 P:PalORM.MigrationFailure|ErrorType|System.String
 P:PalORM.MigrationFailure|Statement|System.String
+P:PalORM.MigrationLockTimeoutException|Dialect|System.String
+P:PalORM.MigrationLockTimeoutException|LockKey|System.String
+P:PalORM.MigrationLockTimeoutException|Timeout|System.TimeSpan
+P:PalORM.MigrationLockTimeoutException|Waited|System.TimeSpan
 P:PalORM.MigrationResult|CreatedIndexes|System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]
 P:PalORM.MigrationResult|FailedIndexes|System.Collections.Generic.IReadOnlyList`1[[PalORM.MigrationFailure, PalORM.Core]]
 P:PalORM.MigrationResult|RolledBack|System.Boolean
@@ -527,6 +539,7 @@ T:PalORM.IgnoreOnInsertAttribute|base=System.Attribute
 T:PalORM.IndexAttribute|base=System.Attribute
 T:PalORM.KeyAttribute|base=System.Attribute
 T:PalORM.MigrationFailure|base=System.Object
+T:PalORM.MigrationLockTimeoutException|base=PalORM.PalORMException
 T:PalORM.MigrationResult|base=System.Object
 T:PalORM.NotMappedAttribute|base=System.Attribute
 T:PalORM.OwnedJsonAttribute|base=System.Attribute

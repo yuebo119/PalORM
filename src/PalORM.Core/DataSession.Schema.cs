@@ -178,29 +178,46 @@ public sealed partial class DataSession<TProvider>
             transactional,
             rolledBack);
 
-        try
+        // 迁移锁（2026-12-10）：覆盖 DDL 与漂移检测，不覆盖 ANALYZE——统计刷新允许滞后，
+        // 大表采样会无谓拉长持锁时间（EF Core 9+ 的锁覆盖 Migrate 全程，Flyway 覆盖 migrate 命令；
+        // 这里取「schema 一致性所需的最小集合」）。获取失败（超时）时 DDL 未执行。
+        MigrationResult result;
+        await using (MigrationLockLease migrationLock = await AcquireMigrationLockAsync(ct).ConfigureAwait(false))
         {
-            await ExecuteMigrationDdlAsync(
-                operation, tableDdls, indexDdlGroups, accumulator, transactional, ct)
-                .ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            MigrationResult failedResult = Snapshot(rolledBack: transactional);
-            _lastMigrationResult = failedResult;
-            exception.Data["PalORM.MigrationResult"] = failedResult;
-            throw;
+            try
+            {
+                await ExecuteMigrationDdlAsync(
+                    operation, tableDdls, indexDdlGroups, accumulator, transactional, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                MigrationResult failedResult = Snapshot(rolledBack: transactional);
+                _lastMigrationResult = failedResult;
+                exception.Data["PalORM.MigrationResult"] = failedResult;
+                throw;
+            }
+
+            result = Snapshot(rolledBack: false);
+            _lastMigrationResult = result;
+
+            // 漂移检测在锁内：列查询必须与本次 DDL 看到同一个 schema 视图；锁外执行会读到
+            // 并发迁移的中间态（另一实例正在建表）并误报漂移 Warning。
+            MigrationResult drifted = await ApplySchemaDriftAsync(result, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(drifted, result))
+            {
+                result = drifted;
+                _lastMigrationResult = result;
+            }
         }
 
-        MigrationResult result = Snapshot(rolledBack: false);
-        _lastMigrationResult = result;
-
-        // schema 变更后刷新计划器统计（各服务端/引擎的官方建议动作）：
+        // schema 变更后刷新计划器统计（锁外，各服务端/引擎的官方建议动作）：
         //   SQLite（2026-09-26）：PRAGMA optimize——官方对 schema 变更的建议；本引擎无 STAT4，
         //     sqlite_stat1 是计划器唯一统计来源，直接影响 keyset/大 IN 查询计划。采样成本由
         //     连接初始化预设的 analysis_limit=400 约束。
         //   PostgreSQL（2026-09-26 平移）：ANALYZE——同构对应物（见 step5 §九-E）。空库/空表
-        //     ANALYZE 近零成本（无采样页），建库首次迁移与后续幂等重迁都安全。
+        //     ANALYZE 近零成本（无采样页），建库首次迁移与后续幂等重迁都安全；大表采样可能
+        //     持续数十秒，放在锁外避免其他实例的迁移被统计刷新阻塞。
         //   MySQL：不自动执行——InnoDB ANALYZE TABLE 触发持久化统计重采样，大表上是显式运维
         //     操作而非迁移副作用；经 SessionSetupSql 按需手工执行（README 配方段载明）。
         // 方言静态判定（BATCH-002 同范式）。
@@ -212,14 +229,6 @@ public sealed partial class DataSession<TProvider>
         };
         if (analyzeSql is not null)
             await AnalyzeAfterMigrationAsync(analyzeSql, ct).ConfigureAwait(false);
-        // 漂移检测（默认关闭）：只建不改的迁移成功返回不等于 schema 已跟上实体声明。
-        // 放在 ANALYZE 之后：列查询要读到最新 schema，且 ANALYZE 不改变列集合。
-        MigrationResult drifted = await ApplySchemaDriftAsync(result, ct).ConfigureAwait(false);
-        if (!ReferenceEquals(drifted, result))
-        {
-            result = drifted;
-            _lastMigrationResult = result;
-        }
         return result;
     }
 
@@ -423,6 +432,83 @@ public sealed partial class DataSession<TProvider>
         }
         ScopedQueryCache.ResolveDefaultBucket(
             QueryBuilderShared.ComputeCacheScopeKey(_conn, TProvider.Dialect)).Clear();
+    }
+
+    /// <summary>迁移锁获取（2026-12-11）：开关关闭或 Provider 无原语时返回默认租约（no-op）。
+    /// 锁必须落在迁移实际使用的连接上（PG advisory lock 与 MySQL GET_LOCK 均为连接级），
+    /// 故先走判死重建再获取；超时抛 <see cref="MigrationLockTimeoutException"/>（DDL 未执行）。
+    /// 等待超过 1 秒记 Information——生产多实例部署的「启动变慢」需要可归因信号。</summary>
+    private async ValueTask<MigrationLockLease> AcquireMigrationLockAsync(CancellationToken ct)
+    {
+        if (!_options.EnableMigrationLock || !TProvider.SupportsMigrationLock)
+            return default;
+
+        await RebuildConnectionIfNeededAsync(ct).ConfigureAwait(false);
+        string lockKey = TProvider.GetMigrationLockKey(_conn);
+        // 调用方已开事务时必须把事务挂到锁命令上（Npgsql 拒绝事务内执行未挂事务的命令）；
+        // advisory lock / GET_LOCK 本身不受事务回滚影响。
+        DbTransaction? transaction = GetActiveTransaction();
+        long started = Stopwatch.GetTimestamp();
+        bool acquired = await TProvider.TryAcquireMigrationLockAsync(
+            _conn, transaction, lockKey, _options.MigrationLockTimeout, ct).ConfigureAwait(false);
+        TimeSpan waited = Stopwatch.GetElapsedTime(started);
+        if (!acquired)
+        {
+            throw new MigrationLockTimeoutException(
+                lockKey, _options.MigrationLockTimeout, TProvider.Name, waited);
+        }
+        if (waited.TotalMilliseconds >= SlowMigrationLockThresholdMs
+            && _logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation(
+                "Acquired migration lock {LockKey} after {WaitedMs:0}ms; another session was migrating.",
+                lockKey, waited.TotalMilliseconds);
+        }
+        return new MigrationLockLease(this, lockKey, transaction);
+    }
+
+    /// <summary>锁等待超过该毫秒数记 Information（const 避免泛型类型 static 字段按闭合类型分裂，S2743）。</summary>
+    private const double SlowMigrationLockThresholdMs = 1000;
+
+    /// <summary>迁移锁租约（2026-12-11）：Dispose 时在持有连接上释放。默认实例
+    /// （开关关闭/Provider 不支持）为 no-op。释放不响应取消，失败不覆盖迁移异常：
+    /// 连接级锁在物理连接断开时由服务端回收。</summary>
+    private readonly struct MigrationLockLease : IAsyncDisposable
+    {
+        private readonly DataSession<TProvider>? _owner;
+        private readonly string? _lockKey;
+        private readonly DbTransaction? _transaction;
+
+        internal MigrationLockLease(DataSession<TProvider> owner, string lockKey, DbTransaction? transaction)
+        {
+            _owner = owner;
+            _lockKey = lockKey;
+            _transaction = transaction;
+        }
+
+        public ValueTask DisposeAsync()
+            => _owner is null || _lockKey is null
+                ? ValueTask.CompletedTask
+                : ReleaseAsync(_owner, _lockKey, _transaction);
+
+        private static async ValueTask ReleaseAsync(
+            DataSession<TProvider> owner, string lockKey, DbTransaction? transaction)
+        {
+            try
+            {
+                await TProvider.ReleaseMigrationLockAsync(
+                    owner._conn, transaction, lockKey, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // 连接已断开或驱动拒绝：锁随会话释放；记录 Warning 便于排查锁泄漏，
+                // 但不覆盖迁移本身的异常/结果。
+                owner._logger.LogWarning(
+                    exception,
+                    "Failed to release migration lock {LockKey}; the lock is released when the connection closes.",
+                    lockKey);
+            }
+        }
     }
 
     /// <summary>迁移 DDL 执行编排（2026-10-31）：PG/SQLite 走单事务，MySQL 走逐条执行。
@@ -728,30 +814,3 @@ public sealed partial class DataSession<TProvider>
     }
 }
 
-/// <summary>迁移结果（2026-10-31）——成功与失败共用的结构化报告。</summary>
-/// <param name="Tables">本次迁移涉及的实体表名（DDL 已提交执行；MySQL 上可能部分已提交）。</param>
-/// <param name="CreatedIndexes">执行成功且未被幂等跳过的索引 DDL。</param>
-/// <param name="SkippedIndexes">重名对象幂等跳过的索引 DDL。</param>
-/// <param name="FailedIndexes">失败的索引 DDL 与异常类型名。</param>
-/// <param name="Transactional">true 表示该方言走事务 DDL（PG/SQLite）。</param>
-/// <param name="RolledBack">true 表示失败路径已回滚（MySQL 恒 false）。</param>
-public sealed record MigrationResult(
-    IReadOnlyList<string> Tables,
-    IReadOnlyList<string> CreatedIndexes,
-    IReadOnlyList<string> SkippedIndexes,
-    IReadOnlyList<MigrationFailure> FailedIndexes,
-    bool Transactional,
-    bool RolledBack)
-{
-    /// <summary>迁移后的 schema 漂移清单：实体声明了而库内不存在的列
-    /// （句式 <c>Column '{列}' not found in table '{表}'</c>，与 ValidateSchemaAsync 一致）。
-    /// <para>仅在 <see cref="DbOptions.ValidateMigrationDrift"/> 开启时填充，默认空集合。
-    /// 非空不代表迁移失败：<c>MigrateAsync</c> 只建不改，加列需外部迁移工具；本字段把
-    /// "迁移返回成功但 schema 没跟上"从运行期报错提前到调用点可见。</para></summary>
-    public IReadOnlyList<string> SchemaDrift { get; init; } = [];
-}
-
-/// <summary>迁移失败项——索引 DDL 原文与异常类型名（不含异常消息，避免拓扑信息泄露）。</summary>
-/// <param name="Statement">失败的索引 DDL 原文。</param>
-/// <param name="ErrorType">异常类型名（不透传 Message，避免泄露主机/端口/库名等拓扑信息）。</param>
-public sealed record MigrationFailure(string Statement, string ErrorType);

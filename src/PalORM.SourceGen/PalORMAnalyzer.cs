@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace PalORM.SourceGen;
 
-/// <summary>PalORM 编译时验证——PALORM001-005, 008-044 诊断规则（006/007 已删，038/039 备用留空）。
+/// <summary>PalORM 编译时验证——PALORM001-064 号段诊断规则（有效号以 SupportedDiagnostics 为准；006/007 已删，038/039 备用留空）。
 /// PALORM006/007 已删除——006 由 SqlFileEmitter 的 Obsolete-error 机制承担，
 /// 007 无 schema 对照数据源。编号不复用，避免历史引用混淆。
 /// PALORM041 定义于 SqlTemplateEmitter；PALORM045（生成器 transform 失败面兜底，

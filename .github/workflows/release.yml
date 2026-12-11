@@ -42,7 +42,7 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  fetch-depth: 0 # SourceLink 需要完整 git 历史
+                  fetch-depth: 0 # 发版流程需要完整历史（版本与 tag 推导）
 
             - name: Setup .NET
               uses: actions/setup-dotnet@v6

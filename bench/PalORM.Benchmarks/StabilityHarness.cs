@@ -18,6 +18,12 @@ namespace PalORM.Benchmarks;
 
 internal static class StabilityHarness
 {
+    /// <summary>每 worker 的环形样本缓冲容量（2 的幂，互锁计数取模）。逐操作只写定长数组，
+    /// 不再入并发队列：2026-12-11 探针实测 ConcurrentQueue 逐操作入队 + 每窗口
+    /// SelectMany/OrderBy 全量物化会让托管堆 60→103MB、WS 105→213MB（90s），
+    /// 长稳 WS 告警（+30~40%）是该采样路径的伪影而非产品泄漏（同负载无采样时 WS 恒定 47MB）。</summary>
+    private const int SampleCapacity = 1 << 14;
+
     private sealed record StabilityOptions(int Seconds, int Threads, long Rows, double WriteRatio);
 
     [SuppressMessage("Globalization", "CA1303",
@@ -43,31 +49,56 @@ internal static class StabilityHarness
             Log("[stability] 窗口=10s；输出：窗口 ops/s · p95 · 累计分配 MB · Gen0/1/2 · 工作集 MB");
 
             var sessions = new DataSession<SqliteProvider>[options.Threads];
-            var queues = new ConcurrentQueue<long>[options.Threads];
+            // 每 worker 定长环形样本缓冲（互锁下标写）：2026-12-11 探针实测，
+            // 逐操作 ConcurrentQueue 入队 + 每窗口 SelectMany/OrderBy 全量物化会让
+            // 托管堆 60→103MB、WS 105→213MB（90s），长稳 WS 告警（+30~40%）是该
+            // 采样路径的伪影而非产品泄漏（同负载无采样时产品臂 WS 恒定 47MB）。
+            long[][] sampleBuffers = [.. Enumerable.Range(0, options.Threads).Select(static _ => new long[SampleCapacity])];
+            long[] sampleCounts = new long[options.Threads];
             for (int t = 0; t < options.Threads; t++)
             {
                 sessions[t] = await DataSession<SqliteProvider>.CreateAsync(sessionOptions).ConfigureAwait(false);
                 _ = await sessions[t].ScalarAsync<long>(FormattableStringFactory.Create("SELECT 1")).ConfigureAwait(false);
-                queues[t] = new ConcurrentQueue<long>();
             }
 
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(options.Seconds));
-            Task[] workers = [.. queues.Select((queue, t) => Task.Run(() => StabilityWorker(
-                sessions[t], queue, t, options, stop.Token)))];
+            Task[] workers = [.. sampleBuffers.Select((buffer, t) => Task.Run(() => StabilityWorker(
+                sessions[t], buffer, sampleCounts, t, options, stop.Token)))];
 
             // 区间采样器：每 10s 汇总窗口样本与资源指标
             long totalAllocBase = GC.GetTotalAllocatedBytes(precise: true);
             var samplesPerWindow = new List<(int Window, long Ops, double P95Micros, double AllocMb, int Gen0, int Gen1, int Gen2, double WorkingSetMb)>();
             int windowCount = 0;
+            long[] windowCountBase = new long[options.Threads];
             int lastGen0 = GC.CollectionCount(0), lastGen1 = GC.CollectionCount(1), lastGen2 = GC.CollectionCount(2);
             var samplingStopwatch = Stopwatch.StartNew();
             void SampleWindow()
             {
                 windowCount++;
-                long windowOps = queues.Sum(static q => q.Count);
-                long[] window = [.. queues.SelectMany(static q => q)];
-                foreach (ConcurrentQueue<long> queue in queues) queue.Clear();
-                double p95 = window.Length == 0 ? 0 : window.OrderBy(static v => v).ElementAt((int)(window.Length * 0.95)) / 1000.0;
+                long windowOps = 0;
+                for (int t = 0; t < options.Threads; t++)
+                {
+                    long count = Volatile.Read(ref sampleCounts[t]);
+                    windowOps += count - windowCountBase[t];
+                    windowCountBase[t] = count;
+                }
+                double p95 = 0;
+                if (windowOps > 0)
+                {
+                    // p95 取各 worker 环形缓冲的最近样本（每线程至多 SampleCapacity 条；
+                    // 只展示不门禁，窗口内尾部近似不影响判读口径）
+                    long[] all = new long[options.Threads * SampleCapacity];
+                    int n = 0;
+                    for (int t = 0; t < options.Threads; t++)
+                    {
+                        long count = Volatile.Read(ref sampleCounts[t]);
+                        int take = (int)Math.Min(count, SampleCapacity);
+                        Array.Copy(sampleBuffers[t], 0, all, n, take);
+                        n += take;
+                    }
+                    Array.Sort(all, 0, n);
+                    p95 = all[(int)(n * 0.95)] / 1000.0;
+                }
                 double allocMb = (GC.GetTotalAllocatedBytes(precise: true) - totalAllocBase) / 1048576.0;
                 int gen0 = GC.CollectionCount(0) - lastGen0; lastGen0 += gen0;
                 int gen1 = GC.CollectionCount(1) - lastGen1; lastGen1 += gen1;
@@ -183,7 +214,8 @@ internal static class StabilityHarness
 
     private static async Task StabilityWorker(
         DataSession<SqliteProvider> session,
-        ConcurrentQueue<long> samples,
+        long[] sampleBuffer,
+        long[] sampleCounts,
         int threadIndex,
         StabilityOptions options,
         CancellationToken stop)
@@ -216,7 +248,9 @@ internal static class StabilityHarness
                     .ConfigureAwait(false);
             }
             stopwatch.Stop();
-            samples.Enqueue((long)(stopwatch.Elapsed.TotalMilliseconds * 1000));
+            // 环形缓冲定长写入（互锁计数取模）：不分配、无界增长为零
+            long count = Interlocked.Increment(ref sampleCounts[threadIndex]);
+            sampleBuffer[(int)(count & (SampleCapacity - 1))] = (long)(stopwatch.Elapsed.TotalMilliseconds * 1000);
         }
 #pragma warning restore PALORM005
 #pragma warning restore S2245, CA5394

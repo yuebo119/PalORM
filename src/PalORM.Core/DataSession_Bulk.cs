@@ -3,8 +3,11 @@ using System.Text;
 
 namespace PalORM;
 
-// Bulk operations (partial class — 从 DataSession.cs 拆分)
-public partial class DataSession<TProvider>
+// 命名说明：本文件刻意保留 DataSession_Bulk.cs 文件名（非 DataSession.Bulk.cs）。
+// 下划线不是疏忽：5 个门禁耦合点、20 处路径字面量硬编码此名——architecture-guard 白名单、
+// gate-check G31、verify-ai-system V17 探针、sibling-map 轴 C、mutation-rules.json 12 条锚点。
+// 改名前必须同步上述全部引用并自跑这 5 段门禁，否则会变红或静默空转（2026-12-10 评估）。
+public sealed partial class DataSession<TProvider>
 {
 
     /// <summary>S6：批量插入的方言推荐批宽——PG 的 <c>batchSize</c> 是每次 COPY 会话的行数
@@ -147,11 +150,7 @@ public partial class DataSession<TProvider>
         if (keys.Count == 0) return 0;
         // C3（2026-12-03）：入口拦截集合中的 null 键（与 GetByKeyManyAsync 同口径），
         // 防止 json_each 路径 Convert.ToInt64(null) == 0L 静默误删 id = 0 行或抛 NRE。
-        for (int i = 0; i < keys.Count; i++)
-        {
-            if (keys[i] is null)
-                throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-        }
+        KeyCollectionGuard.ThrowIfContainsNull(keys);
 
         string tableName = info.TableName;
         bool isSoftDelete = (info.Features & EntityFeatures.SoftDelete) != 0;
@@ -362,13 +361,7 @@ public partial class DataSession<TProvider>
         where TKey : notnull
     {
         if (!typeof(TKey).IsValueType)
-        {
-            for (int i = 0; i < keys.Count; i++)
-            {
-                if (keys[i] is null)
-                    throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-            }
-        }
+            KeyCollectionGuard.ThrowIfContainsNull(keys);
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
         if (info.PkColumn is not { } pkCol)
@@ -2741,6 +2734,17 @@ public partial class DataSession<TProvider>
             pool[rowBase + c].Value = scratch.Parameters[c].Value;
     }
 
+    /// <summary>MySQL-9：ODKU 单批行数上限——探针二十实测 1000 行/批比 5000 行快
+    /// 1.13~1.22× 且 SQL 文本 -82%；低于 ODKU 不再改善（500 行 204.5ms vs 1000 行 197.1ms，
+    /// 批数增加反超收益）。非 MySQL 方言不用此值（PG ON CONFLICT/SQLite 维持上限）。</summary>
+    private const int MySqlOdkuMaxRowsPerBatch = 1000;
+
+    /// <summary>PG ON CONFLICT 单批行数上限（2026-10-02）：时延对批宽不敏感，分配随批宽线性增长——
+    /// 参数池按"本调用最大批"建，5000 行批宽下 2000 行即 1 万个参数对象、2 万行 2.5 万个。
+    /// PerfHub UpsertBatch/PG 同批对照：产品（5000）对 ADO 地板（1000）时延 1.01×/1.02×、
+    /// 分配 4.31MB 对 2.79MB（2000 行）、19.77MB 对 12.41MB（2 万行）。</summary>
+    private const int PostgreSqlMaxRowsPerUpsertBatch = 1000;
+
     /// <summary>多行 UPSERT 分批执行——PG/SQLite 走 ON CONFLICT (...) DO UPDATE SET c=excluded.c，
     /// MySQL 走 ON DUPLICATE KEY UPDATE c=VALUES(c)（与单行 upsert 的既有 SQL 形态一致）。
     /// <para><b>批次上限</b>：每语句参数总数按方言取上限（SQLite 999 保守值——32766 大值
@@ -2754,17 +2758,6 @@ public partial class DataSession<TProvider>
     /// 变成明确失败。需要确定性 last-wins 时请先按主键去重再调用。</para>
     /// <para><b>返回值</b>：与原实现一致，返回处理的行数（不依赖驱动的 affectedRows——
     /// MySQL ON DUPLICATE KEY 的 affectedRows 对 insert/update 取值不同，不可比）。</para></summary>
-    /// <summary>MySQL-9：ODKU 单批行数上限——探针二十实测 1000 行/批比 5000 行快
-    /// 1.13~1.22× 且 SQL 文本 -82%；低于 ODKU 不再改善（500 行 204.5ms vs 1000 行 197.1ms，
-    /// 批数增加反超收益）。非 MySQL 方言不用此值（PG ON CONFLICT/SQLite 维持上限）。</summary>
-    private const int MySqlOdkuMaxRowsPerBatch = 1000;
-
-    /// <summary>PG ON CONFLICT 单批行数上限（2026-10-02）：时延对批宽不敏感，分配随批宽线性增长——
-    /// 参数池按"本调用最大批"建，5000 行批宽下 2000 行即 1 万个参数对象、2 万行 2.5 万个。
-    /// PerfHub UpsertBatch/PG 同批对照：产品（5000）对 ADO 地板（1000）时延 1.01×/1.02×、
-    /// 分配 4.31MB 对 2.79MB（2000 行）、19.77MB 对 12.41MB（2 万行）。</summary>
-    private const int PostgreSqlMaxRowsPerUpsertBatch = 1000;
-
     private async Task<long> BatchUpsertAsync<T>(
         DbTransaction transaction,
         IReadOnlyList<T> entities,

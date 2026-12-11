@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using MySqlConnector;
 
@@ -82,21 +83,10 @@ public sealed class MySqlProvider : IDbProvider
 
     /// <summary>P2-2：池化空闲会话租出前的轻量探活。
     /// <para><b>D09（2026-12-09，P2）</b>：独立上限 <c>min(commandTimeout, 5s)</c>——CommandTimeout=0
-    /// （无限等待）时黑洞地址可让租出探活无界挂起。</para></summary>
-    public static async Task ValidateConnectionAsync(
+    /// （无限等待）时黑洞地址可让租出探活无界挂起。实现与 PG 共用 <see cref="ConnectionValidator"/>。</para></summary>
+    public static Task ValidateConnectionAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(connection);
-        await using DbCommand command = connection.CreateCommand();
-        command.CommandTimeout = commandTimeoutSeconds > 0
-            ? Math.Min(commandTimeoutSeconds, ValidateTimeoutSeconds)
-            : ValidateTimeoutSeconds;
-        command.CommandText = "SELECT 1";
-        await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
-    }
-
-    /// <summary>D09：池化探活的独立超时上限（秒）。</summary>
-    private const int ValidateTimeoutSeconds = 5;
+        => ConnectionValidator.ValidateAsync(connection, commandTimeoutSeconds, ct);
 
     /// <summary>创建连接并把 <see cref="DbOptions"/> 池配置映射到 MySqlConnector 连接串:
     /// MaximumPoolSize / ConnectionIdleTimeout(秒)/ ConnectionLifeTime(分钟换算为秒);
@@ -326,6 +316,76 @@ public sealed class MySqlProvider : IDbProvider
     /// 或直接改用新的索引名。运行时无法安全区分两者，故此处不改判定逻辑。</para></summary>
     public static bool IsDuplicateSchemaObject(Exception exception)
         => exception is MySqlException { ErrorCode: MySqlErrorCode.DuplicateKeyName };
+
+    /// <summary>迁移锁（2026-12-11）：<c>GET_LOCK</c>。命名空间是服务器级，键必须带库名，
+    /// 否则同实例不同库互相阻塞。超时由服务端控制（秒级），返回 1 成功 / 0 超时 / NULL 失败。
+    /// 锁为连接级，连接断开自动释放。</summary>
+    public static bool SupportsMigrationLock => true;
+
+    /// <summary>迁移锁键：<c>palorm:migrate:{database}</c>（连接打开后 Database 才可靠）。</summary>
+    public static string GetMigrationLockKey(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return $"palorm:migrate:{connection.Database}";
+    }
+
+    /// <summary>尝试获取 MySQL 迁移锁：0 超时返回 false；NULL（锁名过长/服务端拒绝）抛异常。
+    /// <para><b>超时语义</b>：GET_LOCK 以秒计，非零超时向上取整；<see cref="TimeSpan.Zero"/>
+    /// 为单次非阻塞尝试；<see cref="Timeout.InfiniteTimeSpan"/> 传 -1（MySQL 8.0+ 负数表示无限等待）。</para></summary>
+    public static async Task<bool> TryAcquireMigrationLockAsync(
+        DbConnection connection, DbTransaction? transaction,
+        string lockKey, TimeSpan timeout, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        int timeoutSeconds = timeout == Timeout.InfiniteTimeSpan
+            ? -1
+            : (int)Math.Ceiling(Math.Max(0d, timeout.TotalSeconds));
+        await using DbCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        // GET_LOCK 在服务端阻塞等待 timeoutSeconds；驱动超时必须晚于服务端，否则用户拿到的是
+        // 通用 MySqlException 超时而非 MigrationLockTimeoutException。无限等待时驱动也无限。
+        command.CommandTimeout = timeoutSeconds < 0 ? 0 : Math.Max(30, timeoutSeconds + 5);
+        command.CommandText = "SELECT GET_LOCK(@p0, @p1)";
+        DbParameter keyParam = command.CreateParameter();
+        keyParam.ParameterName = "@p0";
+        keyParam.Value = lockKey;
+        command.Parameters.Add(keyParam);
+        DbParameter timeoutParam = command.CreateParameter();
+        timeoutParam.ParameterName = "@p1";
+        timeoutParam.Value = timeoutSeconds;
+        command.Parameters.Add(timeoutParam);
+        object? result = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        if (result is null or DBNull)
+        {
+            throw new InvalidOperationException(
+                $"GET_LOCK('{lockKey}') returned NULL: lock name exceeds 64 characters or the server rejected the request.");
+        }
+        return Convert.ToInt64(result, CultureInfo.InvariantCulture) == 1L;
+    }
+
+    /// <summary>释放 MySQL 迁移锁；连接已断开时锁由服务端回收，不抛出。
+    /// RELEASE_LOCK 返回 0（锁不属于本连接）或 NULL（锁不存在）时抛出，由 Core 记 Warning。</summary>
+    public static async Task ReleaseMigrationLockAsync(
+        DbConnection connection, DbTransaction? transaction, string lockKey, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (connection.State != System.Data.ConnectionState.Open)
+            return;
+        await using DbCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT RELEASE_LOCK(@p0)";
+        DbParameter keyParam = command.CreateParameter();
+        keyParam.ParameterName = "@p0";
+        keyParam.Value = lockKey;
+        command.Parameters.Add(keyParam);
+        object? released = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        if (released is null or DBNull
+            || Convert.ToInt64(released, CultureInfo.InvariantCulture) != 1L)
+        {
+            throw new InvalidOperationException(
+                $"RELEASE_LOCK('{lockKey}') did not release the lock: the current session does not hold it.");
+        }
+    }
 
     /// <summary>1062 Duplicate entry——唯一约束冲突；1169/1586 是同一语义的另两条服务端错误码
     /// （1169 无索引名、1586 带索引名）。

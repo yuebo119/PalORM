@@ -43,7 +43,7 @@
   <ItemGroup>
     <!-- 版本与根 Directory.Packages.props 同值（本工程退出 CPM 后须显式） -->
     <PackageReference Include="Dapper" Version="2.1.100" />
-    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.1" />
     <PackageReference Include="Npgsql" Version="11.0.0" />
     <PackageReference Include="MySqlConnector" Version="3.0.0" />
   </ItemGroup>

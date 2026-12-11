@@ -43,4 +43,11 @@ public static class SqlLimits
 
     /// <summary>MySQL 裸 OFFSET（无 LIMIT）的补位哨兵——<c>LIMIT offset, max</c> 惯用法。</summary>
     public const ulong MySqlOffsetOnlyLimit = ulong.MaxValue;
+
+    /// <summary>键集分批（IN 形态）的单批行数上限（M3，2026-12-10）。语义独立于
+    /// <see cref="MaxRowsPerBatch"/>（多语句批量写入的每批行数）与 UNNEST 数组形态的批宽：
+    /// 键集分批把大批主键切成多条 IN 查询，批宽只受内存与语句文本约束。
+    /// 三个常量语义不同，改动前先确认命中哪一个，勿互相引用。
+    /// 只有 Core 内五处调用，故不进入公共 API 面（与类内其他跨程序集常量不同）。</summary>
+    internal const int KeySetBatchMaxRows = 20_000;
 }

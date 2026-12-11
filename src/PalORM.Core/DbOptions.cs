@@ -211,6 +211,22 @@ public sealed record DbOptions
     /// 确认不需要的部署（例如迁移只在离线 DBA 流程中执行）可显式关闭。</para></summary>
     public bool ValidateMigrationDrift { get; init; } = true;
 
+    /// <summary>迁移锁开关（2026-12-10，默认开启）：<c>MigrateWithResultAsync</c> 在执行迁移 DDL
+    /// 期间持有数据库级命名锁，防止多实例/多测试并发迁移撞元数据锁（MySQL 1213 死锁）或交错建表。
+    /// <para><b>锁原语</b>：PostgreSQL 用两级 <c>pg_try_advisory_lock</c> 轮询（库级隔离，键由
+    /// 库名派生）；MySQL 用 <c>GET_LOCK</c>（服务器级命名空间，键含库名）；SQLite 无跨进程
+    /// 锁原语，Provider 不支持时自动跳过（迁移本身在事务内持文件写锁）。</para>
+    /// <para>锁按<b>会话连接</b>持有：PG advisory lock 与 MySQL GET_LOCK 都是连接级原语，
+    /// 迁移路径不会换连接（判死重建仅在命令前发生）。连接异常断开时锁随会话自动释放。</para>
+    /// <para>关闭场景：单实例且迁移只在启动期执行的部署；关闭后并发迁移回到旧行为（依赖
+    /// IF NOT EXISTS 与 <see cref="IDbProvider.IsDuplicateSchemaObject"/> 兜底）。</para></summary>
+    public bool EnableMigrationLock { get; init; } = true;
+
+    /// <summary>迁移锁等待上限（默认 30 秒）。<see cref="TimeSpan.Zero"/> = 不等待、立即失败；
+    /// <see cref="Timeout.InfiniteTimeSpan"/> = 无限等待（仅建议在已知单实例排障时使用）。
+    /// 超时抛 <see cref="MigrationLockTimeoutException"/>，此时迁移 DDL 未执行。</summary>
+    public TimeSpan MigrationLockTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
     /// <summary>M15（2026-12-03，2026-12-04 扩至批量与 UPSERT 面）：跳过 <c>[SoftDelete]</c>
     /// 实体的 <c>deleted_at IS NULL</c> 护栏（默认 false = 禁止改已软删行）。覆盖
     /// <c>UpdateAsync</c> / <c>UpdateColumnsAsync</c> / <c>BulkUpdateAsync</c> /

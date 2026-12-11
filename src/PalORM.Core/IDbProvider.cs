@@ -156,6 +156,38 @@ public interface IDbProvider
     /// 默认 false；无 CREATE INDEX IF NOT EXISTS 语法的方言（MySQL）覆盖为真实判定。</summary>
     static virtual bool IsDuplicateSchemaObject(Exception exception) => false;
 
+    /// <summary>是否实现迁移锁原语（2026-12-10，默认 false）。为 true 时 Core 在迁移 DDL
+    /// 前后调用 <see cref="TryAcquireMigrationLockAsync"/> / <see cref="ReleaseMigrationLockAsync"/>。
+    /// SQLite 无跨进程锁原语，保持默认 false（迁移事务已持文件写锁）。</summary>
+    static virtual bool SupportsMigrationLock => false;
+
+    /// <summary>迁移锁键。默认空串；实现方返回能区分目标库的稳定键。
+    /// <para>MySQL 的 <c>GET_LOCK</c> 命名空间是<b>服务器级</b>，不同库必须用不同键，
+    /// 否则同实例上的两个库会互相阻塞；PostgreSQL advisory lock 本身库级隔离，键只需恒定。</para>
+    /// <para><b>跨版本契约</b>：键格式一旦发布必须保持不可变——不同 PalORM 版本的实例只有
+    /// 生成相同键才能互斥；变更格式须启用新前缀并保留旧格式的获取路径，否则滚动发布期间
+    /// 新旧实例会同时迁移。</para></summary>
+    static virtual string GetMigrationLockKey(DbConnection connection) => string.Empty;
+
+    /// <summary>尝试获取迁移锁（2026-12-10）。返回 false 表示在 <paramref name="timeout"/> 内未获取；
+    /// 锁原语自身执行失败应抛驱动异常（由调用方按迁移失败处理）。
+    /// <para><b>连接约束</b>：锁由该连接承载，必须在同一连接上调用
+    /// <see cref="ReleaseMigrationLockAsync"/>（PG advisory lock 与 MySQL GET_LOCK 均为连接级）。
+    /// <paramref name="timeout"/> 为 <see cref="Timeout.InfiniteTimeSpan"/> 时无限等待；
+    /// <see cref="TimeSpan.Zero"/> 表示单次非阻塞尝试。</para>
+    /// <para><b>事务参数（2026-12-11）</b>：调用方已有活动事务时必须把它挂到锁命令上
+    /// （Npgsql 拒绝在事务中执行未挂事务的命令）；锁本身不受事务回滚影响。</para></summary>
+    static virtual Task<bool> TryAcquireMigrationLockAsync(
+        DbConnection connection, DbTransaction? transaction,
+        string lockKey, TimeSpan timeout, CancellationToken ct)
+        => Task.FromResult(true);
+
+    /// <summary>释放迁移锁（2026-12-10）。连接已断开时允许静默失败（锁随会话释放），
+    /// 不得因此覆盖迁移本身抛出的异常。<paramref name="transaction"/> 与获取时保持一致。</summary>
+    static virtual Task ReleaseMigrationLockAsync(
+        DbConnection connection, DbTransaction? transaction, string lockKey, CancellationToken ct)
+        => Task.CompletedTask;
+
     /// <summary>会话层即将在连接上执行<b>可能改写连接态</b>的用户 SQL 时调用
     /// （原生 SQL、存储过程、批量脚本、DDL、<c>GetRawConnection</c>）。
     /// <para>与 <see cref="InvalidateConnectionInitialization"/> 的分工：后者表示"必须重新完整初始化"，

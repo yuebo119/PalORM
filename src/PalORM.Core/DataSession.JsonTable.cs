@@ -13,7 +13,7 @@ namespace PalORM;
 /// <para><b>单一定义点</b>：键集子查询由 <see cref="AppendJsonTableKeySetClause"/> 唯一构造，
 /// 读/删/类型化三族共用；<c>@ids</c> 参数名与键数无关，语句文本跨批恒定。</para>
 /// </content>
-public partial class DataSession<TProvider>
+public sealed partial class DataSession<TProvider>
 {
     /// <summary>JSON_TABLE COLUMNS 的列类型单点（与键形态绑定）：整型族统一 <c>BIGINT</c>
     ///（JSON 数值无宽度，<c>1</c> 与 <c>1L</c> 序列化逐字节相同，数值比较必然成立）；
@@ -290,7 +290,7 @@ public partial class DataSession<TProvider>
         where T : class, new()
     {
         string jsonTableSql = GetGetByKeyManyJsonTableSql<T>(info, columnType);
-        const int maxPerBatch = 20_000;
+        const int maxPerBatch = SqlLimits.KeySetBatchMaxRows;
         if (keys.Count <= maxPerBatch)
         {
             await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
@@ -379,7 +379,7 @@ public partial class DataSession<TProvider>
         where T : class, new()
         where TKey : notnull
     {
-        const int maxPerBatch = 20_000;
+        const int maxPerBatch = SqlLimits.KeySetBatchMaxRows;
         if (keys.Count <= maxPerBatch)
         {
             await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
@@ -476,13 +476,7 @@ public partial class DataSession<TProvider>
         where TKey : notnull
     {
         if (!typeof(TKey).IsValueType)
-        {
-            for (int i = 0; i < keys.Count; i++)
-            {
-                if (keys[i] is null)
-                    throw new ArgumentNullException(nameof(keys), $"Key collection contains null at index {i}.");
-            }
-        }
+            KeyCollectionGuard.ThrowIfContainsNull(keys);
 
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
