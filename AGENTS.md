@@ -8,6 +8,7 @@
 2. `dotnet build PalORM.ci.slnf -c Debug`：0 警告 0 错误（口径 = src+test；bench/BenchmarkDotNet vendored 子树登记豁免，不在 ci.slnf）
 3. `dotnet run --file scripts/tech-debt-scan.cs`：技术债扫描（判定层已 C# 化迁主仓）
 4. `.ai/lessons.md`：读最新版，重点 I 节（AI 协作 6 条铁律）与本次改动所属域（性能读 XI/AJ 节，测试读 `.ai/test/prompt.md`）
+5. 性能相关改动：先查 `.ai/perf-ledger.md` 表 2/表 3 与 `perf-budgets.md`「明确不做」，命中即停并请示（EPSL §4.4）；跑测后按「性能测试结果输出规范」的 measurement-audit 四查判读
 
 ## 项目事实（会改变做法的硬约束）
 
@@ -25,8 +26,9 @@
 | 优先级 | 文件 | 用途 |
 |---|---|---|
 | 最高 | `.editorconfig` | 诊断守护层：error 级 SonarAnalyzer（S）与 CodeAnalysis（CA）条目编译期阻断（当前 19 条，条目数以文件为准） |
-| 高 | `.ai/lessons.md` | 规范系统手册 v7.52 · 234 缺陷（A1-A7 + B1-B227），项目唯一真源（版本以文件头为准） |
+| 高 | `.ai/lessons.md` | 规范系统手册 v7.53 · 258 缺陷（A1-A7 + B1-B251）+ BK 汇编节，项目唯一真源（版本以文件头为准） |
 | 高 | `.ai/perf-ledger.md` | 性能决策账本三表（已充分利用 / 明确不做 / 勿重开）；性能立项前必查"勿重开"表 |
+| 高 | `perf-budgets.md` | 门禁阈值单一事实源（比值/分配/L0 三档 + 明确不做表）；改动预算与 PerfGate 阈值同批次提交 |
 | 高 | `.ai/test/prompt.md` | 测试规范系统 v1.3（24 铁律 + 19 缺陷 T-DEF-1~19） |
 | 高 | `docs/发布规范.md` | NuGet 发布 SOP；§九为 v5.0.0 实测教训 |
 | 中 | `docs/编码规范.md` §18-19 | 诊断守护层文档化 + 脚本语言规范（项目级收紧：入库脚本一律 C#，白名单制；全局默认按任务选语言） |
@@ -59,6 +61,10 @@
 | 最终提交前 | `dotnet build --no-incremental` |
 
 ## 性能测试结果输出规范
+
+EPSL v1.10 接入（全局方案 §4.13.7-4.13.10）。`perf-onboarding: waived（存量成熟库，等价载体：阈值表=perf-budgets.md；测量与微形态纪律=docs/性能基准规范.md + 本节；死路索引=.ai/perf-ledger.md 表 2/表 3 + ADR 否决项；bench 骨架=bench/PerfHub 与 bench/crossbench）`
+
+测量判定前置：每批结果先过 `~/.zcode/perf-template/dotnet/measurement-audit.md` 四查（口径分离 / 夹具自检 / 判别力 / 跨批三查），任一不过则该批结论不成立。
 
 触发：任何跑测后汇报，含 `PerfCli full`、PerfHub 批次、A/B 复测、单夹具运行。
 
