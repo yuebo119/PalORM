@@ -57,7 +57,7 @@
          基线包而 pack 失败（PalORM.Testing 虽在 src/ 但 IsPackable=false，pack 被跳过）。
          离线逃生口：-p:EnablePackageValidation=false（仅本地排查，CI 不放行）。 -->
     <EnablePackageValidation Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">true</EnablePackageValidation>
-    <PackageValidationBaselineVersion Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">7.5.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="$(MSBuildProjectDirectory.Replace('\','/').Contains('/src/'))">7.6.0</PackageValidationBaselineVersion>
 
     <!-- ContinuousIntegrationBuild 只在 CI 设 true（启用确定性构建+deterministic PDB），
          本地保持 false 避免锁定 DLL 时间戳影响调试。
