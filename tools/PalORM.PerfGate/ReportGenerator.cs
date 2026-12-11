@@ -296,7 +296,12 @@ internal static partial class ReportGenerator
     /// S3/S5 接入后报告无法自动转绿（维度状态必须由实测批次推导，与维度 8/10 同纪律）。</summary>
     private static string ShapeLine(List<PerfResultEnvelope> runs)
     {
-        PerfResultEnvelope? bdn = LatestFull(runs, "benchmarks");
+        // BDN 信封恒为门禁同参集（label=gate-set，属子集标签）——不能用 LatestFull 过滤，
+        // 否则形状基准接入后仍永远显示「部分」。按「最近一个含 ShapeBenchmarks 项的批」判定。
+        PerfResultEnvelope? bdn = runs.FirstOrDefault(static r =>
+            r.Harness.Equals("benchmarks", StringComparison.OrdinalIgnoreCase)
+            && !r.Sections.Any(static s => s.Kind.Contains("failure", StringComparison.OrdinalIgnoreCase))
+            && r.Items.Any(static i => i.Note.Equals("ShapeBenchmarks", StringComparison.Ordinal)));
         bool hasS3 = false, hasS5 = false;
         if (bdn is not null)
         {

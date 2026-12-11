@@ -87,9 +87,11 @@ internal static class FullPerf
         // 2026-12-06 修：757f509（P-04 长期回归）把 PalORM_Format_LongColumns 登记进基线，
         // 但 filter 未同步，导致每轮门禁必报「结果缺失」。按方法名精确补跑，不展开整个
         // SqlBuildBenchmarks（其余 3 个方法无基线条目，跑也不参与判定）。
+        // 2026-12-11（M1）：ShapeBenchmarks（S3 Sparse/S5 LongText 形状维度）并入同参集——
+        // 维度 5 状态由 BDN 信封中的形状条目推导，不入集则形状基准永不进正式批。
         int bdnExit = Perf.RunFiltered("dotnet",
             $"run --project \"{benchDir}\" -c Release --no-build -- " +
-            "--filter *CrudBenchmarks* *OrmComparisonBenchmarks* *PalORM_Format_LongColumns* " +
+            "--filter *CrudBenchmarks* *OrmComparisonBenchmarks* *PalORM_Format_LongColumns* *ShapeBenchmarks* " +
             "--launchCount 1 --warmupCount 2 --iterationCount 3 --exporters json",
             Path.Combine(logDir, "bdn.log"), "Global total");
         // B131（2026-10-04 实测）：BDN filter 失配（含 glob 展开形态）时进交互/打印清单后仍退 0——
