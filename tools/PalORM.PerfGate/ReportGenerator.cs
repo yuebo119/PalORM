@@ -268,7 +268,7 @@ internal static partial class ReportGenerator
         md.AppendLine(hasWorkload
             ? "| 4 | 并发扩展 | ✅ 已测 | 线程档曲线见负载表 |"
             : "| 4 | 并发扩展 | ❌ 未采集 | 缺 --workload JSON |");
-        md.AppendLine("| 5 | 数据形状敏感性 | ⚠️ 部分 | S1/S2 由 PerfHub 覆盖；S3/S5 仅有形状定义、尚未接入基准；S4 二进制由 08_Binary 派生形状覆盖（256B/64KB） |");
+        md.AppendLine(ShapeLine(runs));
         md.AppendLine(PoolLine(pool));
         md.AppendLine(hasMemory
             ? "| 7 | 资源效率 | ✅ 部分 | 分配/存活曲线见内存表；流式对比仅在 PerfHub StreamAll |"
@@ -289,6 +289,38 @@ internal static partial class ReportGenerator
         md.AppendLine();
         md.AppendLine("> p50/p95/p99 仅展示，不参与门禁（共享服务器方差；B100 纪律）。");
         md.AppendLine();
+    }
+
+    /// <summary>维度 5 状态：由最近一轮 BDN 信封的条目推导——形状基准（ShapeBenchmarks）
+    /// 的 S3/S5 项在本轮实测中出现即「已测」，否则如实列出缺口。此处曾写死「⚠️ 部分」，
+    /// S3/S5 接入后报告无法自动转绿（维度状态必须由实测批次推导，与维度 8/10 同纪律）。</summary>
+    private static string ShapeLine(List<PerfResultEnvelope> runs)
+    {
+        PerfResultEnvelope? bdn = LatestFull(runs, "benchmarks");
+        bool hasS3 = false, hasS5 = false;
+        if (bdn is not null)
+        {
+            foreach (PerfResultItem item in bdn.Items)
+            {
+                if (!item.Note.Equals("ShapeBenchmarks", StringComparison.Ordinal)) continue;
+                hasS3 |= item.Name.StartsWith("S3_", StringComparison.Ordinal);
+                hasS5 |= item.Name.StartsWith("S5_", StringComparison.Ordinal);
+            }
+        }
+
+        if (hasS3 && hasS5)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"| 5 | 数据形状敏感性 | ✅ 已测 | S1/S2 由 PerfHub 覆盖；S3 Sparse/S5 LongText 见 ShapeBenchmarks（BDN 批次 {bdn!.Timestamp}，1_000 行档）；S4 二进制由 08_Binary 派生形状覆盖（256B/64KB） |");
+        }
+
+        string missing = (hasS3, hasS5) switch
+        {
+            (true, false) => "缺 S5 LongText 形状基准",
+            (false, true) => "缺 S3 Sparse 形状基准",
+            _ => "S3/S5 形状基准未在本轮 BDN 批次出现"
+        };
+        return $"| 5 | 数据形状敏感性 | ⚠️ 部分 | S1/S2 由 PerfHub 覆盖；{missing}；S4 二进制由 08_Binary 派生形状覆盖（256B/64KB） |";
     }
 
     /// <summary>结果库中某夹具最近一批**非子集**批次（覆盖面完整，可代表"本轮采到了哪些维度"）。
