@@ -386,18 +386,32 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
         // L-4（2026-12-05）：编译计划可执行任意 SQL（入口不限定 SELECT）——执行前标脏
         // 连接态，池化租出路径据此复位（与原始 SQL 入口同口径）。
         _session.MarkConnectionStateUnknownForRawSql(command.Connection);
-        CommandReader execution =
-            await _session.ExecuteReaderWithPoisonAsync(command, CommandKind.Select, ct).ConfigureAwait(false);
-        List<T> list;
-        await using (DbDataReader reader = execution.Reader)
-        {
-            list = await ResultListReader.ReadAllAsync(
-                reader, _rowFactory, _session.CompiledCapacity<T>(), ct,
-                syncRead: _session.CompiledSyncRowRead).ConfigureAwait(false);
-        }
-        execution.Completion.Complete(list.Count);
+        // Q01b：读物化走内核——物化异常时 OnFailed/观测收尾/判死由内核统一承担
+        //（原实现只把异常抛给调用方，收尾全部落空）。
+        List<T> list = await _session.ExecuteReaderMaterializeWithPoisonAsync<
+            CompiledListMaterializer, CompiledMaterializeState, List<T>>(
+            command, CommandKind.Select,
+            new CompiledMaterializeState(
+                _rowFactory, _session.CompiledCapacity<T>(), _session.CompiledSyncRowRead),
+            ct).ConfigureAwait(false);
         _session.CompiledRecordCount<T>(list.Count);
         return list;
+    }
+
+    /// <summary>Q01b：编译计划的列表物化状态（行工厂 + 预分配容量 + 同步逐行开关）。</summary>
+    private readonly record struct CompiledMaterializeState(
+        Func<DbDataReader, T> Factory, int Capacity, bool SyncRead);
+
+    /// <summary>Q01b：编译计划的列表物化策略——读取全部行；收尾由执行内核承担。</summary>
+    private readonly struct CompiledListMaterializer :
+        IReaderMaterializer<CompiledMaterializeState, List<T>>
+    {
+        public static ValueTask<List<T>> MaterializeAsync(
+            DbDataReader reader, CompiledMaterializeState state, CancellationToken ct)
+            => ResultListReader.ReadAllAsync(
+                reader, state.Factory, state.Capacity, ct, syncRead: state.SyncRead);
+
+        public static int RowCount(List<T> result) => result.Count;
     }
 
     private void BindValuesInPlace(object?[] values)

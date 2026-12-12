@@ -249,7 +249,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         DbTransaction? transaction, CancellationToken ct)
     {
         int beforeNotified = 0;
-        int completed = 0;
+        var state = new PipelineBatchState(_items, _results, _scalarResults);
         try
         {
         DbConnection connection = _session.PipelineConnection;
@@ -271,46 +271,72 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         // P3-6：逐项计时——DbBatch 无单语句计时面，这里把每项从"开始等待本项结果"
         // 到物化完成计为该项 Elapsed（首项含批派发，后续项含前一结果集读完后服务端
         // 执行本语句的时间）。旧实现整批共用一个起点，OnAfter 报的是批累计。
-        long? firstStart = _items[0].Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
-        CommandReader execution =
-            await _session.ExecuteBatchReaderWithPoisonAsync(
-                batch, CommandKind.Select, ct, PipelineExecutionOptions()).ConfigureAwait(false);
-        await using DbDataReader reader = execution.Reader;
-        int pipelineRows = 0;
-        for (int index = 0; index < _items.Count; index++)
-        {
-            PipelineItem item = _items[index];
-            long? itemStart = firstStart;
-            if (index > 0)
-                itemStart = item.Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
-            if (index > 0 && !await reader.NextResultAsync(ct).ConfigureAwait(false))
-            {
-                throw new InvalidOperationException(
-                    $"Query pipeline batch returned only {index} result set(s) for {_items.Count} command(s).");
-            }
-            PipelineMaterialization materialization =
-                await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
-            _results[index] = materialization.Payload;
-            _scalarResults[index] = materialization.ScalarValue;
-            QueryBuilderExtensions.NotifyInterceptorsOnAfter(
-                item.Interceptors, item.Context, itemStart, materialization.Rows);
-            pipelineRows += materialization.Rows;
-            completed = index + 1;
-        }
-        execution.Completion.Complete(pipelineRows);
+        state.FirstStart = _items[0].Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
+        // Q01b：批 reader + 多结果集编排走内核——物化/读取失败时命令级 OnFailed、观测收尾
+        // 与判死由内核统一承担（原实现只判死，无 Completion.Fail）。
+        _ = await _session.ExecuteBatchReaderMaterializeWithPoisonAsync<
+            BatchPipelineMaterializer, PipelineBatchState, int>(
+            batch, CommandKind.Select, state, ct, PipelineExecutionOptions()).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
             // 批打开后的任一读取/物化失败统一置判死（MarkConnectionPoisoned 内部按
-            // IsConnectionFailure 过滤，参数绑定类错误不会误判）
+            // IsConnectionFailure 过滤，参数绑定类错误不会误判）；内核已判死一次，此处
+            // 覆盖 OnBefore/绑定阶段的失败。
             _session.MarkConnectionPoisoned(exception);
             // 只通知已收到 OnBefore 且未收到 OnAfter 的项：已成功项不重复报错，
             // 尚未开始绑定参数的项也不误报
-            for (int failed = completed; failed < beforeNotified; failed++)
+            for (int failed = state.Completed; failed < beforeNotified; failed++)
                 QueryBuilderExtensions.NotifyInterceptorsOnError(
                     _items[failed].Interceptors, _items[failed].Context, exception);
             throw;
         }
+    }
+
+    /// <summary>Q01b：批路径的多结果集编排状态——<see cref="Completed"/> 供 catch 读取
+    /// 已成功项数（逐项查询拦截器 OnError 只报未完成项）。class 引用跨异常路径回写。</summary>
+    private sealed class PipelineBatchState(
+        IReadOnlyList<PipelineItem> items, object?[] results, long[] scalarResults)
+    {
+        internal IReadOnlyList<PipelineItem> Items { get; } = items;
+        internal object?[] Results { get; } = results;
+        internal long[] ScalarResults { get; } = scalarResults;
+        internal long? FirstStart { get; set; }
+        internal int Completed { get; set; }
+    }
+
+    /// <summary>Q01b：批路径物化策略——逐结果集推进并物化，逐项通知查询拦截器 OnAfter；
+    /// 结果集数量不足时抛 <see cref="InvalidOperationException"/>（同迁移前口径）。</summary>
+    private readonly struct BatchPipelineMaterializer : IReaderMaterializer<PipelineBatchState, int>
+    {
+        public static async ValueTask<int> MaterializeAsync(
+            DbDataReader reader, PipelineBatchState state, CancellationToken ct)
+        {
+            int pipelineRows = 0;
+            for (int index = 0; index < state.Items.Count; index++)
+            {
+                PipelineItem item = state.Items[index];
+                long? itemStart = state.FirstStart;
+                if (index > 0)
+                    itemStart = item.Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
+                if (index > 0 && !await reader.NextResultAsync(ct).ConfigureAwait(false))
+                {
+                    throw new InvalidOperationException(
+                        $"Query pipeline batch returned only {index} result set(s) for {state.Items.Count} command(s).");
+                }
+                PipelineMaterialization materialization =
+                    await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
+                state.Results[index] = materialization.Payload;
+                state.ScalarResults[index] = materialization.ScalarValue;
+                QueryBuilderExtensions.NotifyInterceptorsOnAfter(
+                    item.Interceptors, item.Context, itemStart, materialization.Rows);
+                pipelineRows += materialization.Rows;
+                state.Completed = index + 1;
+            }
+            return pipelineRows;
+        }
+
+        public static int RowCount(int rows) => rows;
     }
 
     private async ValueTask ExecuteSequentialAsync(
@@ -329,13 +355,10 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             try
             {
                 QueryBuilderExtensions.NotifyInterceptorsOnBefore(item.Interceptors, item.Context);
-                CommandReader execution =
-                    await _session.ExecuteReaderWithPoisonAsync(
-                        command, CommandKind.Select, ct, PipelineExecutionOptions()).ConfigureAwait(false);
-                PipelineMaterialization materialization;
-                await using (DbDataReader reader = execution.Reader)
-                    materialization = await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
-                execution.Completion.Complete(materialization.Rows);
+                // Q01b：单命令读物化走内核（Complete/Fail/判死由内核承担）。
+                PipelineMaterialization materialization = await _session.ExecuteReaderMaterializeWithPoisonAsync<
+                    SequentialPipelineMaterializer, PipelineItem, PipelineMaterialization>(
+                    command, CommandKind.Select, item, ct, PipelineExecutionOptions()).ConfigureAwait(false);
                 _results[index] = materialization.Payload;
                 _scalarResults[index] = materialization.ScalarValue;
                 QueryBuilderExtensions.NotifyInterceptorsOnAfter(
@@ -348,6 +371,17 @@ public sealed class QueryPipeline<TProvider> : IDisposable
                 throw;
             }
         }
+    }
+
+    /// <summary>Q01b：顺序路径物化策略——单项物化（List/First/Count 由 PipelineItem 分派）。</summary>
+    private readonly struct SequentialPipelineMaterializer :
+        IReaderMaterializer<PipelineItem, PipelineMaterialization>
+    {
+        public static ValueTask<PipelineMaterialization> MaterializeAsync(
+            DbDataReader reader, PipelineItem state, CancellationToken ct)
+            => state.MaterializeAsync(reader, ct);
+
+        public static int RowCount(PipelineMaterialization result) => result.Rows;
     }
 
     /// <summary>整批超时取各逻辑查询请求值与会话默认值的最大者（批级只有一个超时面）。</summary>

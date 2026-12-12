@@ -441,9 +441,33 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
+    /// <summary>批读内核（物化，Q01b）：批 reader 打开 → 物化 → 成功回填行数 / 异常 Fail + 判死。
+    /// 多结果集的逐结果集编排由物化策略承担（<see cref="QueryPipeline{TProvider}"/>），内核只
+    /// 负责收尾配对——与单命令 <see cref="ExecuteReaderMaterializeAsync{TMaterializer,TState,TResult}"/>
+    /// 同口径。</summary>
+    internal async ValueTask<TResult> ExecuteBatchReaderMaterializeAsync<TMaterializer, TState, TResult>(
+        DbBatch batch, CommandContext context, TState state, CancellationToken ct)
+        where TMaterializer : IReaderMaterializer<TState, TResult>
+    {
+        CommandReader execution = await ExecuteBatchReaderCoreAsync(batch, context, ct).ConfigureAwait(false);
+        TResult result;
+        try
+        {
+            await using DbDataReader reader = execution.Reader;
+            result = await TMaterializer.MaterializeAsync(reader, state, ct).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            MarkConnectionPoisoned(exception);
+            execution.Completion.Fail(exception, cancelled: CommandOutcome(exception, ct) == "cancelled");
+            throw;
+        }
+        execution.Completion.Complete(TMaterializer.RowCount(result));
+        return result;
+    }
+
     /// <summary>批内单命令的 context 视图：Sql/Parameters 换成该 BatchCommand 的，其余维度沿用外层。</summary>
-    private static CommandContext ForBatchCommand(in CommandContext context, DbBatchCommand command)
-        => new()
+    private static CommandContext ForBatchCommand(in CommandContext context, DbBatchCommand command)        => new()
         {
             Sql = command.CommandText,
             Parameters = command.Parameters,

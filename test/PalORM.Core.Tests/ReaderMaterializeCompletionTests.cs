@@ -209,6 +209,34 @@ public sealed class ReaderMaterializeCompletionTests
         await Assert.That(h.QueryInterceptor.BeforeCount).IsEqualTo(1);
         await Assert.That(h.QueryInterceptor.AfterCount).IsEqualTo(1);
     }
+
+    [Test]
+    public async Task CompiledQuery_MaterializationThrows_NotifiesFailed()
+    {
+        await using Harness h = await OpenAsync();
+        using CompiledQuery<Q01Row, SqliteProvider> plan = h.Session.Compile<Q01Row>(
+            "SELECT id, token FROM q01_rows WHERE id = @p0", "@p0");
+
+        await Assert.That(async () => await plan.ExecuteAsync([2L]))
+            .Throws<FormatException>();
+
+        await Assert.That(h.CommandInterceptor.Failures.Count).IsEqualTo(1);
+        await Assert.That(h.CommandInterceptor.ExecutedCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task QueryPipeline_MaterializationThrows_NotifiesFailed()
+    {
+        await using Harness h = await OpenAsync();
+        using QueryPipeline<SqliteProvider> pipeline = h.Session.CreatePipeline();
+        _ = pipeline.Query(h.Session.From<Q01Row>().Where($"id = {2L}"));
+
+        await Assert.That(async () => await pipeline.ExecuteAsync())
+            .Throws<FormatException>();
+
+        await Assert.That(h.CommandInterceptor.Failures.Count).IsEqualTo(1);
+        await Assert.That(h.CommandInterceptor.ExecutedCount).IsEqualTo(0);
+    }
 }
 
 [Table("q01_rows")]

@@ -2020,6 +2020,24 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         bool isInternal = false)
         => ExecuteReaderCoreAsync(command, CreateCommandContext(command, kind, options, isInternal: isInternal), ct);
 
+    /// <summary>Q01a/Q01b：读物化内核适配器（打开 reader → 物化 → Complete/Fail）。与
+    /// <see cref="ExecuteReaderWithPoisonAsync"/> 同构，供不持有 <see cref="CommandContext"/>
+    /// 构造能力的调用点（CompiledQuery / QueryPipeline）使用。</summary>
+    internal ValueTask<TResult> ExecuteReaderMaterializeWithPoisonAsync<TMaterializer, TState, TResult>(
+        DbCommand command, CommandKind kind, TState state, CancellationToken ct,
+        QueryExecutionOptions options = default, bool isInternal = false)
+        where TMaterializer : IReaderMaterializer<TState, TResult>
+        => ExecuteReaderMaterializeAsync<TMaterializer, TState, TResult>(
+            command, CreateCommandContext(command, kind, options, isInternal: isInternal), state, ct);
+
+    /// <summary>Q01b：批读物化内核适配器（多结果集编排由物化策略承担）。</summary>
+    internal ValueTask<TResult> ExecuteBatchReaderMaterializeWithPoisonAsync<TMaterializer, TState, TResult>(
+        DbBatch batch, CommandKind kind, TState state, CancellationToken ct,
+        QueryExecutionOptions options = default, bool isInternal = false)
+        where TMaterializer : IReaderMaterializer<TState, TResult>
+        => ExecuteBatchReaderMaterializeAsync<TMaterializer, TState, TResult>(
+            batch, CreateBatchCommandContext(batch, kind, options, isInternal: isInternal), state, ct);
+
     internal ValueTask<object?> ExecuteScalarWithPoisonAsync(
         DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options = default,
         bool isInternal = false)
