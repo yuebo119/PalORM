@@ -1,5 +1,5 @@
 // verify-ai-system.cs（自 .ai/scripts/verify-ai-system.sh 迁移，脚本全面 C# 化轮）
-// .ai 系统机械校验 V1-V25：提示词引用可解析、口径数字与事实一致、配套脚本存在、防线能失败、引用锚真实在案。
+// .ai 系统机械校验 V1-V27：提示词引用可解析、口径数字与事实一致、配套脚本存在、防线能失败、引用锚真实在案。
 // 迁移形态重登记（与引用面切换同批生效）：①判定/工具脚本真源=主仓 scripts/*.cs，V2/V5/V14
 // 判据按新路径；②V15 原 bash 卫生（B30/B31）随判定层 .sh 退役，重登记为 .ai/scripts 白名单
 // 哨兵（允许 bash 的仅 install-ai-system.sh 引导件；额外 .sh/.mjs/.py 即 FAIL）；③V17c V16
