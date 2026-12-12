@@ -77,6 +77,14 @@ internal interface IQuerySessionResilience
     ValueTask<CommandReader> ExecuteReaderCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct,
         QueryExecutionOptions options = default);
 
+    /// <summary>命令级拦截（读路径，Q01a）：打开 reader、物化、成功回填行数或失败收尾
+    /// （OnFailed + 判死）在同一内核方法内完成——读入口不再各自手写 Completion 的这一对调用
+    /// （此前物化阶段异常既不触发 OnFailed 也不判死，见缺陷 Q1 / L4）。</summary>
+    ValueTask<TResult> ExecuteReaderMaterializeCommandAsync<TMaterializer, TState, TResult>(
+        DbCommand command, CommandKind kind, TState state, CancellationToken ct,
+        QueryExecutionOptions options = default)
+        where TMaterializer : IReaderMaterializer<TState, TResult>;
+
     /// <summary>命令级拦截（标量路径）。</summary>
     ValueTask<object?> ExecuteScalarCommandAsync(DbCommand command, CommandKind kind, CancellationToken ct,
         QueryExecutionOptions options = default);

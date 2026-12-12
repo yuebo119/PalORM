@@ -245,19 +245,14 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            CommandReader execution = await OpenReaderAsync(
-                cmd, state.SyncIo, state.Session, token, BuildReadRouteOptions(state, connection)).ConfigureAwait(false);
-            List<T> list;
-            await using (DbDataReader reader = execution.Reader)
-            {
-                list = await ResultListReader.ReadAllAsync(
-                    reader, state.Factory,
-                    state.Take.HasValue
-                        ? Math.Min(state.Take.Value, MaxPreallocatedCapacity)
-                        : state.OperationState.GetMaterializedCapacity<T>(),
-                    token, syncRead: state.SyncRowRead).ConfigureAwait(false);
-            }
-            execution.Completion.Complete(list.Count);
+            int capacity = state.Take.HasValue
+                ? Math.Min(state.Take.Value, MaxPreallocatedCapacity)
+                : state.OperationState.GetMaterializedCapacity<T>();
+            List<T> list = await ExecuteReadMaterializationAsync<
+                T, ListMaterializer<T>, ListMaterializeState<T>, List<T>>(
+                state, cmd, connection,
+                new ListMaterializeState<T>(state.Factory, capacity, state.SyncRowRead),
+                token).ConfigureAwait(false);
             state.OperationState.RecordMaterializedCount<T>(list.Count);
             healthy = true;
             return list;
@@ -321,29 +316,14 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            long rowCount = 0;
-            CommandReader execution = await OpenReaderAsync(
-                cmd, state.SyncIo, state.Session, token, BuildReadRouteOptions(state, connection)).ConfigureAwait(false);
-            await using DbDataReader reader = execution.Reader;
-            while (await ReadRow(reader, state.SyncRowRead, token).ConfigureAwait(false))
-            {
-                T row = state.Factory(reader);
-                try
-                {
-                    await action(row, token).ConfigureAwait(false);
-                }
-                catch (Exception callbackException)
-                {
-                    // H16（2026-12-03）：已开始向用户回调交付行后，回调抛出的异常不可触发外层重试
-                    //（重放会重复消费前 N 行）。存入 holder 正常返回以绕过重试循环，外层原栈重抛。
-                    callbackFailure.Failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackException);
-                    execution.Completion.Complete((int)rowCount);
-                    return rowCount;
-                }
-                rowCount++;
-            }
-            execution.Completion.Complete((int)rowCount);
-            healthy = true;
+            long rowCount = await ExecuteReadMaterializationAsync<
+                T, ForEachMaterializer<T>, ForEachMaterializeState<T>, long>(
+                state, cmd, connection,
+                new ForEachMaterializeState<T>(state.Factory, action, callbackFailure, state.SyncRowRead),
+                token).ConfigureAwait(false);
+            // H16 原语义：回调异常路径按不健康归还读连接（迁移前该路径在 healthy = true 之前
+            // return）；其余成功置健康。物化异常由内核判死并抛出，finally 中 healthy 仍为 false。
+            healthy = callbackFailure.Failure is null;
             return rowCount;
         }
         finally
@@ -400,22 +380,13 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            CommandReader execution = await OpenReaderAsync(
-                cmd, state.SyncIo, state.Session, token, BuildReadRouteOptions(state, connection)).ConfigureAwait(false);
-            T? first = null;
-            int rows = 0;
-            await using (DbDataReader reader = execution.Reader)
-            {
-                while (rows < maxRows && await ReadRow(reader, state.SyncRowRead, token).ConfigureAwait(false))
-                {
-                    if (rows == 0)
-                        first = state.Factory(reader);
-                    rows++;
-                }
-            }
-            execution.Completion.Complete(rows);
+            (T? Row, int Rows) result = await ExecuteReadMaterializationAsync<
+                T, RowsMaterializer<T>, RowsMaterializeState<T>, (T? Row, int Rows)>(
+                state, cmd, connection,
+                new RowsMaterializeState<T>(state.Factory, maxRows, state.SyncRowRead),
+                token).ConfigureAwait(false);
             healthy = true;
-            return (first, rows);
+            return result;
         }
         finally
         {
@@ -431,24 +402,30 @@ public static class QueryBuilderExtensions
         ReusableQuerySlot? slot, bool usingReusable, CancellationToken token)
         => usingReusable && slot is not null ? slot.EnsurePreparedAsync(token) : default;
 
-    /// <summary>M4.2（2026-10-31 极致性能轮）：reader 打开的同步叶子——<paramref name="syncIo"/>
-    /// （Provider PreferSynchronousIo，进程内引擎恒真）时走同步 <c>ExecuteReader</c>，
-    /// 免除驱动异步外壳的每查询 Task 分配（实测 SQLite 每 reader 打开省 144B/147ns）；
-    /// 网络 Provider 保持真异步。</summary>
-    private static ValueTask<CommandReader> OpenReaderAsync(
-        DbCommand cmd, bool syncIo, IQuerySessionResilience? session, CancellationToken token,
-        QueryExecutionOptions options = default)
-        => session is not null
-            ? session.ExecuteReaderCommandAsync(cmd, CommandKind.Select, token, options)
-            : OpenReaderWithoutSessionAsync(cmd, syncIo, token);
+    /// <summary>Q01a：读物化的单一分派点——有会话走执行内核（Complete/Fail、观测与判死由内核
+    /// 承担），无会话（builder 直连形态）只开 reader 并物化。三个读入口（列表/首行/流式）
+    /// 共用本方法与内核的 <c>ExecuteReaderMaterializeAsync</c>，不再各自手写 Completion 调用。</summary>
+    private static ValueTask<TResult> ExecuteReadMaterializationAsync<
+        T, TMaterializer, TMaterializeState, TResult>(
+        QueryExecutionState<T> state, DbCommand cmd, DbConnection connection,
+        TMaterializeState materializeState, CancellationToken token)
+        where T : class, new()
+        where TMaterializer : IReaderMaterializer<TMaterializeState, TResult>
+        => state.Session is { } session
+            ? session.ExecuteReaderMaterializeCommandAsync<TMaterializer, TMaterializeState, TResult>(
+                cmd, CommandKind.Select, materializeState, token, BuildReadRouteOptions(state, connection))
+            : MaterializeWithoutSessionAsync<TMaterializer, TMaterializeState, TResult>(
+                cmd, state.SyncIo, materializeState, token);
 
-    private static async ValueTask<CommandReader> OpenReaderWithoutSessionAsync(
-        DbCommand cmd, bool syncIo, CancellationToken token)
+    private static async ValueTask<TResult> MaterializeWithoutSessionAsync<
+        TMaterializer, TMaterializeState, TResult>(
+        DbCommand cmd, bool syncIo, TMaterializeState materializeState, CancellationToken token)
+        where TMaterializer : IReaderMaterializer<TMaterializeState, TResult>
     {
-        DbDataReader reader = syncIo
+        await using DbDataReader reader = syncIo
             ? OpenReaderSync(cmd, token)
             : await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
-        return new CommandReader { Reader = reader };
+        return await TMaterializer.MaterializeAsync(reader, materializeState, token).ConfigureAwait(false);
     }
 
     private static DbDataReader OpenReaderSync(DbCommand cmd, CancellationToken token)
@@ -989,6 +966,95 @@ public static class QueryBuilderExtensions
         public System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure;
     }
 
+    // ── Q01a：读入口物化策略（static abstract 分派，零委托/闭包分配）──
+    // 三个策略只负责逐行读取与构造返回值；Complete/Fail 的配对、观测收尾与判死由
+    // DataSession.ExecuteReaderMaterializeAsync 统一承担。
+
+    /// <summary>Q01a：列表物化策略状态（工厂 + 预分配容量 + 同步逐行开关）。</summary>
+    private readonly record struct ListMaterializeState<T>(
+        Func<DbDataReader, T> Factory, int Capacity, bool SyncRead) where T : class, new();
+
+    /// <summary>Q01a：列表物化策略——读取全部行并构造 List（迁移前 ExecuteListCoreAsync 物化段）。</summary>
+    private readonly struct ListMaterializer<T> : IReaderMaterializer<ListMaterializeState<T>, List<T>>
+        where T : class, new()
+    {
+        public static ValueTask<List<T>> MaterializeAsync(
+            DbDataReader reader, ListMaterializeState<T> state, CancellationToken ct)
+            => ResultListReader.ReadAllAsync(
+                reader, state.Factory, state.Capacity, ct, syncRead: state.SyncRead);
+
+        public static int RowCount(List<T> result) => result.Count;
+    }
+
+    /// <summary>Q01a：首行物化策略状态（工厂 + 最多读取行数 + 同步逐行开关）。</summary>
+    private readonly record struct RowsMaterializeState<T>(
+        Func<DbDataReader, T> Factory, int MaxRows, bool SyncRead) where T : class, new();
+
+    /// <summary>Q01a：首行物化策略——最多读取 maxRows 行、仅第一行物化（迁移前
+    /// ExecuteRowsCoreAsync 的 First/Single 物化段）。</summary>
+    private readonly struct RowsMaterializer<T> :
+        IReaderMaterializer<RowsMaterializeState<T>, (T? Row, int Rows)>
+        where T : class, new()
+    {
+        public static async ValueTask<(T? Row, int Rows)> MaterializeAsync(
+            DbDataReader reader, RowsMaterializeState<T> state, CancellationToken ct)
+        {
+            T? first = null;
+            int rows = 0;
+            while (rows < state.MaxRows && await ReadRow(reader, state.SyncRead, ct).ConfigureAwait(false))
+            {
+                if (rows == 0)
+                    first = state.Factory(reader);
+                rows++;
+            }
+            return (first, rows);
+        }
+
+        public static int RowCount((T? Row, int Rows) result) => result.Rows;
+    }
+
+    /// <summary>Q01a：流式物化策略状态（工厂 + 行回调 + H16 异常容器 + 同步逐行开关）。
+    /// <see cref="CallbackFailureHolder"/> 是引用类型，跨 struct 传递仍指向同一实例。</summary>
+    private readonly record struct ForEachMaterializeState<T>(
+        Func<DbDataReader, T> Factory,
+        Func<T, CancellationToken, ValueTask> Action,
+        CallbackFailureHolder CallbackFailure,
+        bool SyncRead) where T : class, new();
+
+    /// <summary>Q01a：流式物化策略——逐行读并回调（迁移前 ExecuteForEachCoreAsync 的读循环）。
+    /// 回调异常按 H16 存入 holder 并正常返回，由外层 PostCheck 原栈重抛；不进入内核的
+    /// 读阶段失败路径（该行已交付，连接本身无故障）。</summary>
+    private readonly struct ForEachMaterializer<T> :
+        IReaderMaterializer<ForEachMaterializeState<T>, long>
+        where T : class, new()
+    {
+        public static async ValueTask<long> MaterializeAsync(
+            DbDataReader reader, ForEachMaterializeState<T> state, CancellationToken ct)
+        {
+            long rowCount = 0;
+            while (await ReadRow(reader, state.SyncRead, ct).ConfigureAwait(false))
+            {
+                T row = state.Factory(reader);
+                try
+                {
+                    await state.Action(row, ct).ConfigureAwait(false);
+                }
+                catch (Exception callbackException)
+                {
+                    // H16（2026-12-03）：已开始向用户回调交付行后，回调抛出的异常不可触发外层重试
+                    //（重放会重复消费前 N 行）。存入 holder 正常返回以绕过重试循环，外层原栈重抛。
+                    state.CallbackFailure.Failure =
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(callbackException);
+                    return rowCount;
+                }
+                rowCount++;
+            }
+            return rowCount;
+        }
+
+        public static int RowCount(long result) => (int)result;
+    }
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
         Justification = "分页事务骨架（自开/复用、提交/回滚/还原/释放）叠加 PG 无事务批路径与 "
@@ -1404,8 +1470,11 @@ public static class QueryBuilderExtensions
             builder._session?.NormalizeCommandParameters(command);
             await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
             // S2b：流式多结果集（GridReader）的物化行数无单一值，按方案 §4.3 的流式豁免
-            // 保留直执行（无会话内核路径）；命令级 OnExecuting 覆盖由此处登记为已知缺口。
-            DbDataReader reader = (await OpenReaderAsync(command, builder._syncIo, null, ct).ConfigureAwait(false)).Reader;
+            // 保留直执行（无会话内核路径）；命令级 OnExecuting 覆盖由此处登记为已知缺口
+            // （Q12 接入内核后消除）。
+            DbDataReader reader = builder._syncIo
+                ? OpenReaderSync(command, ct)
+                : await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
             grid = new GridReader(
                 reader, command, new GridReader.GridReaderContext(
                     observation, operationLease,
