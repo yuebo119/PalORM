@@ -689,7 +689,13 @@ public static class QueryBuilderExtensions
             key = EffectiveCacheKey(builder);
         }
         if (key is not null && boundTransaction is null && !state.UseReadRoute)
+        {
+            // Q09（2026-12-12 缺陷 Q10）：缓存的浅拷贝语义第二处声明（第一处是
+            // QueryBuilder.WithCache 的 XML doc）：这里存的是**新 List 实例**，元素仍是
+            // 本次调用方拿到的同一批实体对象——命中缓存的后续调用方与首次调用方共享实体。
+            // 读取方应视为只读；需要修改时自行深拷贝（或关闭缓存）。
             state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
+        }
         return list;
     }
 
