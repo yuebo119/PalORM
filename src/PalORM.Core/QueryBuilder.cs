@@ -201,6 +201,24 @@ public struct QueryBuilder<T> where T : class, new()
     /// （零分配；绝大多数实体无敏感列）。<b>S-09</b>：Set 登记走写时复制（每次替换为新字典），
     /// struct 分叉（值拷贝）后两实例的后续登记互不污染；CloneForExecution 另按执行快照深拷贝。</summary>
     internal Dictionary<string, string>? _sensitiveMasks;
+    /// <summary>J01（2026-12-12）：主实体的软删默认过滤条件文本（由会话按 Provider 引用符
+    /// 静态缓存后传入，零分配）；null = 未生效（IgnoreFilters 或非 [SoftDelete] 实体）。
+    /// 不复用子句链共享节点：WHERE 段按当前 FROM 源生成，JOIN 下按主表名限定——两个带过滤
+    /// 实体 JOIN 时才不产生 ambiguous column。</summary>
+    internal string? _softDeleteFilterCondition;
+    /// <summary>J01：主实体的租户默认过滤条件文本（静态串，参数名为
+    /// <see cref="QueryBuilderShared.TenantFilterParameterName"/>）；null = 未生效。
+    /// 参数值取 <see cref="_sessionTenantId"/>，编号占 <see cref="_parameterCount"/> 1 位
+    ///（与旧单参 DefaultFilter 子句的计数增量逐位一致，用户 @pN 编号不变）。</summary>
+    internal string? _tenantFilterCondition;
+    /// <summary>J01/J02：会话租户快照（与 From&lt;T&gt;() 的过滤注入同一拍取，ITM-866 单快照
+    /// 纪律）。Join 注入租户过滤时复用同一参数名与值，主实体租户过滤的参数值也取此字段。</summary>
+    internal object? _sessionTenantId;
+    /// <summary>J02：会话 IgnoreFilters 快照——对全部参与实体生效（主表与被连接表）。</summary>
+    internal bool _sessionIgnoreFilters;
+    /// <summary>J02：至少一个被连接实体注入了租户过滤。主实体无租户过滤时参数由此字段产生
+    ///（Join 租户参数不占 @pN 编号，参数名固定）。</summary>
+    internal bool _joinTenantFilter;
     internal readonly IQueryCache _queryCache;
     /// <summary>F02（2026-12-04，P0-02）：结果缓存的作用域键 = 连接串指纹异或方言。
     /// 未注入 QueryCache 时用于解析进程级默认缓存的分桶；默认单实例缓存多库部署下
@@ -270,6 +288,11 @@ public struct QueryBuilder<T> where T : class, new()
         _useReadRoute = false;
         _transaction = null;
         _sensitiveMasks = null;
+        _softDeleteFilterCondition = null;
+        _tenantFilterCondition = null;
+        _sessionTenantId = null;
+        _sessionIgnoreFilters = false;
+        _joinTenantFilter = false;
         _querySlot = ctx.QuerySlot;
         _createArrayParameter = ctx.Services.CreateArrayParameter;
         _markStateUnknown = ctx.Services.MarkConnectionStateUnknown;
@@ -650,17 +673,24 @@ public struct QueryBuilder<T> where T : class, new()
         }
     }
 
-    /// <summary>INNER JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
+    /// <summary>INNER JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。
+    /// <para><b>默认过滤（7.6.1）</b>：主实体的软删/租户条件按主表名限定；TJoin 为 [SoftDelete]/
+    /// [TenantAware] 实体时其条件注入 ON（会话有租户时）。<c>IgnoreFilters()</c> 对两侧同时生效。</para></summary>
     [MustUseReturnValue]
     public QueryBuilder<T> InnerJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
         => AddJoin<TJoin>("INNER", onClause);
 
-    /// <summary>LEFT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
+    /// <summary>LEFT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。
+    /// <para><b>默认过滤（7.6.1）</b>：被连接实体的过滤注入 ON 而非 WHERE——保留侧左行不因
+    /// 过滤退化为内连接（无匹配时左行仍返回）。</para></summary>
     [MustUseReturnValue]
     public QueryBuilder<T> LeftJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
         => AddJoin<TJoin>("LEFT", onClause);
 
-    /// <summary>RIGHT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
+    /// <summary>RIGHT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。
+    /// <para><b>默认过滤限制（7.6.1）</b>：RIGHT JOIN 的保留侧是被连接表，ON 无法过滤保留行——
+    /// 任一侧存在默认过滤（[SoftDelete]/[TenantAware] 且会话有租户）时抛
+    /// <see cref="NotSupportedException"/>；请改用 LEFT JOIN，或显式 <c>IgnoreFilters()</c> 声明跳过。</para></summary>
     [MustUseReturnValue]
     public QueryBuilder<T> RightJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
         => AddJoin<TJoin>("RIGHT", onClause);
@@ -757,7 +787,9 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>仅生成 JOIN，不装配导航：按外键/主键 INNER JOIN 已注册子实体 TChild 的表。
     /// <para><b>与 EF Core 的 Include 不同</b>：结果实体只有根表列，子实体对象不会被填充
     ///（导航装配不在微 ORM 的物化契约内）。一对多关系下 JOIN 还会使根实体行重复——
-    /// 需要去重时配合 <c>Select</c> 预览或改写为两次查询。</para></summary>
+    /// 需要去重时配合 <c>Select</c> 预览或改写为两次查询。</para>
+    /// <para><b>默认过滤（7.6.1）</b>：TChild 为 [SoftDelete]/[TenantAware] 实体时其条件注入
+    /// ON，与本表 JOIN 走同一路径（会话有租户或实体有软删时生效）。</para></summary>
     [MustUseReturnValue]
     public QueryBuilder<T> JoinRelated<TChild>(Expression<Func<T, object?>> fk,
         Expression<Func<TChild, object?>> pk) where TChild : class, new()
@@ -766,15 +798,20 @@ public struct QueryBuilder<T> where T : class, new()
         // ITM-515: With(CTE) 后 FROM 已切 CTE 名，JOIN ON 右端须与 GetQualifiedColumnName 一致用
         // _cteName ?? _tableName，否则 ON 引用了不在 FROM 中的实体表名，SQL 报未知表别名。
         string leftSource = _cteName ?? _tableName;
+        // J02：导航 JOIN 与被连接实体的默认过滤同路径（修复前 JoinRelated 绕过软删/租户过滤）
+        string onSql = $"{_quoteIdentifier(childTable)}.{_quoteIdentifier(GetColumnName(pk))} = "
+            + $"{_quoteIdentifier(leftSource)}.{_quoteIdentifier(GetColumnName(fk))}";
+        string onExpression = AppendJoinedEntityFilters<TChild>("INNER", childTable, onSql);
         AddClause(QueryClauseKind.Join,
-            $"INNER JOIN {_quoteIdentifier(childTable)} ON " +
-            $"({_quoteIdentifier(childTable)}.{_quoteIdentifier(GetColumnName(pk))} = " +
-            $"{_quoteIdentifier(leftSource)}.{_quoteIdentifier(GetColumnName(fk))})", qualifyColumn: true);
+            $"INNER JOIN {_quoteIdentifier(childTable)} ON ({onExpression}{CloseParenthesisSuffix(onExpression, _dialect)}",
+            qualifyColumn: true);
         return this;
     }
 
     /// <summary>在 <see cref="JoinRelated{TChild}"/> 基础上按两端键继续 INNER JOIN 孙实体 TGrandChild 的表。
-    /// 两实体均需已注册；仅生成 JOIN 子句，不装配导航对象。</summary>
+    /// 两实体均需已注册；仅生成 JOIN 子句，不装配导航对象。
+    /// <para><b>默认过滤（7.6.1）</b>：TGrandChild 为 [SoftDelete]/[TenantAware] 实体时其条件
+    /// 注入 ON（与 JoinRelated 同路径）。</para></summary>
     [MustUseReturnValue]
     public QueryBuilder<T> ThenJoinRelated<TGrandChild, TParent>(
         Expression<Func<TGrandChild, object?>> grandChildKey,
@@ -788,10 +825,13 @@ public struct QueryBuilder<T> where T : class, new()
         // FROM 已切 CTE 名，JOIN ON 右端须用 _cteName 否则引用了不在 FROM 中的实体表名。
         // 但 TParent 可为任意祖先类型（不一定是根 T），故仅在等于根表名时重映射，其余祖先保持真实表名。
         string parentSource = parentTable == _tableName ? _cteName ?? _tableName : parentTable;
+        // J02：导航 JOIN 与被连接实体的默认过滤同路径
+        string onSql = $"{_quoteIdentifier(grandChildTable)}.{_quoteIdentifier(GetColumnName(grandChildKey))} = "
+            + $"{_quoteIdentifier(parentSource)}.{_quoteIdentifier(GetColumnName(parentKey))}";
+        string onExpression = AppendJoinedEntityFilters<TGrandChild>("INNER", grandChildTable, onSql);
         AddClause(QueryClauseKind.Join,
-            $"INNER JOIN {_quoteIdentifier(grandChildTable)} ON " +
-            $"({_quoteIdentifier(grandChildTable)}.{_quoteIdentifier(GetColumnName(grandChildKey))} = " +
-            $"{_quoteIdentifier(parentSource)}.{_quoteIdentifier(GetColumnName(parentKey))})", qualifyColumn: true);
+            $"INNER JOIN {_quoteIdentifier(grandChildTable)} ON ({onExpression}{CloseParenthesisSuffix(onExpression, _dialect)}",
+            qualifyColumn: true);
         return this;
     }
 
@@ -1178,17 +1218,10 @@ public struct QueryBuilder<T> where T : class, new()
     internal void AddDefaultFilter(string sql, string parameterName, object? value)
         => AddSingleParameterClause(QueryClauseKind.DefaultFilter, sql, new ParameterBinding(parameterName, value));
 
-    /// <summary>G3（2026-10-13 五轮全量重读微项包）：采用共享的无参默认过滤链头节点——
-    /// From&lt;T&gt;() 对 SoftDelete 实体注入的默认过滤子句零参数、全部成分只由 TProvider 决定，
-    /// 预建节点跨 builder 复用（链不可变，并发共享安全）。位掩码与参数计数同步维护，
-    /// 语义与 <c>AddClause(DefaultFilter, condition)</c> 逐位一致；共享节点参数恒为空数组，
-    /// _parameterCount 增量为 0。</summary>
-    internal void AdoptSharedDefaultFilterNode(ClauseNode node)
-    {
-        _clauseChain = node;
-        _materializedClauses = null;
-        _clauseBitmask |= 1 << (int)QueryClauseKind.DefaultFilter;
-    }
+    /// <summary>G3（2026-10-13）的共享默认过滤节点路径已由 J01（2026-12-12）移除：
+    /// 软删/租户条件改存 <see cref="_softDeleteFilterCondition"/> 与
+    /// <see cref="_tenantFilterCondition"/>，由 WHERE 段按当前 FROM 源生成（JOIN 下按主表名
+    /// 限定）。共享节点的固定文本无法限定列名，是 ambiguous column 的结构根因。</summary>
 
     internal QueryBuilder<T> CloneForExecution()
     {
@@ -1225,6 +1258,12 @@ public struct QueryBuilder<T> where T : class, new()
             _useReadRoute = _useReadRoute,
             _transaction = _transaction,
             _sensitiveMasks = _sensitiveMasks is null ? null : new Dictionary<string, string>(_sensitiveMasks),
+            // J01/J02：默认过滤构建态与执行快照同步（链上已无软删/租户子句，不拷贝则克隆体丢过滤）
+            _softDeleteFilterCondition = _softDeleteFilterCondition,
+            _tenantFilterCondition = _tenantFilterCondition,
+            _sessionTenantId = _sessionTenantId,
+            _sessionIgnoreFilters = _sessionIgnoreFilters,
+            _joinTenantFilter = _joinTenantFilter,
             // v4.6：同步位掩码到克隆体
             _clauseBitmask = _clauseBitmask
         };
@@ -1251,6 +1290,10 @@ public struct QueryBuilder<T> where T : class, new()
         }
         clone._clauseChain = chain;
         clone._materializedClauses = null;
+        // J01：主实体租户过滤参数不在链上，克隆按链重建的计数少 1——按同条件补回，
+        // 保证克隆体 @pN 起始编号与源 builder 一致。
+        if (_tenantFilterCondition is not null)
+            clone._parameterCount += 1;
         return clone;
     }
 
@@ -1370,7 +1413,8 @@ public struct QueryBuilder<T> where T : class, new()
         // 靠 BuildKind 区分；命中核对含子句序列与字段包，碰撞只回落重建不产出错误 SQL。
         var countFields = new SqlShapeCache.ShapeFields(
             _dialect, _splitQuery, HasTake: false, HasSkip: false,
-            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount, BuildKind: 1);
+            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount, BuildKind: 1,
+            DefaultFilterFlags: DefaultFilterFlags);
         int countHash = ComputeShapeHash(literalTake: 0);
         if (SqlShapeCache.FindMatch(countHash, _clauseChain, countFields) is { } cachedCountSql)
             return cachedCountSql;
@@ -1409,7 +1453,8 @@ public struct QueryBuilder<T> where T : class, new()
         var aggregateFields = new SqlShapeCache.ShapeFields(
             _dialect, _splitQuery, HasTake: false, HasSkip: false,
             _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount,
-            BuildKind: 2, AggregateSpec: function + ":" + (propertyName ?? ""));
+            BuildKind: 2, AggregateSpec: function + ":" + (propertyName ?? ""),
+            DefaultFilterFlags: DefaultFilterFlags);
         int aggregateHash = ComputeShapeHash(literalTake: 0);
         if (SqlShapeCache.FindMatch(aggregateHash, _clauseChain, aggregateFields) is { } cachedAggregateSql)
             return cachedAggregateSql;
@@ -1454,7 +1499,8 @@ public struct QueryBuilder<T> where T : class, new()
         // S08a（2026-12-10）：Any SQL 接入形状缓存（BuildKind=3）
         var anyFields = new SqlShapeCache.ShapeFields(
             _dialect, _splitQuery, HasTake: false, HasSkip: false,
-            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount, BuildKind: 3);
+            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount, BuildKind: 3,
+            DefaultFilterFlags: DefaultFilterFlags);
         int anyHash = ComputeShapeHash(literalTake: 0);
         if (SqlShapeCache.FindMatch(anyHash, _clauseChain, anyFields) is { } cachedAnySql)
             return cachedAnySql;
@@ -1610,7 +1656,8 @@ public struct QueryBuilder<T> where T : class, new()
             }
             // M6：软删条件恒保留（与 DeleteAsync 同语义），即使 IgnoreFilters 跳过了默认过滤注入。
             // 默认过滤缺失时手动补 deleted_at IS NULL，保证幂等（重复删除返回 0 行）。
-            if (isSoftDelete && !HasClause(QueryClauseKind.DefaultFilter))
+            // J01：软删过滤条件改存构建态字段，由 WHERE 段生成——判定同源改字段。
+            if (isSoftDelete && _softDeleteFilterCondition is null)
             {
                 sb.Append("WHERE ");
                 sb.Append(_quoteIdentifier("deleted_at"));
@@ -1686,8 +1733,16 @@ public struct QueryBuilder<T> where T : class, new()
         if (!_take.HasValue && _skip.HasValue) shapeHash = System.HashCode.Combine(shapeHash, true);
         if (literalTake != 0) shapeHash = System.HashCode.Combine(shapeHash, literalTake);
         if (_parameterCount != 0) shapeHash = System.HashCode.Combine(shapeHash, _parameterCount);
+        // J01：主实体默认过滤位进哈希（子句链已不再承载软删/租户条件，见 ShapeFields）
+        byte defaultFilterFlags = DefaultFilterFlags;
+        if (defaultFilterFlags != 0) shapeHash = System.HashCode.Combine(shapeHash, defaultFilterFlags);
         return System.HashCode.Combine(shapeHash, _dialect);
     }
+
+    /// <summary>J01：主实体默认过滤位（与 <see cref="SqlShapeCache.ShapeFields.DefaultFilterFlags"/> 同源）。</summary>
+    private byte DefaultFilterFlags
+        => (byte)((_softDeleteFilterCondition is not null ? 1 : 0)
+            | (_tenantFilterCondition is not null ? 2 : 0));
 
     /// <summary>按 QueryClauseKind 构建完整 SQL，调用顺序不再决定 SQL 语法顺序。
     /// <para>SplitQuery 当前只构建根查询并移除 JOIN，不执行导航对象装配。</para></summary>
@@ -1711,7 +1766,8 @@ public struct QueryBuilder<T> where T : class, new()
         // （从 _parameterCount 起排）的查询因参数数不同而撞同一缓存 SQL。
         var shapeFields = new SqlShapeCache.ShapeFields(
             _dialect, _splitQuery, _take.HasValue, !_take.HasValue && _skip.HasValue,
-            _tableName, _cteName, literalTake, typeof(T), _parameterCount);
+            _tableName, _cteName, literalTake, typeof(T), _parameterCount,
+            DefaultFilterFlags: DefaultFilterFlags);
         int shapeHash = ComputeShapeHash(literalTake);
         if (_selectColumns is null)
         {
@@ -1855,9 +1911,64 @@ public struct QueryBuilder<T> where T : class, new()
         if (string.IsNullOrWhiteSpace(sql))
             throw new ArgumentException(
                 "JOIN ON clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(onClause));
+        string onExpression = AppendJoinedEntityFilters<TJoin>(joinType, joinTable, sql);
         AddClause(QueryClauseKind.Join,
-            $"{joinType} JOIN {_quoteIdentifier(joinTable)} ON ({sql}{CloseParenthesisSuffix(sql, _dialect)}", parameters);
+            $"{joinType} JOIN {_quoteIdentifier(joinTable)} ON ({onExpression}{CloseParenthesisSuffix(onExpression, _dialect)}", parameters);
         return this;
+    }
+
+    /// <summary>J02（2026-12-12）：被连接实体的默认过滤注入 ON——软删条件与租户条件都限定到
+    /// JOIN 表名；租户参数复用主实体过滤的同一参数名
+    ///（<see cref="QueryBuilderShared.TenantFilterParameterName"/>），不占 @pN 编号（参数集合由
+    /// <see cref="GetParametersForKinds"/> 统一注入，见 <see cref="_joinTenantFilter"/>）。
+    /// <para><b>为什么放 ON 而不是 WHERE</b>（决策 10）：LEFT JOIN 把被连接表的过滤放 WHERE
+    /// 会退化为内连接、丢失保留侧左行；ON 条件对 INNER 与 LEFT 都是正确语义。</para>
+    /// <para><b>RIGHT JOIN 拒绝</b>：RIGHT JOIN 的保留侧是被连接表，ON 无法过滤保留行——
+    /// 任一侧存在默认过滤时显式抛 <see cref="NotSupportedException"/>，不静默错语义。</para></summary>
+    private string AppendJoinedEntityFilters<TJoin>(string joinType, string joinTable, string onSql)
+        where TJoin : class, new()
+    {
+        if (_sessionIgnoreFilters) return onSql;
+        EntityFeatures features = EntityInfoCache.Get<TJoin>()?.Features
+            ?? (PalORM_Runtime.EntityFeatures.TryGetValue(typeof(TJoin), out EntityFeatures loaded) ? loaded : default);
+        bool softDelete = (features & EntityFeatures.SoftDelete) != 0;
+        bool tenant = (features & EntityFeatures.TenantAware) != 0 && _sessionTenantId is not null;
+        ThrowIfRightJoinWithDefaultFilters(joinType, softDelete, tenant);
+        if (!softDelete && !tenant) return onSql;
+        return AppendJoinedFilterConditions(onSql, joinTable, softDelete, tenant);
+    }
+
+    /// <summary>J02：RIGHT JOIN 守卫——保留侧是被连接表，ON 无法过滤保留行。任一侧存在
+    /// 默认过滤时显式拒绝（决策 10），不静默错语义。</summary>
+    private void ThrowIfRightJoinWithDefaultFilters(string joinType, bool joinedSoftDelete, bool joinedTenant)
+    {
+        if (joinType != "RIGHT" || (!joinedSoftDelete && !joinedTenant
+            && _softDeleteFilterCondition is null && _tenantFilterCondition is null))
+            return;
+        throw new NotSupportedException(
+            "RIGHT JOIN is not supported when any joined side has default filters ([SoftDelete]/[TenantAware]): "
+            + "ON cannot filter the preserved side of a RIGHT JOIN, so the filters would be silently bypassed. "
+            + "Use LEFT JOIN with the sides swapped, or call IgnoreFilters() to opt out explicitly.");
+    }
+
+    /// <summary>J02：把被连接实体的软删/租户条件追加到 ON 表达式（列名限定到 JOIN 表）。
+    /// 用户 ON 片段尾部若有行注释，条件前必须换行——否则条件被注释吞掉（同
+    /// <see cref="CloseParenthesisSuffix"/> 判据）。</summary>
+    private string AppendJoinedFilterConditions(string onSql, string joinTable, bool softDelete, bool tenant)
+    {
+        string quotedTable = _quoteIdentifier(joinTable);
+        string? condition = null;
+        if (softDelete)
+            condition = quotedTable + "." + _quoteIdentifier("deleted_at") + " IS NULL";
+        if (tenant)
+        {
+            string tenantCondition = quotedTable + "." + _quoteIdentifier("tenant_id")
+                + " = " + QueryBuilderShared.TenantFilterParameterName;
+            condition = condition is null ? tenantCondition : condition + " AND " + tenantCondition;
+            _joinTenantFilter = true;
+        }
+        string separator = CloseParenthesisSuffix(onSql, _dialect) == "\n)" ? "\n" : "";
+        return onSql + separator + " AND " + condition;
     }
 
     private (string Sql, IReadOnlyList<ParameterBinding> Parameters) BindFormattableString(FormattableString sql)
@@ -2004,36 +2115,80 @@ public struct QueryBuilder<T> where T : class, new()
     // v4.1：去 AsReadOnly 包装（省 1 次 ReadOnlyCollection 分配），改用 Array.IndexOf 去 LINQ 迭代器
     private IReadOnlyList<ParameterBinding> GetParametersForKinds(QueryClauseKind[] kinds)
     {
+        // J01/J02（2026-12-12）：主实体的租户过滤与 Join 注入的租户过滤都不在子句链上，
+        // 由此处按种类数组统一注入（数组含 DefaultFilter 才需要）。主实体租户参数已计入
+        // _parameterCount（占用 @__tenant0 的 1 位，与旧单参子句一致）；Join 注入的租户参数
+        // 不占 @pN 编号，名字固定，来自会话租户快照。
+        bool hasDefaultFilterParameter = TryGetDefaultFilterParameter(kinds, out ParameterBinding defaultFilterParameter);
         // PERF-005 + R3（2026-10-12）：零参数查询返回共享空表（原 `[]` 每次新建 List ~32B）。
         // 不可变约定：返回共享空表的调用方不得向其 Add——GetQueryParameters 的 LIMIT 追加
         // 已在 Count==0 时改走数组直返，新增调用方须遵守同约定。
+        if (_parameterCount == 0)
+            return hasDefaultFilterParameter
+                ? new[] { defaultFilterParameter }
+                : QueryBuilderShared.EmptyParameters;
         // R2-#2（2026-10-13）：单贡献者快路径——恰有一个子句贡献参数时直返该子句的参数表
         //（Where($"…") 单条件是绝对主流形态，省外层 List + 扩容数组 ~64B/查询）。
         // 返回的子句表被调用方只读消费（AddParameters/TryCopyParameterValues/QueryContext
         // 均不变异）；LIMIT 组合路径在 GetQueryParameters 里拷贝，不触碰本表。
-        if (_parameterCount == 0) return QueryBuilderShared.EmptyParameters;
-        IReadOnlyList<ParameterBinding>? single = null;
-        foreach (QueryClause clause in MaterializeClauses())
-        {
-            if (Array.IndexOf(kinds, clause.Kind) < 0) continue;
-            if (clause.Parameters.Count == 0) continue;
-            if (single is not null)
-            {
-                single = null;   // 第二个贡献者：退出扫描走聚合
-                break;
-            }
-            single = clause.Parameters;
-        }
+        IReadOnlyList<ParameterBinding>? single = FindSingleParameterContributor(kinds);
         if (single is not null)
-            return single;   // 单贡献者：直引用，零分配
+        {
+            // 默认过滤参数在用户参数之前（与旧子句链顺序一致）
+            return hasDefaultFilterParameter
+                ? PrependDefaultFilterParameter(defaultFilterParameter, single)
+                : single;   // 单贡献者且无默认过滤参数：直引用，零分配
+        }
         // 预分配至全参数量上限--绝大多数查询全部子句类别都被选中，扩容为零
-        var parameters = new List<ParameterBinding>(_parameterCount);
+        var parameters = new List<ParameterBinding>(_parameterCount + (hasDefaultFilterParameter ? 1 : 0));
+        if (hasDefaultFilterParameter)
+            parameters.Add(defaultFilterParameter);
         foreach (QueryClause clause in MaterializeClauses())
         {
             if (Array.IndexOf(kinds, clause.Kind) < 0) continue;
             parameters.AddRange(clause.Parameters);
         }
         return parameters;
+    }
+
+    /// <summary>J01/J02：本次参数路由是否需要注入默认过滤（租户）参数。</summary>
+    private bool TryGetDefaultFilterParameter(QueryClauseKind[] kinds, out ParameterBinding parameter)
+    {
+        parameter = default;
+        if (Array.IndexOf(kinds, QueryClauseKind.DefaultFilter) < 0)
+            return false;
+        if (_tenantFilterCondition is null && !_joinTenantFilter)
+            return false;
+        if (_sessionTenantId is null)
+            return false;
+        parameter = new ParameterBinding(QueryBuilderShared.TenantFilterParameterName, _sessionTenantId);
+        return true;
+    }
+
+    /// <summary>R2-#2：扫描恰有一个参数贡献者时返回其参数表；两个以上返回 null（走聚合）。</summary>
+    private IReadOnlyList<ParameterBinding>? FindSingleParameterContributor(QueryClauseKind[] kinds)
+    {
+        IReadOnlyList<ParameterBinding>? single = null;
+        foreach (QueryClause clause in MaterializeClauses())
+        {
+            if (Array.IndexOf(kinds, clause.Kind) < 0) continue;
+            if (clause.Parameters.Count == 0) continue;
+            if (single is not null)
+                return null;   // 第二个贡献者：退出扫描走聚合
+            single = clause.Parameters;
+        }
+        return single;
+    }
+
+    /// <summary>J01：默认过滤参数前置合并（子句参数集合只读，不得就地变异）。</summary>
+    private static ParameterBinding[] PrependDefaultFilterParameter(
+        in ParameterBinding defaultFilterParameter, IReadOnlyList<ParameterBinding> values)
+    {
+        var combined = new ParameterBinding[values.Count + 1];
+        combined[0] = defaultFilterParameter;
+        for (int i = 0; i < values.Count; i++)
+            combined[i + 1] = values[i];
+        return combined;
     }
 
     private void AppendComments(ref ValueStringBuilder builder)
@@ -2061,14 +2216,27 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>组装 WHERE 段：默认过滤（软删/租户）与用户子句组恒以 AND 组合——
-    /// <c>WHERE d1 AND d2 AND ((A) OR (B))</c>。用户 OR 被括组隔离，无法绕过默认过滤（ITM-401）。</summary>
+    /// <c>WHERE d1 AND d2 AND ((A) OR (B))</c>。用户 OR 被括组隔离，无法绕过默认过滤（ITM-401）。
+    /// <para>J01（2026-12-12）：主实体的软删/租户条件由本方法按当前 FROM 源生成，不再走
+    /// 子句链共享节点——存在 JOIN 时按主表名（或 CTE 名）限定，两个带过滤实体 JOIN 不再
+    /// 报 ambiguous column；单表与 CTE 单表形态的文本与旧共享节点逐字一致（快照锁定）。
+    /// 链上 DefaultFilter 子句（键集续页，ITM-555）仍按原序追加在主实体过滤之后。</para></summary>
     private void AppendWhereSection(ref ValueStringBuilder builder)
     {
-        bool hasDefault = HasClause(QueryClauseKind.DefaultFilter);
+        bool hasPrimaryDefault = _softDeleteFilterCondition is not null || _tenantFilterCondition is not null;
+        bool hasChainDefault = HasClause(QueryClauseKind.DefaultFilter);
+        bool hasDefault = hasPrimaryDefault || hasChainDefault;
         bool hasUser = HasClause(QueryClauseKind.Where);
         if (!hasDefault && !hasUser) return;
 
         builder.Append("WHERE ");
+        if (hasPrimaryDefault)
+        {
+            AppendPrimaryDefaultFilter(ref builder);
+            // 链上 DefaultFilter（键集续页）以首条无前缀的形式追加，主实体过滤后需先补 AND；
+            // 无链上子句时由用户段自己的 "AND (" 承接（多加会产出 `AND AND (` 语法错误）。
+            if (hasChainDefault) builder.Append("AND ");
+        }
         // 默认过滤（软删/租户）恒以 AND 前置；用户 OR 无法绕过默认过滤（ITM-401 根治）。
         AppendClauseKind(ref builder, QueryClauseKind.DefaultFilter, separator: "AND ");
         if (hasUser)
@@ -2081,6 +2249,30 @@ public struct QueryBuilder<T> where T : class, new()
                 builder.Append(") ");
             }
         }
+    }
+
+    /// <summary>J01：主实体默认过滤的条件文本。限定条件与 BuildSql 的输出形态同源——
+    /// 实际输出 JOIN 时（非 SplitQuery）按 <c>_cteName ?? _tableName</c> 限定；单表形态
+    /// 保持旧共享节点的裸列文本，SQL 快照不变。软删在租户之前追加，与旧子句链顺序一致。</summary>
+    private void AppendPrimaryDefaultFilter(ref ValueStringBuilder builder)
+    {
+        string? qualifier = HasClause(QueryClauseKind.Join) && !_splitQuery
+            ? _quoteIdentifier(_cteName ?? _tableName) + "."
+            : null;
+        bool first = true;
+        if (_softDeleteFilterCondition is { } softDelete)
+        {
+            if (qualifier is not null) builder.Append(qualifier);
+            builder.Append(softDelete);
+            first = false;
+        }
+        if (_tenantFilterCondition is { } tenant)
+        {
+            if (!first) builder.Append(" AND ");
+            if (qualifier is not null) builder.Append(qualifier);
+            builder.Append(tenant);
+        }
+        builder.Append(' ');
     }
 
     /// <summary>组装用户 WHERE 子句组——H18③（2026-12-06）改为**标准左结合**序列化。
@@ -2339,6 +2531,10 @@ public struct QueryBuilder<T> where T : class, new()
 /// <summary>QueryBuilder 的非泛型共享常量载体（S2743：泛型类静态字段不跨 T 共享）。</summary>
 internal static class QueryBuilderShared
 {
+    /// <summary>J01/J02（2026-12-12）：租户过滤参数名单一定义点——会话的默认过滤注入、
+    /// Join 的租户过滤注入与批量路径的租户参数共用。固定名不进 @pN 编号空间，
+    /// 多处文本引用同一 DbParameter。</summary>
+    internal const string TenantFilterParameterName = "@__tenant0";
     /// <summary>F11（2026-12-09）：连接作用域键——连接串 FNV-1a 指纹异或方言（黄金比例常量
     /// 分散低位）。指纹不含明文；空连接串退化为仅方言维度（内存库/测试替身）。
     /// 非泛型宿主：会话侧 EvictQueryCache 与 QueryBuilder 共用同一口径定位连接桶。</summary>

@@ -3,6 +3,15 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [未发布]
+
+### 问题修复
+
+- **JOIN 绕过默认过滤（安全，7.6.1）**：7.6.0 及更早版本中，`From<T>()` 注入的软删/租户条件不带表限定，且不应用于 JOIN 的连接表。四个后果：两个带过滤实体 JOIN 报 `ambiguous column`；被连接的 `[SoftDelete]` 实体已删行经 JOIN 可见；被连接的 `[TenantAware]` 实体跨租户行经 JOIN 可见（会话租户 1 能查到租户 2 的行）；导航 JOIN（`JoinRelated`/`ThenJoinRelated`）与 LEFT JOIN 同受影响。
+  - **修复后语义**：主实体的软删/租户条件按主表名（或 CTE 名）限定；被连接实体的条件注入其 JOIN 子句的 ON（LEFT JOIN 保留左行）；租户参数复用同一参数名 `@__tenant0`，往返次数不增加；`IgnoreFilters()` 对全部参与实体生效。
+  - **RIGHT JOIN 限制**：RIGHT JOIN 的保留侧是被连接表，ON 无法过滤保留行——任一侧存在默认过滤时抛 `NotSupportedException`，请改用 LEFT JOIN 或显式 `IgnoreFilters()`。
+  - **兼容性**：单表查询与更新/删除的 SQL 文本不变；JOIN 生成的 SQL 文本变化（新增表限定与 ON 条件），重复条件幂等。按 PATCH 7.6.1 发布。
+
 ## [7.6.0] - 2026-12-11
 
 迁移锁：`MigrateAsync` 在 DDL 执行期间持有数据库级命名锁，多实例/多测试并发迁移由串行化取代竞态兜底。

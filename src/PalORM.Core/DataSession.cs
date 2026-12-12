@@ -1480,8 +1480,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private bool HasSoftDeleteUpdateGuard<T>() where T : class, new()
         => HasSoftDeleteUpdateGuard(GetEntityFeatures<T>());
 
-    /// <summary>默认过滤条件的参数名——避开生成 SQL 的 @p{N} 命名空间。</summary>
-    private const string _tenantParameterName = "@__tenant0";
+    /// <summary>默认过滤条件的参数名——避开生成 SQL 的 @p{N} 命名空间。
+    /// 单一定义点在 <see cref="QueryBuilderShared.TenantFilterParameterName"/>
+    ///（Join 注入与批量路径共用同一名字，J02 2026-12-12）。</summary>
+    private const string _tenantParameterName = QueryBuilderShared.TenantFilterParameterName;
 
     // v4.1 cache key includes softDelete/tenant flags; _ignoreFilters changes the key (not cached when ignoring)
     // S2743：用非泛型 DataSessionCache 持有，跨 TProvider 共享

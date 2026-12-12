@@ -65,6 +65,9 @@ internal static class SqlShapeCache
     // BuildKind：0=SELECT、1=COUNT、2=聚合、3=Any（四种语句共享桶哈希，靠本字段区分，
     //            同 WHERE 的 SELECT 与 COUNT 不得互串）；
     // AggregateSpec：聚合函数与列的复合键（如 "SUM:Amount"），COUNT/Any/Select 为 null。
+    // J01（2026-12-12）：DefaultFilterFlags 为主实体默认过滤位（bit0 软删、bit1 租户）。
+    // 软删/租户条件已从子句链移到构建态字段，子句序列不再区分有无过滤——必须由该字段进
+    // 哈希与全量核对，否则 IgnoreFilters 与过滤查询会互命中错误的 SQL 文本。
     internal readonly record struct ShapeFields(
         SqlDialect Dialect,
         bool SplitQuery,
@@ -76,7 +79,8 @@ internal static class SqlShapeCache
         System.Type EntityType,
         int ParameterCount = 0,
         byte BuildKind = 0,
-        string? AggregateSpec = null);
+        string? AggregateSpec = null,
+        byte DefaultFilterFlags = 0);
 
     internal sealed record SqlShapeEntry(
         string[] SqlSequence,

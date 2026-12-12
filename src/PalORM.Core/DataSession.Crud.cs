@@ -18,18 +18,6 @@ public sealed partial class DataSession<TProvider>
     private static readonly string TenantFilterCondition =
         $"{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}";
 
-    /// <summary>G3（2026-10-13 五轮全量重读微项包）：无参默认过滤子句的共享链头节点——
-    /// SoftDelete 过滤的 QueryClause/ClauseNode 原先每次 From&lt;T&gt;() 分配一份，而其全部成分
-    /// （类别/条件串/空参数表）只由 TProvider 决定（SoftDeleteFilterCondition 静态串）。链节点
-    /// 不可变（T5b cons list），跨 builder/跨会话共享天然安全：后续 AddClause 只是在其外包新节点，
-    /// 不触碰既有节点；租户子句携带值，不走共享（每次照建）。</summary>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S2743",
-        Justification = "按 TProvider 闭合类型分片是刻意的：软删过滤条件含方言引用符（PG/SQLite 双引号与 MySQL 反引号产出不同文本），每个 Provider 一份正是共享的前提（GetByKeySqlSlot 同型抑制先例）。")]
-    private static readonly ClauseNode SoftDeleteFilterNode = new(
-        null,
-        new QueryClause(QueryClauseKind.DefaultFilter, SoftDeleteFilterCondition,
-            System.Array.Empty<ParameterBinding>()));
-
     /// <summary>创建查询构建器——每次调用创建新的 struct QueryBuilder（值类型）。
     /// <para><b>为什么是 struct</b>: 避免每次查询的堆分配。高 QPS 场景(10K+)每秒省 ~2MB 堆分配。</para>
     /// <para><b>为什么每次新建</b>: GORM #7437——条件残留在构建器实例上导致数据错误。全新构建器保证条件隔离。</para>
@@ -106,13 +94,21 @@ public sealed partial class DataSession<TProvider>
         // 与用户 WHERE 组恒 AND 组合，OrWhere 无法绕过（ITM-401）
         // P1-2：能力标志取合并视图（与上方元数据同一 state 快照，单快照纪律不破坏）
         EntityFeatures features = info.Features;
+        // J01/J02（2026-12-12）：默认过滤从子句链迁到构建态字段（原 G3 共享链头节点已移除）——
+        // WHERE 段按当前 FROM 源生成，存在 JOIN 时按主表名限定；Join 注入的租户过滤复用同一
+        // 参数名（@__tenant0）。软删节点无法限定列名，是 ambiguous column 的结构根因。
+        builder._sessionTenantId = tenantId;
+        builder._sessionIgnoreFilters = ignoreFilters;
         if (!ignoreFilters && (features & EntityFeatures.SoftDelete) != 0)
-            builder.AdoptSharedDefaultFilterNode(SoftDeleteFilterNode);
+            builder._softDeleteFilterCondition = SoftDeleteFilterCondition;
         if (tenantId is not null && !ignoreFilters && (features & EntityFeatures.TenantAware) != 0)
         {
             // S5：条件文本静态、参数对象单次创建——原 FormattableStringFactory + 格式化
             // 缓存查找 + 参数表每次租户查询都白付一遍。
-            builder.AddDefaultFilter(TenantFilterCondition, _tenantParameterName, tenantId);
+            // J01：条件由 WHERE 段生成（JOIN 下按主表限定）；参数计数增量与旧单参 DefaultFilter
+            // 子句逐位一致——@__tenant0 占 1 位，用户 @pN 起始编号不变。
+            builder._tenantFilterCondition = TenantFilterCondition;
+            builder._parameterCount += 1;
         }
         // ADR-L：缓存租户作用域与过滤注入同点冻结——查询的租户可见性在此刻定型
         //（DefaultFilter 已上链），key 作用域同拍快照则二者永不漂移。租户过滤 → 每租户
