@@ -110,7 +110,7 @@ public sealed partial class DataSession<TProvider>
         {
             try
             {
-                return await BatchInsertReturningAsync(activeTransaction, entities, metadata, ct)
+                return await BatchInsertReturningAsync(activeTransaction, entities, metadata, CommandKind.BulkInsert, ct)
                     .ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -123,7 +123,7 @@ public sealed partial class DataSession<TProvider>
         }
         return await RunInTransactionScopeAsync(
             operation.Owner,
-            (tran, token) => BatchInsertReturningAsync(tran, entities, metadata, token),
+            (tran, token) => BatchInsertReturningAsync(tran, entities, metadata, CommandKind.BulkInsert, token),
             ct).ConfigureAwait(false);
     }
 
@@ -2441,7 +2441,7 @@ public sealed partial class DataSession<TProvider>
                 if (defaultKeyCount == entities.Count && batchDefaultKeyInserts)
                 {
                     affected += await BatchInsertReturningAsync(
-                        transaction, entities, mergeMetadata, token, batchSize).ConfigureAwait(false);
+                        transaction, entities, mergeMetadata, CommandKind.BulkMerge, token, batchSize).ConfigureAwait(false);
                     return affected;
                 }
 
@@ -2476,7 +2476,7 @@ public sealed partial class DataSession<TProvider>
                             segment.Add(entities[i]);
                         affected += isDefaultKeySegment
                             ? await BatchInsertReturningAsync(
-                                transaction, segment, mergeMetadata, token, batchSize).ConfigureAwait(false)
+                                transaction, segment, mergeMetadata, CommandKind.BulkMerge, token, batchSize).ConfigureAwait(false)
                             : await BatchUpsertAsync(
                                 transaction, segment, mergeMetadata, token, batchSize).ConfigureAwait(false);
                     }
@@ -2504,6 +2504,7 @@ public sealed partial class DataSession<TProvider>
         DbTransaction? transaction,
         IReadOnlyList<T> entities,
         CrudMetadata metadata,
+        CommandKind commandKind,
         CancellationToken ct,
         int requestedBatchSize = 0) where T : class, new()
     {
@@ -2604,7 +2605,10 @@ public sealed partial class DataSession<TProvider>
 
                 try
                 {
-                    CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.BulkMerge, ct).ConfigureAwait(false);
+                    // C11（2026-12-12 全量重读审计缺陷 15）：拦截器收到的命令种类由调用方传入——
+                    // 本方法同时服务 BulkInsertReturningAsync（BulkInsert）与 BulkMerge 的默认键
+                    // 段（BulkMerge），原先硬编码 BulkMerge 使 BulkInsertReturning 的事件标注错位。
+                    CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, commandKind, ct).ConfigureAwait(false);
                     await using DbDataReader reader = execution.Reader;
                     int returned = 0;
                     List<long>? returnedIds = backfill is null ? null : new List<long>(rowCount);

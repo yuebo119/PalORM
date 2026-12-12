@@ -2665,6 +2665,7 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
             _ => throw UnsupportedDialect(D)
         };
 
+    /// <summary>批量插入的批行数——PG Binary COPY 与 MySQL LOAD DATA 都无参数上限，
     /// 整段单批 = 单次协议往返，才是三臂契约的「行业最优调用」（PG 于 2026-09-25、MySQL 于
     /// 2026-10-24 两次踩到同一坑：固定 1000 是多值 VALUES 的变量上限思维，20k 行 = 20 次
     /// 协议往返，实测比值 3.3× / 1.34× 由此而来）；多值 VALUES 方言保持 1000。</summary>

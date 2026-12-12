@@ -55,7 +55,7 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandTimeout = ProbeCommandTimeoutSeconds;
             int columnNameOrdinal = TProvider.ConfigureSchemaCommand(cmd, tableName);
             await using DbDataReader reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            var dbColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var dbColumns = new HashSet<string>(SchemaNameComparer);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 dbColumns.Add(reader.GetString(columnNameOrdinal));
 
@@ -70,6 +70,14 @@ public sealed partial class DataSession<TProvider>
     }
 
     // ─── 迁移 ────────────────────────────────────────────
+
+    /// <summary>C07（2026-12-12 缺陷 14）：schema 名称比较器按方言单一定义——迁移漂移、
+    /// ValidateSchemaAsync 与 SQLite 列读取共用，消除三套比较器并存。
+    /// PG 引用标识符大小写敏感（Ordinal）；MySQL（lower_case_table_names 折叠小写）与
+    /// SQLite（标识符大小写不敏感）用 OrdinalIgnoreCase。</summary>
+    private static StringComparer SchemaNameComparer => TProvider.Dialect == SqlDialect.PostgreSql
+        ? StringComparer.Ordinal
+        : StringComparer.OrdinalIgnoreCase;
 
     /// <summary>从编译时生成的 DDL 执行迁移——零运行时反射。
     /// 建表后执行 [Index]/[Unique] 索引 DDL（ADR-B）；SQLite/PG 走 IF NOT EXISTS，
@@ -95,6 +103,8 @@ public sealed partial class DataSession<TProvider>
     /// <c>PalORM.MigrationResult</c> 键，并保存在 <see cref="LastMigrationResult"/>。
     /// PG/SQLite 失败会回滚事务（<see cref="MigrationResult.RolledBack"/> 为 true）；
     /// MySQL 的 DDL 自动提交，已执行部分不会回滚。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
+        Justification = "迁移主流程的锁/事务/漂移/统计刷新是顺序语义，拆分会把事务边界与应用顺序拆散（与本文件批量 DDL 方法同型抑制）。")]
     public async ValueTask<MigrationResult> MigrateWithResultAsync(CancellationToken ct = default)
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
@@ -182,12 +192,20 @@ public sealed partial class DataSession<TProvider>
         // 大表采样会无谓拉长持锁时间（EF Core 9+ 的锁覆盖 Migrate 全程，Flyway 覆盖 migrate 命令；
         // 这里取「schema 一致性所需的最小集合」）。获取失败（超时）时 DDL 未执行。
         MigrationResult result;
+        // C08（2026-12-12 缺陷 14）：PG 迁移前取缺失表集合——锁内查询与随后 DDL 看到同一
+        // schema 视图；迁移后只对新建表与新建索引所在表执行 ANALYZE（原实现无条件
+        // ANALYZE; 全库采样，大表上每次幂等重迁都白付数十秒）。
+        List<string> missingTables = [];
         await using (MigrationLockLease migrationLock = await AcquireMigrationLockAsync(ct).ConfigureAwait(false))
         {
+            if (TProvider.Dialect == SqlDialect.PostgreSql)
+            {
+                missingTables = await GetMissingTableNamesAsync(tableNames, ct).ConfigureAwait(false);
+            }
             try
             {
                 await ExecuteMigrationDdlAsync(
-                    operation, tableDdls, indexDdlGroups, accumulator, transactional, ct)
+                    operation, tableDdls, indexDdlGroups, tableNames, accumulator, transactional, ct)
                     .ConfigureAwait(false);
             }
             catch (Exception exception)
@@ -215,16 +233,17 @@ public sealed partial class DataSession<TProvider>
         //   SQLite（2026-09-26）：PRAGMA optimize——官方对 schema 变更的建议；本引擎无 STAT4，
         //     sqlite_stat1 是计划器唯一统计来源，直接影响 keyset/大 IN 查询计划。采样成本由
         //     连接初始化预设的 analysis_limit=400 约束。
-        //   PostgreSQL（2026-09-26 平移）：ANALYZE——同构对应物（见 step5 §九-E）。空库/空表
-        //     ANALYZE 近零成本（无采样页），建库首次迁移与后续幂等重迁都安全；大表采样可能
-        //     持续数十秒，放在锁外避免其他实例的迁移被统计刷新阻塞。
+        //   PostgreSQL（2026-09-26 平移；C08 2026-12-12 收紧）：ANALYZE 只在本次确有 DDL
+        //     （新建表或新建索引）时执行，且只分析涉及的表——原实现无条件 ANALYZE; 全库采样，
+        //     幂等重迁在大表上白付数十秒。放在锁外避免其他实例的迁移被统计刷新阻塞。
         //   MySQL：不自动执行——InnoDB ANALYZE TABLE 触发持久化统计重采样，大表上是显式运维
         //     操作而非迁移副作用；经 SessionSetupSql 按需手工执行（README 配方段载明）。
         // 方言静态判定（BATCH-002 同范式）。
         string? analyzeSql = TProvider.Dialect switch
         {
             SqlDialect.Sqlite => "PRAGMA optimize;",
-            SqlDialect.PostgreSql => "ANALYZE;",
+            // C08：只分析本次新建的表与新建索引所在表；本批零 DDL（幂等重迁）时跳过
+            SqlDialect.PostgreSql => BuildPostgresAnalyzeSql(missingTables, accumulator.AffectedTables),
             _ => null,
         };
         if (analyzeSql is not null)
@@ -250,6 +269,61 @@ public sealed partial class DataSession<TProvider>
     /// <summary>F12（2026-12-04，P2-19）：后置统计刷新失败不得改写迁移结果——DDL 已提交，
     /// 让 ANALYZE/optimize 的失败把 MigrateAsync 变成异常会让调用方以为迁移失败。
     /// 降级为警告（有 logger 才发声，与漂移检测同口径）。</summary>
+    /// <summary>C08（2026-12-12 缺陷 14）：迁移前查询当前 schema 已有表，返回注册表中缺失
+    ///（将被 CREATE TABLE 新建）的表。PG 专属——在迁移锁内、DDL 执行前调用，与随后 DDL
+    /// 同一 schema 视图。</summary>
+    private async ValueTask<List<string>> GetMissingTableNamesAsync(
+        IReadOnlyList<string> tableNames, CancellationToken ct)
+    {
+        var existing = new HashSet<string>(StringComparer.Ordinal);
+        await using (DbCommand catalog = CreateCommand())
+        {
+            catalog.CommandText = "SELECT tablename FROM pg_tables WHERE schemaname = current_schema()";
+            catalog.CommandTimeout = _commandTimeoutSeconds;
+            await using DbDataReader reader = await catalog.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                existing.Add(reader.GetString(0));
+            }
+        }
+        return [.. tableNames.Where(name => !existing.Contains(name))];
+    }
+    /// <summary>C08：PG 迁移后的 ANALYZE 目标 = 本次新建表 ∪ 新建索引所在表（去重保序）。
+    /// 本批未新建任何表（幂等重迁）时返回 null——索引 DDL 对已存在索引是 IF NOT EXISTS
+    /// 成功路径，无法区分"真新建"与"已存在"，故 DDL 触发条件以建表为准；纯索引新增迁移
+    /// 不自动 ANALYZE（统计收益小，避免每索引一次存在性查询）。</summary>
+    private static string? BuildPostgresAnalyzeSql(
+        List<string> missingTables, List<string> affectedTables)
+    {
+        if (missingTables.Count == 0)
+        {
+            return null;
+        }
+        List<string> targets = [.. missingTables.Concat(affectedTables).Distinct(StringComparer.Ordinal)];
+        if (targets.Count == 0)
+        {
+            return null;
+        }
+        var sb = new ValueStringBuilder(stackalloc char[256]);
+        try
+        {
+            sb.Append("ANALYZE ");
+            for (int i = 0; i < targets.Count; i++)
+            {
+                if (i > 0)
+                {
+                    sb.Append(", ");
+                }
+                sb.Append(TProvider.QuoteIdentifier(targets[i]));
+            }
+            return sb.ToString();
+        }
+        finally
+        {
+            sb.Dispose();
+        }
+    }
+
     private async ValueTask AnalyzeAfterMigrationAsync(string analyzeSql, CancellationToken ct)
     {
         try
@@ -257,7 +331,10 @@ public sealed partial class DataSession<TProvider>
             await using DbCommand analyzeCmd = CreateCommand();
             analyzeCmd.CommandTimeout = ProbeCommandTimeoutSeconds;
             analyzeCmd.CommandText = analyzeSql;
-            await analyzeCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            // C08（2026-12-12）：统计刷新走统一内核（CommandKind.Setup + isInternal）——默认
+            // 不进用户拦截器，打开 InterceptInternalCommands 时可见（本项的可测观测面）。
+            _ = await ExecuteRowsWithPoisonAsync(
+                analyzeCmd, CommandKind.Setup, ct, isInternal: true).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException
             and not OperationCanceledException)
@@ -357,7 +434,7 @@ public sealed partial class DataSession<TProvider>
     /// 读失败按 ValidateSchemaAsync 口径只记异常类型名，不把驱动消息里的拓扑信息带出。</summary>
     private async ValueTask<HashSet<string>?> ReadSqliteColumnsAsync(string tableName, CancellationToken ct)
     {
-        HashSet<string> columns = new(StringComparer.Ordinal);
+        HashSet<string> columns = new(SchemaNameComparer);
         await using DbCommand cmd = CreateCommand();
         // ITM-723 同口径：探活类命令在零超时配置下须有有限兜底
         cmd.CommandTimeout = ProbeCommandTimeoutSeconds;
@@ -376,33 +453,64 @@ public sealed partial class DataSession<TProvider>
         return columns;
     }
 
-    /// <summary>PostgreSQL / MySQL：一次查询取回当前 schema 的全部表列。
+    /// <summary>PostgreSQL / MySQL：一次查询取回 schema 的表列。
     /// 常量 SQL、零参数，表名在内存里与注册表比对，不拼接任何外部输入。</summary>
+    /// <para>C07（2026-12-12 缺陷 14）：比较器由 <see cref="SchemaNameComparer"/> 单点提供；
+    /// PG 按 search_path 顺序取每张表第一个命中的 schema——保留 B11 的 current_schemas(false)
+    /// 覆盖（表在非首 schema 不误报），但同名表跨 schema 时只采用搜索路径优先者，不再合并
+    /// 不同 schema 的列集（限定当前 schema 语义）。</para>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
+        Justification = "单次读取循环内的方言索引适配（MySQL 两列 / PG 三列 + search_path 首 schema 过滤），拆分会把行读取状态分散到多个方法。")]
     private async ValueTask<Dictionary<string, HashSet<string>>> ReadInformationSchemaColumnsAsync(CancellationToken ct)
     {
         // B11（2026-12-04，P2-24）：PG 用 current_schemas(false) 覆盖 search_path 的**全部**
         // schema——原 current_schema() 只取首个，多 schema 搜索路径下其它 schema 的表被误报
-        // "not found in database"。MySQL 侧 DATABASE() 是当前库（单库语义正确，保持）。
+        // "not found in database"。
+        // MySQL 侧 DATABASE() 是当前库（单库语义正确，保持）。
         string sql = TProvider.Dialect == SqlDialect.MySql
             ? "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
-            : "SELECT table_name, column_name FROM information_schema.columns "
-                + "WHERE table_schema = ANY(current_schemas(false))";
+            : "SELECT table_schema, table_name, column_name FROM information_schema.columns "
+                + "WHERE table_schema = ANY(current_schemas(false)) "
+                + "ORDER BY array_position(current_schemas(false), table_schema)";
         await using DbCommand cmd = CreateCommand();
         cmd.CommandText = sql;
         cmd.CommandTimeout = ProbeCommandTimeoutSeconds;
-        // M4：MySQL 在 lower_case_table_names=1/2（Windows/macOS 默认）下表名被折叠为小写，
-        // 注册表保留 [Table] 原始大小写，Ordinal 比较会误报表不存在。
-        StringComparer tableComparer = TProvider.Dialect == SqlDialect.MySql
-            ? StringComparer.OrdinalIgnoreCase
-            : StringComparer.Ordinal;
-        Dictionary<string, HashSet<string>> byTable = new(tableComparer);
+        StringComparer comparer = SchemaNameComparer;
+        Dictionary<string, HashSet<string>> byTable = new(comparer);
+        // PG 多 schema：记录每张表首个命中的 schema，后续 schema 的同名表列丢弃。
+        Dictionary<string, string>? firstSchemaByTable = TProvider.Dialect == SqlDialect.PostgreSql
+            ? new Dictionary<string, string>(comparer)
+            : null;
         await using DbDataReader reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            string table = reader.GetString(0);
-            string column = reader.GetString(1);
+            string table;
+            string column;
+            if (firstSchemaByTable is null)
+            {
+                table = reader.GetString(0);
+                column = reader.GetString(1);
+            }
+            else
+            {
+                string schema = reader.GetString(0);
+                table = reader.GetString(1);
+                column = reader.GetString(2);
+                if (firstSchemaByTable.TryGetValue(table, out string? firstSchema))
+                {
+                    // 同名表已按 search_path 的更高优先级 schema 采用——跳过其余 schema 的行
+                    if (!string.Equals(firstSchema, schema, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    firstSchemaByTable[table] = schema;
+                }
+            }
             if (!byTable.TryGetValue(table, out HashSet<string>? set))
-                byTable[table] = set = new HashSet<string>(tableComparer);
+                byTable[table] = set = new HashSet<string>(comparer);
             set.Add(column);
         }
         return byTable;
@@ -517,6 +625,7 @@ public sealed partial class DataSession<TProvider>
         SessionOperationState.SessionOperationLease operation,
         List<string> tableDdls,
         List<IReadOnlyList<string>> indexDdlGroups,
+        List<string> tableNames,
         MigrationAccumulator accumulator,
         bool transactional,
         CancellationToken ct)
@@ -529,7 +638,7 @@ public sealed partial class DataSession<TProvider>
                 {
                     await ApplyTableDdlAsync(tableDdls, operation, transaction, token)
                         .ConfigureAwait(false);
-                    await ApplyIndexDdlGroupsAsync(indexDdlGroups, accumulator, transaction, token)
+                    await ApplyIndexDdlGroupsAsync(indexDdlGroups, tableNames, accumulator, transaction, token)
                         .ConfigureAwait(false);
                     return true;
                 },
@@ -541,7 +650,7 @@ public sealed partial class DataSession<TProvider>
         }
 
         await ApplyTableDdlAsync(tableDdls, operation, null, ct).ConfigureAwait(false);
-        await ApplyIndexDdlGroupsAsync(indexDdlGroups, accumulator, null, ct).ConfigureAwait(false);
+        await ApplyIndexDdlGroupsAsync(indexDdlGroups, tableNames, accumulator, null, ct).ConfigureAwait(false);
     }
 
     /// <summary>迁移控制语句（SAVEPOINT / ROLLBACK TO SAVEPOINT / RELEASE SAVEPOINT）。
@@ -558,13 +667,15 @@ public sealed partial class DataSession<TProvider>
     /// <summary>逐组执行索引 DDL；组内逐条（MySQL 1061 幂等跳过需要逐条 catch）。</summary>
     private async ValueTask ApplyIndexDdlGroupsAsync(
         List<IReadOnlyList<string>> indexDdlGroups,
+        List<string> tableNames,
         MigrationAccumulator accumulator,
         DbTransaction? transaction,
         CancellationToken ct)
     {
-        foreach (IReadOnlyList<string> indexDdls in indexDdlGroups)
+        for (int i = 0; i < indexDdlGroups.Count; i++)
         {
-            await ApplyIndexDdlAsync(indexDdls, accumulator, transaction, ct).ConfigureAwait(false);
+            await ApplyIndexDdlAsync(indexDdlGroups[i], tableNames[i], accumulator, transaction, ct)
+                .ConfigureAwait(false);
         }
     }
 
@@ -576,6 +687,18 @@ public sealed partial class DataSession<TProvider>
         internal List<string> SkippedIndexes { get; } = [];
 
         internal List<MigrationFailure> FailedIndexes { get; } = [];
+
+        /// <summary>C08（2026-12-12）：本次迁移实际执行了 DDL 的表（新建索引所在表）——PG
+        /// 迁移后只对这些表 ANALYZE。去重保序。</summary>
+        internal List<string> AffectedTables { get; } = [];
+
+        internal void NoteAffectedTable(string tableName)
+        {
+            if (!AffectedTables.Contains(tableName))
+            {
+                AffectedTables.Add(tableName);
+            }
+        }
     }
 
     /// <summary>建表 DDL 批执行（L4 单次往返）+ 并发建表竞态兜底。
@@ -694,6 +817,7 @@ public sealed partial class DataSession<TProvider>
     /// 抛异常——那会把正常幂等升级为硬失败（r20 曾如此修复并引入回归，r21 撤销）。</para></summary>
     private async ValueTask ApplyIndexDdlAsync(
         IReadOnlyList<string> indexDdlStatements,
+        string tableName,
         MigrationAccumulator accumulator,
         DbTransaction? transaction,
         CancellationToken ct)
@@ -719,6 +843,8 @@ public sealed partial class DataSession<TProvider>
                     transaction, useSavepoint, $"RELEASE SAVEPOINT {savepoint}", ct)
                     .ConfigureAwait(false);
                 accumulator.CreatedIndexes.Add(indexDdl);
+                // C08：记录本次实际建索引的表——PG 迁移后只对涉及表 ANALYZE
+                accumulator.NoteAffectedTable(tableName);
             }
             catch (DbException exception) when (TProvider.IsDuplicateSchemaObject(exception))
             {

@@ -11,6 +11,15 @@
   - **修复后语义**：主实体的软删/租户条件按主表名（或 CTE 名）限定；被连接实体的条件注入其 JOIN 子句的 ON（LEFT JOIN 保留左行）；租户参数复用同一参数名 `@__tenant0`，往返次数不增加；`IgnoreFilters()` 对全部参与实体生效。
   - **RIGHT JOIN 限制**：RIGHT JOIN 的保留侧是被连接表，ON 无法过滤保留行——任一侧存在默认过滤时抛 `NotSupportedException`，请改用 LEFT JOIN 或显式 `IgnoreFilters()`。
   - **兼容性**：单表查询与更新/删除的 SQL 文本不变；JOIN 生成的 SQL 文本变化（新增表限定与 ON 条件），重复条件幂等。按 PATCH 7.6.1 发布。
+- **PG 批量插入回退路径丢失参数归一（C01）**：Binary COPY 因列类型 Unknown 回退多值 INSERT 时，`ctx.NormalizeParameters` 未从 `ExecuteAsync` 转发到批次执行器——`DateTime` 的 Kind=Unspecified 归一对该回退路径失效（Npgsql 实测拒绝写入 timestamptz）。现已转发，回退路径与直连路径的归一语义一致。
+- **PG 迁移后的 ANALYZE 收敛（C08）**：不再每次迁移后执行全库 `ANALYZE;`——只在本次确有新建表时执行，且只分析新建表与新建索引所在表；幂等重迁（零 DDL）不再付出大表采样成本。
+- **保存点走统一执行内核（C09）**：`SavepointAsync`/`RollbackToAsync` 改经内核（判死标记、拦截器与观测），断连后会话可自愈。
+- **多 schema 同名表的漂移误判（C07）**：PG 漂移检测按 `search_path` 优先取每张表首个命中 schema 的列集，不再跨 schema 合并（B11 的多 schema 覆盖保留）。
+- **池清理与 Reconnected 回调的静默吞异常（C12）**：两处改为记录（配置 LoggerFactory/Logger 时可见），不再完全静默。
+
+### 优化
+
+- **编译期诊断收紧（C02/C04/C05/C06）**：新增 PALORM065（`SaveAsync` 对带非主键唯一索引的实体：MySQL 按任意唯一键冲突更新、PG/SQLite 抛唯一约束异常，Warning，总数 56 = 51 分析器 + 5 生成器）；PALORM020 扩面到跨实体索引重名（PG/SQLite 索引名 schema 级唯一，后建索引会被静默跳过）；PALORM012 扩面到 `[Computed]` 令牌与 `[Converter]` 映射到非数值 provider 类型的令牌；PALORM051 在只给 `Scale` 时与默认精度 18 比较（拒绝 `DECIMAL(18,20)` 形态）。
 
 ## [7.6.0] - 2026-12-11
 

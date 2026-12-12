@@ -66,6 +66,42 @@ public sealed class ColumnSchemaArgsTests
     }
 
     [Test]
+    public async Task PALORM051_ScaleOnlyAboveDefaultPrecision_Reports()
+    {
+        // C05（2026-12-12 缺陷 13）：只给 Scale 时 DDL 用默认精度 18——Scale=20 会生成
+        // DECIMAL(18,20)，原实现只在两者都显式给出时比较，该组合漏报。
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("amount", Scale = 20)]
+                public decimal Amount { get; set; }
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzerDiagnosticsTests.AnalyzeAsync(source);
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM051")).IsTrue();
+    }
+
+    [Test]
+    public async Task PALORM051_ScaleOnlyWithinDefaultPrecision_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("amount", Scale = 6)]
+                public decimal Amount { get; set; }
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzerDiagnosticsTests.AnalyzeAsync(source);
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM051")).IsFalse();
+    }
+
+    [Test]
     public async Task PALORM051_ValidArgs_DoNotReport()
     {
         const string source = """

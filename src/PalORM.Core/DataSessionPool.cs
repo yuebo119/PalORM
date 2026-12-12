@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace PalORM;
 
 /// <summary>数据会话池——"一请求一会话"推荐用法下的固定成本消除器（2026-10-13 二轮方案）。
@@ -20,6 +22,9 @@ public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>,
 {
     private readonly DbOptions _options;
     private readonly int _maxIdleSize;
+    /// <summary>C12（2026-12-12 缺陷 20）：池清理失败记录器——配置 LoggerFactory 时可用；
+    /// 未配置时为 null（清理失败仍被吞，但不再是无处可查的完全静默）。</summary>
+    private readonly ILogger? _logger;
     private readonly Lock _sync = new();
     // OPT-8（2026-12-03）：LIFO Stack 优先复用最近刚归还的热会话，降低空闲探活命中率
     private readonly Stack<DataSession<TProvider>> _idle = new();
@@ -29,6 +34,7 @@ public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>,
     {
         _options = options;
         _maxIdleSize = maxIdleSize;
+        _logger = options.LoggerFactory?.CreateLogger("PalORM.DataSessionPool");
     }
 
     /// <summary>创建会话池。</summary>
@@ -111,7 +117,12 @@ public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>,
         catch
         {
             try { await rented.TearDownFromPoolAsync().ConfigureAwait(false); }
-            catch (Exception cleanupException) { _ = cleanupException; }
+            catch (Exception cleanupException)
+            {
+                // C12（2026-12-12 缺陷 20）：池清理失败不得静默——会话/连接可能因此未归还，
+                // 记录后继续（清理失败不改变租出语义：丢弃该会话并换新）。
+                LogCleanupFailed(cleanupException);
+            }
             return await CreateFreshSessionAsync(ct).ConfigureAwait(false);
         }
     }
@@ -124,7 +135,12 @@ public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>,
             foreach (DataSession<TProvider> dead in discarded)
             {
                 try { await dead.TearDownFromPoolAsync().ConfigureAwait(false); }
-                catch (Exception cleanupException) { _ = cleanupException; }
+                catch (Exception cleanupException)
+            {
+                // C12（2026-12-12 缺陷 20）：池清理失败不得静默——会话/连接可能因此未归还，
+                // 记录后继续（清理失败不改变租出语义：丢弃该会话并换新）。
+                LogCleanupFailed(cleanupException);
+            }
             }
         }
         if (rented is null)
@@ -138,10 +154,21 @@ public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>,
         {
             // P2-2：空闲复用会话在健康探活/复位失败时丢弃并换新，不把过期连接交给调用方。
             try { await rented.TearDownFromPoolAsync().ConfigureAwait(false); }
-            catch (Exception cleanupException) { _ = cleanupException; }
+            catch (Exception cleanupException)
+            {
+                // C12（2026-12-12 缺陷 20）：池清理失败不得静默——会话/连接可能因此未归还，
+                // 记录后继续（清理失败不改变租出语义：丢弃该会话并换新）。
+                LogCleanupFailed(cleanupException);
+            }
             return await CreateFreshSessionAsync(ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>C12：池清理异常记录（fail-visible）。清理失败不改变租借语义——该会话被丢弃
+    /// 并换新，但会话/连接可能因此未归还，必须留下可诊断的痕迹。</summary>
+    private void LogCleanupFailed(Exception exception)
+        => _logger?.LogWarning(exception,
+            "DataSessionPool cleanup failed: a rented session could not be torn down; it was discarded instead of returned.");
 
     private async ValueTask<DataSession<TProvider>> CreateFreshSessionAsync(CancellationToken ct)
     {
@@ -155,7 +182,12 @@ public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>,
         catch
         {
             try { await rented.TearDownFromPoolAsync().ConfigureAwait(false); }
-            catch (Exception cleanupException) { _ = cleanupException; }
+            catch (Exception cleanupException)
+            {
+                // C12（2026-12-12 缺陷 20）：池清理失败不得静默——会话/连接可能因此未归还，
+                // 记录后继续（清理失败不改变租出语义：丢弃该会话并换新）。
+                LogCleanupFailed(cleanupException);
+            }
             throw;
         }
     }

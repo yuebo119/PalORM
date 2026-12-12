@@ -41,7 +41,10 @@ public sealed partial class DataSession<TProvider>
 #pragma warning disable S2077
         cmd.CommandText = $"SAVEPOINT {TProvider.QuoteIdentifier(name)}";
 #pragma warning restore S2077
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        // C09（2026-12-12 缺陷 9）：保存点命令走统一内核（判死标记/拦截器/观测）——
+        // 原直执行在断连时不置位判死标记，会话不会自愈。CommandKind.Ddl 与迁移 DDL 同族：
+        // 内部事务控制默认不进用户拦截器，打开 InterceptInternalCommands 时可见。
+        _ = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.Ddl, ct, isInternal: true).ConfigureAwait(false);
     }
 
     /// <summary>回滚到保存点。</summary>
@@ -65,7 +68,8 @@ public sealed partial class DataSession<TProvider>
 #pragma warning disable S2077
         cmd.CommandText = $"ROLLBACK TO SAVEPOINT {TProvider.QuoteIdentifier(name)}";
 #pragma warning restore S2077
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        // C09：同 SavepointAsync——回滚到保存点同样经内核（断连置位判死）。
+        _ = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.Ddl, ct, isInternal: true).ConfigureAwait(false);
     }
 
     /// <summary>开始事务（使用会话默认隔离级别或显式指定）。</summary>

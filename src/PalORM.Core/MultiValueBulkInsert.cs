@@ -104,7 +104,12 @@ public static class MultiValueBulkInsert
             tran => ExecuteBatchesAsync(
                 conn, tran, entities, effectiveBatchSize, columnCount,
                 quotedTable, quotedColumns, binder, valuesBinder, metadata.InitInsertParameters,
-                commandTimeoutSeconds, typeof(T).Name, ct),
+                commandTimeoutSeconds, typeof(T).Name, ct,
+                // C01（2026-12-12 全量重读审计缺陷 5）：曾漏传 ctx.NormalizeParameters——
+                // PG 在 Binary COPY 列类型为 Unknown 时经本方法回退多值 INSERT，归一回调
+                // 在 ExecuteAsync → ExecuteBatchesAsync 的传递链上丢失，DateTime Kind 归一
+                // 对该回退路径失效（Npgsql 实测拒绝 Kind=Unspecified 写 timestamptz）。
+                ctx.NormalizeParameters),
             ct).ConfigureAwait(false);
         return total;
     }

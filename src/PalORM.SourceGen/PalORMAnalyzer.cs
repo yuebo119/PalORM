@@ -180,6 +180,17 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         + "optimistic locking, so this call throws NotSupportedException at runtime (use InsertAsync for new rows or "
         + "UpdateAsync, which enforces the version check)", "PalORM", DiagnosticSeverity.Error, true);
 
+    // PALORM065（C02，2026-12-12 全量重读审计缺陷 3）：SaveAsync（UPSERT）对带**非主键唯一索引**
+    // 的实体——MySQL 的 ON DUPLICATE KEY UPDATE 对任意唯一键冲突生效（可能更新主键不匹配的
+    // 既有行），PG/SQLite 只处理主键冲突并抛唯一约束异常。分析器无 Provider 信息，按 Warning
+    // 提示（与 PALORM031 同口径）；行为由 SaveUniqueIndexConflictDialectTests 三方言锁定。
+    public static readonly DiagnosticDescriptor SaveWithSecondaryUniqueIndex = new(
+        "PALORM065", "SaveAsync on entity with a secondary unique index behaves differently across dialects",
+        "SaveAsync<{0}> is called but {0} declares a non-primary unique index; MySQL's ON DUPLICATE KEY UPDATE "
+        + "matches ANY unique key (it may update a row whose primary key differs) while PostgreSQL/SQLite throw "
+        + "a unique-constraint violation; verify the conflict semantics or use InsertAsync/UpdateAsync explicitly",
+        "PalORM", DiagnosticSeverity.Warning, true);
+
     // PALORM055（P1-2，2026-11-26）：[Key(PreventIdReuse = true)] 与 AutoIncrement = false 同时出现
     // 是矛盾组合——应用侧赋值的主键不经 SQLite 的 ROWID 分配，AUTOINCREMENT 无从生效，属静默无效
     // 配置。Error 级：与 PALORM042/047/048 的互斥参数诊断同口径（配置错误在编译期定位，而非
@@ -393,7 +404,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
          NoInsertableColumns, NoUpdatableColumns, UnsupportedTimestampType, NotMappedConflict,
          ConverterOwnedJsonConflict,
          BulkUpdateBatchOnVersionedEntity, JoinReferencesUnregisteredEntity, SelectProjectionWithToList,
-         SaveWithConcurrencyToken,
+         SaveWithConcurrencyToken, SaveWithSecondaryUniqueIndex,
          KeyWithNonDefaultValue, ConcurrencyCheckWithIgnoreOnInsert, NullableContextDisabled,
          RequiredWithNullableAnnotation, TenantColumnNullable,
          TimestampComputedConflict, UnsafeIdentifierName, InvalidComputedExpression,
@@ -451,6 +462,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             HashSet<string>? assemblyTables = null;
             // G14：表名 → 列名集（外键被引用列校验；与 assemblyTables 同生命周期惰性构建）
             Dictionary<string, HashSet<string>>? assemblyColumns = null;
+            // C04（2026-12-12 缺陷 8）：索引名 → 首个声明实体（跨实体重名检测的懒构建映射）
+            Dictionary<string, string>? assemblyIndexOwners = null;
             // G11：属性级检查的编译级去重集合（闭包持有，随编译生命周期回收）
             var analyzedProperties = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             startContext.RegisterSymbolAction(ctx =>
@@ -463,7 +476,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 // PALORM015 不支持声明的上报）。
                 bool isSupported = SourceGenerationValidation.IsSupportedEntity(type);
                 if (isSupported)
+                {
                     AnalyzePrimaryKey(ctx, type);
+                    CheckCrossEntityIndexNames(ctx, type, ref assemblyIndexOwners, identifierComparer);
+                }
                 AnalyzeEntityDiagnostics(ctx, type, isSupported, ref assemblyTables, ref assemblyColumns, identifierComparer, dialects, analyzedProperties);
             }, SymbolKind.NamedType);
         });
@@ -510,7 +526,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                 // SaveAsync 同时属 N+1 白名单，而本分支末尾无条件 return——054 的检查必须放在这里，
                 // 否则永远走不到下面的 switch。
                 if (methodName == "SaveAsync")
+                {
                     CheckSaveWithConcurrencyToken(ctx, ma, invocation);
+                    CheckSaveWithSecondaryUniqueIndex(ctx, invocation);   // C02：PALORM065
+                }
 
                 if (TryFindEnclosingLoop(invocation) is { } loopLocation
                     && IsPalORMInvocation(ctx, invocation))
@@ -642,6 +661,132 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             ctx.ReportDiagnostic(Diagnostic.Create(
                 SaveWithConcurrencyToken, invocation.GetLocation(), entityType.Name));
         }
+    }
+
+    /// <summary>C02（2026-12-12 全量重读审计缺陷 3）：SaveAsync 的 UPSERT 在实体带非主键唯一
+    /// 索引时三方言语义分裂——MySQL 的 ON DUPLICATE KEY UPDATE 命中任意唯一键（更新主键不同的
+    /// 既有行），PG/SQLite 只处理主键冲突并抛唯一约束异常。分析器无 Provider 信息，Warning 提示。
+    /// <para>判定面：[Unique] 列（非 [Key]）与 [Index(..., Unique = true)]（列集不含主键列）。</para></summary>
+    private static void CheckSaveWithSecondaryUniqueIndex(
+        SyntaxNodeAnalysisContext ctx, InvocationExpressionSyntax invocation)
+    {
+        if (!IsPalORMInvocation(ctx, invocation)) return;
+        if (ctx.SemanticModel.GetSymbolInfo(invocation, ctx.CancellationToken).Symbol
+            is not IMethodSymbol { IsGenericMethod: true } method)
+            return;
+        if (method.TypeArguments.Length < 1 || method.TypeArguments[0] is not INamedTypeSymbol entityType)
+            return;
+
+        var keyColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool hasSecondaryUniqueColumn = false;
+        foreach (IPropertySymbol property in SourceGenerationValidation.EnumerateMappedProperties(entityType))
+        {
+            bool isKey = property.GetAttributes().Any(attribute =>
+                SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Key));
+            if (isKey)
+            {
+                keyColumns.Add(GetMappedColumnName(property));
+                continue;
+            }
+            if (property.GetAttributes().Any(attribute =>
+                SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Unique)))
+            {
+                hasSecondaryUniqueColumn = true;
+            }
+        }
+        bool hasSecondaryUniqueIndex = entityType.GetAttributes()
+            .Where(attribute => SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Index))
+            .Any(attribute => attribute.ConstructorArguments.Length >= 2
+                && attribute.NamedArguments.Any(static na => na.Key == "Unique" && na.Value.Value is true)
+                && attribute.ConstructorArguments[1].Values.Any(
+                    static value => value.Value is string column && column.Length > 0)
+                && attribute.ConstructorArguments[1].Values.Any(value =>
+                    value.Value is string column && !keyColumns.Contains(column)));
+        if (!hasSecondaryUniqueColumn && !hasSecondaryUniqueIndex) return;
+
+        ctx.ReportDiagnostic(Diagnostic.Create(
+            SaveWithSecondaryUniqueIndex, invocation.GetLocation(), entityType.Name));
+    }
+
+    /// <summary>C02：属性的映射列名——[Column] 首个构造参数优先，否则属性名（与生成器同口径）。</summary>
+    private static string GetMappedColumnName(IPropertySymbol property)
+    {
+        AttributeData? columnAttribute = property.GetAttributes().FirstOrDefault(attribute =>
+            SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Column));
+        return columnAttribute is { ConstructorArguments.Length: >= 1 }
+            && columnAttribute.ConstructorArguments[0].Value is string name && name.Length > 0
+            ? name
+            : property.Name;
+    }
+
+    /// <summary>C04（2026-12-12 全量重读审计缺陷 8）：跨实体索引名唯一性——PG 的索引名在
+    /// schema 内唯一、SQLite 在库内唯一，两个实体声明同名索引时后建的 CREATE INDEX 被
+    /// IsDuplicateSchemaObject 当幂等跳过，索引静默缺失（迁移本身返回成功）。MySQL 的索引名
+    /// 只在表内唯一，跨表可重名——本诊断按最严格方言口径报 PALORM020，消息写明方言差异。
+    /// <para>映射由闭包持有、首次检查时全编译懒构建（与 assemblyTables 同模式）；
+    /// 同一实体内重名由既有 ValidateIndexAttributes 报告。</para></summary>
+    private static void CheckCrossEntityIndexNames(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type,
+        ref Dictionary<string, string>? owners, StringComparer comparer)
+    {
+        owners ??= BuildIndexOwnerMap(ctx.Compilation, comparer);
+        string self = type.ToDisplayString();
+        foreach (AttributeData indexAttr in type.GetAttributes().Where(attribute =>
+            SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Index)))
+        {
+            if (indexAttr.ConstructorArguments.Length < 2
+                || indexAttr.ConstructorArguments[0].Value is not string indexName
+                || string.IsNullOrWhiteSpace(indexName))
+            {
+                continue;
+            }
+            if (!owners.TryGetValue(indexName, out string? owner)
+                || string.Equals(owner, self, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            var location = indexAttr.ApplicationSyntaxReference?.GetSyntax(ctx.CancellationToken).GetLocation()
+                ?? type.Locations[0];
+            ctx.ReportDiagnostic(Diagnostic.Create(InvalidIndexDeclaration, location, type.Name,
+                $"index name '{indexName}' is already declared on entity '{owner}'; PostgreSQL and SQLite "
+                + "require schema-wide unique index names, so the later CREATE INDEX would be skipped as a "
+                + "duplicate object (MySQL allows per-table reuse)"));
+        }
+    }
+
+    /// <summary>C04：全编译索引名 → 首个声明实体（按目标方言比较器）。只收 [Index] 显式名；
+    /// [Unique] 的派生名含表名（ux_{table}_{column}），跨实体天然唯一。</summary>
+    private static Dictionary<string, string> BuildIndexOwnerMap(Compilation compilation, StringComparer comparer)
+    {
+        var owners = new Dictionary<string, string>(comparer);
+        foreach (ISymbol symbol in compilation.GetSymbolsWithName(static _ => true, SymbolFilter.Type))
+        {
+            if (symbol is not INamedTypeSymbol entity)
+            {
+                continue;
+            }
+            if (!entity.GetAttributes().Any(attribute =>
+                SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Table)))
+            {
+                continue;
+            }
+            string owner = entity.ToDisplayString();
+            foreach (AttributeData indexAttr in entity.GetAttributes().Where(attribute =>
+                SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Index)))
+            {
+                if (indexAttr.ConstructorArguments.Length < 2
+                    || indexAttr.ConstructorArguments[0].Value is not string indexName
+                    || string.IsNullOrWhiteSpace(indexName))
+                {
+                    continue;
+                }
+                if (!owners.ContainsKey(indexName))
+                {
+                    owners.Add(indexName, owner);
+                }
+            }
+        }
+        return owners;
     }
 
     /// <summary>PALORM032：Include&lt;TChild&gt;/InnerJoin&lt;TJoin&gt; 等引用未注册实体。</summary>
@@ -1300,6 +1445,35 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
                     concurrencyToken.Locations.FirstOrDefault() ?? type.Locations[0], concurrencyToken.Name,
                     "it must be a non-nullable int or long because the source generator emits '++' increment"));
             }
+            else if (concurrencyToken.GetAttributes().Any(attribute =>
+                SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Computed)))
+            {
+                // C06（2026-12-12 缺陷 15 核实结论）：[Computed] 列由数据库生成、不可写，而
+                // 并发令牌由生成的 UPDATE 在 SQL 侧自增（SET token = token + 1）——同列声明在
+                // 三方言均报"生成列不可更新"。PALORM024 只把 Computed 从可更新列里排除，
+                // 此前不拦令牌组合（运行时才炸）。
+                ctx.ReportDiagnostic(Diagnostic.Create(InvalidConcurrencyTokenType,
+                    concurrencyToken.Locations.FirstOrDefault() ?? type.Locations[0],
+                    concurrencyToken.Name,
+                    "a [Computed] column is database-generated and cannot host the concurrency token "
+                    + "(the generated UPDATE increments it in SQL: SET token = token + 1)"));
+            }
+            else
+            {
+                AttributeData? columnAttribute = concurrencyToken.GetAttributes().FirstOrDefault(attribute =>
+                    SourceGenerationValidation.IsPalORMAttribute(attribute, PalORMAttributeNames.Column));
+                ITypeSymbol providerType = ResolveProviderType(concurrencyToken, columnAttribute, ctx.Compilation);
+                if (providerType.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_Int64))
+                {
+                    // C06：[Converter] 把 int/long 令牌映射到非数值 provider 类型时，SQL 侧
+                    // token + 1 不可执行（如 string 列）——上方 CLR 类型检查看不到 provider 类型。
+                    ctx.ReportDiagnostic(Diagnostic.Create(InvalidConcurrencyTokenType,
+                        concurrencyToken.Locations.FirstOrDefault() ?? type.Locations[0],
+                        concurrencyToken.Name,
+                        "the [Converter] provider type '" + providerType.ToDisplayString()
+                        + "' must be int or long because the generated UPDATE increments the token in SQL"));
+                }
+            }
         }
     }
 
@@ -1860,11 +2034,16 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         // E9-01（2026-11-24）：enum 列的 provider 类型由 [Column(StoreAs)] 覆写（AsString→string /
         // AsInt32→int / AsInt64→long，默认 AsString），解析入口与 TableModel 同源。
         ITypeSymbol providerType = ResolveProviderType(member, columnAttr, ctx.Compilation);
+        // C05（2026-12-12 全量重读审计缺陷 13）：DDL 的 decimal 默认精度是 18
+        // （MigrationEmitter：DECIMAL(precision ?? 18, scale ?? 6)）。只给 Scale 时也必须与
+        // 默认精度比较——原实现仅在两者都显式给出时比较，Scale=20 会生成 DECIMAL(18,20)
+        // 的非法组合。
+        int? effectivePrecision = precision ?? (scale is not null ? 18 : null);
         bool invalid =
             (length is not null && length < 0)
             || (precision is not null && precision < 0)
             || (scale is not null && scale < 0)
-            || (scale is not null && precision is not null && scale > precision)
+            || (scale is not null && effectivePrecision is not null && scale > effectivePrecision)
             || (typeName is not null && SourceGenerationValidation.HasUnsafeSqlIdentifier(typeName))
             // 适用面：Length 仅 string/char（VARCHAR(n)），Precision/Scale 仅 decimal——
             // 其他列类型标注静默无效（如 byte[] + Length），一并拦截
