@@ -1063,6 +1063,8 @@ public static class QueryBuilderExtensions
         int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue, bool hasCursor, bool descending, CancellationToken ct) where T : class, new()
     {
         builder.ThrowIfUninitialized();
+        // Q02：keyset 续页比较的游标值按 orderBy 列的敏感掩码登记（未限定列名一次解析复用）。
+        string sensitiveOrderColumn = MemberResolver.GetColumnName<T, TKey>(orderBy);
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
         // F06：Raw 子句的连接态标脏在执行期
@@ -1137,7 +1139,7 @@ public static class QueryBuilderExtensions
                 string pageOperation = descending ? "<" : ">";
                 string pageOrderByColumn = paged.ResolveColumn(orderBy);
                 if (hasCursor)
-                    paged.AddWhereComparison(pageOrderByColumn, pageOperation, lastValue!);
+                    paged.AddWhereComparison(pageOrderByColumn, pageOperation, lastValue!, sensitiveOrderColumn);
                 paged.AddOrderBy(pageOrderByColumn, descending);
                 int pageTimeoutSeconds = DbOptions.ToCommandTimeoutSeconds(paged._commandTimeout);
                 long pageStartTimestamp = CommandTimeoutNormalizer.Begin(
@@ -1167,7 +1169,7 @@ public static class QueryBuilderExtensions
                 // C16：orderBy 列解析一次复用（原 AddWhereComparison + AddOrderBy 各解析一次）
                 string orderByColumn = paged.ResolveColumn(orderBy);
                 if (hasCursor)
-                    paged.AddWhereComparison(orderByColumn, operation, lastValue!);
+                    paged.AddWhereComparison(orderByColumn, operation, lastValue!, sensitiveOrderColumn);
                 // review R3：如果 builder 已有 OrderBy，AddOrderBy 追加为次级排序键。
                 // keyset 续页条件始终锚定 orderBy 参数列——用户预设排序不影响续页正确性。
                 paged.AddOrderBy(orderByColumn, descending);
@@ -1273,8 +1275,10 @@ public static class QueryBuilderExtensions
         string operation = descending ? "<" : ">";
         // C16：orderBy 列解析一次复用
         string orderByColumn = paged.ResolveColumn(orderBy);
+        // Q02：游标值的敏感列掩码按 orderBy 列登记（未限定列名）。
+        string sensitiveOrderColumn = MemberResolver.GetColumnName<T, TKey>(orderBy);
         if (hasCursor)
-            paged.AddWhereComparison(orderByColumn, operation, lastValue!);
+            paged.AddWhereComparison(orderByColumn, operation, lastValue!, sensitiveOrderColumn);
         paged.AddOrderBy(orderByColumn, descending);
         string pageSql = paged.BuildSql();
         IReadOnlyList<DbParameter> pageParameters = paged.GetQueryParameters();

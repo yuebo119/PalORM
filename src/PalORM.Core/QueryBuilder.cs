@@ -524,7 +524,8 @@ public struct QueryBuilder<T> where T : class, new()
     /// 与表达式重载同一内核与同一 SQL 文本。</summary>
     [MustUseReturnValue]
     public QueryBuilder<T> WhereIn<TValue>(string propertyName, IEnumerable<TValue> values)
-        => AddInClause(GetQualifiedColumnName(propertyName), values, negated: false, nameof(WhereIn));
+        => AddInClause(GetQualifiedColumnName(propertyName), MemberResolver.GetColumnName<T>(propertyName),
+            values, negated: false, nameof(WhereIn));
 
     /// <summary>追加参数化 NOT IN 条件，与既有条件 AND 组合。
     /// <para>列名经表名/CTE 名限定（同 <c>WhereIn</c>，ITM-641）。</para>
@@ -536,17 +537,22 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>按属性名追加参数化 NOT IN 条件（字符串重载）。</summary>
     [MustUseReturnValue]
     public QueryBuilder<T> WhereNotIn<TValue>(string propertyName, IEnumerable<TValue> values)
-        => AddInClause(GetQualifiedColumnName(propertyName), values, negated: true, nameof(WhereNotIn));
+        => AddInClause(GetQualifiedColumnName(propertyName), MemberResolver.GetColumnName<T>(propertyName),
+            values, negated: true, nameof(WhereNotIn));
 
     /// <summary>WhereIn/WhereNotIn 共享内核：仅 IN/NOT IN 与 OR/AND 连接词不同。
     /// 单 <see cref="ValueStringBuilder"/> 顺序写出整条 IN 体；SQL 文本逐字节不变，
-    /// 既有 WHERE 时前缀 <c>AND </c>。历史测量与替代方案见 ADR-T。</summary>
+    /// 既有 WHERE 时前缀 <c>AND </c>。历史测量与替代方案见 ADR-T。
+    /// <para>Q02：列名解析一次，限定名用于 SQL、未限定名用于敏感掩码登记。</para></summary>
     private QueryBuilder<T> AddInClause<TValue>(Expression<Func<T, TValue>> member,
         IEnumerable<TValue> values, bool negated, string callerName)
-        => AddInClause(GetQualifiedColumnName(member), values, negated, callerName);
+        => AddInClause(GetQualifiedColumnName(member), MemberResolver.GetColumnName<T, TValue>(member),
+            values, negated, callerName);
 
-    /// <summary>字符串形态的 IN 内核（与表达式重载共用）——<paramref name="column"/> 已是限定列名。</summary>
-    private QueryBuilder<T> AddInClause<TValue>(string column,
+    /// <summary>字符串形态的 IN 内核（与表达式重载共用）——<paramref name="column"/> 已是限定列名，
+    /// <paramref name="sensitiveColumn"/> 是未限定列名——IN 的值按该列掩码登记
+    /// （两种形态各自经 CreateBinding / RegisterSensitiveMask 走同一登记点）。</summary>
+    private QueryBuilder<T> AddInClause<TValue>(string column, string sensitiveColumn,
         IEnumerable<TValue> values, bool negated, string callerName)
     {
         ArgumentNullException.ThrowIfNull(values);
@@ -565,7 +571,7 @@ public struct QueryBuilder<T> where T : class, new()
         // 恒命中。元素类型不在 Provider 支持面（char/uint 等）或 Provider 无数组能力时回退
         // 下方占位符形态。NULL 语义逐位等价：数组 NULL 元素在 = ANY 下永不匹配（同 IN）；
         // != ALL 含 NULL 元素时全部行被过滤（同 NOT IN 的经典语义）。
-        if (TryAddArrayInClause(column, items, negated))
+        if (TryAddArrayInClause(column, sensitiveColumn, items, negated))
             return this;
         // ITM-514: 分批规避单条 IN 的参数上限，但参数总量仍受协议约束——超限
         // 应改用临时表 JOIN 或分批查询，而非静默生成越界 SQL。
@@ -600,7 +606,7 @@ public struct QueryBuilder<T> where T : class, new()
         {
             if (HasClause(QueryClauseKind.Where)) sb.Append("AND ");
             sb.Append('(');
-            AppendInBatches(ref sb, items, parameters, column, operatorName, batchSeparator);
+            AppendInBatches(ref sb, items, parameters, column, sensitiveColumn, operatorName, batchSeparator);
             sb.Append(')');
             AddClause(QueryClauseKind.Where, sb.ToString(), parameters, qualifyColumn: true);
         }
@@ -616,7 +622,8 @@ public struct QueryBuilder<T> where T : class, new()
     /// 映射），泛型数组 new 是 AOT 安全形态。</para>
     /// <para><b>防御性拷贝</b>：值在构建期快照进新数组——调用方随后变更输入集合不得影响已构建
     /// 子句（占位符形态同样在构建期快照进参数，两路径语义对齐）。</para></summary>
-    private bool TryAddArrayInClause<TValue>(string column, IReadOnlyList<TValue> items, bool negated)
+    private bool TryAddArrayInClause<TValue>(string column, string sensitiveColumn,
+        IReadOnlyList<TValue> items, bool negated)
     {
         Func<string, Array, DbParameter?>? createArray = _createArrayParameter;
         if (createArray is null || _dialect != SqlDialect.PostgreSql)
@@ -642,6 +649,8 @@ public struct QueryBuilder<T> where T : class, new()
         DbParameter? parameter = createArray(GetParameterName(_parameterCount), values);
         if (parameter is null)
             return false;   // Provider 不接受该元素类型：调用方回退占位符形态
+        // Q02：数组参数同样按敏感列登记（占位符形态经 CreateBinding，两形态同一登记点语义）。
+        RegisterSensitiveMask(parameter.ParameterName, sensitiveColumn);
 
         var sb = new ValueStringBuilder(stackalloc char[128]);
         try
@@ -659,9 +668,12 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>把 items 按 500 一批写成 <c>col IN (@p…)</c> 片段，批间以 <paramref name="batchSeparator"/>
-    /// 连接。参数按写入顺序创建并追加到 <paramref name="parameters"/>，参数名序号与旧实现逐位一致。</summary>
+    /// 连接。参数按写入顺序创建并追加到 <paramref name="parameters"/>，参数名序号与旧实现逐位一致。
+    /// <para>Q02：<paramref name="sensitiveColumn"/> 下沉到 <see cref="CreateBinding"/>——IN 的值
+    /// 按该列掩码登记（此前 WHERE IN 参数不脱敏）。</para></summary>
     private void AppendInBatches<TValue>(ref ValueStringBuilder sb, IReadOnlyList<TValue> items,
-        List<ParameterBinding> parameters, string column, string operatorName, string batchSeparator)
+        List<ParameterBinding> parameters, string column, string sensitiveColumn,
+        string operatorName, string batchSeparator)
     {
         const int maxBatch = SqlLimits.InClauseBatchSize;
         for (int start = 0; start < items.Count; start += maxBatch)
@@ -673,7 +685,7 @@ public struct QueryBuilder<T> where T : class, new()
             for (int index = start; index < end; index++)
             {
                 if (index > start) sb.Append(", ");
-                ParameterBinding parameter = CreateBinding(items[index], parameters.Count);
+                ParameterBinding parameter = CreateBinding(items[index], parameters.Count, sensitiveColumn);
                 parameters.Add(parameter);
                 sb.Append(parameter.Name);
             }
@@ -768,24 +780,8 @@ public struct QueryBuilder<T> where T : class, new()
         // [Column] 映射校验，语句结构由构建器生成，无法改写连接级会话状态；原标脏让池化会话
         // 每次 QueryBuilder 写之后的下一次租出多付一次 RESET ALL / COM_RESET_CONNECTION 往返。
         // 真正可能改写连接态的片段入口（Raw）在各自方法内标脏。
-        ParameterBinding parameter = CreateBinding(value);
         string columnName = MemberResolver.GetColumnName<T>(propertyName);
-        // ITM-763(r21)：敏感列掩码登记——执行管线经 QueryContext.SensitiveParameterMasks
-        // 交给拦截器（AuditInterceptor 据此以掩码替代真实值）。注册表由生成器发射
-        // （SensitiveColumnMasks），仅实体有敏感列时才产生分配。
-        // S-09（2026-12-03）：写时复制——QueryBuilder<T> 是 struct，`var fork = root;` 让两个
-        // 实例共享同一字典引用；就地在共享字典上写入会让分叉 builder 的掩码互相污染
-        // （fork.Set 的列掩码泄漏进 root 的执行快照）。每次登记复制现有条目：敏感 SET 极少
-        //（每个 builder 通常 0-2 条），成本可忽略；CloneForExecution 仍按执行快照深拷贝。
-        if (PalORM_Runtime.SensitiveColumnMasks.TryGetValue(typeof(T), out var columnMasks)
-            && columnMasks.TryGetValue(columnName, out string? mask))
-        {
-            Dictionary<string, string> masks = _sensitiveMasks is null
-                ? new Dictionary<string, string>(4)
-                : new Dictionary<string, string>(_sensitiveMasks);
-            masks[parameter.Name] = mask;
-            _sensitiveMasks = masks;
-        }
+        ParameterBinding parameter = CreateBinding(value, sensitiveColumn: columnName);
         string prefix = HasClause(QueryClauseKind.Set) ? ", " : "SET ";
         AddClause(QueryClauseKind.Set,
             $"{prefix}{_quoteIdentifier(columnName)} = {parameter.Name}", [parameter]);
@@ -1319,17 +1315,21 @@ public struct QueryBuilder<T> where T : class, new()
 
     internal void AddWhereComparison<TKey>(Expression<Func<T, TKey>> member,
         string operation, TKey value)
-        => AddWhereComparison(ResolveColumn(member), operation, value);
+        => AddWhereComparison(ResolveColumn(member), operation, value,
+            MemberResolver.GetColumnName<T, TKey>(member));
 
     /// <summary>C16（2026-10-12 审读收敛）：预解析列名形态——ToPageAsync 对同一 orderBy
-    /// 先后调 AddWhereComparison 与 AddOrderBy，原各自做一次成员解析；调用方解析一次复用。</summary>
-    internal void AddWhereComparison<TKey>(string qualifiedColumn, string operation, TKey value)
+    /// 先后调 AddWhereComparison 与 AddOrderBy，原各自做一次成员解析；调用方解析一次复用。
+    /// <para>Q02：<paramref name="sensitiveColumn"/> 为未限定列名——键集续页比较的游标值
+    /// 按该列的敏感掩码登记（WHERE 比较此前不脱敏）。</para></summary>
+    internal void AddWhereComparison<TKey>(string qualifiedColumn, string operation, TKey value,
+        string? sensitiveColumn = null)
     {
         // ITM-555：键集续页条件走 DefaultFilter 类别而非 Where——AppendWhereSection 对
         // DefaultFilter 恒以 AND 拼在用户子句组括号之外（WHERE keyset AND ((A) OR (B))）。
         // 若并入 Where 组，用户 OrWhere 的 OR 优先级会使续页条件仅约束末分支，
         // 页间重复、分页不推进（ITM-401 括组根因的新入口，真库探针实测）。
-        ParameterBinding parameter = CreateBinding(value);
+        ParameterBinding parameter = CreateBinding(value, sensitiveColumn: sensitiveColumn);
         AddClause(QueryClauseKind.DefaultFilter,
             $"{qualifiedColumn} {operation} {parameter.Name}", [parameter], qualifyColumn: true);
     }
@@ -2048,8 +2048,36 @@ public struct QueryBuilder<T> where T : class, new()
         AddClause(kind, prefix + sql, fallbackParams);
     }
 
-    private ParameterBinding CreateBinding(object? value, int localOffset = 0)
-        => new(GetParameterName(_parameterCount + localOffset), value);
+    /// <summary>构造参数绑定。<paramref name="sensitiveColumn"/> 非空时按敏感列注册表登记掩码
+    /// （Q02：判定与登记下沉到绑定构造——SET、WHERE 比较与 WHERE IN 走同一点，不再由各入口
+    /// 各自补；写时复制的理由见 <see cref="RegisterSensitiveMask"/>）。</summary>
+    private ParameterBinding CreateBinding(object? value, int localOffset = 0, string? sensitiveColumn = null)
+    {
+        ParameterBinding binding = new(GetParameterName(_parameterCount + localOffset), value);
+        if (sensitiveColumn is not null)
+            RegisterSensitiveMask(binding.Name, sensitiveColumn);
+        return binding;
+    }
+
+    /// <summary>Q02：敏感列掩码登记（ITM-763 语义）。注册表由生成器发射
+    /// （<c>SensitiveColumnMasks</c>），仅实体有敏感列时才产生分配。
+    /// <para><b>S-09（2026-12-03）写时复制</b>：<see cref="QueryBuilder{T}"/> 是 struct，
+    /// <c>var fork = root;</c> 让两个实例共享同一字典引用；就地在共享字典上写入会让分叉 builder
+    /// 的掩码互相污染（fork 的列掩码泄漏进 root 的执行快照）。每次登记复制现有条目：敏感参数
+    /// 极少（每个 builder 通常 0-2 条），成本可忽略；CloneForExecution 仍按执行快照深拷贝。</para></summary>
+    private void RegisterSensitiveMask(string parameterName, string columnName)
+    {
+        if (!PalORM_Runtime.SensitiveColumnMasks.TryGetValue(typeof(T), out var columnMasks)
+            || !columnMasks.TryGetValue(columnName, out string? mask))
+        {
+            return;
+        }
+        Dictionary<string, string> masks = _sensitiveMasks is null
+            ? new Dictionary<string, string>(4)
+            : new Dictionary<string, string>(_sensitiveMasks);
+        masks[parameterName] = mask;
+        _sensitiveMasks = masks;
+    }
 
     private void AddSingleParameterClause(
         QueryClauseKind kind, string sql, in ParameterBinding parameter, bool qualifyColumn = false)
