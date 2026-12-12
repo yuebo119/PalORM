@@ -96,7 +96,7 @@ public sealed class GridReaderLifecycleTests
         var resources = new GridFailureResources();
         var observation = new QueryObservation(tracingEnabled: true, metricsEnabled: false,
             operation: "QueryMultiple", provider: "SQLite");
-        await using var grid = new GridReader(resources.Reader, resources.Command, observation);
+        await using var grid = new GridReader(resources.Reader, resources.Command, default, observation);
 
         Task<List<GridLifecycleEntity>> first = grid.ReadAsync<GridLifecycleEntity>().AsTask();
         await resources.Reader.ReadStarted.Task;
@@ -263,7 +263,7 @@ internal sealed class GridFailureResources
     {
         // M3-6：租约已退场（借用语义无资源可释放，连接由会话持有）——
         // GridReader 构造不再收连接参数，释放链为 reader→command→operation。
-        return ValueTask.FromResult(new GridReader(Reader, Command, null));
+        return ValueTask.FromResult(new GridReader(Reader, Command, default));
     }
 }
 

@@ -1500,13 +1500,13 @@ public static class QueryBuilderExtensions
                 "QueryMultipleAsync executes the provided SQL verbatim and ignores builder clauses. " +
                 "Call it on a bare From<T>() (no Where/OrderBy/etc.), or embed conditions in the SQL itself.");
         const string operation = "query_multiple";
-        QueryObservation? observation = StartObservation(builder, operation);
         DbConnection? connection = null;
         DbCommand? command = null;
         GridReader? grid = null;
         SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
         bool operationTransferred = false;
+        QueryObservation? localObservation = null;   // 无会话（builder 直连）路径的本地观测
         try
         {
             connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
@@ -1524,15 +1524,19 @@ public static class QueryBuilderExtensions
                 command.Parameters.Add(builder._paramFactory(QueryBuilder<T>.GetParameterName(i), sql.GetArgument(i)));
             builder._session?.NormalizeCommandParameters(command);
             await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
-            // S2b：流式多结果集（GridReader）的物化行数无单一值，按方案 §4.3 的流式豁免
-            // 保留直执行（无会话内核路径）；命令级 OnExecuting 覆盖由此处登记为已知缺口
-            // （Q12 接入内核后消除）。
-            DbDataReader reader = builder._syncIo
-                ? OpenReaderSync(command, ct)
-                : await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+            // Q12（2026-12-12 全量重读审计缺陷 L1/L2）：流式多结果集接入执行内核——
+            // 命令级 OnExecuting/观测/判死由内核承担；GridReader 持有收尾对象，
+            // 释放时回填行数（Complete）或失败收尾（Fail）。观测在租约获取之后创建：
+            // 有会话时由内核在打开 reader 时创建（租约之后），无会话时本地创建。
+            CommandReader execution = builder._session is { } executeSession
+                ? await executeSession.ExecuteReaderCommandAsync(
+                    command, CommandKind.Select, ct, BuildExecutionOptions(builder, operation))
+                    .ConfigureAwait(false)
+                : await OpenQueryMultipleReaderWithoutSessionAsync(command, builder, operation, ct).ConfigureAwait(false);
             grid = new GridReader(
-                reader, command, new GridReader.GridReaderContext(
-                    observation, operationLease,
+                execution.Reader, command, new GridReader.GridReaderContext(
+                    execution.Completion, localObservation, operationLease,
                     builder._validateColumnOrder, builder._operationState, builder._syncRowRead,
                     connection, builder._readConnReturner, builder._session));
             operationTransferred = true;
@@ -1542,7 +1546,7 @@ public static class QueryBuilderExtensions
         catch (Exception exception)
         {
             await HandleQueryMultipleFailureAsync(
-                builder, observation, grid, command, operationTransferred ? null : connection, exception, ct)
+                builder, localObservation, grid, command, operationTransferred ? null : connection, exception, ct)
                 .ConfigureAwait(false);
             throw;
         }
@@ -1551,6 +1555,24 @@ public static class QueryBuilderExtensions
             if (!operationTransferred)
                 await operationLease.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Q12：无会话（builder 直连）路径的 reader 打开与本地观测/收尾构造——
+    /// 与有会话的内核路径同语义（default 收尾 + 本地观测）。</summary>
+    private static async ValueTask<CommandReader> OpenQueryMultipleReaderWithoutSessionAsync<T>(
+        DbCommand command, QueryBuilder<T> builder, string operation, CancellationToken ct)
+        where T : class, new()
+    {
+        QueryObservation? observation = StartObservation(builder, operation);
+        DbDataReader reader = builder._syncIo
+            ? OpenReaderSync(command, ct)
+            : await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return new CommandReader
+        {
+            Reader = reader,
+            Completion = new CommandCompletion(
+                null, default(CommandContext), observation, 0),
+        };
     }
 
     private static async ValueTask HandleQueryMultipleFailureAsync<T>(

@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.5.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2369 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2371 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -364,11 +364,11 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `SessionBatch`（用户语句） | 否 | 是（`CommandKind.Raw`） | 开关开启时 | 无 |
 | `QueryPipeline` | 是（读项） | 是 | builder 或会话开关（合并） | 各入队 builder 掩码取并集 |
 | `CompiledQuery` | 否 | 是 | 开关开启时 | 无 |
-| `GridReader` 流式多结果集 | 否 | 否（无单一物化行数，登记缺口） | 否 | 无 |
+| `GridReader` 流式多结果集 | 否（流式契约不接查询拦截器） | 是（查询时 `OnExecuting`；行数/失败在 `DisposeAsync` 回填，Q12） | 开关开启时 | 无 |
 | 迁移 DDL（建表/索引） | 否 | 仅 `InterceptInternalCommands=true`（`CommandKind.Ddl`） | 仅开关开启时 | 无 |
 | 会话 setup / 健康检查 | 否 | 仅 `InterceptInternalCommands=true`（`Setup`/`HealthCheck`） | 仅开关开启时 | 无 |
 
-数据由 `CommandInterceptorCoverageTests`（8 组入口族）与 `CommandInterceptorCoreTests`（内核语义 6 条）机械锁定；矩阵变更须同步测试。失败路径（读阶段）：列表、首行、流式、编译计划、查询管道与批量回填入口在物化/逐行读取抛异常时均触发 `OnFailed` 并以 `error` 结束观测，连接类故障同时置判死（Q01a-c，`ReaderMaterializeCompletionTests` 与 `BulkFaultTests` 锁定）；`GridReader` 的流式多结果集仍按既有 `IQueryInterceptor.OnError` 路径通知，命令级收尾随后续内核接入。`CommandKind` 分类规则：builder 的 `ExecuteDeleteAsync` 报 `Delete`、聚合报 `Aggregate`、`SessionBatch`/`ExecuteAsync` 报 `Raw`（映射到 `raw` 操作名）——新增枚举值缺映射会抛异常（`CommandKindSingleSourceTests`）。
+数据由 `CommandInterceptorCoverageTests`（8 组入口族）与 `CommandInterceptorCoreTests`（内核语义 6 条）机械锁定；矩阵变更须同步测试。失败路径（读阶段）：列表、首行、流式、编译计划、查询管道、批量回填与 `GridReader` 在物化/逐行读取抛异常时均触发 `OnFailed` 并以 `error` 结束观测，连接类故障同时置判死（Q01a-c、Q12，`ReaderMaterializeCompletionTests`、`BulkFaultTests` 与 `QueryMultipleKernelCompletionTests` 锁定）。`CommandKind` 分类规则：builder 的 `ExecuteDeleteAsync` 报 `Delete`、聚合报 `Aggregate`、`SessionBatch`/`ExecuteAsync` 报 `Raw`（映射到 `raw` 操作名）——新增枚举值缺映射会抛异常（`CommandKindSingleSourceTests`）。
 
 ### 横切注解
 

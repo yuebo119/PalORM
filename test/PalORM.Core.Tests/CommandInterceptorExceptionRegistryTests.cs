@@ -3,23 +3,30 @@ using PalORM.Sqlite;
 
 namespace PalORM.Core.Tests;
 
-/// <summary>I2「命令拦截全路径」的两条例外（2026-12-06 补机械载体）。
+/// <summary>I2「命令拦截全路径」的例外登记与覆盖矩阵（2026-12-06 补机械载体，Q12 更新）。
 /// <para><b>契约</b>：<see cref="ICommandInterceptor"/> 对任何公共执行入口至少产生一次
-/// <c>OnExecuting</c>。例外只有两个，且必须登记在覆盖矩阵：Provider 内部 COPY 骨架
-///（不经会话内核，<c>architecture-guard</c> 白名单）与 <c>GridReader</c> 流式结果集
-///（无单一物化行数）。新增例外需要评审并写入矩阵。</para>
-/// <para><b>本测试的三条判据</b>：① GridReader 路径的实际行为与登记一致（零事件）；
-/// ② 覆盖矩阵里纯「否」的行恰好一条（GridReader）；③ 「COPY 骨架除外」恰好出现在一条
-/// 批量族行上。任一漂移都说明例外清单被改动却未同步评审记录。</para></summary>
+/// <c>OnExecuting</c>。剩余例外只有 Provider 内部 COPY 骨架（不经会话内核，
+/// <c>architecture-guard</c> 白名单）。<c>GridReader</c> 在 Q12 接入执行内核后不再是例外：
+/// 查询时触发 <c>OnExecuting</c>，行数回填与失败收尾在 <c>DisposeAsync</c> 时触发
+/// （流式多结果集的查询级拦截器契约仍不接，那是 <see cref="IQueryInterceptor"/> 的维度）。</para>
+/// <para><b>本测试的三条判据</b>：① GridReader 路径的实际行为与登记一致（Q12 后有命令事件）；
+/// ② 覆盖矩阵里纯「否」的 IQueryInterceptor 行恰好一条（GridReader，查询级流式契约）；
+/// ③ 「COPY 骨架除外」恰好出现在一条批量族行上。任一漂移都说明例外清单被改动却未同步评审记录。</para></summary>
 public sealed class CommandInterceptorExceptionRegistryTests
 {
     private sealed class CountingInterceptor : ICommandInterceptor
     {
         public int ExecutingCount;
         public int ExecutedCount;
+        public List<int?> Rows { get; } = [];
+        public List<Exception> Failures { get; } = [];
         public void OnExecuting(in CommandContext context) => ExecutingCount++;
-        public void OnExecuted(in CommandContext context, in CommandResult result) => ExecutedCount++;
-        public void OnFailed(in CommandContext context, Exception exception) { }
+        public void OnExecuted(in CommandContext context, in CommandResult result)
+        {
+            ExecutedCount++;
+            Rows.Add(result.Rows);
+        }
+        public void OnFailed(in CommandContext context, Exception exception) => Failures.Add(exception);
     }
 
     private static async Task<(DataSession<SqliteProvider> Session, SqliteConnection Keeper, CountingInterceptor Interceptor)>
@@ -49,23 +56,37 @@ public sealed class CommandInterceptorExceptionRegistryTests
     }
 
     [Test]
-    public async Task GridReader_ProducesNoCommandEvents_AsRegistered()
+    public async Task GridReader_ProducesCommandEvents_OnDisposeWithAccumulatedRows()
     {
-        // 例外①的行为面：QueryMultipleAsync 走裸 reader（session 传 null），零命令事件。
-        // 若未来把它接进内核，本断言会红——届时须同步删矩阵的例外登记。
+        // Q12：GridReader 接入执行内核——查询时 OnExecuting 触发，行数（多结果集累计）
+        // 在 DisposeAsync 回填 OnExecuted。原实现是登记的例外（零命令事件）。
         (DataSession<SqliteProvider> session, SqliteConnection keeper, CountingInterceptor interceptor) =
             await OpenAsync();
         await using var _keeper = keeper;
         await using DataSession<SqliteProvider> _session = session;
 
+        await seedTwoRowsAsync(keeper);
         await using GridReader grid = await session.QueryMultipleAsync<ExcRow>(
             $"SELECT id, score FROM exc_rows; SELECT id, score FROM exc_rows");
-        _ = await grid.ReadAsync<ExcRow>();
-        _ = await grid.ReadFirstAsync<ExcRow>();
+        List<ExcRow> first = await grid.ReadAsync<ExcRow>();
+        ExcRow? second = await grid.ReadFirstAsync<ExcRow>();
 
-        await Assert.That(interceptor.ExecutingCount).IsEqualTo(0)
-            .Because("GridReader 是登记的例外（无单一物化行数）；接入内核后须删掉 API 参考矩阵的例外行");
-        await Assert.That(interceptor.ExecutedCount).IsEqualTo(0);
+        // Dispose 收尾
+        await grid.DisposeAsync();
+
+        await Assert.That(interceptor.ExecutingCount).IsEqualTo(1);
+        await Assert.That(interceptor.ExecutedCount).IsEqualTo(1);
+        await Assert.That(interceptor.Rows[^1])
+            .IsEqualTo(first.Count + (second is not null ? 1 : 0))
+            .Because("OnExecuted 的行数应为多结果集累计（两集合各一行 → 2）");
+        await Assert.That(interceptor.Failures.Count).IsEqualTo(0);
+    }
+
+    private static async Task seedTwoRowsAsync(SqliteConnection keeper)
+    {
+        await using SqliteCommand seed = keeper.CreateCommand();
+        seed.CommandText = "INSERT INTO exc_rows (id, score) VALUES (1, 10), (2, 20)";
+        await seed.ExecuteNonQueryAsync();
     }
 
     [Test]
@@ -81,10 +102,10 @@ public sealed class CommandInterceptorExceptionRegistryTests
         string[] copySkeleton = [.. matrixRows.Where(static row =>
             Column(row, 2).Contains("COPY 骨架", StringComparison.Ordinal))];
 
-        await Assert.That(pureNo.Length).IsEqualTo(1)
-            .Because("I2 只允许两条例外：GridReader（纯否）与 Provider COPY 骨架（批量族内的部分例外）；"
-                + "新增纯否行 = 新例外未经评审登记");
-        await Assert.That(pureNo[0]).Contains("GridReader");
+        // Q12 后 GridReader 接入执行内核，不再是纯否例外——I2 不再有"完全不产生命令事件"的
+        // 公共入口；COPY 骨架仍登记在批量族一行（Provider 内部实现，不经会话内核）。
+        await Assert.That(pureNo.Length).IsEqualTo(0)
+            .Because("I2 已无纯否例外（GridReader 在 Q12 接入内核后消除）；新增纯否行 = 新例外未经评审登记");
         await Assert.That(copySkeleton.Length).IsEqualTo(1)
             .Because("COPY 骨架例外只能登记在批量族一行（Provider 内部实现，不经会话内核）");
         await Assert.That(copySkeleton[0]).Contains("批量族");

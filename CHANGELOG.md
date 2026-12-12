@@ -26,6 +26,7 @@
 - **批分页接入拦截器三段式与观测（Q06）**：PG 单往返分页与 MySQL 事务内批分页的门禁不再因注册拦截器、开启 `WithTracing`/`WithMetrics` 或 `AsPrepared` 而回退经典路径——原实现这些场景下单次分页两次往返。查询拦截器的 `OnBefore`/`OnAfter`（行数 = 页行数）/`OnError` 与命令级事件、批级观测在批路径内补齐；批读阶段失败同样触发 `OnFailed` 与判死。门禁保留方言、外部事务与隔离级别（快照一致性）条件。
 - **聚合接入弹性编排（Q07）**：builder 聚合（`Count`/`Any`/`Sum`/`Max`/`Min`/`Avg`）与列表入口共用重试编排——原实现直接执行一次，配置了 `MaxRetries` 时瞬时故障（SQLITE_BUSY/LOCKED、连接抖动）仍立即失败。事务内聚合仍直通不重试（事务不可重放）。
 - **连接串指纹缓存到会话（Q11）**：`From<T>()` 构造不再每次对连接串做 FNV-1a 计算缓存作用域键——会话建立与重建连接时算一次（重建后刷新），无会话的 builder 直连形态保持现算。会话内 N 次查询的指纹计算从 N 次降为 1 次。
+- **`QueryMultiple` 接入执行内核（Q12）**：`GridReader` 的 reader 由会话内核打开——命令级 `OnExecuting`、观测与判死在查询时触发，不再直读裸 reader；`GridReader` 持有收尾对象，释放时回填多结果集累计行数（`OnExecuted`）或失败收尾（`OnFailed`）。观测（Activity/指标）在租约获取之后创建——租约获取失败时不再产生悬挂的 Activity。查询级拦截器契约不变（流式多结果集不接 `IQueryInterceptor`）。
 
 ### 优化
 
