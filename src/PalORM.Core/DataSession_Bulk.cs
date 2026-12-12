@@ -2581,84 +2581,14 @@ public sealed partial class DataSession<TProvider>
                     // C11（2026-12-12 全量重读审计缺陷 15）：拦截器收到的命令种类由调用方传入——
                     // 本方法同时服务 BulkInsertReturningAsync（BulkInsert）与 BulkMerge 的默认键
                     // 段（BulkMerge），原先硬编码 BulkMerge 使 BulkInsertReturning 的事件标注错位。
-                    CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, commandKind, ct).ConfigureAwait(false);
-                    await using DbDataReader reader = execution.Reader;
-                    int returned = 0;
-                    List<long>? returnedIds = backfill is null ? null : new List<long>(rowCount);
-                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
-                    {
-                        // F12（2026-12-09，P1-10）：只有需要回填（returnedIds 非 null）时才解析主键——
-                        // 原实现无条件 NormalizeGeneratedId，Guid/string 主键的非回填形态也抛
-                        // "unexpected type"；需要回填时非整型给出定向错误而非笼统类型异常。
-                        if (returnedIds is not null)
-                        {
-                            if (await reader.IsDBNullAsync(0, ct).ConfigureAwait(false))
-                            {
-                                throw new InvalidOperationException(
-                                    $"INSERT ... RETURNING returned a NULL primary key for '{typeof(T).Name}' "
-                                    + $"(row {returned + 1} of {rowCount}); refusing to backfill.");
-                            }
-                            Type keyFieldType = reader.GetFieldType(0);
-                            long generatedId;
-                            if (keyFieldType == typeof(long))
-                            {
-                                generatedId = NormalizeGeneratedId(reader.GetInt64(0))
-                                    ?? throw new InvalidOperationException(
-                                        $"INSERT ... RETURNING returned a non-positive primary key for "
-                                        + $"'{typeof(T).Name}' (row {returned + 1} of {rowCount}); refusing to backfill.");
-                            }
-                            else if (keyFieldType == typeof(int) || keyFieldType == typeof(short)
-                                || keyFieldType == typeof(byte))
-                            {
-                                generatedId = NormalizeGeneratedId(reader.GetValue(0))
-                                    ?? throw new InvalidOperationException(
-                                        $"INSERT ... RETURNING returned a non-positive primary key for "
-                                        + $"'{typeof(T).Name}' (row {returned + 1} of {rowCount}); refusing to backfill.");
-                            }
-                            else
-                            {
-                                throw new InvalidOperationException(
-                                    $"Identity backfill requires an integer primary key, but '{typeof(T).Name}' "
-                                    + $"returned '{keyFieldType.Name}' from INSERT ... RETURNING. Use an integer "
-                                    + "identity key or omit the id backfill for this bulk operation.");
-                            }
-                            returnedIds.Add(generatedId);
-                        }
-                        returned++;
-                    }
-                    if (returned != rowCount)
-                        throw new InvalidOperationException(
-                            $"INSERT ... RETURNING returned {returned} rows for {rowCount} inserted rows " +
-                            $"of '{typeof(T).Name}'; refusing to backfill possibly misaligned ids.");
-                    if (returnedIds is not null)
-                    {
-                        // 仅支持递增 identity/auto-increment：按升序重建 VALUES 行序；
-                        // 降序序列/触发器改写主键不在支持面内（公开文档同口径）。
-                        // P3-2：降序返回值是"反向分配"的确证——排序后回填会把主键给错行。
-                        // 只拒绝严格递减的到达序（不受服务端结果集顺序未定义的干扰）。
-                        // M4.3：单趟同时判升降序——升序（常态）跳过 Sort，
-                        // 严格递减照旧拒绝；等值对两标志都不触发（Sort 幂等）。
-                        bool ascending = true;
-                        bool strictlyDescending = returnedIds.Count > 1;
-                        for (int i = 1; i < returnedIds.Count; i++)
-                        {
-                            if (returnedIds[i - 1] > returnedIds[i])
-                                ascending = false;
-                            else
-                                strictlyDescending = false;
-                        }
-                        if (strictlyDescending)
-                            throw new InvalidOperationException(
-                                $"INSERT ... RETURNING for '{typeof(T).Name}' produced strictly descending " +
-                                $"primary keys ({returnedIds[0]} > {returnedIds[^1]}); backfill requires an " +
-                                "ascending identity/auto-increment sequence.");
-                        if (!ascending)
-                            returnedIds.Sort();
-                        for (int i = 0; i < rowCount; i++)
-                            BackfillGeneratedId(backfill!, entities[start + i], returnedIds[i]);
-                    }
+                    // Q01c：读循环走读物化内核——行数不符/主键异常等读阶段失败触发 OnFailed、
+                    // 观测收尾与判死（原实现只把异常抛给调用方，收尾全部落空）。
+                    _ = await ExecuteReaderMaterializeWithPoisonAsync<
+                        InsertReturningMaterializer<T>, InsertReturningMaterializeState<T>, int>(
+                        cmd, commandKind,
+                        new InsertReturningMaterializeState<T>(this, backfill, entities, start, rowCount),
+                        ct).ConfigureAwait(false);
                     processed += rowCount;
-                    execution.Completion.Complete(returned);
                 }
                 finally
                 {
@@ -2675,6 +2605,102 @@ public sealed partial class DataSession<TProvider>
                 await pooledCmd.DisposeAsync().ConfigureAwait(false);
         }
         return processed;
+    }
+
+    /// <summary>Q01c：回填读循环物化策略状态——批次实体的回填所需上下文（会话用于
+    /// 延迟回填判定、backfill 动作、实体切片与批内行数）。</summary>
+    private readonly record struct InsertReturningMaterializeState<T>(
+        DataSession<TProvider> Session, Action<object, long>? Backfill,
+        IReadOnlyList<T> Entities, int Start, int RowCount) where T : class, new();
+
+    /// <summary>Q01c：INSERT ... RETURNING 回填读循环策略——行数核对、主键解析与按升序回填
+    /// （迁移前 BatchInsertReturningAsync 的读循环逐行搬移；收尾与判死由读物化内核承担）。</summary>
+    private readonly struct InsertReturningMaterializer<T> :
+        IReaderMaterializer<InsertReturningMaterializeState<T>, int> where T : class, new()
+    {
+        public static async ValueTask<int> MaterializeAsync(
+            DbDataReader reader, InsertReturningMaterializeState<T> state, CancellationToken ct)
+        {
+            int rowCount = state.RowCount;
+            int returned = 0;
+            List<long>? returnedIds = state.Backfill is null ? null : new List<long>(rowCount);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (returnedIds is not null)
+                    returnedIds.Add(await ReadReturningIdAsync<T>(reader, returned + 1, rowCount, ct).ConfigureAwait(false));
+                returned++;
+            }
+            if (returned != rowCount)
+                throw new InvalidOperationException(
+                    $"INSERT ... RETURNING returned {returned} rows for {rowCount} inserted rows " +
+                    $"of '{typeof(T).Name}'; refusing to backfill possibly misaligned ids.");
+            if (returnedIds is not null)
+                BackfillReturnedIds(state, returnedIds);
+            return returned;
+        }
+
+        public static int RowCount(int returned) => returned;
+    }
+
+    /// <summary>Q01c：解析 RETURNING 第 1 列的主键——F12 语义（仅回填形态解析；非整型定向报错）。</summary>
+    private static async ValueTask<long> ReadReturningIdAsync<T>(
+        DbDataReader reader, int rowNumber, int rowCount, CancellationToken ct) where T : class, new()
+    {
+        if (await reader.IsDBNullAsync(0, ct).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException(
+                $"INSERT ... RETURNING returned a NULL primary key for '{typeof(T).Name}' "
+                + $"(row {rowNumber} of {rowCount}); refusing to backfill.");
+        }
+        Type keyFieldType = reader.GetFieldType(0);
+        if (keyFieldType == typeof(long))
+        {
+            return NormalizeGeneratedId(reader.GetInt64(0))
+                ?? throw new InvalidOperationException(
+                    $"INSERT ... RETURNING returned a non-positive primary key for "
+                    + $"'{typeof(T).Name}' (row {rowNumber} of {rowCount}); refusing to backfill.");
+        }
+        if (keyFieldType == typeof(int) || keyFieldType == typeof(short) || keyFieldType == typeof(byte))
+        {
+            return NormalizeGeneratedId(reader.GetValue(0))
+                ?? throw new InvalidOperationException(
+                    $"INSERT ... RETURNING returned a non-positive primary key for "
+                    + $"'{typeof(T).Name}' (row {rowNumber} of {rowCount}); refusing to backfill.");
+        }
+        throw new InvalidOperationException(
+            $"Identity backfill requires an integer primary key, but '{typeof(T).Name}' "
+            + $"returned '{keyFieldType.Name}' from INSERT ... RETURNING. Use an integer "
+            + "identity key or omit the id backfill for this bulk operation.");
+    }
+
+    /// <summary>Q01c：按升序回填主键——只拒绝严格递减到达序（P3-2/M4.3 语义原样保留）。</summary>
+    private static void BackfillReturnedIds<T>(
+        InsertReturningMaterializeState<T> state, List<long> returnedIds) where T : class, new()
+    {
+        // 仅支持递增 identity/auto-increment：按升序重建 VALUES 行序；
+        // 降序序列/触发器改写主键不在支持面内（公开文档同口径）。
+        // P3-2：降序返回值是"反向分配"的确证——排序后回填会把主键给错行。
+        // 只拒绝严格递减的到达序（不受服务端结果集顺序未定义的干扰）。
+        // M4.3：单趟同时判升降序——升序（常态）跳过 Sort，
+        // 严格递减照旧拒绝；等值对两标志都不触发（Sort 幂等）。
+        bool ascending = true;
+        bool strictlyDescending = returnedIds.Count > 1;
+        for (int i = 1; i < returnedIds.Count; i++)
+        {
+            if (returnedIds[i - 1] > returnedIds[i])
+                ascending = false;
+            else
+                strictlyDescending = false;
+        }
+        if (strictlyDescending)
+            throw new InvalidOperationException(
+                $"INSERT ... RETURNING for '{typeof(T).Name}' produced strictly descending " +
+                $"primary keys ({returnedIds[0]} > {returnedIds[^1]}); backfill requires an " +
+                "ascending identity/auto-increment sequence.");
+        if (!ascending)
+            returnedIds.Sort();
+        for (int i = 0; i < state.RowCount; i++)
+                    state.Session.BackfillGeneratedId(state.Backfill!, state.Entities[state.Start + i], returnedIds[i]);
     }
 
     /// <summary>多行 INSERT..RETURNING 语句构建（同步方法收栈缓冲生命周期，与

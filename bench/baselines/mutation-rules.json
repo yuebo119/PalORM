@@ -58,8 +58,8 @@
     {
       "id": "R-D2",
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
-      "original": "BackfillGeneratedId(backfill!, entities[start + i], returnedIds[i]);",
-      "mutated": "BackfillGeneratedId(backfill!, entities[start + i], returnedIds[0]);",
+      "original": "state.Session.BackfillGeneratedId(state.Backfill!, state.Entities[state.Start + i], returnedIds[i]);",
+      "mutated": "state.Session.BackfillGeneratedId(state.Backfill!, state.Entities[state.Start + i], returnedIds[0]);",
       "filter": "/*/*/BulkInsertReturningTests/*",
       "note": "D2 批量回填把首值写给所有行；可观测量：实体 Id 与库内 Id 逐行比对失败"
     },
