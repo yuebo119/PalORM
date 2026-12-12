@@ -23,6 +23,7 @@
 - **`WHERE` 过滤的敏感列掩码（Q02）**：敏感列掩码登记下沉到参数绑定构造——`WhereIn`/`WhereNotIn`（占位符与 PG 数组两种形态）与 keyset 分页的续页比较此前不登记 `[SensitiveData]` 列掩码，命令审计在 `logParameters: true` 下会输出明文的过滤值。现与 `Set` 走同一登记点（写时复制的分叉隔离语义不变）。
 - **读入口的命令超时归一（Q04）**：直通配置（`MaxRetries=0` 且 `CircuitBreakerThreshold=0`）下 PG 读查询超时原样抛出 `NpgsqlException`——调用方按 `TimeoutException` 捕获与熔断判定（`PalORM.InfrastructureTimeout`）全部落空；超时窗口原只对 MySQL 启用。现在设置命令超时时 PG 读入口也做驱动异常解包（SQLite 保持零开销、MySQL 的耗时判定行为不变）；D4 解包收敛到 `UnwrapDriverTimeout` 单一实现点，会话标量直调路径的解包补上此前缺失的 `PalORM.InfrastructureTimeout` 标记。
 - **形状/格式化缓存的满员淘汰（Q05）**：两个进程级 SQL 缓存（`SqlShapeCache` 与 `FormattableSqlFormatter`）满员后由「永久拒写」改为近似 LRU 淘汰——命中路径记录访问时间（一次 Volatile 写，无锁无分配），满员时新形状淘汰最久未访问条目后入缓存。原实现一旦填满，此后所有新形状（动态 `Tag`/`Raw` 值等）逐次重建且 `palorm.cache.*.rejections` 单调增长，缓存退化为只服务最早插入的一批形状。容量上界与「命中路径零分配」纪律不变。
+- **批分页接入拦截器三段式与观测（Q06）**：PG 单往返分页与 MySQL 事务内批分页的门禁不再因注册拦截器、开启 `WithTracing`/`WithMetrics` 或 `AsPrepared` 而回退经典路径——原实现这些场景下单次分页两次往返。查询拦截器的 `OnBefore`/`OnAfter`（行数 = 页行数）/`OnError` 与命令级事件、批级观测在批路径内补齐；批读阶段失败同样触发 `OnFailed` 与判死。门禁保留方言、外部事务与隔离级别（快照一致性）条件。
 
 ### 优化
 

@@ -1228,25 +1228,24 @@ public static class QueryBuilderExtensions
     }
 
     /// <summary>P0-1：PG 单往返分页的门禁判定（从 ToPageEntryAsync 抽出，降 S3776）——
-    /// 无外部事务、PG 方言、默认隔离（RC）、无拦截器/观测性（三段式编排留在经典路径）、
-    /// 非 AsPrepared、连接具备 DbBatch 能力（第三方 PG 方言 Provider 探测失败回退）。</summary>
+    /// 无外部事务、PG 方言、默认隔离（RC，COUNT 与页 SELECT 的快照一致性条件）、连接具备
+    /// DbBatch 能力（第三方 PG 方言 Provider 探测失败回退）。
+    /// <para>Q06（2026-12-12 全量重读审计缺陷 Q7）：拦截器/观测/AsPrepared 不再阻断批路径——
+    /// 三段式编排与命令观测已在 <see cref="ExecuteBatchedPageCoreAsync"/> 内补齐（原实现
+    /// 有拦截器或观测即回退经典路径，一次分页两次往返）。</para></summary>
     private static bool CanUseBatchedPage<T>(QueryBuilder<T> paged, DbTransaction? existingTransaction)
         where T : class, new()
         => existingTransaction is null
             && paged._dialect == SqlDialect.PostgreSql
             && paged._isolationLevel is null or System.Data.IsolationLevel.ReadCommitted
-            && paged._interceptors.Count == 0
-            && !paged._tracing && !paged._metrics && !paged._prepared
             && BatchedPageConnectionCapable(paged._conn);
 
     /// <summary>S6：MySQL 事务内单往返分页——COUNT 与页 SELECT 在同一个 DbBatch 里执行。
-    /// 事务与隔离级别沿用经典路径（RR/RC 快照语义不变），只把两次往返压成一次；拦截器/
-    /// 观测性/AsPrepared 在场时回退经典路径（三段式编排留在原处）。</summary>
+    /// 事务与隔离级别沿用经典路径（RR/RC 快照语义不变），只把两次往返压成一次。
+    /// <para>Q06：拦截器/观测/AsPrepared 不再阻断批路径（同 <see cref="CanUseBatchedPage"/>）。</para></summary>
     private static bool CanUseBatchedPageInTransaction<T>(QueryBuilder<T> paged)
         where T : class, new()
         => paged._dialect == SqlDialect.MySql
-            && paged._interceptors.Count == 0
-            && !paged._tracing && !paged._metrics && !paged._prepared
             && BatchedPageConnectionCapable(paged._conn);
 
     /// <summary>P0-1：连接类型 → DbBatch 能力缓存（第三方 PG 方言 Provider 的连接未覆写
@@ -1378,14 +1377,49 @@ public static class QueryBuilderExtensions
         AddBatchParameterCopies(pageCommand, pageParameters, paged._copyParameter);
         batch.BatchCommands.Add(pageCommand);
 
+        // Q06：查询拦截器三段式（OnBefore 一次 / OnAfter 行数 = 页行数 / OnError 一次）——
+        // 与经典路径（ExecuteQueryAsync）同语义；命令级拦截器由批内核逐 BatchCommand 触发。
+        List<IQueryInterceptor> interceptors = paged._interceptors;
+        QueryContext context = interceptors.Count > 0
+            ? new QueryContext(pageSql, pageParameters, paged._sensitiveMasks)
+            : default;
+        long? swStart = interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
         try
         {
-            CommandReader execution = paged._session is { } batchSession
-                ? await batchSession.ExecuteBatchReaderCommandAsync(
-                    batch, CommandKind.Select, ct, BuildExecutionOptions(paged, "select")).ConfigureAwait(false)
-                : new CommandReader { Reader = await batch.ExecuteReaderAsync(ct).ConfigureAwait(false) };
-            await using DbDataReader reader = execution.Reader;
-            // 第一结果集：COUNT 标量（ITM-637 同型面：null/零行显式报错不静默 0）
+            QueryBuilderExtensions.NotifyInterceptorsOnBefore(interceptors, context);
+            var state = new BatchPageState<T>(paged._factory, pageSize, paged._syncRowRead);
+            (List<T> rows, long total) = paged._session is { } batchSession
+                ? await batchSession.ExecuteBatchReaderMaterializeCommandAsync<
+                    BatchPageMaterializer<T>, BatchPageState<T>, (List<T>, long)>(
+                    batch, CommandKind.Select, state, ct, BuildExecutionOptions(paged, "select"))
+                    .ConfigureAwait(false)
+                : await MaterializeBatchPageWithoutSessionAsync(batch, state, ct).ConfigureAwait(false);
+            QueryBuilderExtensions.NotifyInterceptorsOnAfter(interceptors, context, swStart, rows.Count);
+            return (rows, total);
+        }
+        catch (Exception exception)
+        {
+            QueryBuilderExtensions.NotifyInterceptorsOnError(interceptors, context, exception);
+            // Q01c 同口径：批读阶段失败判死（MarkConnectionPoisoned 内置 IsConnectionFailure 过滤）；
+            // 有会话时批物化内核已判死一次，此处覆盖批构建/OnBefore 阶段。
+            paged._session?.MarkConnectionPoisoned(exception);
+            throw;
+        }
+    }
+
+    /// <summary>Q06：批分页的物化状态（行工厂 + 页大小 + 同步逐行开关）。</summary>
+    private readonly record struct BatchPageState<T>(
+        Func<DbDataReader, T> Factory, int PageSize, bool SyncRowRead) where T : class, new();
+
+    /// <summary>Q06：批分页物化策略——第一结果集 COUNT 标量，第二结果集页行
+    /// （迁移前 ExecuteBatchedPageCoreAsync 的读循环逐行搬移；Complete/Fail 与判死由内核承担）。</summary>
+    private readonly struct BatchPageMaterializer<T> :
+        IReaderMaterializer<BatchPageState<T>, (List<T> Rows, long Total)> where T : class, new()
+    {
+        public static async ValueTask<(List<T> Rows, long Total)> MaterializeAsync(
+            DbDataReader reader, BatchPageState<T> state, CancellationToken ct)
+        {
+            // ITM-637 同型面：null/零行显式报错，不静默返回 0
             if (!await reader.ReadAsync(ct).ConfigureAwait(false))
                 throw new InvalidOperationException("COUNT query returned no row — the ADO.NET driver behaved unexpectedly.");
             object? countResult = reader.GetValue(0);
@@ -1393,23 +1427,24 @@ public static class QueryBuilderExtensions
                 throw new InvalidOperationException("COUNT query returned null scalar — the ADO.NET driver behaved unexpectedly.");
             long total = countResult is long count ? count : Convert.ToInt64(countResult);
 
-            // 第二结果集：页行（ITM-712 容量封顶与经典路径同口径）
             if (!await reader.NextResultAsync(ct).ConfigureAwait(false))
                 throw new InvalidOperationException("Paged query result set is missing from the batch response.");
             List<T> rows = await ResultListReader.ReadAllAsync(
-                reader, paged._factory, Math.Min(pageSize, MaxPreallocatedCapacity), ct,
-                syncRead: paged._syncRowRead).ConfigureAwait(false);
-            execution.Completion.Complete(rows.Count);
+                reader, state.Factory, Math.Min(state.PageSize, MaxPreallocatedCapacity), ct,
+                syncRead: state.SyncRowRead).ConfigureAwait(false);
             return (rows, total);
         }
-        catch (Exception exception)
-        {
-            // DIG-B1（2026-11-24）：批分页是 ToPageAsync 的默认路径（PG + RC），此前全程无
-            // 判死置位——异常绕过经典路径 :915 唯一置位点，外部终止连接后该入口不自愈，
-            // 与 CHANGELOG 6.9.0「判死覆盖 ToPageAsync」承诺冲突。与其它执行叶子同构。
-            paged._session?.MarkConnectionPoisoned(exception);
-            throw;
-        }
+
+        public static int RowCount((List<T> Rows, long Total) result) => result.Rows.Count;
+    }
+
+    /// <summary>Q06：无会话（builder 直连）形态的批分页物化——只开 reader 并物化，
+    /// 无内核收尾（与 Q01a 的 <c>MaterializeWithoutSessionAsync</c> 同纪律）。</summary>
+    private static async ValueTask<(List<T> Rows, long Total)> MaterializeBatchPageWithoutSessionAsync<T>(
+        DbBatch batch, BatchPageState<T> state, CancellationToken ct) where T : class, new()
+    {
+        await using DbDataReader reader = await batch.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await BatchPageMaterializer<T>.MaterializeAsync(reader, state, ct).ConfigureAwait(false);
     }
 
     /// <summary>P0-1：把参数拷贝进 COUNT 批命令（源对象归页命令或子句所有，不得共享实例，

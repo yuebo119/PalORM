@@ -113,6 +113,13 @@ public sealed partial class DataSession<TProvider>
         DbBatch batch, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
         => ExecuteBatchReaderWithPoisonAsync(batch, kind, ct, options);
 
+    ValueTask<TResult> IQuerySessionResilience.ExecuteBatchReaderMaterializeCommandAsync<
+        TMaterializer, TState, TResult>(
+        DbBatch batch, CommandKind kind, TState state, CancellationToken ct,
+        QueryExecutionOptions options)
+        => ExecuteBatchReaderMaterializeAsync<TMaterializer, TState, TResult>(
+            batch, CreateBatchCommandContext(batch, kind, options), state, ct);
+
     /// <summary>探针观测点（测试用）：当前注册的命令拦截器数。</summary>
     internal int CommandInterceptorCountForTests => _commandInterceptors.Count;
 

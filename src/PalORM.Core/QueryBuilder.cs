@@ -96,6 +96,13 @@ internal interface IQuerySessionResilience
     /// <summary>命令级拦截（批读路径）。</summary>
     ValueTask<CommandReader> ExecuteBatchReaderCommandAsync(DbBatch batch, CommandKind kind, CancellationToken ct,
         QueryExecutionOptions options = default);
+
+    /// <summary>命令级拦截（批读路径，Q06）：批 reader、物化、成功回填行数或失败收尾
+    /// （OnFailed + 判死）在同一内核方法内完成——多结果集编排由物化策略承担。</summary>
+    ValueTask<TResult> ExecuteBatchReaderMaterializeCommandAsync<TMaterializer, TState, TResult>(
+        DbBatch batch, CommandKind kind, TState state, CancellationToken ct,
+        QueryExecutionOptions options = default)
+        where TMaterializer : IReaderMaterializer<TState, TResult>;
 }
 
 /// <summary>类型安全链式查询构建器——struct（值类型）。
