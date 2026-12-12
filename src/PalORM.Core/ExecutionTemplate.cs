@@ -75,11 +75,24 @@ internal static class ExecutionTemplate
             if (TCore.PostCheck(state, result) is { } postFailure)
                 postFailure.Throw();
             outcome = "success";
-            QueryBuilderExtensions.NotifyInterceptorsOnAfter(
-                interceptors, context, swStart, TCore.RowCount(result));
+            try
+            {
+                QueryBuilderExtensions.NotifyInterceptorsOnAfter(
+                    interceptors, context, swStart, TCore.RowCount(result));
+            }
+            catch (Exception afterException) when (afterException is not OutOfMemoryException)
+            {
+                // Q10（2026-12-12 全量重读审计缺陷 Q11）：后置拦截器失败单独归类——core 已产出
+                // 结果（数据已返回），但观测不得记成功。原实现 outcome 已置 success，异常被
+                // catch-when 过滤器放过（不匹配 outcome != "success"），观测误记 success 且
+                // OnError 不触发；现在记 "interceptor_after_error" 并原样传播。
+                outcome = "interceptor_after_error";
+                throw;
+            }
             return result;
         }
-        catch (Exception exception) when (outcome != "success")
+        catch (Exception exception)
+            when (outcome is not ("success" or "interceptor_after_error"))
         {
             if (exception is OperationCanceledException && ct.IsCancellationRequested)
                 outcome = "cancelled";

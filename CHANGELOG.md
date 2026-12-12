@@ -17,6 +17,7 @@
 - **多 schema 同名表的漂移误判（C07）**：PG 漂移检测按 `search_path` 优先取每张表首个命中 schema 的列集，不再跨 schema 合并（B11 的多 schema 覆盖保留）。
 - **池清理与 Reconnected 回调的静默吞异常（C12）**：两处改为记录（配置 LoggerFactory/Logger 时可见），不再完全静默。
 - **原始 SQL 片段放行换行与制表符（Q03）**：`Raw`/`UnsafeWindowOver`/`Where`/`Having`/`With`/`AddJoin` 的片段防线统一到格式化入口，换行、回车与制表符作为合法 SQL 空白放行（多行片段可用）；NUL、其余 C0、DEL 与 C1 仍拒绝（驱动 C 层截断/定界向量）。
+- **后置拦截器异常单独归类（Q10）**：`IQueryInterceptor.OnAfter` 抛异常时观测记 `interceptor_after_error` 而非 `success`（原实现 outcome 已置 success，异常绕过 catch-when 过滤器，观测误记成功且 OnError 不触发）；异常照常传播，不触发 OnError。
 
 ### 优化
 
