@@ -21,6 +21,7 @@
 - **能力探测统一底座（C10）**：json_each 与 JSON_TABLE 引擎探测改由 `CapabilityProbes` 统一入口——能力位按**连接串指纹**键控（同一进程连不同 SQLite 文件 / MySQL 服务器不再共享结论），连接级失败进 10s 负窗口（窗口内降级、到期重试），失败计入 `palorm.capability.probe_failures` 指标；探测函数为静态、只捕获值参数，静态槽不再持有会话实例。
 - **读阶段失败的收尾与判死（Q01a/Q01b/Q01c）**：builder 的列表、首行、流式入口，`CompiledQuery`，`QueryPipeline`（含 PG/MySQL 真批路径）与批量回填（`BulkInsertReturningAsync` / `BulkMerge` 默认键段）在物化（含逐行读取）阶段抛异常时，`ICommandInterceptor.OnFailed` 现在会被调用、命令观测 Activity 以 `error` 结束、连接类故障置判死标记——原实现把异常直接抛给调用方，三个收尾全部落空（全仓 `Completion.Fail` 此前只有存储过程一处调用）。流式入口的用户回调异常保持既有语义：命令按成功收尾（`Rows` = 完成回调的行数），失败由查询拦截器 `OnError` 通知。
 - **`WHERE` 过滤的敏感列掩码（Q02）**：敏感列掩码登记下沉到参数绑定构造——`WhereIn`/`WhereNotIn`（占位符与 PG 数组两种形态）与 keyset 分页的续页比较此前不登记 `[SensitiveData]` 列掩码，命令审计在 `logParameters: true` 下会输出明文的过滤值。现与 `Set` 走同一登记点（写时复制的分叉隔离语义不变）。
+- **读入口的命令超时归一（Q04）**：直通配置（`MaxRetries=0` 且 `CircuitBreakerThreshold=0`）下 PG 读查询超时原样抛出 `NpgsqlException`——调用方按 `TimeoutException` 捕获与熔断判定（`PalORM.InfrastructureTimeout`）全部落空；超时窗口原只对 MySQL 启用。现在设置命令超时时 PG 读入口也做驱动异常解包（SQLite 保持零开销、MySQL 的耗时判定行为不变）；D4 解包收敛到 `UnwrapDriverTimeout` 单一实现点，会话标量直调路径的解包补上此前缺失的 `PalORM.InfrastructureTimeout` 标记。
 
 ### 优化
 

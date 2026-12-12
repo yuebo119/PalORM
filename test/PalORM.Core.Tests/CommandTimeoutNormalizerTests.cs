@@ -139,4 +139,57 @@ public sealed class CommandTimeoutNormalizerTests
             async () => await CommandTimeoutNormalizer.RunAsync(failed, start, 1));
         await Assert.That(ex!.Data["PalORM.InfrastructureTimeout"] is true).IsTrue();
     }
+
+    /// <summary>Q04（2026-12-12 全量重读审计缺陷 Q5）：读入口的 D4 解包窗口只在 PG 且设置了
+    /// 命令超时时启用——SQLite 无网络超时语义保持零开销，MySQL 走 D7 的完整判定窗口。</summary>
+    [Test]
+    public async Task RequiresReadUnwrapCheck_OnlyPostgreSqlWithTimeout()
+    {
+        await Assert.That(CommandTimeoutNormalizer.RequiresReadUnwrapCheck(SqlDialect.PostgreSql, 30)).IsTrue();
+        await Assert.That(CommandTimeoutNormalizer.RequiresReadUnwrapCheck(SqlDialect.PostgreSql, 0)).IsFalse();
+        await Assert.That(CommandTimeoutNormalizer.RequiresReadUnwrapCheck(SqlDialect.MySql, 30)).IsFalse();
+        await Assert.That(CommandTimeoutNormalizer.RequiresReadUnwrapCheck(SqlDialect.Sqlite, 30)).IsFalse();
+    }
+
+    /// <summary>Q04：D4 解包的唯一实现点——驱动异常（DbException）内层超时归一为带
+    /// PalORM.InfrastructureTimeout 标记的 TimeoutException；用户业务异常内层恰为超时时
+    /// 原样放行（F05 口径）；内层已带标记不重复解包（幂等）。</summary>
+    [Test]
+    public async Task UnwrapDriverTimeout_MarksInfrastructureTimeout_AndSkipsNonDriverExceptions()
+    {
+        var driver = new TestDbException(new TimeoutException("command timeout"));
+        TimeoutException? unwrapped = CommandTimeoutNormalizer.UnwrapDriverTimeout(driver);
+        await Assert.That(unwrapped).IsNotNull();
+        await Assert.That(unwrapped!.Data["PalORM.InfrastructureTimeout"] is true).IsTrue();
+        await Assert.That(unwrapped.InnerException).IsSameReferenceAs(driver);
+
+        // F05：非 DbException 的业务异常不误改写成基础设施超时
+        var business = new InvalidOperationException("handler", new TimeoutException("inner"));
+        await Assert.That(CommandTimeoutNormalizer.UnwrapDriverTimeout(business)).IsNull();
+
+        // 幂等：内层已带标记不再解包
+        var marked = new TimeoutException("already normalized");
+        marked.Data["PalORM.InfrastructureTimeout"] = true;
+        await Assert.That(CommandTimeoutNormalizer.UnwrapDriverTimeout(new TestDbException(marked))).IsNull();
+
+        // 无内层超时的驱动异常原样放行
+        await Assert.That(CommandTimeoutNormalizer.UnwrapDriverTimeout(
+            new TestDbException(new InvalidOperationException("sql error")))).IsNull();
+    }
+
+    /// <summary>Q04：仅解包窗口（startTimestamp = 0）——驱动内层超时被归一，但耗时判定不启用
+    /// （未计时的普通异常原样上抛）。</summary>
+    [Test]
+    public async Task RunAsync_ZeroTimestamp_StillUnwrapsDriverTimeout()
+    {
+        Task<int> failed = Task.FromException<int>(new TestDbException(new TimeoutException("pg command timeout")));
+        TimeoutException? ex = await Assert.ThrowsAsync<TimeoutException>(
+            async () => await CommandTimeoutNormalizer.RunAsync(failed, 0L, 30));
+        await Assert.That(ex!.Data["PalORM.InfrastructureTimeout"] is true).IsTrue();
+    }
+
+    /// <summary>D4 测试用驱动异常（<see cref="System.Data.Common.DbException"/> 是抽象类）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1032:ImplementStandardExceptionConstructors",
+        Justification = "测试专用异常：只用于构造带指定内层的驱动异常形态，不需要标准构造族。")]
+    private sealed class TestDbException(Exception inner) : System.Data.Common.DbException(inner.Message, inner);
 }

@@ -190,10 +190,15 @@ public static class QueryBuilderExtensions
     /// 耗时，边界上漏判（实测 MySQL SELECT SLEEP(5)/1s 在 1004~1021 ms 返回）。startTimestamp
     /// 为 0 表示未启用判定（非 MySQL 或未设超时），原样返回同一 Task：无状态机、无分配。</para></summary>
     private static Task<TResult> WithCommandTimeoutCheck<TResult>(
-        Task<TResult> attempt, long startTimestamp, int timeoutSeconds)
-        => startTimestamp != 0L
-            ? CommandTimeoutNormalizer.RunAsync(attempt, startTimestamp, timeoutSeconds)
+        Task<TResult> attempt, long startTimestamp, int timeoutSeconds, bool unwrapOnly = false)
+    {
+        if (startTimestamp != 0L)
+            return CommandTimeoutNormalizer.RunAsync(attempt, startTimestamp, timeoutSeconds);
+        // Q04：只做 D4 解包（startTimestamp = 0 时 NormalizeOnce 的 D7 分支恒不触发）。
+        return unwrapOnly
+            ? CommandTimeoutNormalizer.RunAsync(attempt, 0L, timeoutSeconds)
             : attempt;
+    }
 
     /// <summary>S4：ToList 单次尝试内核——复用命令、物化、缓存写入、连接归还。
     /// <para>S01：内核与策略类型分离（S3398 豁免）——内核保留在类上便于与迁移前实现逐行对照，
@@ -592,7 +597,9 @@ public static class QueryBuilderExtensions
                         CommandTimeoutNormalizer.RequiresElapsedCheck(inner.State.Dialect, inner.State.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
                         ExecuteForEachCoreAsync(inner.State, inner.Action, inner.CallbackFailure, token),
-                        startTimestamp, inner.State.CommandTimeoutSeconds);
+                        startTimestamp, inner.State.CommandTimeoutSeconds,
+                        CommandTimeoutNormalizer.RequiresReadUnwrapCheck(
+                            inner.State.Dialect, inner.State.CommandTimeoutSeconds));
                 },
                 s,
                 s.State.BoundTransaction,
@@ -697,7 +704,9 @@ public static class QueryBuilderExtensions
                         CommandTimeoutNormalizer.RequiresElapsedCheck(inner.Dialect, inner.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
                         ExecuteListCoreAsync(inner, token),
-                        startTimestamp, inner.CommandTimeoutSeconds);
+                        startTimestamp, inner.CommandTimeoutSeconds,
+                        CommandTimeoutNormalizer.RequiresReadUnwrapCheck(
+                            inner.Dialect, inner.CommandTimeoutSeconds));
                 },
                 s.State,
                 s.State.BoundTransaction,
@@ -891,7 +900,9 @@ public static class QueryBuilderExtensions
                         CommandTimeoutNormalizer.RequiresElapsedCheck(inner.State.Dialect, inner.State.CommandTimeoutSeconds));
                     return WithCommandTimeoutCheck(
                         ExecuteRowsCoreAsync(inner.State, inner.MaxRows, token),
-                        startTimestamp, inner.State.CommandTimeoutSeconds);
+                        startTimestamp, inner.State.CommandTimeoutSeconds,
+                        CommandTimeoutNormalizer.RequiresReadUnwrapCheck(
+                            inner.State.Dialect, inner.State.CommandTimeoutSeconds));
                 },
                 s,
                 s.State.BoundTransaction,
@@ -1148,7 +1159,9 @@ public static class QueryBuilderExtensions
                     ExecuteBatchedPageCoreAsync(
                         paged, pageSize, countSql, countParameters,
                         paged.BuildSql(), paged.GetQueryParameters(), transaction, ct),
-                    pageStartTimestamp, pageTimeoutSeconds).ConfigureAwait(false);
+                    pageStartTimestamp, pageTimeoutSeconds,
+                    CommandTimeoutNormalizer.RequiresReadUnwrapCheck(paged._dialect, pageTimeoutSeconds))
+                    .ConfigureAwait(false);
             }
             else
             {
@@ -1292,7 +1305,9 @@ public static class QueryBuilderExtensions
                 ExecuteBatchedPageCoreAsync<T>(
                     paged, pageSize, countSql, countParameters, pageSql, pageParameters,
                     transaction: null, ct),
-                pagedStartTimestamp, pagedTimeoutSeconds).ConfigureAwait(false);
+                pagedStartTimestamp, pagedTimeoutSeconds,
+                CommandTimeoutNormalizer.RequiresReadUnwrapCheck(paged._dialect, pagedTimeoutSeconds))
+                .ConfigureAwait(false);
         // F3（2026-10-13 全量重读微项包）：R4-λ 清扫的漏网点——原形态捕获 6 个局部变量的闭包
         // 在非直通（默认）配置下每分页查询分配一个 display class。static lambda 按调用点缓存，
         // 值元组状态按值传递，语义逐位一致。
@@ -1305,7 +1320,8 @@ public static class QueryBuilderExtensions
                     ExecuteBatchedPageCoreAsync<T>(
                         state.Paged, state.PageSize, state.CountSql, state.CountParameters,
                         state.PageSql, state.PageParameters, transaction: null, token),
-                    startTimestamp, state.TimeoutSeconds);
+                    startTimestamp, state.TimeoutSeconds,
+                    CommandTimeoutNormalizer.RequiresReadUnwrapCheck(state.Dialect, state.TimeoutSeconds));
             },
             (Paged: paged, PageSize: pageSize, CountSql: countSql, CountParameters: countParameters,
              PageSql: pageSql, PageParameters: pageParameters,
