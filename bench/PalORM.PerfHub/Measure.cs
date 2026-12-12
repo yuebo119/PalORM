@@ -126,11 +126,14 @@ internal static class Measure
     /// 与预热时长无关。JIT 分层提升窗口约 100 ms，0.375 s 仍有 3.75 倍余量。</para></summary>
     private const double WarmupBudgetSeconds = 0.375;
 
-    /// <summary>预热次数达 maxIterations/5 后仍须满足的最短预热时长（秒，2026-10-02）。
+    /// <summary>预热的最短时长下限（秒，2026-10-02）。
     /// 原规则只有次数上限：微秒级操作 40 次预热不足 1 ms，JIT 分层（tier0 → 带插桩 tier0 → tier1，
     /// 每级有约 100 ms 静默延迟）在计时段里才完成——三批数据里 SQLite 首个进场的 ADO 臂单行操作
     /// 在 2000 档比自身 20000 档慢 21~42%，PalORM 臂（第三个进场）0.87~0.98，首档基准被预热
-    /// 不足抬高，比值读成"PalORM 快 21~35%"。按时间兜底后各臂各项都在 tier1 代码上计时。</summary>
+    /// 不足抬高，比值读成"PalORM 快 21~35%"。按时间兜底后各臂各项都在 tier1 代码上计时。
+    /// <para><b>M02（2026-12-12）</b>：与 <see cref="WarmupBudgetSeconds"/> 取较大值作为统一停止
+    /// 条件。原实现为两个并列条件（时间预算 0.375 s 先于本下限 0.5 s 触发），使本下限与
+    /// <c>requireWarmupFloor</c> 永不生效——首档 JIT 分层保护实际不存在。</para></summary>
     private const double MinWarmupSeconds = 0.5;
 
     /// <summary>测单操作：全路径时延（构建→执行→完成）+ 分配量 + 采样堆峰 + Gen0。
@@ -160,6 +163,11 @@ internal static class Measure
         double warmupSeconds = WarmupBudgetSeconds * scale * warmupScale;
         double minWarmupSeconds = requireWarmupFloor ? MinWarmupSeconds * scale : 0;
         double timedSeconds = budgetSeconds * scale;
+        // M02（2026-12-12 全量重读审计测量 2）：原实现两个停止条件并列——(A) 累计达
+        // warmupSeconds（默认 0.375s）即停；(B) 次数达 maxIterations/5 后还须满
+        // minWarmupSeconds（默认 0.5s）。0.375 < 0.5 恒成立，(A) 恒先触发，MinWarmupSeconds
+        // 与 requireWarmupFloor 是死条件（首档 JIT 分层下限从未生效）。改为单一下限取两者较大值。
+        double requiredWarmupSeconds = Math.Max(warmupSeconds, minWarmupSeconds);
 
         // 预热（JIT + 驱动缓冲 + 缓存填充）——不计入样本
         if (prepare is not null)
@@ -172,22 +180,21 @@ internal static class Measure
             }
         }
 
-        // 预热按**时间**收敛：累计耗时达 warmupSeconds 即停（至少 3 次）。固定次数对慢操作是
+        // 预热按**时间**收敛：累计耗时达 requiredWarmupSeconds 即停（至少 3 次）。固定次数对慢操作是
         // 无界成本——实测 20K 档 Dapper BulkInsert 单次 1.36 s，40 次预热 54 s，是计时段
-        // （4 s 预算 → 3 次 ≈ 4.1 s）的 13 倍。快操作在次数上限 maxIterations/5 处还远不够
-        // JIT 分层完成，故次数到顶后还须满 minWarmupSeconds。硬上限 200000 次
-        // （原 maxIterations×100 = 20000，对 1µs 操作 = 20ms，不足以触发 tier-0→tier-1
-        // 提升窗口 ~100ms——实测 QueryAll/SQLite/2000 基准跨批摆 2.7× 由此而来）。
-        // 200000 × 1µs = 200ms > 100ms 提升窗口，且仍 < 0.5s 预算不拖慢全量。
-        int warmupCap = Math.Max(3, maxIterations / 5);
-        int warmupHardCap = Math.Max(warmupCap, 200_000);
+        // （4 s 预算 → 3 次 ≈ 4.1 s）的 13 倍。
+        // M02（2026-12-12）：硬上限只做防死循环的绝对护栏。原 200000 次对 1µs 操作仅 200ms，
+        // 先于任何时间下限触发——即使 MinWarmupSeconds 可达也会被截断（实测下限改 10s 时
+        // 预热仍只有 1.8s）。100M 次对 1µs 操作是 100s，覆盖 --warmup-floor 的验证尺度；
+        // 真实操作（≥1µs）恒由时间条件先退出。
+        const int warmupAbsoluteCap = 100_000_000;
         long warmupStart = Stopwatch.GetTimestamp();
         var warmupSw = System.Diagnostics.Stopwatch.StartNew();
         // 预热样本（最近 8 次）：--probe-mode warmup 时用其中位数替代单次探针估计单次耗时。
         // 单次探针受首调用冷态/调度影响可摆 ±40%（实测 MySQL BulkInsert 70 轮对 42 轮），
         // 迭代数随之摆动、样本量与墙钟都不稳；预热末段已进入稳态，中位数更可复现。
         var warmupSamples = new List<double>(8);
-        for (int i = 0; i < warmupHardCap; i++)
+        for (int i = 0; i < warmupAbsoluteCap; i++)
         {
             long iterStart = Stopwatch.GetTimestamp();
             await action(impl, conn, i).ConfigureAwait(false);
@@ -200,12 +207,7 @@ internal static class Measure
                 warmupSamples.Add(Stopwatch.GetElapsedTime(iterStart).TotalSeconds);
             }
             double warmedSeconds = warmupSw.Elapsed.TotalSeconds;
-            if (i >= 2 && warmedSeconds >= warmupSeconds)
-            {
-                break;
-            }
-
-            if (i + 1 >= warmupCap && warmedSeconds >= minWarmupSeconds)
+            if (i >= 2 && warmedSeconds >= requiredWarmupSeconds)
             {
                 break;
             }

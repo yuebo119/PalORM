@@ -174,8 +174,8 @@ public sealed partial class DataSession<TProvider>
         bool useArrayForm = IsArrayFormSupported<T>(out Func<IReadOnlyList<object>, int, int, Array?>? buildKeyArray);
 
         // E 方案（ADR-R，2026-10-25）：SQLite 的 json_each 键集合形态——单参数承载全部键
-        //（JSON 数组文本），服务端 json_each 虚拟表展开。DeleteProbe 实测 0.21~0.25µs/键，
-        // 对 IN 形态（3.64~3.86）快 15 倍以上，且快于字面量内联（0.34~0.40）——全参数化
+        //（JSON 数组文本），服务端 json_each 虚拟表展开。DeleteProbe 实测 0.54µs/键，对 IN
+        // 形态（4.44）快 8.2 倍，且快于字面量内联（0.75）——全参数化
         // 立场零破口（EF Core 8 在 SQLite 对集合参数化的同款选择）。数组形态可用时不进
         // 本分支（自定义 Provider 经 CreateArrayParameter 已有 JSON 编码路径，G6 证伪登记
         // 的责任面保持不变）。

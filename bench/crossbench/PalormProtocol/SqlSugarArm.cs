@@ -163,6 +163,15 @@ internal sealed class SqlSugarImpl : IPerfImplementation, IDisposable, ISeparate
         if (_d == Dialect.Sqlite)
         {
             _ = await _db.Ado.ExecuteCommandAsync(Program.Pragma).ConfigureAwait(false);
+            // M03（2026-12-12 全量重读审计测量 3）自检：PRAGMA 注入必须落在 SqlSugar 自己的
+            // 连接上——journal_mode 的 WAL 是持久设置，注入成功时返回 wal；返回 delete 说明
+            // 注入未生效（此前 SetupAsync 零调用点，该臂与 ADO/PalORM 不在同一 PRAGMA 口径）。
+            object? mode = await _db.Ado.GetScalarAsync("PRAGMA journal_mode").ConfigureAwait(false);
+            if (!string.Equals(mode?.ToString(), "wal", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"SqlSugar PRAGMA 注入未生效：journal_mode={mode ?? "<null>"}（期望 wal）");
+            }
         }
     }
 

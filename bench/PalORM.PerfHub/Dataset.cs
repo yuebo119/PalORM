@@ -57,6 +57,30 @@ internal static class Dataset
         return list;
     }
 
+    /// <summary>M04（2026-12-12 全量重读审计测量 4）：UPSERT 审计行——主键接种子段（1..count），
+    /// 值逐字段改写。
+    /// <para><b>为什么不能用种子行</b>：EF Core 臂的 upsert 是「查已有行 → 改属性 →
+    /// SaveChanges」，传入值与库内值完全相同时变更跟踪判定无修改，SaveChanges 只发 SELECT
+    /// （SQL 审计格无 UPDATE，被测项实际未写）；值偏移后该臂执行真实更新，与其他臂的
+    /// 无条件 UPSERT 写入口径一致。</para></summary>
+    public static List<S1Row> UpsertRows(int count)
+    {
+        var list = new List<S1Row>(count);
+        for (long i = 0; i < count; i++)
+        {
+            list.Add(new S1Row
+            {
+                Id = i + 1,
+                Name = $"upsert-{i}",
+                Qty = (int)((i + 500) % 1000),
+                Price = (i * 0.25m) + 1m,
+                Marker = i + 1_000_000,
+            });
+        }
+
+        return list;
+    }
+
     /// <summary>主键集合——由行号确定性派生，三方言三实现完全相同。</summary>
     public static long[] KeySet(int rows)
     {

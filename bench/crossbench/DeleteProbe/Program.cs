@@ -76,9 +76,18 @@ internal static class Program
         var samples = new List<(double Ms, double Alloc)>(Timed);
         for (int round = 0; round < Warmup + Timed; round++)
         {
-            // 每轮补种本形态键段（上一轮已删）：键 keyBase+1 .. keyBase+Keys
-            Exec(conn, $"INSERT INTO perf_s1 SELECT \"Id\"+{Keys}, \"Name\", \"Qty\", \"Price\", \"Marker\" "
-                + $"FROM perf_s1 WHERE \"Id\" BETWEEN {keyBase + 1} AND {keyBase + Keys}");
+            // M01（2026-12-12 全量重读审计测量 1）：每轮独立播种本形态键段，不依赖上一轮
+            // 残留——原实现「INSERT ... SELECT FROM perf_s1 WHERE 本段」在空表上插入 0 行，
+            // 计时轮删除零行，探针数字失真。播种与段清理都在计时窗口之外。
+            Exec(conn, $"DELETE FROM perf_s1 WHERE \"Id\" BETWEEN {keyBase + 1} AND {keyBase + Keys}");
+            Exec(conn,
+                $"WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < {Keys}) "
+                + $"INSERT INTO perf_s1 (\"Id\", \"Name\", \"Qty\", \"Price\", \"Marker\") "
+                + $"SELECT {keyBase} + n, 'seed', 1, '0', 0 FROM seq");
+            object? seeded = Scalar(conn,
+                $"SELECT COUNT(*) FROM perf_s1 WHERE \"Id\" BETWEEN {keyBase + 1} AND {keyBase + Keys}");
+            if (Convert.ToInt64(seeded, CultureInfo.InvariantCulture) != Keys)
+                throw new InvalidOperationException($"{form} 播种守卫失败：播种 {seeded} 行，期望 {Keys}");
             long allocBefore = GC.GetTotalAllocatedBytes(true);
             var sw = Stopwatch.StartNew();
 

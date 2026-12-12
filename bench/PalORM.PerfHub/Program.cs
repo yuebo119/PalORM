@@ -1372,6 +1372,18 @@ internal static class Program
                         $"PooledGetByKey 结果不等价：命中 {found}（期望 {SessionLoopCount}）");
             }, ct).ConfigureAwait(false);
 
+        // M05（2026-12-12）：每请求建会话——CreateAsync/建连 → 主键查询 → 一条原始 SQL →
+        // Dispose/关闭，覆盖「一请求一会话 + 会话内多查询」；与 PooledGetByKey（池化租还/
+        // 建连成本）和 GetByKeySession（长会话）构成三档生命周期对照。末位原则同上。
+        await MeasAsync(info, impl, "PerRequestGetByKey", "CRUD", rows, conn, results, scale, reset,
+            async (im, c, i) =>
+            {
+                int found = await im.PerRequestGetByKeyAsync(c, sessionIds, ct).ConfigureAwait(false);
+                if (found != SessionLoopCount)
+                    throw new InvalidOperationException(
+                        $"PerRequestGetByKey 结果不等价：命中 {found}（期望 {SessionLoopCount}）");
+            }, ct).ConfigureAwait(false);
+
         // ── 写路径池化租还组（PERF-5.2，2026-11-05）──
         // 与上面三项读路径池化同段：全是"高吞吐逐行写"的真实形态（一请求一会话）。
         // Insert/Update 的主键段策略与 per-op 版本一致（Insert 用 rows + i 错开、Update 打散
@@ -1534,6 +1546,8 @@ internal static class Program
         or "Insert" or "Update" or "KeysetPage" or "WhereIn" or "GetByKeySession"
         // PooledGetByKey：固定 32 键循环（同 GetByKeySession 判据——行数不进测量）
         or "PooledGetByKey"
+        // PerRequestGetByKey：固定 32 键循环（M05 每请求建会话项，同判据）
+        or "PerRequestGetByKey"
         // PooledInsert / PooledUpdate：每轮固定 1 行（同 Insert/Update 判据）
         or "PooledInsert" or "PooledUpdate"
         // EnumInserts：事务内固定 100 行/轮（与 TxHundredInserts 同判据——行数不进测量）
@@ -1558,7 +1572,7 @@ internal static class Program
         "UpsertBatch", "InsertReturningId", "WideQueryAll", "IncludeJoin",
         "TxSingleInsert", "TxHundredInserts", "TxBulkInsert", "TxRollback",
         "TenantCount", "TenantCountWhere", "TenantGetAll", "OwnedJsonQuery", "SessionBatchInserts",
-        "EnumInserts", "GetAllAsync", "PooledGetByKey",
+        "EnumInserts", "GetAllAsync", "PooledGetByKey", "PerRequestGetByKey",
         "PooledInsert", "PooledUpdate", "PooledBulkInsert",
         // 2026-11-06：生命周期与存在性四项 API 的对照面
         "Any", "DeleteWhere", "SoftDelete", "Restore", "HardDelete"

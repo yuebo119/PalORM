@@ -206,6 +206,15 @@ internal static partial class Program
             }
             try
             {
+                // M03（2026-12-12 全量重读审计测量 3）：SetupAsync 此前零调用点——SqlSugar 的
+                // SQLite PRAGMA 注入从未执行（IsAutoCloseConnection=false 的常驻连接上，连接级
+                // 参数实际只有 ADO/PalORM 臂生效，横向对比不在同一 PRAGMA 口径）。每臂在首个
+                // 测量前执行一次；各臂实现自己的 Setup 语义（多数为 no-op）。
+                foreach (IPerfImplementation impl in impls)
+                {
+                    await impl.SetupAsync(conn, tiers.Min(), CancellationToken.None).ConfigureAwait(false);
+                }
+
                 foreach (int rows in tiers)
                 {
                     int bulkDeleteRounds = Math.Clamp(BulkDeleteSeedRowBudget / rows, 3, BulkDeleteMaxRounds);
@@ -890,8 +899,10 @@ internal static partial class Program
                 Prep("perf_s1_seed")),
 
             // ── Upsert（对已存在主键段整批 UPSERT）──
+            // M04（2026-12-12）：行值相对种子改写（UpsertRows）——种子值原样传入时 EF Core 臂的
+            // 变更跟踪判定无修改，SaveChanges 只发 SELECT，该格实际未执行更新写入。
             new("UpsertBatch", "CRUD", 200,
-                (impl, c, _) => impl.UpsertBatchAsync(c, Dataset.SeedRows(rows, 0), CancellationToken.None),
+                (impl, c, _) => impl.UpsertBatchAsync(c, Dataset.UpsertRows(rows), CancellationToken.None),
                 Prep("perf_s1_seed")),
 
             // ── 事务族（仅最小档，PerfHub RunsAtTier 语义）──
@@ -1131,7 +1142,8 @@ internal static partial class Program
         };
 
         /// <summary>慢操作族的预热缩放：全局 0.375s × 0.8 = 0.3s，即 2026-10-25 A/A 已验证的时长。
-        /// 不跟着全局减半一起缩，避免在未验证的点上继续压低。首档 JIT 下限 0.5s 不受本系数影响。</summary>
+        /// 不跟着全局减半一起缩，避免在未验证的点上继续压低。首档 JIT 下限 0.5s 不受本系数影响
+        ///（M02 2026-12-12：下限与预算取较大值，慢操作族首档实际预热 max(0.3, 0.5) = 0.5s）。</summary>
         public double WarmupScale => Budget <= 0.6 ? 0.8 : 1.0;
     }
 }
