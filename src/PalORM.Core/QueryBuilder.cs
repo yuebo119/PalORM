@@ -864,11 +864,11 @@ public struct QueryBuilder<T> where T : class, new()
     {
         foreach (char ch in value)
         {
-            if (IdentifierSafety.IsControlChar(ch))
+            if (IdentifierSafety.IsForbiddenSqlFragmentChar(ch))
                 throw new ArgumentException(
-                    $"SQL fragment contains control character U+{(int)ch:X4} — control characters "
-                    + "can truncate or re-delimit the statement at the driver/server C layer (NUL truncation proven, ITM-584). "
-                    + "Remove control characters from the fragment.", paramName);
+                    $"SQL fragment contains forbidden control character U+{(int)ch:X4}: control characters "
+                    + "can truncate or re-delimit the statement at the driver/server C layer (NUL truncation proven, ITM-584); "
+                    + "line breaks and tabs are allowed. Remove the character from the fragment.", paramName);
         }
     }
 
@@ -958,11 +958,11 @@ public struct QueryBuilder<T> where T : class, new()
         ArgumentException.ThrowIfNullOrWhiteSpace(literal);
         foreach (char ch in literal)
         {
-            if (IdentifierSafety.IsControlChar(ch))
+            if (IdentifierSafety.IsForbiddenSqlFragmentChar(ch))
                 throw new ArgumentException(
-                    $"Raw SQL fragment contains control character U+{(int)ch:X4} — control characters "
-                    + "can truncate or re-delimit the statement at the driver/server C layer (NUL truncation proven, ITM-584). "
-                    + "Remove control characters from the fragment.", nameof(literal));
+                    $"Raw SQL fragment contains forbidden control character U+{(int)ch:X4}: control characters "
+                    + "can truncate or re-delimit the statement at the driver/server C layer (NUL truncation proven, ITM-584); "
+                    + "line breaks and tabs are allowed. Remove the character from the fragment.", nameof(literal));
         }
         AddClause(QueryClauseKind.Raw, literal);
         return this;

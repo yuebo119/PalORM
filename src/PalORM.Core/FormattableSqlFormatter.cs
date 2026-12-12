@@ -139,6 +139,25 @@ internal static class FormattableSqlFormatter
         return ")";
     }
 
+    /// <summary>Q03：SQL 片段控制字符守卫（Raw/UnsafeWindowOver/格式串入口共用的单点实现）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3267:LoopsShouldBeSimplifiedWithLinq",
+        Justification = "格式化入口热路径：LINQ Any 每次分配委托+迭代器；手写循环零分配（同 QueryBuilder.ThrowIfContainsControlChar 口径）。")]
+    private static void ThrowIfForbiddenControlChar(string fragment)
+    {
+        foreach (char ch in fragment)
+        {
+            if (!IdentifierSafety.IsForbiddenSqlFragmentChar(ch))
+            {
+                continue;
+            }
+            throw new ArgumentException(
+                $"SQL fragment contains forbidden control character U+{(int)ch:X4}: NUL, C0 (except tab/line-feed/"
+                + "carriage-return), DEL and C1 can truncate or re-delimit the statement at the driver or server "
+                + "C layer; remove the character (line breaks are allowed).", nameof(fragment));
+        }
+    }
+
     /// <summary>便捷重载——委托给纯字符串签名版本（保持既有调用点与契约测试不变）。</summary>
     internal static string Format(FormattableString sql, int baseIndex = 0, SqlDialect dialect = SqlDialect.Sqlite)
         => Format(sql.Format, baseIndex, sql.ArgumentCount, dialect);
@@ -160,6 +179,12 @@ internal static class FormattableSqlFormatter
         ArgumentNullException.ThrowIfNull(format);
         ArgumentOutOfRangeException.ThrowIfNegative(baseIndex);
         ArgumentOutOfRangeException.ThrowIfNegative(argumentCount);
+
+        // Q03（2026-12-12 缺陷 4）：SQL 片段的控制字符防线统一在格式化入口执行——覆盖
+        // Where/OrWhere/Having/With/AddJoin 的格式串（Raw/UnsafeWindowOver 在各自入口用同一
+        // 谓词）。放行换行/回车/制表（合法 SQL 空白，多行片段）；拒绝 NUL、其余 C0、DEL 与
+        // C1（驱动 C 层截断/定界向量，NUL 截断 ITM-584 已实测）。
+        ThrowIfForbiddenControlChar(format);
 
         // v4.1：删除丢弃的 CompositeFormat.Parse（纯浪费），改用 ValueStringBuilder（栈分配 + ArrayPool 兜底）
         var sb = new ValueStringBuilder(stackalloc char[256]);
