@@ -306,7 +306,7 @@ public sealed partial class DataSession<TProvider>
     private static bool CanUseTypedJsonEach<T, TKey>(IReadOnlyList<TKey> keys)
         where T : class, new()
         where TKey : notnull
-        => SqlSlots<T>.JsonEachDeleteSupported is not false
+        => !SqlSlots<T>.ForceJsonEachInForm
             && IsSupportedJsonEachKeyType<TKey>()
             && keys.Count > 0
             && GetEntityInfoForCrud<T>().Crud is { IsIdentityPrimaryKey: true } crud
@@ -721,7 +721,7 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
     {
         if (TProvider.Dialect != SqlDialect.Sqlite
-            || SqlSlots<T>.JsonEachDeleteSupported is false)
+            || SqlSlots<T>.ForceJsonEachInForm)
         {
             return false;
         }
@@ -743,84 +743,57 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>json_each 引擎能力探测（读侧与删侧共用同一缓存与探测）。方言门控后
     /// 只做一次引擎探测：`SELECT 1 WHERE 1 IN (SELECT value FROM json_each('[1]'))`，
-    /// 成功缓存 true、抛 <see cref="DbException"/>（旧 e_sqlite3 bundle 未编译 JSON1）缓存
-    /// false。结果按 (TProvider, T) 分片单调恒定。调用方负责键形态门控（见
-    /// <see cref="UseJsonEachDeleteForm{T}"/> 与 <see cref="UseJsonEachReadForm{T}"/>）。</summary>
-    private async ValueTask<bool> EnsureJsonEachEngineSupportedAsync<T>(CancellationToken ct)
+    /// 成功缓存 true、<see cref="DbException"/>（旧 e_sqlite3 bundle 未编译 JSON1）缓存
+    /// false。C10（2026-12-12）：能力位按连接串指纹键控（<see cref="CapabilityProbes"/>，
+    /// 同一进程连不同 SQLite 文件不串结论）；连接级失败进负窗口并计数，TTL 后重试。
+    /// 调用方负责键形态门控（见 <see cref="UseJsonEachDeleteForm{T}"/> 与
+    /// <see cref="UseJsonEachReadForm{T}"/>）。</summary>
+    private ValueTask<bool> EnsureJsonEachEngineSupportedAsync<T>(CancellationToken ct)
         where T : class, new()
     {
-        if (TProvider.Dialect != SqlDialect.Sqlite || SqlSlots<T>.JsonEachDeleteSupported is false)
+        if (TProvider.Dialect != SqlDialect.Sqlite || SqlSlots<T>.ForceJsonEachInForm)
         {
-            return false;
+            return ValueTask.FromResult(false);
         }
+        // 探测委托只捕获值参数（连接串/选项/超时），不持有会话实例——静态槽不驻留会话。
+        string connectionString = _readConnectionString ?? _options.ResolveConnectionString();
+        DbOptions options = _options;
+        int commandTimeoutSeconds = _commandTimeoutSeconds;
+        return CapabilityProbes.ProbeAsync<JsonEachProbeResult>(
+            connectionString,
+            token => ProbeJsonEachEngineAsync(connectionString, options, commandTimeoutSeconds, token),
+            static result => result.Supported,
+            ct);
+    }
 
-        if (SqlSlots<T>.JsonEachDeleteSupported is true)
-        {
-            return true;
-        }
-
-        // F09（2026-12-04，P1-05）：单飞——并发首次调用只发起一次探测（其余等待同一 Task），
-        // 且探测在独立临时连接上执行，不占用主连接/读租约连接（并行读作用域下原实现
-        // 各调用并发在主连接上执行探测，必撞主连接的并发限制）。
-        // 探测只查 json_each 函数（SELECT 1 WHERE 1 IN (...'[1]')），不依赖库内表——
-        // 独立连接即使落到不同的 :memory: 库也不影响判据。
-        Task<bool> probeTask = StartJsonEachProbe<T>();
-        bool supported;
+    /// <summary>C10：独立连接上的 json_each 引擎探测（静态函数，参数全传值）。
+    /// 连接级失败抛异常 → 统一入口记负窗口并计数；引擎无 JSON1（DbException）返回
+    /// Supported=false 作为正常结论（按正 TTL 缓存，避免每次操作重探）。</summary>
+    private static async ValueTask<JsonEachProbeResult> ProbeJsonEachEngineAsync(
+        string connectionString, DbOptions options, int commandTimeoutSeconds, CancellationToken ct)
+    {
+        await using DbConnection probeConnection = TProvider.CreateConnection(connectionString, options);
+        await probeConnection.OpenAsync(ct).ConfigureAwait(false);
+        await using DbCommand engineProbe = probeConnection.CreateCommand();
+        engineProbe.CommandTimeout = commandTimeoutSeconds;
+        engineProbe.CommandText = "SELECT 1 WHERE 1 IN (SELECT value FROM json_each('[1]'))";
         try
         {
-            supported = await probeTask.WaitAsync(ct).ConfigureAwait(false);
+            await engineProbe.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            return new JsonEachProbeResult(true);
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException
-            and not OperationCanceledException)
+        catch (DbException)
         {
-            return false;
-        }
-        CacheJsonEachSupport<T>(supported);
-        return supported;
-    }
-
-    /// <summary>F09：启动（或复用）单飞探测——锁内双检，只有一个任务被创建。</summary>
-    private Task<bool> StartJsonEachProbe<T>() where T : class, new()
-    {
-        lock (JsonEachProbeGate.Shared)
-        {
-            return SqlSlots<T>.JsonEachProbeTaskOrStart(ProbeJsonEachEngineAsync);
+            // 旧引擎（no such function: json_each）：能力位 false（引擎能力恒定，正 TTL 足够）。
+            return new JsonEachProbeResult(false);
         }
     }
-
-    /// <summary>F09：独立连接上的引擎探测（不吃调用方 ct——探测结果进程级共享，
-    /// 一个调用方的取消不应污染共享 Task）。连接失败与引擎不支持统一返回 false
-    /// （与既有口径一致：能力位进程内单调，失败即回退 IN 形态）。</summary>
-    private async Task<bool> ProbeJsonEachEngineAsync()
-    {
-        try
-        {
-            await using DbConnection probeConnection = TProvider.CreateConnection(
-                _readConnectionString ?? _options.ResolveConnectionString(), _options);
-            await probeConnection.OpenAsync(CancellationToken.None).ConfigureAwait(false);
-            await using DbCommand engineProbe = probeConnection.CreateCommand();
-            engineProbe.CommandTimeout = _commandTimeoutSeconds;
-            engineProbe.CommandText = "SELECT 1 WHERE 1 IN (SELECT value FROM json_each('[1]'))";
-            await engineProbe.ExecuteScalarAsync(CancellationToken.None).ConfigureAwait(false);
-            return true;
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            // 旧引擎（no such function: json_each）与连接级失败同口径：能力位 false。
-            return false;
-        }
-    }
-
-    /// <summary>json_each 能力缓存写入（S2696：静态字段赋值收进静态方法，探测结果单调——
-    /// false 终态（引擎能力进程内恒定），true 后不再翻转）。</summary>
-    private static void CacheJsonEachSupport<T>(bool value) where T : class, new()
-        => SqlSlots<T>.JsonEachDeleteSupported = value;
 
     /// <summary>测试钩子：强制 (TProvider, T) 的批量删除走 IN 形态（IN 池化纪律的锁定夹具用，
-    /// 先例 ResetLocalInfileProbeCache+IVT）。internal 不进公共 API 面；生产路径无消费方；
-    /// 缓存进程内单调，测试进程内设置一次即终态。</summary>
+    /// 先例 ResetLocalInfileProbeCache+IVT）。internal 不进公共 API 面；生产路径无消费方。
+    /// C10：改为设置专用强制位（原实现写能力位本身，与连接串键控缓存语义冲突）。</summary>
     internal static void ForceInFormDeleteForTests<T>() where T : class, new()
-        => SqlSlots<T>.JsonEachDeleteSupported = false;
+        => SqlSlots<T>.ForceJsonEachInForm = true;
 
     /// <summary>E 方案执行主体（ADR-R）：单参数 json_each 批量删除/软删——语句文本跨批恒定
     ///（单参数名与批长度无关），参数对象建一次批间只换 Value（R-UNNESTB 纪律同数组形态）。
@@ -3275,12 +3248,4 @@ internal static class MySqlVersionForm
         long patch = parts > 2 && long.TryParse(core[ranges[2]], out long pat) ? pat : 0;
         return (major << 40) | (minor << 24) | patch;
     }
-}
-
-
-/// <summary>F09（2026-12-04）：json_each 探测单飞的进程级门（非泛型宿主——泛型类静态字段
-/// 不跨实体类型共享，S2743；探测本身是全局串行化即可的小操作）。</summary>
-internal static class JsonEachProbeGate
-{
-    internal static readonly Lock Shared = new();
 }

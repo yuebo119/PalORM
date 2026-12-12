@@ -1399,33 +1399,13 @@ public sealed partial class DataSession<TProvider>
         public static bool? UpdateArraySupported;
         public static bool? UpsertArraySupported;
 
-        /// <summary>E 方案（ADR-R 2026-10-25）：SQLite json_each 键集合形态的能力缓存
-        ///（每 (TProvider, T) 只探测一次）。false 含两类：首键非整型（形态不适用）与
-        /// 引擎探测失败（消费方自带旧 e_sqlite3 bundle，JSON1 未编译开启）——均回退 IN 形态。
-        /// 2026-11-05：读侧多键读（<c>GetByKeyManyAsync</c>）复用同一能力位（引擎能力与
-        /// 读写方向无关）。</summary>
-        public static bool? JsonEachDeleteSupported;
+        /// <summary>C10（2026-12-12 缺陷 10）：json_each 形态的测试强制位——夹具锁定 IN 池化
+        /// 路径时置 true（原实现直接写能力位，与按连接串指纹键控的能力缓存语义冲突）。
+        /// 生产路径无消费方；internal 不进公共 API 面。</summary>
+        internal static bool ForceJsonEachInForm;
 
-        /// <summary>F09（2026-12-04，P1-05）：json_each 引擎探测的单飞载体——并发首次调用
-        /// 只发起一次探测，其余等待同一 Task。原实现并发调用各自在主连接上执行探测，
-        /// 并行读作用域下会撞主连接的并发限制。</summary>
-        internal static Task<bool>? JsonEachProbeTask;
-
-        /// <summary>F09：取或创建单飞探测任务（赋值收进静态方法 —— S2696）。</summary>
-        internal static Task<bool> JsonEachProbeTaskOrStart(Func<Task<bool>> factory)
-            => JsonEachProbeTask ??= factory();
-
-        /// <summary>C01（2026-12-06）：MySQL JSON_TABLE 键集合形态的能力缓存（每 (TProvider, T)
-        /// 只探测一次）。false 含 MySQL &lt; 8.0.4 / MariaDB（无 JSON_TABLE 表函数）与连接级失败
-        /// 两类——均回退 IN 形态。读写方向共用同一能力位（引擎能力与方向无关）。</summary>
-        public static bool? JsonTableSupported;
-
-        /// <summary>C01：JSON_TABLE 引擎探测的单飞载体——并发首次调用只探一次（同 json_each）。</summary>
-        internal static Task<bool>? JsonTableProbeTask;
-
-        /// <summary>C01：取或创建单飞探测任务（赋值收进静态方法 —— S2696）。</summary>
-        internal static Task<bool> JsonTableProbeTaskOrStart(Func<Task<bool>> factory)
-            => JsonTableProbeTask ??= factory();
+        /// <summary>C10：JSON_TABLE 形态的测试强制位（同 <see cref="ForceJsonEachInForm"/>）。</summary>
+        internal static bool ForceJsonTableInForm;
 
         /// <summary>B02（2026-12-04，P2-05）：SQL 槽代际——所有由注册表（表名/列集/过滤位）
         /// 派生的静态 SQL 槽共享一个代际号；<c>DataSessionCache.ClearForTesting</c> 递增
@@ -2538,7 +2518,7 @@ public sealed partial class DataSession<TProvider>
         EntityRuntimeInfo info, IReadOnlyList<object> keys, CancellationToken ct)
         where T : class, new()
     {
-        if (TProvider.Dialect != SqlDialect.Sqlite || SqlSlots<T>.JsonEachDeleteSupported is false)
+        if (TProvider.Dialect != SqlDialect.Sqlite || SqlSlots<T>.ForceJsonEachInForm)
         {
             return false;
         }

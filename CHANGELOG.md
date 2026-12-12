@@ -18,6 +18,7 @@
 - **池清理与 Reconnected 回调的静默吞异常（C12）**：两处改为记录（配置 LoggerFactory/Logger 时可见），不再完全静默。
 - **原始 SQL 片段放行换行与制表符（Q03）**：`Raw`/`UnsafeWindowOver`/`Where`/`Having`/`With`/`AddJoin` 的片段防线统一到格式化入口，换行、回车与制表符作为合法 SQL 空白放行（多行片段可用）；NUL、其余 C0、DEL 与 C1 仍拒绝（驱动 C 层截断/定界向量）。
 - **后置拦截器异常单独归类（Q10）**：`IQueryInterceptor.OnAfter` 抛异常时观测记 `interceptor_after_error` 而非 `success`（原实现 outcome 已置 success，异常绕过 catch-when 过滤器，观测误记成功且 OnError 不触发）；异常照常传播，不触发 OnError。
+- **能力探测统一底座（C10）**：json_each 与 JSON_TABLE 引擎探测改由 `CapabilityProbes` 统一入口——能力位按**连接串指纹**键控（同一进程连不同 SQLite 文件 / MySQL 服务器不再共享结论），连接级失败进 10s 负窗口（窗口内降级、到期重试），失败计入 `palorm.capability.probe_failures` 指标；探测函数为静态、只捕获值参数，静态槽不再持有会话实例。
 
 ### 优化
 
