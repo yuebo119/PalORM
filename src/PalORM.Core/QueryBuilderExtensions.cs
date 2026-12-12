@@ -1751,13 +1751,26 @@ public static class QueryBuilderExtensions
         IReadOnlyList<ParameterBinding> Parameters,
         ResilienceContext Resilience) where T : class, new();
 
-    /// <summary>S01：Aggregate 策略点——连接获取/归还、命令构建与观测执行
-    /// （与迁移前方法体逐行对应；模板承担租约与拦截器编排）。</summary>
+    /// <summary>S01：Aggregate 策略点——弹性编排（Q07）+ 连接获取/归还、命令构建与观测执行。
+    /// <para>Q07（2026-12-12 全量重读审计缺陷 Q9）：原实现直接执行一次，未接重试编排——与列表
+    /// 入口（<c>ExecuteWithResilienceAsync</c>）不一致，瞬时故障下聚合立即失败。现与列表入口
+    /// 同构：直通/弹性由 <see cref="ExecuteWithResilienceAsync"/> 决定，事务内直通不重试。</para></summary>
     private readonly struct AggregateEntryCore<T> :
         IEntryCore<AggregateEntryState<T>, object?>
         where T : class, new()
     {
-        public static async ValueTask<object?> ExecuteAsync(
+        public static ValueTask<object?> ExecuteAsync(
+            AggregateEntryState<T> s, CancellationToken ct)
+            => ExecuteWithResilienceAsync(
+                s.Resilience,
+                static (inner, token) => ExecuteOnceAsync(inner, token),
+                s,
+                s.Builder.GetActiveTransaction(),
+                ct);
+
+        /// <summary>Q07：单次尝试内核（连接获取/归还、命令构建与观测执行）——每次重试独立
+        /// 取连接、建命令（判死重建语义随连接获取生效）。</summary>
+        private static async Task<object?> ExecuteOnceAsync(
             AggregateEntryState<T> s, CancellationToken ct)
         {
             DbConnection? connection = null;
