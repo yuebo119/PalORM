@@ -40,7 +40,22 @@ internal static class FormattableSqlFormatter
     internal const byte ClauseModeHavingAnd = 5;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode), string> ShapeCache = new();
+        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode),
+        FormattableEntry> ShapeCache = new();
+
+    /// <summary>Q05（2026-12-12 全量重读审计缺陷 Q6）：缓存条目携带访问时间戳——近似 LRU
+    /// 淘汰依据（命中路径一次 Volatile 写，无锁无分配）。</summary>
+    private sealed class FormattableEntry(string value)
+    {
+        internal string Value { get; } = value;
+
+        private long _lastAccessTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        internal long LastAccessTicks => System.Threading.Volatile.Read(ref _lastAccessTicks);
+
+        internal void Touch()
+            => System.Threading.Volatile.Write(ref _lastAccessTicks, System.Diagnostics.Stopwatch.GetTimestamp());
+    }
 
     /// <summary>PT-4（2026-12-03）：容量近似计数——替代每次未命中调用的 <c>ShapeCache.Count</c>
     /// （ConcurrentDictionary 的全分段锁扫描）。满员拒写替代整体清空：清空会让临界状态下
@@ -78,18 +93,51 @@ internal static class FormattableSqlFormatter
         string format, int baseIndex, int argumentCount, SqlDialect dialect, byte clauseMode)
     {
         var key = (format, baseIndex, argumentCount, dialect, clauseMode);
-        if (ShapeCache.TryGetValue(key, out string? cached)) return cached;
-        string built = BuildClauseValue(key);
-        if (System.Threading.Volatile.Read(ref _shapeCacheCount) >= MaxEntries)
+        if (ShapeCache.TryGetValue(key, out FormattableEntry? cached))
         {
-            // S04（2026-12-10）：满员拒写计数——新形状逐次重建，既有条目继续命中
+            cached.Touch();   // Q05：记录访问时间（LRU 淘汰依据）
+            return cached.Value;
+        }
+        string built = BuildClauseValue(key);
+        // Q05：满员先按近似 LRU 淘汰最久未访问条目；淘汰失败（并发清空）才记拒写。
+        if (System.Threading.Volatile.Read(ref _shapeCacheCount) >= MaxEntries && !TryEvictOne())
+        {
             System.Threading.Interlocked.Increment(ref _rejections);
             _rejectionCounter.Add(1);
             return built;
         }
-        if (ShapeCache.TryAdd(key, built))
+        if (ShapeCache.TryAdd(key, new FormattableEntry(built)))
             System.Threading.Interlocked.Increment(ref _shapeCacheCount);
         return built;
+    }
+
+    /// <summary>Q05：近似 LRU 淘汰——扫描全部条目找访问时间最小者并按 (键, 值) CAS 移除。
+    /// 只在满员且未命中的写入路径调用（≤ MaxEntries 一次扫描），命中路径只有一次 Volatile 写。</summary>
+    private static bool TryEvictOne()
+    {
+        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode) oldestKey = default;
+        FormattableEntry? oldest = null;
+        long oldestTicks = long.MaxValue;
+        foreach (System.Collections.Generic.KeyValuePair<
+            (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode),
+            FormattableEntry> pair in ShapeCache)
+        {
+            long ticks = pair.Value.LastAccessTicks;
+            if (ticks >= oldestTicks) continue;
+            oldestTicks = ticks;
+            oldest = pair.Value;
+            oldestKey = pair.Key;
+        }
+        if (oldest is null) return false;
+        // (键, 值) 形态的 TryRemove 是 CAS 语义：并发替换为新条目时不移除。
+        if (!ShapeCache.TryRemove(
+            new System.Collections.Generic.KeyValuePair<
+                (string, int, int, SqlDialect, byte), FormattableEntry>(oldestKey, oldest)))
+        {
+            return false;
+        }
+        System.Threading.Interlocked.Decrement(ref _shapeCacheCount);
+        return true;
     }
 
     /// <summary>PT-4：格式化与子句模式包装的纯函数体（缓存未命中与满员拒写路径共用）。</summary>

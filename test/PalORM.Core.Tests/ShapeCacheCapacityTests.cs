@@ -1,7 +1,9 @@
 namespace PalORM.Core.Tests;
 
-/// <summary>S04（2026-12-10）：形状缓存与格式化缓存的容量行为——满员拒写不失败、
-/// 拒绝可观测（计数）、Clear 后归零。两个缓存都是进程级，本组串行执行并在用后清空。
+/// <summary>S04（2026-12-10）：形状缓存与格式化缓存的容量行为——满员行为可观测（计数）、
+/// Clear 后归零。两个缓存都是进程级，本组串行执行并在用后清空。
+/// <para>Q05（2026-12-12 全量重读审计缺陷 Q6）：满员从「永久拒写」改为「近似 LRU 淘汰」——
+/// 满员后新形状逐个淘汰最久未访问条目入缓存，拒绝计数不再单调增长。</para>
 /// <para>2026-12-11：NotInParallel key 统一为 "SqlShapeCache"——原独立 key 允许与
 /// FirstSingleLimitLiteralTests/SqlShapeCacheGrowthTests 并行，本类的 Clear() 会在
 /// 对方断言前清空共享缓存（Core 套件偶发 1 红，实测复现于
@@ -15,19 +17,23 @@ public sealed class ShapeCacheCapacityTests
         EntityType: typeof(ShapeCacheCapacityProbe));
 
     [Test]
-    public async Task SqlShapeCache_Full_RejectsNewShapesWithoutFailing()
+    public async Task SqlShapeCache_Full_EvictsLeastRecentlyUsed_InsteadOfRejecting()
     {
-        // SqlShapeCache 是进程级共享：并行测试也会写入（可能先填满）。断言只依赖
-        // "拒写发生 + 不抛 + Clear 归零"，不依赖精确条目数（单跑时拒写恰为 1）。
         SqlShapeCache.Clear();
         try
         {
             for (int i = 0; i < SqlShapeCache.MaxEntries; i++)
                 SqlShapeCache.Add(i, [], Fields, $"SELECT {i}");
 
-            // 满员后继续 Add：不抛、计数递增
+            // Q05：满员时先淘汰最久未访问的条目，新形状照常入缓存（原实现永久拒写）
+            long rejectionsBefore = SqlShapeCache.RejectionsForTests;
             SqlShapeCache.Add(SqlShapeCache.MaxEntries, [], Fields, "SELECT overflow");
-            await Assert.That(SqlShapeCache.RejectionsForTests).IsGreaterThanOrEqualTo(1L);
+
+            await Assert.That(SqlShapeCache.FindMatch(SqlShapeCache.MaxEntries, [], Fields))
+                .IsEqualTo("SELECT overflow");
+            await Assert.That(SqlShapeCache.RejectionsForTests).IsEqualTo(rejectionsBefore);
+            // 淘汰的是最早插入的冷条目
+            await Assert.That(SqlShapeCache.FindMatch(0, [], Fields)).IsNull();
         }
         finally
         {
@@ -37,7 +43,25 @@ public sealed class ShapeCacheCapacityTests
     }
 
     [Test]
-    public async Task FormattableCache_Full_ReturnsBuiltValueAndCountsRejection()
+    public async Task SqlShapeCache_Full_RecentlyHitShapeSurvivesEviction()
+    {
+        SqlShapeCache.Clear();
+        try
+        {
+            for (int i = 0; i < SqlShapeCache.MaxEntries; i++)
+                SqlShapeCache.Add(i, [], Fields, $"SELECT {i}");
+
+            // 访问 0 号（Touch 刷新访问时间）后再插入新形状：淘汰的是别的冷条目
+            await Assert.That(SqlShapeCache.FindMatch(0, [], Fields)).IsEqualTo("SELECT 0");
+            SqlShapeCache.Add(SqlShapeCache.MaxEntries, [], Fields, "SELECT hot-overflow");
+
+            await Assert.That(SqlShapeCache.FindMatch(0, [], Fields)).IsEqualTo("SELECT 0");
+        }
+        finally { SqlShapeCache.Clear(); }
+    }
+
+    [Test]
+    public async Task FormattableCache_Full_EvictsInsteadOfRejecting_AndServesNewShape()
     {
         FormattableSqlFormatter.ClearForTests();
         try
@@ -48,12 +72,16 @@ public sealed class ShapeCacheCapacityTests
                     $"SELECT {i}", i, 0, SqlDialect.Sqlite, FormattableSqlFormatter.ClauseModeNone);
             }
 
+            long rejectionsBefore = FormattableSqlFormatter.RejectionsForTests;
             string overflow = FormattableSqlFormatter.FormatClauseCached(
                 "SELECT overflow", 0, 0, SqlDialect.Sqlite, FormattableSqlFormatter.ClauseModeNone);
 
-            // 满员拒写仍返回正确文本（逐次重建），计数可观测
+            // 满员后淘汰入缓存：第一次返回正确文本，第二次同键命中同一实例（原实现每次重建）
             await Assert.That(overflow).IsEqualTo("SELECT overflow");
-            await Assert.That(FormattableSqlFormatter.RejectionsForTests).IsGreaterThanOrEqualTo(1L);
+            string second = FormattableSqlFormatter.FormatClauseCached(
+                "SELECT overflow", 0, 0, SqlDialect.Sqlite, FormattableSqlFormatter.ClauseModeNone);
+            await Assert.That(second).IsSameReferenceAs(overflow);
+            await Assert.That(FormattableSqlFormatter.RejectionsForTests).IsEqualTo(rejectionsBefore);
         }
         finally
         {
