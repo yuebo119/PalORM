@@ -54,7 +54,12 @@ internal static class FormattableSqlFormatter
         internal long LastAccessTicks => System.Threading.Volatile.Read(ref _lastAccessTicks);
 
         internal void Touch()
-            => System.Threading.Volatile.Write(ref _lastAccessTicks, System.Diagnostics.Stopwatch.GetTimestamp());
+        {
+            // 单调递增（与 SqlShapeCache 同口径）：同一 tick 内的访问必须严格区分先后。
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long previous = System.Threading.Volatile.Read(ref _lastAccessTicks);
+            System.Threading.Volatile.Write(ref _lastAccessTicks, now > previous ? now : previous + 1);
+        }
     }
 
     /// <summary>PT-4（2026-12-03）：容量近似计数——替代每次未命中调用的 <c>ShapeCache.Count</c>
@@ -99,8 +104,10 @@ internal static class FormattableSqlFormatter
             return cached.Value;
         }
         string built = BuildClauseValue(key);
-        // Q05：满员先按近似 LRU 淘汰最久未访问条目；淘汰失败（并发清空）才记拒写。
-        if (System.Threading.Volatile.Read(ref _shapeCacheCount) >= MaxEntries && !TryEvictOne())
+        // Q05：满员先按近似 LRU 淘汰最久未访问条目；并发窗口下目标可能被同时移除，
+        // 重试一次再决定拒写。
+        if (System.Threading.Volatile.Read(ref _shapeCacheCount) >= MaxEntries
+            && !TryEvictOne() && !TryEvictOne())
         {
             System.Threading.Interlocked.Increment(ref _rejections);
             _rejectionCounter.Add(1);

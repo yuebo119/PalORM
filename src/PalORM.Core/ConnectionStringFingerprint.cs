@@ -20,6 +20,7 @@ internal static class ConnectionStringFingerprint
     /// <summary>计算连接串的 64 位指纹——确定性、零分配（仅按字符推进哈希）。</summary>
     internal static ulong Compute(string connectionString)
     {
+        Interlocked.Increment(ref _computations);
         ulong hash = OffsetBasis;
         foreach (char c in connectionString)
         {
@@ -28,4 +29,9 @@ internal static class ConnectionStringFingerprint
         }
         return hash;
     }
+
+    /// <summary>Q11（2026-12-12）：进程内累计计算次数（测试观测点——验证"会话内只算一次"）。</summary>
+    internal static long ComputationsForTests => Volatile.Read(ref _computations);
+
+    private static long _computations;
 }

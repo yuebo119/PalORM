@@ -101,6 +101,9 @@ public sealed partial class DataSession<TProvider>
         => ExecuteReaderMaterializeAsync<TMaterializer, TState, TResult>(
             command, CreateCommandContext(command, kind, options), state, ct);
 
+    /// <summary>Q11：缓存作用域键——读会话缓存的连接串指纹（连接重建时刷新）。</summary>
+    ulong IQuerySessionResilience.ConnectionScopeKey => Volatile.Read(ref _connectionScopeKey);
+
     ValueTask<object?> IQuerySessionResilience.ExecuteScalarCommandAsync(
         DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
         => ExecuteScalarWithPoisonAsync(command, kind, ct, options);

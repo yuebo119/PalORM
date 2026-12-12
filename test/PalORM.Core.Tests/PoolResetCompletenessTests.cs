@@ -70,6 +70,9 @@ public sealed class PoolResetCompletenessTests
         "_compiledQueries",
         "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseCommandInterceptors", "_poolBaseResilience",
         "ResilienceGeneration",
+        // Q11（2026-12-12）：连接串指纹缓存作用域键——由 _conn 的连接串派生，与 _conn 同生命周期
+        //（判死重建/替换连接时 RefreshConnectionScopeKey 刷新）；连接跨租期保留故一并保留。
+        "_connectionScopeKey",
     ];
 
     /// <summary>SessionOperationState 可变字段的跨租期归属全集（按复位机制分组，全部显式登记）：

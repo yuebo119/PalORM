@@ -57,6 +57,11 @@ internal interface IQuerySessionResilience
     /// <summary>执行前按方言归一已绑定参数（C4，2026-12-03：封堵复用命令绕过 CreateParameter 归一）。</summary>
     void NormalizeCommandParameters(DbCommand command);
 
+    /// <summary>Q11（2026-12-12 全量重读审计缺陷 Q12）：缓存作用域键（连接串指纹异或方言）——
+    /// 会话建立/重建连接时计算一次；builder 构造直接读现值，不再每次 From&lt;T&gt;() 对连接串
+    /// 做 FNV-1a。</summary>
+    ulong ConnectionScopeKey { get; }
+
     /// <summary>取执行用主连接：已判死则<b>先重建再返回会话当前的连接</b>。
     /// <para><b>为什么不能直接用 builder 快照</b>：<see cref="QueryBuilder{T}"/> 在
     /// <c>From&lt;T&gt;()</c> 时缓存连接快照，判死重建会整体替换会话的 <c>_conn</c>——
@@ -262,7 +267,10 @@ public struct QueryBuilder<T> where T : class, new()
         _readConnProvider = ctx.ReadConnProvider;
         _readConnInvalidator = ctx.ReadConnInvalidator;
         _readConnReturner = ctx.ReadConnReturner;
-        ulong cacheScopeKey = ComputeCacheScopeKey(ctx.Connection, ctx.Services.Dialect);
+        // Q11：有会话时读会话缓存的连接串指纹；无会话（builder 直连）回退现算。
+        IQuerySessionResilience? scopeSession = ctx.Services.Session as IQuerySessionResilience;
+        ulong cacheScopeKey = scopeSession?.ConnectionScopeKey
+            ?? ComputeCacheScopeKey(ctx.Connection, ctx.Services.Dialect);
         _cacheScopeKey = cacheScopeKey;
         _queryCache = ctx.QueryCache ?? ScopedQueryCache.ResolveDefaultBucket(cacheScopeKey);
         _dialect = ctx.Services.Dialect;

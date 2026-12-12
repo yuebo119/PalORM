@@ -35,6 +35,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private readonly Lock _rebuildLock = new();
     private int _rebuildingAsync;
 
+    /// <summary>Q11（2026-12-12 全量重读审计缺陷 Q12）：缓存作用域键（连接串指纹异或方言）——
+    /// 建会话与重建连接时计算一次，QueryBuilder 构造直接读现值（原每次 From&lt;T&gt;() 都对
+    /// 连接串做一遍 FNV-1a）。</summary>
+    private ulong _connectionScopeKey;
+
+    /// <summary>Q11：重算缓存作用域键（连接建立/替换后调用；重建后连接串可能变化）。</summary>
+    private void RefreshConnectionScopeKey()
+        => Volatile.Write(ref _connectionScopeKey,
+            QueryBuilderShared.ComputeCacheScopeKey(_conn, TProvider.Dialect));
+
     /// <summary>F10（2026-12-04，P1-06）：异步重建的单飞完成信号——并发等待者 await 该 Task
     /// 而非 1ms 轮询（原实现每毫秒唤醒一次，重建慢时白烧 CPU 且延迟不降）。</summary>
     private TaskCompletionSource? _rebuildCompletion;
@@ -136,6 +146,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         ArgumentNullException.ThrowIfNull(options);
         _conn = conn;
         _ownsConnection = ownsConnection;
+        // Q11（2026-12-12 全量重读审计缺陷 Q12）：连接串指纹只在此处与重建连接时计算一次——
+        // QueryBuilder 构造直接读现值，原每次 From<T>() 都对连接串做一遍 FNV-1a。
+        RefreshConnectionScopeKey();
         _options = options;
         _commandTimeoutSeconds = options.CommandTimeoutSeconds;
         // W3（两轴清单轮 2026-10-14）：弹性执行器改惰性（见 _resilience 字段 doc）——
@@ -978,6 +991,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             InvalidateReusableCommands();
             _conn = created;
             _ownsConnection = true;
+            RefreshConnectionScopeKey();
         }
         if (ownedOld)
             await DisposeConnectionSafelyAsync(old).ConfigureAwait(false);
@@ -1819,6 +1833,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 }
                 InvalidateReusableCommands();
                 _conn = created;
+                RefreshConnectionScopeKey();
                 // C7：新建的物理连接由本会话接管所有权，DisposeAsync 必须释放它（不泄漏）
                 _ownsConnection = true;
                 Volatile.Write(ref _connectionPoisoned, 0);
@@ -1913,6 +1928,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                         InvalidateReusableCommands();
                         _conn = created;
                         _ownsConnection = true;
+                        RefreshConnectionScopeKey();
                         Volatile.Write(ref _connectionPoisoned, 0);
                         committed = true;
                     }

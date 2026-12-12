@@ -96,7 +96,15 @@ internal static class SqlShapeCache
 
         internal long LastAccessTicks => Volatile.Read(ref _lastAccessTicks);
 
-        internal void Touch() => Volatile.Write(ref _lastAccessTicks, System.Diagnostics.Stopwatch.GetTimestamp());
+        internal void Touch()
+        {
+            // 单调递增：Stopwatch 分辨率内同一 tick 的两次访问（或 Touch 与插入同 tick）必须
+            // 严格区分先后，否则 LRU 淘汰在并列值上退化为"按遍历顺序"（测试实测：填满后
+            // Touch 0 号仍被淘汰）。
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long previous = Volatile.Read(ref _lastAccessTicks);
+            Volatile.Write(ref _lastAccessTicks, now > previous ? now : previous + 1);
+        }
     }
 
     /// <summary>OPT-4（2026-12-03）：直接沿 <see cref="ClauseNode"/> 链表倒序比对，
@@ -212,9 +220,11 @@ internal static class SqlShapeCache
         return false;
     }
 
-    /// <summary>Q05：容量保障——未满直接放行；满员时尝试淘汰一条，返回 false 表示须拒写。</summary>
+    /// <summary>Q05：容量保障——未满直接放行；满员时尝试淘汰一条，返回 false 表示须拒写。
+    /// <para>并发窗口下选中的 victim 可能同时被其他线程移除（<see cref="RemoveEntry"/> 的
+    /// 引用查找失配）——重扫一次再决定拒写，避免把「并发淘汰同一目标」误判成「无法淘汰」。</para></summary>
     private static bool EnsureCapacity()
-        => Volatile.Read(ref _totalEntries) < MaxEntries || TryEvictOne();
+        => Volatile.Read(ref _totalEntries) < MaxEntries || TryEvictOne() || TryEvictOne();
 
     /// <summary>Q05：近似 LRU 淘汰——扫描全部桶找 <see cref="SqlShapeEntry.LastAccessTicks"/>
     /// 最小的条目并按引用 CAS 移除。只在「满员且未命中的写入」路径调用（每满员一次扫描
