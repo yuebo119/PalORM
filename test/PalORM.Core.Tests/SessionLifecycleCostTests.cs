@@ -12,14 +12,15 @@ namespace PalORM.Core.Tests;
 /// <summary>会话生命周期成本门禁（2026-10-02）。
 /// <para><b>为什么需要</b>：两条收益/缺口都没有任何锁定——</para>
 /// <list type="number">
-/// <item>「池化文件库 + 每请求 CreateAsync」形态（commit 47b6aa9）：整组初始化 PRAGMA 每物理句柄
-/// 只跑一次，探针实测 <c>CreateAsync+GetAsync</c> 16.62µs/6408B → 8.08µs/3880B。PerfHub 与 BDN
-/// 都不经过这个形态（前者 per-op 共享连接、后者共享内存库），收益与回归在夹具里看不见；
-/// 该形态当前只有 <see cref="SqlitePooledInitializationTests"/> 的三个**行为**用例，没有成本锁定。</item>
 /// <item>「per-op 会话拿不到命令复用」（本轮查明）：惰性晋升阈值 3 是防泄漏设计（B98：无条件缓存
 /// 让并发混合负载慢 4.84×），代价是**每操作新建命令约 1448B**。这个取舍一旦被人"顺手"改成
 /// 阈值 1 或无条件缓存，本用例应转红。</item>
 /// </list>
+/// <para><b>构造口径（T07，2026-12-12）</b>：本组用例用 <c>new DataSession&lt;SqliteProvider&gt;(conn, …)</c>
+/// 加手工打开的连接，<b>不经 <c>CreateAsync</c> / <c>InitializeConnectionAsync</c></b>——
+/// 因此不锁定「每请求 CreateAsync 的 PRAGMA 初始化缓存」收益（那部分由
+/// <see cref="SqlitePooledInitializationTests"/> 的行为用例覆盖），只锁定上表第 2 项的命令复用
+/// 分配形态。原注释把本组与第 1 项形态绑在一起与构造不符，此处按实际代码订正。</para>
 /// <para><b>口径纪律</b>：并行测试套件<b>禁止一切墙钟断言</b>（B57/B74：同 run 比值实测漂 0.2~0.8、
 /// 并行污染加 10~50KB）。故本组只测两类确定性事实：① 命令复用与否的**结构后果**（抛弃式会话用完即弃）
 /// ② 分配量的 gross 级**上界**（真值数 KB、gross 线 64KB——两条分配断言的污染对策不同：比值用例靠
