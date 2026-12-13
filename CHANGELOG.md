@@ -34,6 +34,7 @@
 - **原始 SQL 标脏精确化（S04）**：`QueryAsync`/`QueryStructsAsync`/`ScalarAsync`/`ExecuteAsync`/`QueryMultipleAsync`/`CompiledQuery`/`QueryPipeline` 的原始 SQL 入口按语句首关键字分类（`RawSqlClassifier`）：明确只读的语句（`SELECT`/`VALUES`/`SHOW`/`EXPLAIN`/只读 `WITH` 且无多语句）不再置连接态脏标记，写入、DDL、会话命令（`SET`/`PRAGMA` 等）、多语句与无法判定一律置脏（保守面）。效果：只读原始 SQL 不再让下一次池化租出多付一次复位往返。对抗面覆盖注释前缀、CTE 主语句判定与多语句，编译计划在构造期分类一次。
 - **PG 池化复位补齐会话级临时对象（S05）**：复位命令在 `RESET ALL; RESET ROLE` 之外补 `DISCARD TEMP`（临时表与临时对象）、`UNLISTEN *`（LISTEN 订阅）与 `pg_advisory_unlock_all()`（会话级 advisory lock）——原实现只清 GUC 与角色，这三类状态随池化连接泄漏给下一个租客。PG 真库用例锁定复位前后的临时表、锁、订阅三项对比。
 - **MySQL 释放清池的范围说明（S06）**：驱动没有「丢弃单物理连接」的公开入口（只有 `ClearPool` 整池与 `Close`/`Dispose` 归还池并复用），非池化脏会话释放只能整池清理。毒化半径=同连接串的池化连接，且只在非池化脏会话释放时发生；改为仅 `Close` 会把脏态（会话变量、`sql_mode`、临时表）带进驱动池并被下一逻辑会话继承。按方案 §7.6 的前提机制降级为保留整池清理加文档声明；驱动 API 面由 `BulkCopyApiSurfaceTests` 机械锁定（未来新增单连接丢弃 API 时用例变红，届时收窄）。
+- **PG 迁移锁事务级化（S07）**：调用方事务内迁移时锁改用 `pg_try_advisory_xact_lock`——锁随事务提交/回滚自动释放；原实现用会话级锁，事务回滚后锁仍留在池化连接上（直到 lease 释放或连接断开）。无事务路径与会话级语义不变，MySQL 的 `GET_LOCK` 不受影响；lease 只对会话级锁显式释放。PG 真库用例锁定「事务内迁移 → 回滚 → `pg_locks` 无 advisory 行」，既有迁移锁并发用例 17/17 通过。
 
 ### 优化
 

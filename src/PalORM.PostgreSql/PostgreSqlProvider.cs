@@ -414,13 +414,21 @@ public sealed class PostgreSqlProvider : IDbProvider
     }
 
     /// <summary>尝试获取 PG 迁移锁（轮询实现，见 <see cref="SupportsMigrationLock"/>）。
-    /// <paramref name="timeout"/> 为零时单次尝试；<see cref="Timeout.InfiniteTimeSpan"/> 时无限轮询。</summary>
+    /// <paramref name="timeout"/> 为零时单次尝试；<see cref="Timeout.InfiniteTimeSpan"/> 时无限轮询。
+    /// <para><b>S07（2026-12-12 全量重读审计缺陷 7）</b>：调用方事务存在时改用事务级
+    /// <c>pg_try_advisory_xact_lock</c>——锁随事务提交/回滚自动释放，事务内迁移失败不会把
+    /// 会话级锁留在池化连接上（原实现用会话级锁，事务回滚后仍持有直到 lease 释放或连接关闭）。
+    /// 无事务时保留会话级锁（锁由 lease 释放，连接断开由服务端回收）。</para></summary>
     public static async Task<bool> TryAcquireMigrationLockAsync(
         DbConnection connection, DbTransaction? transaction,
         string lockKey, TimeSpan timeout, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        const string acquireSql = "SELECT pg_try_advisory_lock(@p0, hashtext(current_database()))";
+        // S07：事务级锁只在该事务内有效（隐式单语句事务下会立即释放），因此仅当 transaction
+        // 非 null 时才用 xact 变体；其余场景保持会话级。
+        string acquireSql = transaction is not null
+            ? "SELECT pg_try_advisory_xact_lock(@p0, hashtext(current_database()))"
+            : "SELECT pg_try_advisory_lock(@p0, hashtext(current_database()))";
         Stopwatch clock = Stopwatch.StartNew();
         while (true)
         {

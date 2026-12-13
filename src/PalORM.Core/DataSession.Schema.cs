@@ -572,7 +572,9 @@ public sealed partial class DataSession<TProvider>
                 "Acquired migration lock {LockKey} after {WaitedMs:0}ms; another session was migrating.",
                 lockKey, waited.TotalMilliseconds);
         }
-        return new MigrationLockLease(this, lockKey, transaction);
+        return new MigrationLockLease(
+            this, lockKey, transaction,
+            transactionScoped: TProvider.Dialect == SqlDialect.PostgreSql && transaction is not null);
     }
 
     /// <summary>锁等待超过该毫秒数记 Information（const 避免泛型类型 static 字段按闭合类型分裂，S2743）。</summary>
@@ -580,22 +582,31 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>迁移锁租约（2026-12-11）：Dispose 时在持有连接上释放。默认实例
     /// （开关关闭/Provider 不支持）为 no-op。释放不响应取消，失败不覆盖迁移异常：
-    /// 连接级锁在物理连接断开时由服务端回收。</summary>
+    /// 连接级锁在物理连接断开时由服务端回收。
+    /// <para><b>S07</b>：PG 在调用方事务内改用事务级 <c>pg_try_advisory_xact_lock</c>——
+    /// 该锁随事务提交/回滚自动释放，无需（也无法）显式 unlock；其余形态（无事务的 PG、
+    /// MySQL 的 <c>GET_LOCK</c>）仍为会话级，lease 负责显式释放。</para></summary>
     private readonly struct MigrationLockLease : IAsyncDisposable
     {
         private readonly DataSession<TProvider>? _owner;
         private readonly string? _lockKey;
         private readonly DbTransaction? _transaction;
+        private readonly bool _transactionScoped;
 
-        internal MigrationLockLease(DataSession<TProvider> owner, string lockKey, DbTransaction? transaction)
+        internal MigrationLockLease(
+            DataSession<TProvider> owner, string lockKey, DbTransaction? transaction,
+            bool transactionScoped = false)
         {
             _owner = owner;
             _lockKey = lockKey;
             _transaction = transaction;
+            _transactionScoped = transactionScoped;
         }
 
         public ValueTask DisposeAsync()
-            => _owner is null || _lockKey is null
+            => _owner is null || _lockKey is null || _transactionScoped
+                // S07：事务级锁随事务结束自动释放——显式 unlock 对 xact 锁无效
+                //（pg_advisory_unlock 返回 false 会被当即告警）。
                 ? ValueTask.CompletedTask
                 : ReleaseAsync(_owner, _lockKey, _transaction);
 
