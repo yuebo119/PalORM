@@ -1113,8 +1113,7 @@ public sealed class PostgreSqlProvider : IDbProvider
             // ITM-870（r23）：服务端错误的 COMMIT 失败跳过回滚（三 Provider 与 Core 共享同一份
             // 语义——此前 PG COPY 路径无条件回滚，与同文件注释声称不符）
             if (ownsTransaction
-                && (!commitAttempted
-                    || !BulkOperationFramework.TrySkipRollbackAfterCommitFailure(thrown)))
+                && BulkOperationFramework.ShouldRollbackAfterFailure(commitAttempted, thrown))
             {
                 // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
                 // H1 修复同口径）——调用方取消触发的批失败不得让回滚自身被取消，否则服务端

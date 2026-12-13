@@ -198,6 +198,7 @@ M:PalORM.BulkOperationFramework|EnsureInsertMetadata(System.Type)|System.ValueTu
 M:PalORM.BulkOperationFramework|ProbeBinderAsync(System.Data.Common.DbConnection, System.Action`3[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Object, System.Int32, System.String, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask|static
 M:PalORM.BulkOperationFramework|RecordCapabilityProbeFailure()|System.Void|static
 M:PalORM.BulkOperationFramework|RollbackPreservingAsync(System.Data.Common.DbTransaction, System.Exception, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask|static
+M:PalORM.BulkOperationFramework|ShouldRollbackAfterFailure(System.Boolean, System.Exception)|System.Boolean|static
 M:PalORM.BulkOperationFramework|TrySkipRollbackAfterCommitFailure(System.Exception)|System.Boolean|static
 M:PalORM.BulkUpdateConflict`1|.ctor(TKey, PalORM.BulkUpdateConflictKind, System.Nullable`1[[System.Int64, System.Private.CoreLib]])
 M:PalORM.BulkUpdateConflict`1|<Clone>$()|PalORM.BulkUpdateConflict`1|instance

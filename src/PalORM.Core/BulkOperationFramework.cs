@@ -166,4 +166,15 @@ public static class BulkOperationFramework
         ArgumentNullException.ThrowIfNull(primaryException);
         return TransactionCleanup.TrySkipRollbackAfterCommitFailure(SqlDialect.PostgreSql, primaryException);
     }
+
+    /// <summary>B02a（2026-12-12 缺陷 S2）：批量写失败后的回滚裁决——Provider 两处内联表达式
+    /// （PG COPY / MySQL LOAD DATA）收敛到此。语义与 <c>TransactionCompletionState.ShouldRollback</c>
+    /// 同源：未尝试提交 → 必回滚；提交失败且服务端已终止事务 → 跳过（调用方不再回滚）。
+    /// 批量骨架没有「提交成功」态（成功不进 catch），故无需该标志。</summary>
+    public static bool ShouldRollbackAfterFailure(bool commitAttempted, Exception primaryException)
+    {
+        ArgumentNullException.ThrowIfNull(primaryException);
+        return !commitAttempted
+            || !TransactionCleanup.TrySkipRollbackAfterCommitFailure(SqlDialect.PostgreSql, primaryException);
+    }
 }

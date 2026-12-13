@@ -820,8 +820,7 @@ public sealed class MySqlProvider : IDbProvider
             // ITM-870（r23）：服务端错误的 COMMIT 失败跳过回滚——服务端已终止事务，
             // 回滚只会得到 "already completed" 噪音并多一次徒劳往返。
             if (ownsTransaction
-                && (!commitAttempted
-                    || !BulkOperationFramework.TrySkipRollbackAfterCommitFailure(ex)))
+                && BulkOperationFramework.ShouldRollbackAfterFailure(commitAttempted, ex))
             {
                 // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
                 // H1 修复同口径）——调用方取消触发的批失败不得让回滚自身被取消。

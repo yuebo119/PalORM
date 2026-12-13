@@ -42,6 +42,7 @@
 
 ### 优化
 
+- **事务收尾状态机合一〔内部〕（B02a）**：`WithTransaction`、`RunInTransactionScopeAsync`、`RunInOwnedTransactionAsync` 与 PG/MySQL 批量写路径的五份「提交尝试 / 提交成功 / 是否回滚」标志组合收敛为 `TransactionCompletionState`（提交、回滚、`ShouldRollback`、`RollbackSucceeded` 单点）；Provider 两处内联裁决改经 `BulkOperationFramework.ShouldRollbackAfterFailure`。语义逐位不变：服务端返回错误的 COMMIT 跳过回滚、连接类失败照常回滚、回滚不受调用方取消影响。
 - **批量删除键集执行骨架合一〔内部〕（B01a/B01b）**：对象键与类型化键两条路径的数组（PG `ANY`）、json_each（SQLite）、JSON_TABLE（MySQL）六份批循环合并为 `ExecuteSingleParameterDeleteBatchesAsync` 单一执行体——命令与参数对象在循环外建一次、批间只写 `Value` 的 R-UNNESTB 纪律由单点保证（不 Clear、不换参数实例，避免 auto-prepare 缓存旧对象导致后续批静默重发前一批键）。IN 占位符形态因参数集合复用与末批短语句语义不同保留独立实现。行为与批宽不变，三方言删除用例全绿。
 - **编译期诊断收紧（C02/C04/C05/C06）**：新增 PALORM065（`SaveAsync` 对带非主键唯一索引的实体：MySQL 按任意唯一键冲突更新、PG/SQLite 抛唯一约束异常，Warning，总数 56 = 51 分析器 + 5 生成器）；PALORM020 扩面到跨实体索引重名（PG/SQLite 索引名 schema 级唯一，后建索引会被静默跳过）；PALORM012 扩面到 `[Computed]` 令牌与 `[Converter]` 映射到非数值 provider 类型的令牌；PALORM051 在只给 `Scale` 时与默认精度 18 比较（拒绝 `DECIMAL(18,20)` 形态）。
 - **智能体文本审计与 D21 门禁〔内部〕**：AGENTS.md 由 9432 压到 4279 字节，删除与 `.ai/README.md`、`docs/性能基准规范.md`、`TableGen.cs`、pre-commit 重复的段落，保留项目事实、启动命令与不可约简的跑测纪律；`doc-consistency-check.cs` 新增 D21，对 AGENTS.md 体量（≤6144 字节）、版本/TFM/诊断条数、引用路径、D 编号范围声明做机械对账，内嵌四类坏输入自检；同步 `scripts/README.md`、`docs/编码规范.md`、`.ai/README.md` 三处滞后的 D 范围声明，并修正 `TableGen.cs` 与 `docs/性能报告模板.md` 的「色标六档」文案（实际七项）。

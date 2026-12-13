@@ -90,6 +90,7 @@ M:PalORM.BulkOperationFramework|EnsureInsertMetadata(System.Type)|System.ValueTu
 M:PalORM.BulkOperationFramework|ProbeBinderAsync(System.Data.Common.DbConnection, System.Action`3[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Object, System.Int32, System.String, System.String, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask|static
 M:PalORM.BulkOperationFramework|RecordCapabilityProbeFailure()|System.Void|static
 M:PalORM.BulkOperationFramework|RollbackPreservingAsync(System.Data.Common.DbTransaction, System.Exception, System.Int32, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask|static
+M:PalORM.BulkOperationFramework|ShouldRollbackAfterFailure(System.Boolean, System.Exception)|System.Boolean|static
 M:PalORM.BulkOperationFramework|TrySkipRollbackAfterCommitFailure(System.Exception)|System.Boolean|static
 M:PalORM.CommandSqlByDialect|.ctor(PalORM.CommandSqlSet, PalORM.CommandSqlSet, PalORM.CommandSqlSet)
 M:PalORM.CommandSqlByDialect|Deconstruct(PalORM.CommandSqlSet&, PalORM.CommandSqlSet&, PalORM.CommandSqlSet&)|System.Void|instance

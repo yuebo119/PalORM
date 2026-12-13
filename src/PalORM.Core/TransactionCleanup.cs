@@ -162,6 +162,64 @@ internal static class TransactionCleanup
     internal static int ResolveRollbackTimeoutSeconds(int commandTimeoutSeconds)
         => commandTimeoutSeconds > 0 ? commandTimeoutSeconds : DefaultRollbackTimeoutSeconds;
 
+    /// <summary>B02a（2026-12-12 缺陷 S2）：自开事务的提交/回滚收尾状态机——五处骨架
+    /// （<c>WithTransaction</c>、<c>RunInTransactionScopeAsync</c>、<c>RunInOwnedTransactionAsync</c>、
+    /// PG/MySQL 批量插入）原各持一份 <c>commitAttempted</c> / <c>commitSucceeded</c> /
+    /// <c>rollbackAttempted</c> 判定与「COMMIT 失败是否跳过回滚」表达式。本结构把三者收敛为
+    /// 单点：调用方只负责提交前的资源排空与提交后的回填重放，事务状态不再各自推断。
+    /// <para>语义与五份原实现逐位一致：提交失败进 <see cref="ShouldRollback"/> 时，仅「服务端
+    /// 返回错误的 COMMIT」跳过回滚（见 <see cref="TrySkipRollbackAfterCommitFailure"/>）。</para></summary>
+    internal struct TransactionCompletionState
+    {
+        public bool CommitAttempted { get; private set; }
+        public bool CommitSucceeded { get; private set; }
+        public bool RollbackAttempted { get; private set; }
+
+        /// <summary>提交并记录「已尝试/已成功」。异常原样抛出，调用方在 catch 中走
+        /// <see cref="ShouldRollback"/> 与 <see cref="RollbackAsync"/>。</summary>
+        public async ValueTask CommitAsync(
+            DbTransaction transaction, int commandTimeoutSeconds, bool preferSynchronousIo, CancellationToken ct)
+        {
+            CommitAttempted = true;
+            await CommitWithTimeoutAsync(transaction, commandTimeoutSeconds, preferSynchronousIo, ct)
+                .ConfigureAwait(false);
+            CommitSucceeded = true;
+        }
+
+        /// <summary>失败后是否执行回滚：未尝试提交 → 必回滚；提交失败且服务端已终止事务 → 跳过；
+        /// 其余（连接类失败/超时/业务异常）→ 回滚。</summary>
+        public readonly bool ShouldRollback(SqlDialect dialect, Exception exception)
+            => !CommitAttempted
+                || (!CommitSucceeded && !TrySkipRollbackAfterCommitFailure(dialect, exception));
+
+        /// <summary>回滚并记录「已尝试」——<paramref name="ct"/> 仅为公共 async 签名门禁（G25）
+        /// 保留：H1 纪律要求回滚固定传 <see cref="CancellationToken.None"/>（调用方取消不得让回滚
+        /// 自身被取消），故该参数有意不参与实现；超时由 <paramref name="rollbackTimeoutSeconds"/>
+        /// 独立约束。</summary>
+        public async ValueTask RollbackAsync(
+            DbTransaction transaction, Exception exception, int rollbackTimeoutSeconds, bool preferSynchronousIo,
+            CancellationToken ct = default)
+        {
+            // H1：取消令牌固定 None（参数 ct 有意不使用，见方法文档）。
+            _ = ct;
+            RollbackAttempted = true;
+            await RollbackPreservingAsync(
+                transaction, exception, rollbackTimeoutSeconds, preferSynchronousIo, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        /// <summary>记录「已尝试回滚」但不执行——调用方需在回滚前过会话操作门禁
+        /// （<c>RollbackTransactionPreservingAsync</c> 的 EnterTransactionOperation）时使用。</summary>
+        public void MarkRollbackAttempted() => RollbackAttempted = true;
+
+        /// <summary>回滚是否成功（未尝试 = false；三类回滚失败标记挂在主异常 Data）。</summary>
+        public readonly bool RollbackSucceeded(Exception exception)
+            => RollbackAttempted
+                && !exception.Data.Contains("PalORM.RollbackException")
+                && !exception.Data.Contains("PalORM.RollbackCancelledException")
+                && !exception.Data.Contains("PalORM.RollbackTimeoutException");
+    }
+
     /// <summary>S05（2026-12-10）：批量路径「自开事务 + 提交 + 跳过回滚裁决 + 保留清理」骨架的
     /// 单一实现。<c>MultiValueBulkInsert</c> 与 <c>RowPreparedBulkInsert</c> 原各有一份逐行同构的
     /// 复制（唯一差异是 <see cref="TrySkipRollbackAfterCommitFailure"/> 的方言参数），方言差异
@@ -182,14 +240,14 @@ internal static class TransactionCleanup
             ?? await connection.BeginTransactionAsync(isolationLevel, ct).ConfigureAwait(false);
         bool ownsTransaction = transaction is null;
         Exception? primaryException = null;
-        bool commitAttempted = false;
+        TransactionCompletionState completion = default;
         try
         {
             long total = await body(activeTransaction).ConfigureAwait(false);
             if (ownsTransaction)
             {
-                commitAttempted = true;
-                await CommitWithTimeoutAsync(activeTransaction, commandTimeoutSeconds, ct: ct)
+                await completion.CommitAsync(
+                    activeTransaction, commandTimeoutSeconds, preferSynchronousIo: false, ct)
                     .ConfigureAwait(false);
             }
             return total;
@@ -197,12 +255,11 @@ internal static class TransactionCleanup
         catch (Exception exception)
         {
             primaryException = exception;
-            if (ownsTransaction
-                && (!commitAttempted
-                    || !TrySkipRollbackAfterCommitFailure(dialect, exception)))
+            if (ownsTransaction && completion.ShouldRollback(dialect, exception))
             {
-                await RollbackPreservingAsync(
-                    activeTransaction, exception, commandTimeoutSeconds, ct: CancellationToken.None)
+                await completion.RollbackAsync(
+                    activeTransaction, exception, commandTimeoutSeconds, preferSynchronousIo: false,
+                    CancellationToken.None)
                     .ConfigureAwait(false);
             }
             throw;
