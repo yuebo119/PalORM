@@ -568,8 +568,15 @@ public sealed class SessionConcurrencyTests
         await using var resources = new ConcurrencyResources();
         resources.Connection.BlockTransactionCreation = true;
 
+        // B02b（2026-12-12）：单批删除（键数不超一批）不再开事务——本用例验证的是
+        // 「自开事务 + Dispose 等待批量完成」，必须用多批键集触发事务路径；假 Provider 的
+        // json_each 探测会成功（批宽 20000），强制 IN 形态才能让 1000 键分成 2 批。
+        DataSession<ConcurrencyProvider>.ForceInFormDeleteForTests<SessionConcurrencyEntity>();
+        object[] keys = new object[1000];
+        for (int i = 0; i < keys.Length; i++)
+            keys[i] = (long)(i + 1);
         Task<long> bulk = resources.Session
-            .BulkDeleteAsync<SessionConcurrencyEntity>([1L]).AsTask();
+            .BulkDeleteAsync<SessionConcurrencyEntity>(keys).AsTask();
         await resources.Connection.TransactionStarted;
         Task dispose = resources.Session.DisposeAsync().AsTask();
 

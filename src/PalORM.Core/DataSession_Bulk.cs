@@ -181,8 +181,9 @@ public sealed partial class DataSession<TProvider>
         // 的责任面保持不变）。
         if (!useArrayForm && await UseJsonEachDeleteForm<T>(info, keys, ct).ConfigureAwait(false))
         {
-            return await RunInTransactionScopeAsync(
+            return await ExecuteDeleteBatchesAsync(
                 operation.Owner,
+                singleStatement: keys.Count <= UnnestArraysMaxRowsPerBatch,
                 (tran, token) => ExecuteJsonEachDeleteAsync<T>(
                     tran, info.Crud.ConvertDeleteKey, keys, identifiers, isSoftDelete, token),
                 ct).ConfigureAwait(false);
@@ -193,8 +194,9 @@ public sealed partial class DataSession<TProvider>
         if (!useArrayForm
             && await ResolveJsonTableKeySetAsync<T>(info, keys, ct).ConfigureAwait(false) is { } jsonTableColumn)
         {
-            return await RunInTransactionScopeAsync(
+            return await ExecuteDeleteBatchesAsync(
                 operation.Owner,
+                singleStatement: keys.Count <= UnnestArraysMaxRowsPerBatch,
                 (tran, token) => ExecuteJsonTableDeleteAsync<T>(
                     tran, info.Crud.ConvertDeleteKey, keys, identifiers, isSoftDelete, jsonTableColumn, token),
                 ct).ConfigureAwait(false);
@@ -219,8 +221,9 @@ public sealed partial class DataSession<TProvider>
         // 中转命令（scratch），共用作用域会为它白建一个命令（正是本次优化要消的固定开销）。
         if (useArrayForm)
         {
-            return await RunInTransactionScopeAsync(
+            return await ExecuteDeleteBatchesAsync(
                 operation.Owner,
+                singleStatement: keys.Count <= batchSize,
                 (tran, token) => ExecuteArrayFormDeleteAsync<T>(
                     tran, buildKeyArray!, keys, batchSize, identifiers, isSoftDelete, token),
                 ct).ConfigureAwait(false);
@@ -233,8 +236,9 @@ public sealed partial class DataSession<TProvider>
         // 复合主键 / 旧生成器程序集为 null——保留 scratch 载体回退，行为不变。
         InFormKeyBinding keyBinding = new(bindKey, info.Crud.ConvertDeleteKey);
 
-        return await RunInTransactionScopeAsync(
+        return await ExecuteDeleteBatchesAsync(
             operation.Owner,
+            singleStatement: keys.Count <= batchSize,
             (tran, token) => ExecuteInFormDeleteAsync<T>(
                 tran, keyBinding, keys, batchSize, identifiers, isSoftDelete, token),
             ct).ConfigureAwait(false);
@@ -379,8 +383,9 @@ public sealed partial class DataSession<TProvider>
             TProvider.QuoteIdentifier(info.TableName), TProvider.QuoteIdentifier(pkCol),
             TProvider.QuoteIdentifier("deleted_at"), TProvider.CurrentTimestampExpression,
             HasTenantFilter(info.Features) ? GetTenantAppendFragment() : "");
-        return await RunInTransactionScopeAsync(
+        return await ExecuteDeleteBatchesAsync(
             operation.Owner,
+            singleStatement: keys.Count <= UnnestArraysMaxRowsPerBatch,
             (tran, token) => ExecuteTypedJsonEachDeleteCoreAsync<T, TKey>(
                 tran, keys, identifiers, isSoftDelete, token),
             ct).ConfigureAwait(false);
@@ -523,8 +528,9 @@ public sealed partial class DataSession<TProvider>
             HasTenantFilter(info.Features) ? GetTenantAppendFragment() : "");
         // 深挖轮：数组形态批宽提升（见 UnnestArraysMaxRowsPerBatch 注释）
         int batchSize = UnnestArraysMaxRowsPerBatch;
-        return await RunInTransactionScopeAsync(
+        return await ExecuteDeleteBatchesAsync(
             operation.Owner,
+            singleStatement: keys.Count <= batchSize,
             (tran, token) => ExecuteTypedArrayDeleteCoreAsync<T, TKey>(
                 tran, keys, batchSize, identifiers, isSoftDelete, token),
             ct).ConfigureAwait(false);
@@ -591,6 +597,19 @@ public sealed partial class DataSession<TProvider>
         DataSessionCache.TypedKeyIdentityCache.TryAdd(cacheKey, identity);
         return identity;
     }
+
+    /// <summary>B02b（2026-12-12 缺陷 S2）：单语句批量删除的惰性事务——键集不超过一批时
+    /// 只有一条 DML，语句本身原子，无需 BEGIN/COMMIT（SQLite/PG/MySQL 单条语句都在语句级
+    /// 原子），往返从 3 降到 1。有活动事务（调用方 WithTransaction）时保持复用外部事务；
+    /// 多批形态保持原事务语义（全有或全无）。</summary>
+    private ValueTask<long> ExecuteDeleteBatchesAsync(
+        object? operationOwner,
+        bool singleStatement,
+        Func<DbTransaction?, CancellationToken, Task<long>> body,
+        CancellationToken ct)
+        => singleStatement && GetActiveTransaction() is null
+            ? new ValueTask<long>(body(null, ct))
+            : RunInTransactionScopeAsync(operationOwner, (tran, token) => body(tran, token), ct);
 
     /// <summary>B01a（2026-12-12 缺陷 S1）：单一参数键集的批量删除执行体——数组（PG ANY）、
     /// json_each（SQLite）、JSON_TABLE（MySQL）三种「SQL 文本跨批恒定 + 单参数只换 Value」形态

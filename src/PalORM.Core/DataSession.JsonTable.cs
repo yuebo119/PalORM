@@ -461,8 +461,9 @@ public sealed partial class DataSession<TProvider>
             TProvider.QuoteIdentifier(info.TableName), TProvider.QuoteIdentifier(pkCol),
             TProvider.QuoteIdentifier("deleted_at"), TProvider.CurrentTimestampExpression,
             HasTenantFilter(info.Features) ? GetTenantAppendFragment() : "");
-        return await RunInTransactionScopeAsync(
+        return await ExecuteDeleteBatchesAsync(
             operation.Owner,
+            singleStatement: keys.Count <= UnnestArraysMaxRowsPerBatch,
             (tran, token) => ExecuteTypedJsonTableDeleteCoreAsync<T, TKey>(
                 tran, keys, identifiers, isSoftDelete, columnType, token),
             ct).ConfigureAwait(false);
