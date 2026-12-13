@@ -193,6 +193,7 @@ internal static class Program
 
             await VerifyAggregatePagingStreamingAsync(db).ConfigureAwait(false);
             await VerifyExplicitTransactionAsync(db).ConfigureAwait(false);
+            await VerifySaveGetByKeyManyPipelineRetryAsync(db).ConfigureAwait(false);
             await VerifyTenantIsolationAsync(options).ConfigureAwait(false);
             await VerifyPoolAndInterceptorAsync(db, options).ConfigureAwait(false);
 
@@ -202,6 +203,36 @@ internal static class Program
         }
 
         Console.WriteLine("PalORM AOT verification PASSED");
+    }
+
+    /// <summary>T05（2026-12-12 测试盲区 5）：四个此前在 AOT 冒烟项目里零调用的入口
+    /// （SaveAsync / GetByKeyManyAsync / CreatePipeline / WithTransactionRetry）在原生二进制里
+    /// 各走一遍，避免 AOT 兼容性沦为未验证声明。</summary>
+    private static async Task VerifySaveGetByKeyManyPipelineRetryAsync(DataSession<SqliteProvider> db)
+    {
+        // 用无并发令牌的实体验证 SaveAsync（AotEntity 带 [ConcurrencyCheck]，UPSERT 被分析器禁止）
+        AotBulkEntity saved = await db.SaveAsync(new AotBulkEntity
+        {
+            Id = "aot-save", Name = "aot-save"
+        }).ConfigureAwait(false);
+        if (saved.Id != "aot-save")
+            throw new InvalidOperationException("AOT SaveAsync failed");
+
+        List<AotBulkEntity> many = await db.GetByKeyManyAsync<AotBulkEntity>(["aot-save"]).ConfigureAwait(false);
+        if (many.Count != 1)
+            throw new InvalidOperationException("AOT GetByKeyManyAsync failed");
+
+        using QueryPipeline<SqliteProvider> pipeline = db.CreatePipeline();
+        _ = pipeline.Query(db.From<AotBulkEntity>());
+        await pipeline.ExecuteAsync().ConfigureAwait(false);
+
+        await db.WithTransactionRetry(async token =>
+        {
+            _ = await db.InsertAsync(new AotBulkEntity
+            {
+                Id = "aot-retry", Name = "aot-retry"
+            }, token).ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
     /// <summary>表达式构建器的原生 AOT 覆盖。

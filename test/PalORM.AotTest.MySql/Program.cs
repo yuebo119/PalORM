@@ -191,6 +191,7 @@ internal static class Program
                 throw new InvalidOperationException("AutoTagged FirstOrDefaultAsync materialization failed");
             await db.DeleteAsync<AotMySqlEntity>(probe.Id).ConfigureAwait(false);
 
+            await VerifySaveGetByKeyManyPipelineRetryAsync(db).ConfigureAwait(false);
             await VerifyPessimisticLocksAsync(db).ConfigureAwait(false);
             }
             finally
@@ -203,6 +204,37 @@ internal static class Program
         }
 
         Console.WriteLine("PalORM AOT MySQL verification PASSED");
+    }
+
+    /// <summary>T05（2026-12-12 测试盲区 5）：四个此前零调用的 AOT 入口
+    /// （SaveAsync / GetByKeyManyAsync / CreatePipeline / WithTransactionRetry）在原生 MySQL
+    /// 二进制里各执行一次。</summary>
+    private static async Task VerifySaveGetByKeyManyPipelineRetryAsync(
+        DataSession<MySqlProvider> db)
+    {
+        AotMySqlBulkEntity saved = await db.SaveAsync(new AotMySqlBulkEntity
+        {
+            Id = "aot-save", Name = "aot-save"
+        }).ConfigureAwait(false);
+        if (saved.Id != "aot-save")
+            throw new InvalidOperationException("MySQL AOT SaveAsync failed");
+
+        List<AotMySqlBulkEntity> many = await db.GetByKeyManyAsync<AotMySqlBulkEntity>(["aot-save"])
+            .ConfigureAwait(false);
+        if (many.Count != 1)
+            throw new InvalidOperationException("MySQL AOT GetByKeyManyAsync failed");
+
+        using QueryPipeline<MySqlProvider> pipeline = db.CreatePipeline();
+        _ = pipeline.Query(db.From<AotMySqlBulkEntity>());
+        await pipeline.ExecuteAsync().ConfigureAwait(false);
+
+        await db.WithTransactionRetry(async token =>
+        {
+            _ = await db.InsertAsync(new AotMySqlBulkEntity
+            {
+                Id = "aot-retry", Name = "aot-retry"
+            }, token).ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
     /// <summary>悲观锁子句的**原生执行**验证（FOR SHARE 需 MySQL 8.0+，目标 8.4）——
