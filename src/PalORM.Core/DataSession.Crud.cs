@@ -387,6 +387,67 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
+    /// <summary>B05：晋升入参包——8 个注入项收进单一值类型，避免 S107（方法参数上限 7）。</summary>
+    private readonly record struct ReusablePromotionContext(
+        ReusableCrudCommandSlot Slot,
+        Type EntityType,
+        string CommandText,
+        DbTransaction? ActiveTransaction,
+        Func<DbCommand> CreateCommand,
+        Action<DbCommand> BindNew,
+        Func<object, object?>? KeyConverter,
+        bool IsIdentityLongKey);
+
+    /// <summary>B05（2026-12-12 缺陷 S7）：六个 TryAcquire*Command 共用的晋升尾部——
+    /// 「计数→阈值→新建+绑定→发布→淘汰释放→needsPrepare」同构段单点化（原六份逐字复制，
+    /// 修一处漏一处的温床）。各入口保留 binder 门禁、Acquire 快路径与键转换差异，以委托
+    /// 与槽引用注入；晋升为低频路径，每次一次委托分配可忽略。</summary>
+    private DbCommand? PromoteReusableCrudCommand(
+        ReusablePromotionContext context, ref int servedOps, out bool needsPrepare)
+    {
+        needsPrepare = false;
+        servedOps++;
+        if (servedOps < CommandReusePromotionThreshold)
+            return null;
+
+        DbCommand cmd = context.CreateCommand();
+        cmd.CommandText = context.CommandText;
+        cmd.CommandTimeout = _commandTimeoutSeconds;
+        try
+        {
+            context.BindNew(cmd);
+        }
+        catch
+        {
+            // ITM-867：晋升绑定器抛异常时新建命令未注册为会话所有，释放后再抛。
+            cmd.Dispose();
+            throw;
+        }
+        var promoted = new ReusableCrudCommand(
+            context.EntityType, cmd, SnapshotParameterPool(cmd), context.KeyConverter)
+        {
+            AppliedTransaction = context.ActiveTransaction,
+            AppliedTimeoutSeconds = _commandTimeoutSeconds,
+            AppliedCommandText = context.CommandText,
+            IsIdentityLongKey = context.IsIdentityLongKey
+        };
+        ReusableCrudCommand? evicted = context.Slot.Publish(promoted);
+        // F07：晋升计数 + 淘汰槽释放（只清本槽，F07 P1-05 修过槽位互换）。
+        _reusableCommandPromotions++;
+        try
+        {
+            evicted?.Command.Dispose();
+        }
+        catch
+        {
+            context.Slot.Clear();
+            cmd.Dispose();
+            throw;
+        }
+        needsPrepare = TProvider.PrepareReusedCommands;
+        return cmd;
+    }
+
     /// <summary>取可复用的单行 INSERT 命令并把实体绑到参数池。
     /// <para>前 <see cref="CommandReusePromotionThreshold"/>-1 次返回 null，调用方走新建路径
     /// （命令随操作释放，不泄漏）；第 <see cref="CommandReusePromotionThreshold"/> 次建池并晋升，
@@ -413,49 +474,10 @@ public sealed partial class DataSession<TProvider>
             return reused;
         }
 
-        servedOps++;
-        if (servedOps < CommandReusePromotionThreshold)
-            return null;
-
-        DbCommand cmd = CreateCommand();
-        cmd.CommandText = commandText;
-        cmd.CommandTimeout = _commandTimeoutSeconds;
-        try
-        {
-            plan.BindInsert(cmd, entity, 0);
-        }
-        catch
-        {
-            // ITM-867（r23）：晋升路径绑定器抛异常时新建命令未注册为会话所有，
-            // 释放后再抛——原生句柄不靠终结器延迟回收。
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText
-        };
-        ReusableCrudCommand? evicted = _reusableInsert.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableInsert.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableInsert, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(), cmd => plan.BindInsert(cmd, entity, 0), null, false),
+            ref servedOps, out needsPrepare);
     }
 
     /// <summary>S5：取可复用的单行 UPSERT 命令并重绑实体（SaveAsync 非默认键路径）。
@@ -477,48 +499,10 @@ public sealed partial class DataSession<TProvider>
             return reusable.Command;
         }
 
-        servedOps++;
-        if (servedOps < CommandReusePromotionThreshold)
-            return null;
-
-        DbCommand cmd = CreateCommand(activeTransaction);
-        cmd.CommandText = commandText;
-        try
-        {
-            plan.BindUpsert(cmd, entity);
-        }
-        catch
-        {
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText
-        };
-        ReusableCrudCommand? evicted = _reusableUpsert.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            // F07（2026-12-09，P1-05）：只清本槽——原实现 Upsert 晋升路径误清 Update 槽
-            //（槽位互换），被误清槽的健康命令被无谓丢弃，而本槽的坏命令反而留在槽位。
-            _reusableUpsert.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableUpsert, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(activeTransaction), cmd => plan.BindUpsert(cmd, entity), null, false),
+            ref servedOps, out needsPrepare);
     }
 
     /// <summary>取可复用的单行 UPDATE 命令并把实体绑到参数池。
@@ -544,48 +528,10 @@ public sealed partial class DataSession<TProvider>
             return reused;
         }
 
-        servedOps++;
-        if (servedOps < CommandReusePromotionThreshold)
-            return null;
-
-        DbCommand cmd = CreateCommand();
-        cmd.CommandText = updateSql;
-        try
-        {
-            plan.BindUpdate(cmd, entity);
-        }
-        catch
-        {
-            // ITM-867（r23）：同 TryAcquireInsertCommand——绑定器抛异常时释放新建命令
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = updateSql
-        };
-        ReusableCrudCommand? evicted = _reusableUpdate.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            // F07（2026-12-09，P1-05）：只清本槽——原实现 Update 晋升路径误清 Upsert 槽（槽位互换）。
-            _reusableUpdate.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableUpdate, typeof(T), updateSql, activeTransaction,
+                () => CreateCommand(), cmd => plan.BindUpdate(cmd, entity), null, false),
+            ref servedOps, out needsPrepare);
     }
 
     /// <summary>取可复用的单行按主键读命令并重绑键参数（PL-2 扩展，2026-09-25）。
@@ -632,57 +578,19 @@ public sealed partial class DataSession<TProvider>
             return reused;
         }
 
-        _getByKeyReadOps++;
-        if (_getByKeyReadOps < CommandReusePromotionThreshold)
-            return null;
-
-        // 晋升门禁：单键转换委托缺失（复合主键 / 旧生成器程序集）永不晋升——每次调用走
-        // 下方外的新建路径。P1-2：元数据经合并视图由调用方传入（同一 state 快照，ITM-703 单快照纪律）。
+        // 晋升门禁：单键转换委托缺失（复合主键 / 旧生成器程序集）永不晋升。
         if (plan.ConvertDeleteKey is not { } promotedConverter)
             return null;
-
-        DbCommand cmd = CreateCommand();
-        cmd.CommandText = commandText;
-        cmd.CommandTimeout = _commandTimeoutSeconds;
-        try
-        {
-            BindGeneratedKeyParameter<T>(info, cmd, key);
-            BindDefaultFilterParameters(cmd, info.Features);
-        }
-        catch
-        {
-            // ITM-867（r23）：BindGeneratedKeyParameter 的 Convert.ChangeType 可抛
-            //（ITM-743 登记形态），释放新建命令后再抛
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(
-            typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText,
-            IsIdentityLongKey = plan.IsIdentityLongKey
-        };
-        ReusableCrudCommand? evicted = _reusableGetByKey.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableGetByKey.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableGetByKey, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(),
+                cmd =>
+                {
+                    BindGeneratedKeyParameter<T>(info, cmd, key);
+                    BindDefaultFilterParameters(cmd, info.Features);
+                },
+                promotedConverter, plan.IsIdentityLongKey),
+            ref _getByKeyReadOps, out needsPrepare);
     }
 
     /// <summary>取可复用的单行物理 DELETE 命令（R3，2026-10-12）——GetByKey 槽的同型第四槽：
@@ -709,54 +617,19 @@ public sealed partial class DataSession<TProvider>
             return reused;
         }
 
-        _deleteWriteOps++;
-        if (_deleteWriteOps < CommandReusePromotionThreshold)
-            return null;
-
         // P1-2：元数据经调用方传入（合并视图，同一 state 快照）
         if (plan.ConvertDeleteKey is not { } promotedConverter)
             return null;
-
-        DbCommand cmd = CreateCommand();
-        cmd.CommandText = commandText;
-        cmd.CommandTimeout = _commandTimeoutSeconds;
-        try
-        {
-            BindGeneratedKeyParameter<T>(info, cmd, key);
-            BindDefaultFilterParameters(cmd, info.Features);
-        }
-        catch
-        {
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(
-            typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText,
-            IsIdentityLongKey = plan.IsIdentityLongKey
-        };
-        ReusableCrudCommand? evicted = _reusableDelete.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableDelete.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableDelete, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(),
+                cmd =>
+                {
+                    BindGeneratedKeyParameter<T>(info, cmd, key);
+                    BindDefaultFilterParameters(cmd, info.Features);
+                },
+                promotedConverter, plan.IsIdentityLongKey),
+            ref _deleteWriteOps, out needsPrepare);
     }
 
     /// <summary>S5：取可复用的软删除命令（[SoftDelete] 的 UPDATE deleted_at）。门禁与物理
@@ -778,51 +651,14 @@ public sealed partial class DataSession<TProvider>
             return reusable.Command;
         }
 
-        _softDeleteWriteOps++;
-        if (_softDeleteWriteOps < CommandReusePromotionThreshold)
-            return null;
-
         if (plan.ConvertDeleteKey is not { } promotedConverter)
             return null;
-
-        DbCommand cmd = CreateCommand(activeTransaction);
-        cmd.CommandText = commandText;
-        try
-        {
-            BindGeneratedKeyParameter<T>(info, cmd, key);
-        }
-        catch
-        {
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(
-            typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText,
-            IsIdentityLongKey = plan.IsIdentityLongKey
-        };
-        ReusableCrudCommand? evicted = _reusableSoftDelete.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableSoftDelete.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableSoftDelete, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(activeTransaction),
+                cmd => BindGeneratedKeyParameter<T>(info, cmd, key),
+                promotedConverter, plan.IsIdentityLongKey),
+            ref _softDeleteWriteOps, out needsPrepare);
     }
 
     /// <summary>单行 UPDATE 的结果校验与乐观锁 version 回填（复用与非复用路径共用，PL-2 抽出）。
