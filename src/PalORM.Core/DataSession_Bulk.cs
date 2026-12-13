@@ -234,6 +234,8 @@ public sealed partial class DataSession<TProvider>
         // 快照+旧模型回退）已被 C3 的委托基建整体沉没，此处零生成器改动消费既有委托，消除
         // 每键一次 scratch 参数创建 + 两次集合操作（20K 键约省 1.9 万个短命参数对象）。
         // 复合主键 / 旧生成器程序集为 null——保留 scratch 载体回退，行为不变。
+        // B06：过渡期计数（v8 移除回退面后本分支随之删除）
+        LegacyGeneratorFallbacks.RecordIfNull(info.Crud.ConvertDeleteKey, "ConvertDeleteKey", _logger);
         InFormKeyBinding keyBinding = new(bindKey, info.Crud.ConvertDeleteKey);
 
         return await ExecuteDeleteBatchesAsync(
@@ -2965,6 +2967,8 @@ public sealed partial class DataSession<TProvider>
         var pool = CreateUpsertParameterPool<T>(fullRowCount, columnCount, tenantGuarded);
         // N4（2026-10-04 全量复读）+ C1（2026-12-03）：按行步长初始化整池所有行的可空/byte[] DbType。
         // 旧生成器程序集 Init 委托为 null：不调，其 BindUpsertValues 保持自写 DbType 的旧形态。
+        // B06：过渡期计数（v8 移除回退面后本分支随之删除）
+        LegacyGeneratorFallbacks.RecordIfNull(metadata.InitUpsertParameters, "InitUpsertParameters", _logger);
         MultiValueBulkInsert.InitializeParameterPoolRows(metadata.InitUpsertParameters, pool, fullRowCount, columnCount);
 
         string? lastSql = null;

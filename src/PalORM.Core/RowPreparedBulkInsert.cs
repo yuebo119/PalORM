@@ -169,6 +169,8 @@ public static class RowPreparedBulkInsert
             {
                 // 旧生成器程序集回退：每行整建参数（multi-exec 形态）——正确性优先，
                 // 该形态仍命中语句缓存（命令文本恒定），只多付每行参数对象分配
+                // B06：过渡期计数（v8 移除回退面后本分支随之删除）
+                LegacyGeneratorFallbacks.Record("BindInsertValues");
                 foreach (T entity in entities)
                 {
                     // PARAM-REUSE-OK[legacy] 仅旧版生成器模型程序集可达（无 BindInsertValues），命令复用 + 每行整建参数

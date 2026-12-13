@@ -42,6 +42,7 @@
 
 ### 优化
 
+- **旧生成器回退路径过渡期告警（B06，过渡期部分）**：命中旧生成器回退的四个关键点（INSERT/UPSERT 池参数初始化、批量插入回退、IN 形态键转换）时经 `LegacyGeneratorFallbacks` 记一次进程级计数，配了 `LoggerFactory` 的调用方按成员记一次 Warning（每成员每进程一次）；v8 移除回退面后本通道一并删除。
 - **读路径直通判定不再依赖执行器创建（B05，缺陷 11）**：`DirectFirstReadAllowed` 从「尚无执行器（`_resilience is null`）」改为「熔断器闭合」——原判定使执行器一经创建（首次瞬时失败或任一弹性读触发）即永久失去零开销直路；会话级熔断闭合时继续走首发直路，进程级熔断与总预算仍强制经执行器（必须先查共享开闸状态）。新增锁定用例并做反向验证（恢复旧判定即红）。GetByKey / GetAll / GetByKeyMany（对象与类型化两族）/ 聚合标量四处同构编排进一步合为泛型 `ExecuteReadWithResilienceAsync` 单点（静态 lambda + 值元组状态，零闭包）；聚合标量的直调超时解包经 `unwrapTimeout` 注入，行为逐位不变。六个 `TryAcquire*Command` 的同构晋升尾部（计数→阈值→新建绑定→发布→淘汰释放→needsPrepare）再合为 `PromoteReusableCrudCommand` + `ReusablePromotionContext` 单点（净减约 164 行），各入口门禁与 Acquire 快路径不变；槽位互换回归断言改为对账各入口传参与公共体的 `context.Slot.Clear()`。
 - **MySQL 默认键段的批量合并集合化（B03）**：`BulkMerge` 的默认键段在 MySQL 上不再逐行 `SaveCoreAsync`（往返次数随行数线性增长）——自增主键实体改走一条多值 INSERT + `SELECT LAST_INSERT_ID()` 推算回填，每批两次往返、与行数无关。前提是单列无转换器主键；MySQL 对行数已知的 simple insert 保证块内连续分配（含 `innodb_autoinc_lock_mode=2`），首 ID 加行序的推算成立；回填经 TX-004 延迟回放，与 RETURNING 方言同语义。
 - **MySQL 自增 UPSERT 去掉空结果集（B04）**：生成器不再在 ODKU 语句后追加 `; SELECT LAST_INSERT_ID()`——非默认键 UPSERT 的实体键由入参确定、消费端不回填（租户护栏假分支下该值是这个会话的上一个自增值，不能作为实体键）；运行时改为 `ExecuteNonQuery` 执行，每行少一个空结果集。`LAST_INSERT_ID(pk)` 赋值项保留（更新已有行时 ODKU 语义不变），自增主键回填用例不变。

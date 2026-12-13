@@ -240,6 +240,8 @@ public static class MultiValueBulkInsert
                         }
                         // B21（2026-10-01）+ C1（2026-12-03）：按行步长一次性初始化整池所有行的 DbType；
                         // null（旧生成器程序集）时其 BindInsertValues 自写 DbType 的旧形态。
+                        // B06：过渡期计数（v8 移除回退面后本分支随之删除）
+                        LegacyGeneratorFallbacks.RecordIfNull(initInsertParameters, "InitInsertParameters");
                         InitializeParameterPoolRows(initInsertParameters, paramPool, effectiveBatchSize, columnCount);
                     }
                     // B12（2026-10-01 全 API 逐项轮）：末批复用池前缀——集合裁剪到本批需要数
