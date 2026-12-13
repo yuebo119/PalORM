@@ -24,8 +24,12 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// DataSession 不自愈。transient 错误重试前重建物理连接是安全的上界（死锁等也走重建，
     /// 略贵但正确）。</para></summary>
     public static bool IsConnectionFailure(Exception exception)
-        => (exception is DbException { IsTransient: true })
-            || (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" or "57P05" or "08003" or "08006" })
+        // S08（2026-12-12 全量重读审计缺陷 16）：判死只看驱动状态与错误码——原实现的
+        // `DbException { IsTransient: true }` 首条把驱动瞬态（序列化失败 40001、死锁 40P01、
+        // 查询取消等）一并判成连接故障，触发不必要的连接重建。消息子串只用于 SqlState 缺失
+        // 且无内层网络异常时的驱动特有形态（末位兜底）。
+        => (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" or "57P05"
+                or "08001" or "08003" or "08004" or "08006" })
             || (exception is NpgsqlException { SqlState: null } npg
                 && (npg.InnerException is System.IO.IOException or System.Net.Sockets.SocketException
                     || npg.Message.Contains("Reading as fast as possible", System.StringComparison.Ordinal)

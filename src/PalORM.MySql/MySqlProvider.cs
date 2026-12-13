@@ -14,8 +14,10 @@ public sealed class MySqlProvider : IDbProvider
     /// <para><b>D05（2026-12-09，P1-26）</b>：并入驱动 <c>IsTransient</c> 语义——连接超时
     /// 此前不在判据内，一次超时使会话不自愈。transient 重试前重建物理连接是安全上界。</para></summary>
     public static bool IsConnectionFailure(Exception exception)
-        => (exception is DbException { IsTransient: true })
-            || (exception is MySqlException { Number: 1053 or 2006 or 2013 or 2055 })
+        // S08（2026-12-12 全量重读审计缺陷 16）：判死只看驱动状态与错误码——原实现的
+        // `DbException { IsTransient: true }` 首条把驱动瞬态（锁等待超时 1205/1213 等）
+        // 一并判成连接故障。消息子串只用于无服务端错误码的驱动特有形态（末位兜底）。
+        => (exception is MySqlException { Number: 1053 or 2006 or 2013 or 2055 })
             // 连接被杀后驱动抛的是普通 InvalidOperationException（状态 Broken）
             // 连接被杀后读结果集：驱动抛 Number=0 的 MySqlException（无服务端错误码）
             || (exception is MySqlException mysql && mysql.Number == 0
