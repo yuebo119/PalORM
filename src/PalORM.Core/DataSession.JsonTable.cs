@@ -403,23 +403,13 @@ public sealed partial class DataSession<TProvider>
         DbTransaction? tran, Func<object, object?>? convertKey, IReadOnlyList<object> keys,
         DeleteIdentifiers identifiers, bool isSoftDelete, string columnType, CancellationToken ct)
         where T : class, new()
-    {
-        await using DbCommand cmd = CreateCommand();
-        cmd.Transaction = tran;
-        cmd.CommandText = BuildBulkDeleteJsonTableSql(identifiers, isSoftDelete, columnType);
-        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
-        cmd.Parameters.Add(idsParameter);
-        BindDefaultFilterParameters<T>(cmd);
-
-        long total = 0;
-        for (int start = 0; start < keys.Count; start += UnnestArraysMaxRowsPerBatch)
-        {
-            int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);
-            idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);
-            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
-        }
-        return total;
-    }
+        => await ExecuteSingleParameterDeleteBatchesAsync<T, object>(
+            tran,
+            BuildBulkDeleteJsonTableSql(identifiers, isSoftDelete, columnType),
+            UnnestArraysMaxRowsPerBatch,
+            keys,
+            (start, length) => BuildJsonKeyArrayText(keys, start, length, convertKey, typeof(T).Name),
+            ct).ConfigureAwait(false);
 
     /// <summary>JSON_TABLE 形态的批量删除/软删执行体（类型化键，零装箱序列化）。</summary>
     private async Task<long> ExecuteTypedJsonTableDeleteCoreAsync<T, TKey>(
@@ -427,23 +417,13 @@ public sealed partial class DataSession<TProvider>
         bool isSoftDelete, string columnType, CancellationToken ct)
         where T : class, new()
         where TKey : notnull
-    {
-        await using DbCommand cmd = CreateCommand();
-        cmd.Transaction = tran;
-        cmd.CommandText = BuildBulkDeleteJsonTableSql(identifiers, isSoftDelete, columnType);
-        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
-        cmd.Parameters.Add(idsParameter);
-        BindDefaultFilterParameters<T>(cmd);
-
-        long total = 0;
-        for (int start = 0; start < keys.Count; start += UnnestArraysMaxRowsPerBatch)
-        {
-            int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);
-            idsParameter.Value = BuildJsonKeyArrayTextTyped(keys, start, batchLen);
-            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
-        }
-        return total;
-    }
+        => await ExecuteSingleParameterDeleteBatchesAsync<T, TKey>(
+            tran,
+            BuildBulkDeleteJsonTableSql(identifiers, isSoftDelete, columnType),
+            UnnestArraysMaxRowsPerBatch,
+            keys,
+            (start, length) => BuildJsonKeyArrayTextTyped(keys, start, length),
+            ct).ConfigureAwait(false);
 
     /// <summary>C01：测试钩子——强制 (TProvider, T) 的键集合操作回退 IN 形态（JSON_TABLE
     /// 的对照夹具用，先例 <c>ForceInFormDeleteForTests</c>）。internal 不进公共 API 面；

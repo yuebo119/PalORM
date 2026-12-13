@@ -414,23 +414,13 @@ public sealed partial class DataSession<TProvider>
         CancellationToken ct)
         where T : class, new()
         where TKey : notnull
-    {
-        await using DbCommand cmd = CreateCommand();
-        cmd.Transaction = tran;
-        cmd.CommandText = BuildBulkDeleteJsonEachSql(identifiers, isSoftDelete);
-        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
-        cmd.Parameters.Add(idsParameter);
-        BindDefaultFilterParameters<T>(cmd);
-
-        long total = 0;
-        for (int start = 0; start < keys.Count; start += UnnestArraysMaxRowsPerBatch)
-        {
-            int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);
-            idsParameter.Value = BuildJsonKeyArrayTextTyped(keys, start, batchLen);
-            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
-        }
-        return total;
-    }
+        => await ExecuteSingleParameterDeleteBatchesAsync<T, TKey>(
+            tran,
+            BuildBulkDeleteJsonEachSql(identifiers, isSoftDelete),
+            UnnestArraysMaxRowsPerBatch,
+            keys,
+            (start, length) => BuildJsonKeyArrayTextTyped(keys, start, length),
+            ct).ConfigureAwait(false);
 
     /// <summary>OPT-7（2026-12-03）：泛型零装箱 JSON 数组序列化——编译期按 typeof(TKey) 折叠分支，
     /// 配合 ValueStringBuilder + TryFormat 彻底消除 object 装箱与每键临时字符串。</summary>
@@ -556,30 +546,23 @@ public sealed partial class DataSession<TProvider>
         CancellationToken ct)
         where T : class, new()
         where TKey : notnull
-    {
-        await using DbCommand cmd = CreateCommand();
-        cmd.Transaction = tran;
-        cmd.CommandText = BuildBulkDeleteArraySql(identifiers, isSoftDelete);
-        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
-        cmd.Parameters.Add(idsParameter);
-        BindDefaultFilterParameters<T>(cmd);
-
-        long total = 0;
-        for (int start = 0; start < keys.Count; start += batchSize)
-        {
-            int batchLen = Math.Min(batchSize, keys.Count - start);
-            TKey[] values = new TKey[batchLen];
-            for (int i = 0; i < batchLen; i++)
-                values[i] = keys[start + i];
-            idsParameter.Value = (TProvider.CreateArrayParameter(ArrayParameterName, values)
-                ?? throw new InvalidOperationException(
-                    $"Provider '{TProvider.Name}' returned a null array parameter for element type "
-                    + $"'{typeof(TKey).Name}' (batch length {batchLen}); the capability probe and the "
-                    + "execution path disagree.")).Value;
-            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
-        }
-        return total;
-    }
+        => await ExecuteSingleParameterDeleteBatchesAsync<T, TKey>(
+            tran,
+            BuildBulkDeleteArraySql(identifiers, isSoftDelete),
+            batchSize,
+            keys,
+            (start, length) =>
+            {
+                TKey[] values = new TKey[length];
+                for (int i = 0; i < length; i++)
+                    values[i] = keys[start + i];
+                return (TProvider.CreateArrayParameter(ArrayParameterName, values)
+                    ?? throw new InvalidOperationException(
+                        $"Provider '{TProvider.Name}' returned a null array parameter for element type "
+                        + $"'{typeof(TKey).Name}' (batch length {length}); the capability probe and the "
+                        + "execution path disagree.")).Value;
+            },
+            ct).ConfigureAwait(false);
 
     /// <summary>F2 + H12（2026-12-03）：类型化直拷的等同性门控——优先使用生成器静态发射的
     /// <see cref="CrudMetadata.IsIdentityPrimaryKey"/>（彻底消除前两键恰好规范化时的探针误判）；
@@ -609,6 +592,39 @@ public sealed partial class DataSession<TProvider>
         return identity;
     }
 
+    /// <summary>B01a（2026-12-12 缺陷 S1）：单一参数键集的批量删除执行体——数组（PG ANY）、
+    /// json_each（SQLite）、JSON_TABLE（MySQL）三种「SQL 文本跨批恒定 + 单参数只换 Value」形态
+    /// 共用同一批循环。命令与参数对象在循环外建一次，批间只写 <see cref="DbParameter.Value"/>
+    /// （R-UNNESTB 纪律单点保证：不 Clear、不换参数实例，避免 auto-prepare 缓存旧对象导致
+    /// 后续批静默重发前一批键）。事务由调用方的事务作用域提供。
+    /// <para><paramref name="buildBatchValue"/> 在每次调用中构造一次闭包，非每批分配；
+    /// 键数组/命令对象的分配量远大于该闭包，不构成可测回归。</para></summary>
+    private async Task<long> ExecuteSingleParameterDeleteBatchesAsync<T, TKey>(
+        DbTransaction? tran,
+        string commandText,
+        int batchSize,
+        IReadOnlyList<TKey> keys,
+        Func<int, int, object?> buildBatchValue,
+        CancellationToken ct)
+        where T : class, new()
+    {
+        await using DbCommand cmd = CreateCommand();
+        cmd.Transaction = tran;
+        cmd.CommandText = commandText;
+        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
+        cmd.Parameters.Add(idsParameter);
+        BindDefaultFilterParameters<T>(cmd);
+
+        long total = 0;
+        for (int start = 0; start < keys.Count; start += batchSize)
+        {
+            int batchLen = Math.Min(batchSize, keys.Count - start);
+            idsParameter.Value = buildBatchValue(start, batchLen);
+            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
+        }
+        return total;
+    }
+
     /// <summary>数组形态的批量删除主体（UNNEST-1）——每批一句 <c>pk = ANY(@ids)</c>，
     /// 语句文本跨批恒定（单参数名与批长度无关），故只建一次命令文本。
     /// <para><b>R-UNNESTB 修正（2026-10-02）</b>：数组参数<b>建一次、批间只改 Value</b>。
@@ -624,24 +640,13 @@ public sealed partial class DataSession<TProvider>
         bool isSoftDelete,
         CancellationToken ct)
         where T : class, new()
-    {
-        await using DbCommand cmd = CreateCommand();
-        cmd.Transaction = tran;
-        cmd.CommandText = BuildBulkDeleteArraySql(identifiers, isSoftDelete);
-        // 参数对象批间不变（只换 Value）——见方法级 R-UNNESTB 说明。
-        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
-        cmd.Parameters.Add(idsParameter);
-        BindDefaultFilterParameters<T>(cmd);
-
-        long total = 0;
-        for (int start = 0; start < keys.Count; start += batchSize)
-        {
-            int batchLen = Math.Min(batchSize, keys.Count - start);
-            idsParameter.Value = BuildArrayParameter<T>(buildKeyArray, keys, start, batchLen).Value;
-            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
-        }
-        return total;
-    }
+        => await ExecuteSingleParameterDeleteBatchesAsync<T, object>(
+            tran,
+            BuildBulkDeleteArraySql(identifiers, isSoftDelete),
+            batchSize,
+            keys,
+            (start, length) => BuildArrayParameter<T>(buildKeyArray, keys, start, length).Value,
+            ct).ConfigureAwait(false);
 
     /// <summary>IN 占位符形态的批量删除主体（UNNEST-1 之前的既有路径）——满批语句文本恒定，
     /// 末批（更短）单独一条短语句。
@@ -807,25 +812,13 @@ public sealed partial class DataSession<TProvider>
         bool isSoftDelete,
         CancellationToken ct)
         where T : class, new()
-    {
-        await using DbCommand cmd = CreateCommand();
-        cmd.Transaction = tran;
-        cmd.CommandText = BuildBulkDeleteJsonEachSql(identifiers, isSoftDelete);
-        // 参数对象批间不变（只换 Value）——同 ExecuteArrayFormDeleteAsync 的 R-UNNESTB 说明
-        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
-        cmd.Parameters.Add(idsParameter);
-        BindDefaultFilterParameters<T>(cmd);
-
-        long total = 0;
-        for (int start = 0; start < keys.Count; start += UnnestArraysMaxRowsPerBatch)
-        {
-            int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);
-            idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);
-            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
-        }
-
-        return total;
-    }
+        => await ExecuteSingleParameterDeleteBatchesAsync<T, object>(
+            tran,
+            BuildBulkDeleteJsonEachSql(identifiers, isSoftDelete),
+            UnnestArraysMaxRowsPerBatch,
+            keys,
+            (start, length) => BuildJsonKeyArrayText(keys, start, length, convertKey, typeof(T).Name),
+            ct).ConfigureAwait(false);
 
     /// <summary>json_each 形态的 DELETE / 软删 UPDATE 语句——<c>pk IN (SELECT value FROM
     /// json_each(@ids))</c>，单参数，文本跨批恒定。与 <see cref="BuildBulkDeleteArraySql"/>
