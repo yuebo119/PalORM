@@ -77,6 +77,70 @@ public sealed class UpsertTenantGuardDialectTests
             await sessionA.ExecuteAsync($"DROP TABLE IF EXISTS tenant_upsert_dialect_probe");
         }
     }
+
+    /// <summary>T01（2026-12-12 测试盲区 1）：批量 UPSERT 的租户守卫真库用例——
+    /// 批量行改用已存在的键（Id=1 属租户 1），断言跨租户 BulkMerge 静默跳过、原行未被改。
+    /// 原有两个用例只让 BulkMerge 插入新键（Id=2），守卫被移除时不会转红。</summary>
+    [Test]
+    public async Task Pg_BulkMerge_CrossTenantSameKey_DoesNotOverwriteForeignRow()
+    {
+        await using var sessionA = await TestDb.PostgreSqlAsync();
+        try
+        {
+            await sessionA.ExecuteAsync(
+                $"CREATE TABLE IF NOT EXISTS tenant_upsert_dialect_probe (\"Id\" BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL, value BIGINT NOT NULL)");
+            await sessionA.ExecuteAsync($"DELETE FROM tenant_upsert_dialect_probe");
+
+            sessionA.WithTenant(1);
+            await sessionA.SaveAsync(new TenantUpsertDialectProbe { Id = 1, TenantId = 1, Value = 100 });
+
+            await using var sessionB = await TestDb.PostgreSqlAsync();
+            sessionB.WithTenant(2);
+            await sessionB.BulkMergeAsync([
+                new TenantUpsertDialectProbe { Id = 1, TenantId = 2, Value = 999 }]);
+
+            TenantUpsertDialectProbe? row = await sessionA.IgnoreFilters()
+                .GetAsync<TenantUpsertDialectProbe>(1);
+            await Assert.That(row).IsNotNull();
+            await Assert.That(row!.TenantId).IsEqualTo(1);
+            await Assert.That(row.Value).IsEqualTo(100);
+        }
+        finally
+        {
+            await sessionA.ExecuteAsync($"DROP TABLE IF EXISTS tenant_upsert_dialect_probe");
+        }
+    }
+
+    /// <summary>T01：MySQL 侧同款批量 UPSERT 跨租户守卫（ODKU 赋值项 IF）。</summary>
+    [Test]
+    public async Task MySql_BulkMerge_CrossTenantSameKey_DoesNotOverwriteForeignRow()
+    {
+        await using var sessionA = await TestDb.MySqlAsync();
+        try
+        {
+            await sessionA.ExecuteAsync(
+                $"CREATE TABLE IF NOT EXISTS tenant_upsert_dialect_probe (`Id` BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL, value BIGINT NOT NULL)");
+            await sessionA.ExecuteAsync($"DELETE FROM tenant_upsert_dialect_probe");
+
+            sessionA.WithTenant(1);
+            await sessionA.SaveAsync(new TenantUpsertDialectProbe { Id = 1, TenantId = 1, Value = 100 });
+
+            await using var sessionB = await TestDb.MySqlAsync();
+            sessionB.WithTenant(2);
+            await sessionB.BulkMergeAsync([
+                new TenantUpsertDialectProbe { Id = 1, TenantId = 2, Value = 999 }]);
+
+            TenantUpsertDialectProbe? row = await sessionA.IgnoreFilters()
+                .GetAsync<TenantUpsertDialectProbe>(1);
+            await Assert.That(row).IsNotNull();
+            await Assert.That(row!.TenantId).IsEqualTo(1);
+            await Assert.That(row.Value).IsEqualTo(100);
+        }
+        finally
+        {
+            await sessionA.ExecuteAsync($"DROP TABLE IF EXISTS tenant_upsert_dialect_probe");
+        }
+    }
 }
 
 #region Test Entities
