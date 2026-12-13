@@ -31,6 +31,8 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
     private readonly DataSession<TProvider> _session;
     private readonly string _sql;
     private readonly string[] _parameterNames;
+    /// <summary>S04：该计划是否可能改写连接级会话状态（构造期按语句首关键字分类一次）。</summary>
+    private readonly bool _mutatesConnectionState;
     // OPT-9（2026-12-03）：构造期缓存行工厂，ExecuteAsync 零重复查找
     private readonly Func<DbDataReader, T> _rowFactory;
     private DbCommand? _command;
@@ -70,6 +72,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
 
         _session = session;
         _sql = sql;
+        _mutatesConnectionState = RawSqlClassifier.MayMutateConnectionState(sql);
         _parameterNames = (string[])parameterNames.Clone();
         _rowFactory = DataSession<TProvider>.GetRowFactory<T>();
     }
@@ -385,7 +388,9 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
         }
         // L-4（2026-12-05）：编译计划可执行任意 SQL（入口不限定 SELECT）——执行前标脏
         // 连接态，池化租出路径据此复位（与原始 SQL 入口同口径）。
-        _session.MarkConnectionStateUnknownForRawSql(command.Connection);
+        // S04（2026-12-12）：按语句首关键字分类（构造期算一次）——只读计划不置脏。
+        if (_mutatesConnectionState)
+            _session.MarkConnectionStateUnknownForRawSql(command.Connection);
         // Q01b：读物化走内核——物化异常时 OnFailed/观测收尾/判死由内核统一承担
         //（原实现只把异常抛给调用方，收尾全部落空）。
         List<T> list = await _session.ExecuteReaderMaterializeWithPoisonAsync<

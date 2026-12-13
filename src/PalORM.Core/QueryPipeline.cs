@@ -93,7 +93,9 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         ValidateAdd();
         // L-3（2026-12-05）：原始 SQL 可任意改写连接态（SET/PRAGMA）——入队即标脏，
         // 池化租出路径据此复位（与 QueryAsync/ExecuteAsync 的标脏口径一致）。
-        _session.MarkConnectionStateUnknownForRawSql(null);
+        // S04：按语句首关键字分类——只读查询入队不置脏。
+        if (RawSqlClassifier.MayMutateConnectionState(sql.Format))
+            _session.MarkConnectionStateUnknownForRawSql(null);
         string text = FormattableSqlFormatter.FormatCached(sql.Format, 0, sql.ArgumentCount, TProvider.Dialect);
         var parameters = new DbParameter[sql.ArgumentCount];
         for (int i = 0; i < sql.ArgumentCount; i++)

@@ -33,15 +33,31 @@ public sealed class RawSqlConnectionStateTests
     }
 
     [Test]
-    public async Task QueryMultiple_MarksSessionConnectionStateDirty()
+    public async Task QueryMultiple_ClassifiesConnectionStateBySql()
     {
-        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        // S04：只读多结果集查询不再置脏（原实现无条件置脏）。
+        await using (DataSession<SqliteProvider> readOnly = await CreateSessionAsync())
+        {
+            await using (GridReader grid = await readOnly
+                .QueryMultipleAsync<RawStateProbe>($"SELECT 1"))
+            {
+                _ = grid;
+            }
+            await Assert.That(readOnly.ConnectionStateMayBeDirtyForTests).IsFalse()
+                .Because("只读原始 SQL 不置脏（S04）");
+        }
 
-        await using GridReader grid = await session
-            
-            .QueryMultipleAsync<RawStateProbe>($"SELECT 1");
-
-        await Assert.That(session.ConnectionStateMayBeDirtyForTests).IsTrue();
+        // 会话命令（PRAGMA）或多语句仍置脏（保守面）。
+        await using (DataSession<SqliteProvider> mutating = await CreateSessionAsync())
+        {
+            await using (GridReader grid = await mutating
+                .QueryMultipleAsync<RawStateProbe>($"PRAGMA foreign_keys = ON; SELECT 1"))
+            {
+                _ = grid;
+            }
+            await Assert.That(mutating.ConnectionStateMayBeDirtyForTests).IsTrue()
+                .Because("会话命令与多语句一律置脏（S04 保守面）");
+        }
     }
 
     private static Task<DataSession<SqliteProvider>> CreateSessionAsync()

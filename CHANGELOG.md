@@ -31,6 +31,7 @@
 - **连接串调优旋钮显式化（S01）**：新增 `DbOptions.ConnectionStringTuning`，以 14 个可空属性列出两个 Provider 改写函数涉及的全部旋钮（池参数、预编译、缓冲、取消超时、环境事务、连接复位、LOAD DATA、服务端重定向）。三态语义：属性为 `null` 时按推荐策略改写（连接串显式键优先），非 `null` 时用户显式值覆盖策略与连接串内嵌值；首次建连时经 `LoggerFactory` 打印一次实际生效的改写清单（按连接串指纹去重）。`ConnectionStringFingerprint` 注释补明文边界：改写缓存的值仍是含凭据的连接串，明文常驻量由缓存上限（256 条）约束，指纹化不能消除该边界。
 - **三个语义旋钮默认不翻转（S02）**：MySQL 的 `Auto Enlist`、`Allow Load Local Infile` 与 PG 的 `Enlist` 不再被默认改写——环境事务语义与 LOAD DATA 安全语义保留驱动默认（需要时经 `ConnectionStringTuning` 或连接串显式键开启）。`ConnectionReset`（MySQL）与 `NoResetOnClose`（PG）归入复位策略并保持改写，出现在启动改写清单。**行为变更**：默认连接串下 MySQL BulkCopy 不再自动可用（回退多值 INSERT）；需要 LOAD DATA 加速请显式 `AllowLoadLocalInfile=true`，按操作启用见 S03。
 - **LOAD DATA 权限保持显式（S03）**：`MySqlBulkCopy` 无按操作的本地文件开关（`AllowLocalInfile` 只在建连接时生效），"按操作启用"需临时连接并放弃事务绑定，不采纳。策略确定：默认连接串走多值 INSERT，需要 LOAD DATA 加速时显式开启；驱动 API 面由 `BulkCopyApiSurfaceTests` 机械锁定（未来新增开关即红，届时改为按操作启用），默认连接串的多值回退由 MySQL 真库用例验证。
+- **原始 SQL 标脏精确化（S04）**：`QueryAsync`/`QueryStructsAsync`/`ScalarAsync`/`ExecuteAsync`/`QueryMultipleAsync`/`CompiledQuery`/`QueryPipeline` 的原始 SQL 入口按语句首关键字分类（`RawSqlClassifier`）：明确只读的语句（`SELECT`/`VALUES`/`SHOW`/`EXPLAIN`/只读 `WITH` 且无多语句）不再置连接态脏标记，写入、DDL、会话命令（`SET`/`PRAGMA` 等）、多语句与无法判定一律置脏（保守面）。效果：只读原始 SQL 不再让下一次池化租出多付一次复位往返。对抗面覆盖注释前缀、CTE 主语句判定与多语句，编译计划在构造期分类一次。
 
 ### 优化
 

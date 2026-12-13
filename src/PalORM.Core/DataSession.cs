@@ -2133,9 +2133,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 标记为"下次会话初始化需复位"（SQLite 实现只重设 foreign_keys；网络驱动默认 no-op）。
     /// 2026-10-22 终审 P1-8：会话层同时置脏标记，池化租出时对 PG/MySQL 执行方言复位。
     /// <para><paramref name="connection"/> 为实际执行原始 SQL 的连接（读路由/并行读场景可能不是
-    /// 主连接）；省略时使用主连接。</para></summary>
-    internal void MarkConnectionStateUnknownForRawSql(DbConnection? connection = null)
+    /// 主连接）；省略时使用主连接。</para>
+    /// <para><b>S04（2026-12-12 全量重读审计缺陷 4）</b>：<paramref name="sql"/> 给定时按语句
+    /// 首关键字分类——明确只读的原始 SQL 不置脏（原实现无条件置脏，只读语句也让下一次池化
+    /// 租出多付一次复位往返）；无法判定一律置脏（见 <see cref="RawSqlClassifier"/>）。
+    /// 省略 <paramref name="sql"/> 保留无条件置脏语义（Raw 片段、迁移 DDL 等调用点）。</para></summary>
+    internal void MarkConnectionStateUnknownForRawSql(DbConnection? connection = null, string? sql = null)
     {
+        if (sql is not null && !RawSqlClassifier.MayMutateConnectionState(sql)) return;
         Volatile.Write(ref _connectionStateMayBeDirty, 1);
         TProvider.MarkConnectionStateUnknown(connection ?? _conn);
     }

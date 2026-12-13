@@ -1512,9 +1512,11 @@ public static class QueryBuilderExtensions
             connection = await builder.AcquireExecutionConnectionAsync(false, ct).ConfigureAwait(false);
             // 调用方提供的完整 SQL——可能含多语句/状态改写。走会话级标脏：PG/MySQL 的
             // Provider 钩子默认是空操作，只有会话标记能让池化租出路径复位连接态。
-            if (builder._session is { } session)
+            // S04：按语句首关键字分类——只读多结果集查询不置脏。
+            bool mutatesConnectionState = RawSqlClassifier.MayMutateConnectionState(sql.Format);
+            if (mutatesConnectionState && builder._session is { } session)
                 session.MarkRawSqlStateUnknown(connection);
-            else
+            else if (mutatesConnectionState)
                 builder._markStateUnknown?.Invoke(connection);
             command = connection.CreateCommand();
             command.Transaction = builder.GetActiveTransaction();
