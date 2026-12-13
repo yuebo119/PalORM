@@ -145,7 +145,11 @@ public sealed class PublicApiConventionTests
     /// MigrationLockTimeout。既有入口不可替代：前者的语义是「迁移 DDL 期间持库级命名锁」，
     /// 与 CommandTimeout（单命令上限）、ConnectionTimeout（建连上限）不同；后者是锁等待上限，
     /// 零值与无限值有独立语义（立即失败/无限等待），并入 CommandTimeout 会让迁移等待
-    /// 受执行超时配置牵制。</para></summary>
+    /// 受执行超时配置牵制。</para>
+    /// <para>2026-12-13 更新：DbOptions 9/33——S01 新增 ConnectionStringTuning（连接串调优
+    /// 显式清单）。既有入口不可替代：6 个个体字段（MaxPoolSize 等）只覆盖池参数与预编译，
+    /// 无法表达「显式给出布尔旋钮（AutoEnlist/Enlist/AllowLoadLocalInfile 等）」与三态语义；
+    /// 拆成 14 个独立可空属性会把同类入口碎片化到不可维护。</para></summary>
     [Test]
     public async Task EntryCountWithinBaseline()
     {
@@ -153,7 +157,7 @@ public sealed class PublicApiConventionTests
         {
             (typeof(DataSession<>), 68, 3),
             (typeof(QueryBuilder<>), 49, 1),
-            (typeof(DbOptions), 9, 32),
+            (typeof(DbOptions), 9, 33),
         };
         var overflows = new List<string>();
         foreach ((Type type, int maxMethods, int maxProperties) in baseline)

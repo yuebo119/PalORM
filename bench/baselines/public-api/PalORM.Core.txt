@@ -231,6 +231,7 @@ M:PalORM.CompiledQuery`2|ExecuteAsync<4>(T1, T2, T3, T4, System.Threading.Cancel
 M:PalORM.ComputedAttribute|.ctor(System.String)
 M:PalORM.ConcurrencyCheckAttribute|.ctor()
 M:PalORM.ConcurrencyConflictException|.ctor(System.String)
+M:PalORM.ConnectionStringTuning|.ctor()
 M:PalORM.ConverterAttribute|.ctor(System.Type)
 M:PalORM.CreateIndexSqlSet|.ctor(System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]])
 M:PalORM.CreateIndexSqlSet|Deconstruct(System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]&, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]&, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]&)|System.Void|instance
@@ -583,6 +584,20 @@ P:PalORM.CommandSqlSet|UpsertMySql|System.String
 P:PalORM.CommandSqlSet|UpsertReturning|System.String
 P:PalORM.CompiledQuery`2|Sql|System.String
 P:PalORM.ComputedAttribute|Expression|System.String
+P:PalORM.ConnectionStringTuning|AllowLoadLocalInfile|System.Nullable`1[[System.Boolean, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|AutoEnlist|System.Nullable`1[[System.Boolean, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|BufferSize|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|CancellationTimeoutSeconds|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|ConnectionReset|System.Nullable`1[[System.Boolean, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|Enlist|System.Nullable`1[[System.Boolean, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|MaxPoolSize|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|MinPoolSize|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|NoResetOnClose|System.Nullable`1[[System.Boolean, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|PoolIdleTimeoutSeconds|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|PoolLifetimeMinutes|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|PrepareCacheSize|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|PrepareThreshold|System.Nullable`1[[System.Int32, System.Private.CoreLib]]
+P:PalORM.ConnectionStringTuning|ServerRedirectionPreferred|System.Nullable`1[[System.Boolean, System.Private.CoreLib]]
 P:PalORM.ConverterAttribute|ConverterType|System.Type
 P:PalORM.CreateIndexSqlSet|MySql|System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]
 P:PalORM.CreateIndexSqlSet|PostgreSql|System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]
@@ -599,6 +614,7 @@ P:PalORM.DbOptions|CircuitBreakerScope|PalORM.CircuitBreakerScope
 P:PalORM.DbOptions|CircuitBreakerThreshold|System.Int32
 P:PalORM.DbOptions|CommandInterceptors|System.Collections.Generic.IReadOnlyList`1[[PalORM.ICommandInterceptor, PalORM.Core]]
 P:PalORM.DbOptions|CommandTimeout|System.TimeSpan
+P:PalORM.DbOptions|ConnectionStringTuning|PalORM.ConnectionStringTuning
 P:PalORM.DbOptions|ConnectionString|System.String
 P:PalORM.DbOptions|ConnectionTimeout|System.TimeSpan
 P:PalORM.DbOptions|EnableCommandMetrics|System.Boolean
@@ -755,6 +771,7 @@ T:PalORM.CompiledQuery`2|base=System.Object
 T:PalORM.ComputedAttribute|base=System.Attribute
 T:PalORM.ConcurrencyCheckAttribute|base=System.Attribute
 T:PalORM.ConcurrencyConflictException|base=PalORM.PalORMException
+T:PalORM.ConnectionStringTuning|base=System.Object
 T:PalORM.ConverterAttribute|base=System.Attribute
 T:PalORM.CreateIndexSqlSet|base=System.ValueType
 T:PalORM.CreateTableSqlSet|base=System.ValueType

@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Diagnostics;
 using Npgsql;
+using Microsoft.Extensions.Logging;
 using NpgsqlTypes;
 
 namespace PalORM.PostgreSql;
@@ -174,6 +175,60 @@ public sealed class PostgreSqlProvider : IDbProvider
     private static string RewriteConnectionString(string connectionString, DbOptions options)
     {
         var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        // S01（2026-12-12 全量重读审计缺陷 2）：改写清单收集（仅配置 LoggerFactory 时分配），
+        // 首次建连打印一次（按连接串指纹去重）。
+        List<string>? changes = options.LoggerFactory is null ? null : [];
+        // S01：显式清单优先——非 null 的旋钮直接写入，覆盖连接串内嵌值与下方推荐策略。
+        var tuning = options.ConnectionStringTuning;
+        if (tuning is not null)
+        {
+            if (tuning.MaxPoolSize is { } maxPool)
+            {
+                builder.MaxPoolSize = maxPool;
+                changes?.Add($"Maximum Pool Size={maxPool}");
+            }
+            if (tuning.MinPoolSize is { } minPool)
+            {
+                builder.MinPoolSize = minPool;
+                changes?.Add($"Minimum Pool Size={minPool}");
+            }
+            if (tuning.PoolIdleTimeoutSeconds is { } idle)
+            {
+                builder.ConnectionIdleLifetime = idle;
+                changes?.Add($"Connection Idle Lifetime={idle}");
+            }
+            if (tuning.PoolLifetimeMinutes is { } lifetime)
+            {
+                builder.ConnectionLifetime = checked(lifetime * 60);
+                changes?.Add($"Connection Lifetime={lifetime * 60}s");
+            }
+            if (tuning.PrepareCacheSize is { } prepareCache)
+            {
+                builder.MaxAutoPrepare = prepareCache;
+                changes?.Add($"Max Auto Prepare={prepareCache}");
+            }
+            if (tuning.PrepareThreshold is { } prepareThreshold)
+            {
+                builder.AutoPrepareMinUsages = prepareThreshold;
+                changes?.Add($"Auto Prepare Min Usages={prepareThreshold}");
+            }
+            if (tuning.BufferSize is { } buffer)
+            {
+                builder.ReadBufferSize = buffer;
+                builder.WriteBufferSize = buffer;
+                changes?.Add($"Read/Write Buffer Size={buffer}");
+            }
+            if (tuning.NoResetOnClose is { } noReset)
+            {
+                builder.NoResetOnClose = noReset;
+                changes?.Add($"No Reset On Close={noReset}");
+            }
+            if (tuning.Enlist is { } enlist)
+            {
+                builder.Enlist = enlist;
+                changes?.Add($"Enlist={enlist}");
+            }
+        }
         // ITM-612：池参数遵循下方系列的"仅默认时覆盖"策略——原对象初始化器在连接串解析后
         // 无条件覆盖，连接串内嵌 "Max Pool Size=500" 被静默改写为 DbOptions 默认值。
         // Npgsql 10 实测默认值：MaxPoolSize=100 / ConnectionIdleLifetime=300 / ConnectionLifetime=3600
@@ -184,47 +239,96 @@ public sealed class PostgreSqlProvider : IDbProvider
         // 仍能识别"未设置"）。键名经 Npgsql 10.0.3 探针实测（注意规范键是 "Maximum Pool Size"，
         // 不是 "Max Pool Size"——写错会静默失效）。
         if (!HasExplicitKey(builder, "Maximum Pool Size") && builder.MaxPoolSize == 100)
+        {
             builder.MaxPoolSize = options.MaxPoolSize;
+            changes?.Add($"Maximum Pool Size={options.MaxPoolSize}");
+        }
         // C4（v5.6.0）：空闲保留下限——0 = 不覆盖（Npgsql 默认 0）。>0 时空闲修剪
         // （ConnectionIdleLifetime 到期）至少保留这么多条连接，避免稀疏流量清池后
         // 突发查询重建物理连接（远程建连实测 ~8.5 ms/条）。
         if (options.MinPoolSize > 0 && !HasExplicitKey(builder, "Minimum Pool Size") && builder.MinPoolSize == 0)
+        {
             builder.MinPoolSize = options.MinPoolSize;
+            changes?.Add($"Minimum Pool Size={options.MinPoolSize}");
+        }
         // v5.6：0 = 不覆盖（保留 Npgsql 默认 300 秒）——原默认 30 秒把驱动的空闲超时砍到 1/10，
         // 间隔超过 30 秒的首次查询须重建物理连接（跨网段实测多付 13.2 ms）。
         if (options.PoolIdleTimeoutSeconds > 0 && !HasExplicitKey(builder, "Connection Idle Lifetime")
             && builder.ConnectionIdleLifetime == 300)
         {
             builder.ConnectionIdleLifetime = options.PoolIdleTimeoutSeconds;
+            changes?.Add($"Connection Idle Lifetime={options.PoolIdleTimeoutSeconds}");
         }
         if (!HasExplicitKey(builder, "Connection Lifetime") && builder.ConnectionLifetime == 3600)
+        {
             builder.ConnectionLifetime = checked(options.PoolLifetimeMinutes * 60);
+            changes?.Add($"Connection Lifetime={options.PoolLifetimeMinutes * 60}s");
+        }
 
         // v5.0 阶段 3.1：仅当属性当前值等于 ADO.NET 默认值（且连接串未显式给出该键）时覆盖为调优推荐值。
         // Npgsql 默认值（已通过 ConnectionStringBuilder 属性默认核实）：MaxAutoPrepare=0，
         // AutoPrepareMinUsages=5，NoResetOnClose=false，ReadBufferSize/WriteBufferSize=8192，Enlist=true。
         if (!HasExplicitKey(builder, "Max Auto Prepare") && builder.MaxAutoPrepare == 0)
+        {
             builder.MaxAutoPrepare = options.PrepareCacheSize;
+            changes?.Add($"Max Auto Prepare={options.PrepareCacheSize}");
+        }
         if (!HasExplicitKey(builder, "Auto Prepare Min Usages") && builder.AutoPrepareMinUsages == 5)
+        {
             builder.AutoPrepareMinUsages = options.PrepareThreshold;
+            changes?.Add($"Auto Prepare Min Usages={options.PrepareThreshold}");
+        }
         // ITM-652(r4) 登记：NoResetOnClose=true 使归池连接跳过 DISCARD ALL——经 raw SQL
         // 的 SET/临时表/会话状态会泄漏给下一个池租客（吞吐收益的既定取舍）。需要会话
         // 状态隔离的场景请用独立连接（连接串 Max Pool Size=1）或显式 DISCARD。
         if (!HasExplicitKey(builder, "No Reset On Close") && !builder.NoResetOnClose)
+        {
             builder.NoResetOnClose = true;
+            changes?.Add("No Reset On Close=True");
+        }
         if (!HasExplicitKey(builder, "Read Buffer Size") && builder.ReadBufferSize == 8192)
+        {
             builder.ReadBufferSize = 16384;
+            changes?.Add("Read Buffer Size=16384");
+        }
         if (!HasExplicitKey(builder, "Write Buffer Size") && builder.WriteBufferSize == 8192)
+        {
             builder.WriteBufferSize = 16384;
+            changes?.Add("Write Buffer Size=16384");
+        }
         // ITM-643(r4) 登记：显式 Enlist=true 与默认 true 此前不可区分（同 ADR-G 的
         // AllowLoadLocalInfile 形态）——依赖 TransactionScope 的用户被静默脱离环境事务。
         // PROV-001（2026-09-23）：ContainsKey 现已可区分（键集只含显式出现的键），显式
         // Enlist=true 不再被改写。缓解措施仍适用：环境事务场景请用 BeginTransaction 显式事务。
         if (!HasExplicitKey(builder, "Enlist") && builder.Enlist)
+        {
             builder.Enlist = false;
+            changes?.Add("Enlist=False");
+        }
 
-        return builder.ConnectionString;
+        string rewritten = builder.ConnectionString;
+        LogTuningOnce(options, connectionString, changes);
+        return rewritten;
     }
+
+    /// <summary>S01：实际改写的旋钮清单打印一次（按连接串指纹去重，上限 256 与改写缓存同纪律；
+    /// 只在配置 LoggerFactory 且确有改写时发生）。</summary>
+    private static void LogTuningOnce(DbOptions options, string connectionString, List<string>? changes)
+    {
+        if (changes is not { Count: > 0 } || options.LoggerFactory is null) return;
+        ulong fingerprint = ConnectionStringFingerprint.Compute(connectionString);
+        if (TuningLogged.Count >= 256) TuningLogged.Clear();
+        if (!TuningLogged.TryAdd(fingerprint, 0)) return;
+        LogTuningApplied(
+            options.LoggerFactory.CreateLogger("PalORM.PostgreSqlProvider"),
+            string.Join("; ", changes), null);
+    }
+
+    private static readonly Action<ILogger, string, Exception?> LogTuningApplied =
+        LoggerMessage.Define<string>(LogLevel.Information, new EventId(1, "ConnectionStringTuning"),
+            "PostgreSQL connection string tuning applied: {Changes}");
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, byte> TuningLogged = new();
 
     /// <summary>连接串是否显式给出某键（PROV-001，2026-09-23）。
     /// <b>不能用</b> <c>NpgsqlConnectionStringBuilder.ContainsKey</c>——Npgsql 10.0.3 实测对

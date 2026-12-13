@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using MySqlConnector;
+using Microsoft.Extensions.Logging;
 
 namespace PalORM.MySql;
 
@@ -158,6 +159,61 @@ public sealed class MySqlProvider : IDbProvider
     private static string RewriteConnectionString(string connectionString, DbOptions options)
     {
         var builder = new MySqlConnectionStringBuilder(connectionString);
+        // S01（2026-12-12 全量重读审计缺陷 2）：改写清单收集（仅配置 LoggerFactory 时分配），
+        // 首次建连打印一次（按连接串指纹去重）。
+        List<string>? changes = options.LoggerFactory is null ? null : [];
+        // S01：显式清单优先——非 null 的旋钮直接写入，覆盖连接串内嵌值与下方推荐策略。
+        var tuning = options.ConnectionStringTuning;
+        if (tuning is not null)
+        {
+            if (tuning.MaxPoolSize is { } maxPool)
+            {
+                builder.MaximumPoolSize = checked((uint)maxPool);
+                changes?.Add($"Maximum Pool Size={maxPool}");
+            }
+            if (tuning.MinPoolSize is { } minPool)
+            {
+                builder.MinimumPoolSize = checked((uint)minPool);
+                changes?.Add($"Minimum Pool Size={minPool}");
+            }
+            if (tuning.PoolIdleTimeoutSeconds is { } idle)
+            {
+                builder.ConnectionIdleTimeout = checked((uint)idle);
+                changes?.Add($"Connection Idle Timeout={idle}");
+            }
+            if (tuning.PoolLifetimeMinutes is { } lifetime)
+            {
+                builder.ConnectionLifeTime = checked((uint)(lifetime * 60));
+                changes?.Add($"Connection Lifetime={lifetime * 60}s");
+            }
+            if (tuning.CancellationTimeoutSeconds is { } cancel)
+            {
+                builder.CancellationTimeout = cancel;
+                changes?.Add($"Cancellation Timeout={cancel}");
+            }
+            if (tuning.AutoEnlist is { } autoEnlist)
+            {
+                builder.AutoEnlist = autoEnlist;
+                changes?.Add($"Auto Enlist={autoEnlist}");
+            }
+            if (tuning.ConnectionReset is { } reset)
+            {
+                builder.ConnectionReset = reset;
+                changes?.Add($"Connection Reset={reset}");
+            }
+            if (tuning.AllowLoadLocalInfile is { } localInfile)
+            {
+                builder.AllowLoadLocalInfile = localInfile;
+                changes?.Add($"Allow Load Local Infile={localInfile}");
+            }
+            if (tuning.ServerRedirectionPreferred is { } redirect)
+            {
+                builder.ServerRedirectionMode = redirect
+                    ? MySqlServerRedirectionMode.Preferred
+                    : MySqlServerRedirectionMode.Disabled;
+                changes?.Add($"Server Redirection Mode={(redirect ? "Preferred" : "Disabled")}");
+            }
+        }
         // ITM-612：池参数遵循下方系列的"仅默认时覆盖"策略——原对象初始化器在连接串解析后
         // 无条件覆盖，连接串内嵌池参数被静默改写为 DbOptions 默认值。
         // MySqlConnector 默认：MaximumPoolSize=100 / ConnectionIdleTimeout=180 / ConnectionLifeTime=0。
@@ -166,20 +222,30 @@ public sealed class MySqlProvider : IDbProvider
         // 两条件同时保留：ContainsKey 管用户意图，值比对管驱动默认值漂移。键名经 MySqlConnector
         // 2.6.2 探针实测。
         if (!HasExplicitKey(builder, "Maximum Pool Size") && builder.MaximumPoolSize == 100)
+        {
             builder.MaximumPoolSize = checked((uint)options.MaxPoolSize);
+            changes?.Add($"Maximum Pool Size={options.MaxPoolSize}");
+        }
         // C4（v5.6.0）：空闲保留下限——0 = 不覆盖（MySqlConnector 默认 0）。>0 时
         // ConnectionIdleTimeout 到期修剪至少保留这么多条（官方 XML 文档语义），
         // 避免稀疏流量清池后突发查询重建物理连接。uint 池参数 checked 转换。
         if (options.MinPoolSize > 0 && !HasExplicitKey(builder, "Minimum Pool Size") && builder.MinimumPoolSize == 0)
+        {
             builder.MinimumPoolSize = checked((uint)options.MinPoolSize);
+            changes?.Add($"Minimum Pool Size={options.MinPoolSize}");
+        }
         // v5.6：0 = 不覆盖（保留 MySqlConnector 默认 180 秒）——理由同 PostgreSqlProvider。
         if (options.PoolIdleTimeoutSeconds > 0 && !HasExplicitKey(builder, "Connection Idle Timeout")
             && builder.ConnectionIdleTimeout == 180)
         {
             builder.ConnectionIdleTimeout = checked((uint)options.PoolIdleTimeoutSeconds);
+            changes?.Add($"Connection Idle Timeout={options.PoolIdleTimeoutSeconds}");
         }
         if (!HasExplicitKey(builder, "Connection Lifetime") && builder.ConnectionLifeTime == 0)
+        {
             builder.ConnectionLifeTime = checked((uint)(options.PoolLifetimeMinutes * 60));
+            changes?.Add($"Connection Lifetime={options.PoolLifetimeMinutes * 60}s");
+        }
 
         // v5.0 阶段 3.2：仅当属性当前值等于 ADO.NET 默认值（且连接串未显式给出该键）时覆盖为调优推荐值。
         // MySqlConnector 默认值：AutoEnlist=true，ConnectionReset=true，UseCompression=false，
@@ -187,14 +253,23 @@ public sealed class MySqlProvider : IDbProvider
         // ITM-643(r4)：显式 AutoEnlist=true 此前与默认不可区分（环境事务静默脱离）；
         // PROV-001 起 ContainsKey 可区分，显式值不再被改写。
         if (!HasExplicitKey(builder, "Auto Enlist") && builder.AutoEnlist)
+        {
             builder.AutoEnlist = false;
+            changes?.Add("Auto Enlist=False");
+        }
         if (!HasExplicitKey(builder, "Connection Reset") && builder.ConnectionReset)
+        {
             builder.ConnectionReset = false;
+            changes?.Add("Connection Reset=False");
+        }
         // ITM-730(r20) 订正：UseCompression 不在此赋值。本方法签名只接收 connectionString，
         // 无从区分"用户显式 true"与"部署环境注入"——原注释"显式固定防注入"无法实现（假承诺）。
         // 当前行为 = 不干预（用户设置优先），如需强制策略请在传入前构造连接串。
         if (!HasExplicitKey(builder, "Cancellation Timeout") && builder.CancellationTimeout == 2)
+        {
             builder.CancellationTimeout = 5;
+            changes?.Add("Cancellation Timeout=5");
+        }
         // AllowLoadLocalInfile: 未设置时 false→true（v5.0 阶段 4.2 MySqlBulkCopy 前提）。
         // ITM-612/EVAL-1：驱动默认 false 出于安全考虑（恶意/被攻陷服务端可借 LOAD DATA LOCAL
         // 读取客户端本地文件）。PalORM 只在用户未表态时提升，否则 BulkCopy 永远不可用。
@@ -206,15 +281,40 @@ public sealed class MySqlProvider : IDbProvider
         // Disabled 或 BulkCopy 抛错后回退多值 INSERT（BulkInsertAsync 的 fallback 分支），
         // 安全加固意图生效，代价是该连接失去 LOAD DATA 加速。
         if (!HasExplicitKey(builder, "Allow Load Local Infile") && !builder.AllowLoadLocalInfile)
+        {
             builder.AllowLoadLocalInfile = true;
+            changes?.Add("Allow Load Local Infile=True");
+        }
         if (!HasExplicitKey(builder, "Server Redirection Mode")
             && builder.ServerRedirectionMode == MySqlServerRedirectionMode.Disabled)
         {
             builder.ServerRedirectionMode = MySqlServerRedirectionMode.Preferred;
+            changes?.Add("Server Redirection Mode=Preferred");
         }
 
-        return builder.ConnectionString;
+        string rewritten = builder.ConnectionString;
+        LogTuningOnce(options, connectionString, changes);
+        return rewritten;
     }
+
+    /// <summary>S01：实际改写的旋钮清单打印一次（按连接串指纹去重，上限 256 与改写缓存同纪律；
+    /// 只在配置 LoggerFactory 且确有改写时发生）。</summary>
+    private static void LogTuningOnce(DbOptions options, string connectionString, List<string>? changes)
+    {
+        if (changes is not { Count: > 0 } || options.LoggerFactory is null) return;
+        ulong fingerprint = ConnectionStringFingerprint.Compute(connectionString);
+        if (TuningLogged.Count >= 256) TuningLogged.Clear();
+        if (!TuningLogged.TryAdd(fingerprint, 0)) return;
+        LogTuningApplied(
+            options.LoggerFactory.CreateLogger("PalORM.MySqlProvider"),
+            string.Join("; ", changes), null);
+    }
+
+    private static readonly Action<ILogger, string, Exception?> LogTuningApplied =
+        LoggerMessage.Define<string>(LogLevel.Information, new EventId(1, "ConnectionStringTuning"),
+            "MySQL connection string tuning applied: {Changes}");
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, byte> TuningLogged = new();
 
     /// <summary>连接串是否显式给出某键（PROV-001，2026-09-23）。
     /// <b>不用</b> <c>ContainsKey</c>：MySqlConnector 2.6.2 的 ContainsKey 实测行为正确
