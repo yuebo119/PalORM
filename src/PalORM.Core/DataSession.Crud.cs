@@ -1592,48 +1592,13 @@ public sealed partial class DataSession<TProvider>
                     ct).ConfigureAwait(false);
             }
 
-            // v5.4 弹性接入：按主键查询为无事务只读路径时经会话弹性策略（重试/熔断）。
-            // C10/C12（2026-10-12 审读重开落地）：直通分支免闭包直调（A2/ExecuteReadScalarAsync
-            // 同型）——闭包捕获 + 异步状态机是每读固定成本，直通时弹性语义本就不参与，包装纯属
-            // 浪费；非直通分支才构造捕获委托（重试需要）。
-            // S3：成功路径零弹性。无事务且会话尚未配置/物化弹性时，首次尝试直接执行；
-            // 只有失败才物化执行器并续跑剩余重试。会话级熔断器从 Closed 起步，首次失败前
-            // 无需 Enter 检查；进程级熔断与总预算仍走执行器（必须先查共享开闸状态/总预算）。
-            if (activeTransaction is not null || !ResilienceConfigured)
-            {
-                return await GetByKeyCoreAsync<T>(info, activeTransaction, key, ct).ConfigureAwait(false);
-            }
-            if (DirectFirstReadAllowed)
-            {
-                try
-                {
-                    return await GetByKeyCoreAsync<T>(info, activeTransaction, key, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested && TProvider.IsTransient(ex))
-                {
-                    ResilienceExecutor executor = Resilience;
-                    if (_options.MaxRetries > 0)
-                    {
-                        return await executor.ExecuteAfterFirstFailureAsync(
-                            static (state, token) => state.Session.GetByKeyCoreAsync<T>(
-                                state.Info, state.Tx, state.Key, token).AsTask(),
-                            (Session: this, Info: info, Tx: activeTransaction, Key: key),
-                            ct).ConfigureAwait(false);
-                    }
-                    executor.RecordDirectFailure(ex);
-                    throw;
-                }
-            }
-            ResilienceExecutor getByKeyExecutor = Resilience;
-            if (getByKeyExecutor.IsPassThrough)
-            {
-                return await GetByKeyCoreAsync<T>(info, activeTransaction, key, ct).ConfigureAwait(false);
-            }
-            // R4-λ:static lambda + 值元组状态,闭包归零
-            return await getByKeyExecutor.ExecuteAsync(
-                static (state, token) => state.Session.GetByKeyCoreAsync<T>(state.Info, state.Tx, state.Key, token).AsTask(),
+            // B05：四处读入口的弹性编排合为 ExecuteReadWithResilienceAsync 单点
+            //（首发直路 / IsPassThrough 直通 / 瞬时失败续跑语义逐位不变）。
+            return await ExecuteReadWithResilienceAsync(
+                static (state, token) => state.Session.GetByKeyCoreAsync<T>(
+                    state.Info, state.Tx, state.Key, token).AsTask(),
                 (Session: this, Info: info, Tx: activeTransaction, Key: key),
-                ct).ConfigureAwait(false);
+                activeTransaction, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1769,43 +1734,12 @@ public sealed partial class DataSession<TProvider>
             EntityRuntimeInfo info = GetEntityInfo<T>();
             DbTransaction? activeTransaction = GetActiveTransaction();
 
-            // S3：成功路径零弹性（同 GetByKeyEntryAsync）：无事务且未物化弹性时首次直接执行，
-            // 失败后才进入执行器续跑剩余重试。进程级熔断/总预算仍走执行器。
-            if (activeTransaction is not null || !ResilienceConfigured)
-            {
-                return await GetAllCoreAsync<T>(info, activeTransaction, ct).ConfigureAwait(false);
-            }
-            if (DirectFirstReadAllowed)
-            {
-                try
-                {
-                    return await GetAllCoreAsync<T>(info, activeTransaction, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested && TProvider.IsTransient(ex))
-                {
-                    ResilienceExecutor executor = Resilience;
-                    if (_options.MaxRetries > 0)
-                    {
-                        return await executor.ExecuteAfterFirstFailureAsync(
-                            static (state, token) => state.Session.GetAllCoreAsync<T>(
-                                state.Info, state.Tx, token).AsTask(),
-                            (Session: this, Info: info, Tx: activeTransaction),
-                            ct).ConfigureAwait(false);
-                    }
-                    executor.RecordDirectFailure(ex);
-                    throw;
-                }
-            }
-            ResilienceExecutor getAllExecutor = Resilience;
-            if (getAllExecutor.IsPassThrough)
-            {
-                return await GetAllCoreAsync<T>(info, activeTransaction, ct).ConfigureAwait(false);
-            }
-            // R4-λ:static lambda + 值元组状态,闭包归零
-            return await getAllExecutor.ExecuteAsync(
-                static (state, token) => state.Session.GetAllCoreAsync<T>(state.Info, state.Tx, token).AsTask(),
+            // B05：与 GetByKey / GetByKeyMany / 聚合标量共用弹性编排单点。
+            return await ExecuteReadWithResilienceAsync(
+                static (state, token) => state.Session.GetAllCoreAsync<T>(
+                    state.Info, state.Tx, token).AsTask(),
                 (Session: this, Info: info, Tx: activeTransaction),
-                ct).ConfigureAwait(false);
+                activeTransaction, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -2200,17 +2134,17 @@ public sealed partial class DataSession<TProvider>
         return combined;
     }
 
-    /// <summary>只读多行查询的弹性编排（P-opt-2，2026-12-04：GetByKeyMany 对象/类型化两族共用）——
-    /// 成功路径零弹性：无事务且未配置弹性时 core 直调；首次失败后才物化执行器续跑剩余重试。
-    /// <para>编排语义与 <see cref="GetByKeyManyEntryAsync{T}"/> 原内联实现逐位一致（含
-    /// <see cref="DataSession{TProvider}.DirectFirstReadAllowed"/> 首发直路与 IsPassThrough 直通）；
-    /// 抽出的目的：让类型化（零装箱）路径与对象路径共用同一份弹性语义，而不必为保住
-    /// 弹性而整段回退对象重载（原 `!ResilienceConfigured` 门控，默认配置下 typed 快路径恒失效）。</para>
-    /// <para>core 必须可重放（只读、每次尝试重建命令/连接），与既有弹性执行器的幂等契约一致。</para></summary>
-    private async ValueTask<List<T>> ExecuteReadWithResilienceAsync<TState, T>(
-        Func<TState, CancellationToken, Task<List<T>>> core, TState state,
-        DbTransaction? activeTransaction, CancellationToken ct)
-        where T : class, new()
+    /// <summary>读路径弹性编排单点（B05，2026-12-12 缺陷 S7）：GetByKey / GetAll /
+    /// GetByKeyMany（对象与类型化两族）/ 聚合标量四处同构的「无事务直调 → 首发直路 +
+    /// 瞬时失败续跑 → 执行器」收敛为本泛型执行体；core 为静态 lambda + 值元组状态，零闭包。
+    /// <para>编排语义与既有内联实现逐位一致（含 <see cref="DirectFirstReadAllowed"/> 首发直路、
+    /// <c>IsPassThrough</c> 直通与 <c>ExecuteAfterFirstFailureAsync</c> 续跑）。</para>
+    /// <para><paramref name="unwrapTimeout"/> 供聚合标量入口使用：直调路径不进执行器时超时
+    /// 由驱动包在自身异常里（D4/Q04），这里做与执行器出口相同的解包。</para>
+    /// <para>core 必须可重放（只读、每次尝试重建命令/连接），与弹性执行器的幂等契约一致。</para></summary>
+    private async ValueTask<TResult> ExecuteReadWithResilienceAsync<TState, TResult>(
+        Func<TState, CancellationToken, Task<TResult>> core, TState state,
+        DbTransaction? activeTransaction, CancellationToken ct, bool unwrapTimeout = false)
     {
         if (activeTransaction is not null || !ResilienceConfigured)
             return await core(state, ct).ConfigureAwait(false);
@@ -2227,6 +2161,11 @@ public sealed partial class DataSession<TProvider>
                     return await executor.ExecuteAfterFirstFailureAsync(core, state, ct).ConfigureAwait(false);
                 executor.RecordDirectFailure(ex);
                 throw;
+            }
+            catch (Exception ex) when (unwrapTimeout
+                && CommandTimeoutNormalizer.UnwrapDriverTimeout(ex) is { } unwrapped)
+            {
+                throw unwrapped;
             }
         }
         ResilienceExecutor fallback = Resilience;

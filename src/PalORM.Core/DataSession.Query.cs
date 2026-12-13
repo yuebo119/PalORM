@@ -354,47 +354,15 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    private async ValueTask<object?> ExecuteReadScalarCoreAsync(DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
-    {
-        if (activeTransaction is not null || !ResilienceConfigured)
-            return await ExecuteScalarWithPoisonAsync(command, CommandKind.Aggregate, ct).ConfigureAwait(false);
-        if (DirectFirstReadAllowed)
-        {
-            try
-            {
-                return await ExecuteScalarWithPoisonAsync(command, CommandKind.Aggregate, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested && TProvider.IsTransient(ex))
-            {
-                ResilienceExecutor executor = Resilience;
-                if (_options.MaxRetries > 0)
-                {
-                    return await executor.ExecuteAfterFirstFailureAsync(
-                        (cmd, token) => ExecuteScalarWithPoisonAsync(cmd, CommandKind.Aggregate, token).AsTask(),
-                        command,
-                        ct).ConfigureAwait(false);
-                }
-                executor.RecordDirectFailure(ex);
-                throw;
-            }
-            catch (Exception ex) when (CommandTimeoutNormalizer.UnwrapDriverTimeout(ex) is { } unwrapped)
-            {
-                // 直调路径不进执行器时，超时由驱动包在自身异常里；这里做与执行器出口相同的解包，
-                // 使调用方按超时类型捕获能覆盖弹性路径与直通路径两种情形（D4）。
-                // Q04：统一到 UnwrapDriverTimeout（带 PalORM.InfrastructureTimeout 标记，
-                // 且与 F05 同口径只解包 DbException 内层超时）。
-                throw unwrapped;
-            }
-        }
-        ResilienceExecutor fallback = Resilience;
-        if (fallback.IsPassThrough)
-            return await ExecuteScalarWithPoisonAsync(command, CommandKind.Aggregate, ct).ConfigureAwait(false);
-        // R4-λ:static lambda + 命令状态,闭包归零(原捕获 command 的 display class ~56B/读)
-        return await fallback.ExecuteAsync(
-            (cmd, token) => ExecuteScalarWithPoisonAsync(cmd, CommandKind.Aggregate, token).AsTask(),
-            command,
-            ct).ConfigureAwait(false);
-    }
+    private async ValueTask<object?> ExecuteReadScalarCoreAsync(
+        DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
+        // B05：与 GetByKey / GetAll / GetByKeyMany 共用弹性编排单点；直调路径的驱动超时
+        // 解包（D4/Q04）由 unwrapTimeout 注入，执行器路径仍由执行器出口解包。
+        => await ExecuteReadWithResilienceAsync(
+            static (state, token) => state.Session.ExecuteScalarWithPoisonAsync(
+                state.Command, CommandKind.Aggregate, token).AsTask(),
+            (Session: this, Command: command),
+            activeTransaction, ct, unwrapTimeout: true).ConfigureAwait(false);
 
     /// <summary>标量值到 CLR 类型的归一转换——解包可空泛型后统一走 Convert.ChangeType。
     /// ITM-533：InvariantCulture 避免线程区域性影响数值/日期解析。
