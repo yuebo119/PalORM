@@ -643,6 +643,10 @@ public sealed partial class DataSession<TProvider>
     {
         if (transactional)
         {
+            // S11（2026-12-12 缺陷 22）：SQLite 迁移事务显式要求 Serializable——Microsoft.Data.Sqlite
+            // 对非 deferred 事务把 Serializable 映射为 BEGIN IMMEDIATE（deferred 缺省 false），
+            // 事务开始即取写锁，多进程/多连接并发迁移在 busy_timeout=5000 内等待而非在首条 DDL
+            // 才升级锁（deferred 升级失败需整事务重试）。PG 传 null 保持会话隔离级别。
             await RunInTransactionScopeAsync(
                 operation.Owner,
                 async (transaction, token) =>
@@ -656,7 +660,8 @@ public sealed partial class DataSession<TProvider>
                 ct,
                 // 迁移 DDL 不翻译唯一冲突：并发建表的确认冲突由 IsDuplicateSchemaObject 兜底
                 //（IF NOT EXISTS 家族），翻译成 PalORM 异常会让该 catch-when 失配、并发迁移报红。
-                translateUniqueViolation: false).ConfigureAwait(false);
+                translateUniqueViolation: false,
+                level: TProvider.Dialect == SqlDialect.Sqlite ? IsolationLevel.Serializable : null).ConfigureAwait(false);
             return;
         }
 

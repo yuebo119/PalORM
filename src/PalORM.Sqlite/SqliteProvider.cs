@@ -4,7 +4,12 @@ using Microsoft.Data.Sqlite;
 
 namespace PalORM.Sqlite;
 
-/// <summary>SQLite Provider —— Microsoft.Data.Sqlite 适配。</summary>
+/// <summary>SQLite Provider —— Microsoft.Data.Sqlite 适配。
+/// <para><b>S11（2026-12-12 缺陷 22）事务语义</b>：驱动 <c>BeginTransaction(level)</c> 的
+/// <c>deferred</c> 参数缺省 false，非 deferred 事务把 Serializable 映射 <c>BEGIN IMMEDIATE</c>
+/// ——事务开始即取写锁；<c>busy_timeout=5000</c> 由连接初始化 PRAGMA 统一设置（见
+/// <see cref="InitializeConnection"/>）。迁移路径据此显式传 Serializable，多进程/多连接
+/// 并发迁移在写锁上串行化，不依赖额外锁表。</para></summary>
 public sealed class SqliteProvider : IDbProvider
 {
     /// <summary>连接判死（2026-11-04，FLT-4；2026-11-09 FLT4-1 修正匹配式）：外部关闭连接后

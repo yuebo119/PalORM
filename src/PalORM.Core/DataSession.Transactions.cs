@@ -395,12 +395,13 @@ public sealed partial class DataSession<TProvider>
         object? operationOwner,
         Func<DbTransaction, CancellationToken, Task<T>> work,
         CancellationToken ct,
-        bool translateUniqueViolation = true)
+        bool translateUniqueViolation = true,
+        IsolationLevel? level = null)
     {
         DbTransaction? previousTransaction = GetActiveTransaction();
         DbTransaction transaction = previousTransaction
             ?? await BeginTransactionCoreAsync(
-                null, operationOwner, ct).ConfigureAwait(false);
+                level, operationOwner, ct).ConfigureAwait(false);
         bool ownsTransaction = previousTransaction is null;
         Exception? primaryException = null;
         // T1（v5.6.0）：同 WithTransaction——提交尝试标志区分提交失败与 work 失败
