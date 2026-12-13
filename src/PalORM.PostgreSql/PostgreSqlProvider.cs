@@ -298,13 +298,11 @@ public sealed class PostgreSqlProvider : IDbProvider
         }
         // ITM-643(r4) 登记：显式 Enlist=true 与默认 true 此前不可区分（同 ADR-G 的
         // AllowLoadLocalInfile 形态）——依赖 TransactionScope 的用户被静默脱离环境事务。
-        // PROV-001（2026-09-23）：ContainsKey 现已可区分（键集只含显式出现的键），显式
-        // Enlist=true 不再被改写。缓解措施仍适用：环境事务场景请用 BeginTransaction 显式事务。
-        if (!HasExplicitKey(builder, "Enlist") && builder.Enlist)
-        {
-            builder.Enlist = false;
-            changes?.Add("Enlist=False");
-        }
+        // PROV-001（2026-09-23）：ContainsKey 现已可区分（键集只含显式出现的键）。
+        // S02（2026-12-12 全量重读审计缺陷 2）：Enlist 默认不再翻转——环境事务语义保留
+        // 驱动默认 true；需要关闭时经 ConnectionStringTuning.Enlist=false 或连接串显式键。
+        // S02：Enlist 默认不再翻转（保留驱动默认 true）——改写点已移除，
+        // 显式关闭经 ConnectionStringTuning.Enlist 或连接串键。
 
         string rewritten = builder.ConnectionString;
         LogTuningOnce(options, connectionString, changes);

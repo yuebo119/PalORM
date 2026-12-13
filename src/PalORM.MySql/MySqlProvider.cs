@@ -92,14 +92,14 @@ public sealed class MySqlProvider : IDbProvider
     /// <summary>创建连接并把 <see cref="DbOptions"/> 池配置映射到 MySqlConnector 连接串:
     /// MaximumPoolSize / ConnectionIdleTimeout(秒)/ ConnectionLifeTime(分钟换算为秒);
     /// MySqlConnector 池参数为 uint,checked 转换防负值/溢出静默截断。
-    /// <para><b>v5.0 阶段 3.2 调优</b>：对每个调优参数，如果用户连接串里的值等于该参数的
-    /// ADO.NET 默认值（即用户未显式调优），则覆盖为推荐调优值：
-    /// AutoEnlist: true→false（跳过 TransactionScope 检查）；
-    /// ConnectionReset: true→false（跳过 COM_RESET_CONNECTION，归还池更快）；
-    /// UseCompression: 默认 false 不变（本类不写该参数——见下方 ITM-730 订正）；
+    /// <para><b>连接串调优（S02，2026-12-12 起）</b>：仅当连接串未显式给出该键且驱动仍是默认值
+    /// 时按推荐改写，且三个语义旋钮默认不翻转：
+    /// ConnectionReset: true→false（复位归入 PalORM 复位策略，保持改写）；
     /// CancellationTimeout: 2→5（软取消 5 秒后强制关闭，避免连接泄漏）；
-    /// AllowLoadLocalInfile: false→true（v5.0 阶段 4.2 MySqlBulkCopy 前提）；
-    /// ServerRedirectionMode: Disabled→Preferred（Azure MySQL 直连后端）。</para>
+    /// ServerRedirectionMode: Disabled→Preferred（Azure MySQL 直连后端）；
+    /// AutoEnlist / AllowLoadLocalInfile 保持驱动默认（环境事务与安全语义，需显式开启）；
+    /// UseCompression 不写（见下方 ITM-730 订正）。全部旋钮的显式清单见
+    /// <see cref="DbOptions.ConnectionStringTuning"/>。</para>
     /// <para><b>判断策略</b>：用"属性当前值 == ADO.NET 默认值"作为"用户未显式设置"的判据
     /// （同 PostgreSqlProvider，详见其注释）。
     /// <b>布尔旋钮边界（审计 PROV-011，PROV-001 起已可区分）</b>：AutoEnlist/ConnectionReset 等
@@ -250,13 +250,11 @@ public sealed class MySqlProvider : IDbProvider
         // v5.0 阶段 3.2：仅当属性当前值等于 ADO.NET 默认值（且连接串未显式给出该键）时覆盖为调优推荐值。
         // MySqlConnector 默认值：AutoEnlist=true，ConnectionReset=true，UseCompression=false，
         // CancellationTimeout=2，AllowLoadLocalInfile=false，ServerRedirectionMode=Disabled。
-        // ITM-643(r4)：显式 AutoEnlist=true 此前与默认不可区分（环境事务静默脱离）；
-        // PROV-001 起 ContainsKey 可区分，显式值不再被改写。
-        if (!HasExplicitKey(builder, "Auto Enlist") && builder.AutoEnlist)
-        {
-            builder.AutoEnlist = false;
-            changes?.Add("Auto Enlist=False");
-        }
+        // S02（2026-12-12 全量重读审计缺陷 1/2）：AutoEnlist 与 AllowLoadLocalInfile 默认不再翻转——
+        // 前者是环境事务语义（静默脱离 TransactionScope 的错误代价高于跳过检查的收益），后者是
+        // 安全语义（恶意/被攻陷服务端可借 LOAD DATA LOCAL 读取客户端文件）。需要时经
+        // ConnectionStringTuning（显式 true）或连接串显式键开启；LOAD DATA 的按操作启用见 S03。
+        // ConnectionReset 归入复位策略并保持改写（PalORM 另有会话级复位，见会话池注释）。
         if (!HasExplicitKey(builder, "Connection Reset") && builder.ConnectionReset)
         {
             builder.ConnectionReset = false;
@@ -270,21 +268,10 @@ public sealed class MySqlProvider : IDbProvider
             builder.CancellationTimeout = 5;
             changes?.Add("Cancellation Timeout=5");
         }
-        // AllowLoadLocalInfile: 未设置时 false→true（v5.0 阶段 4.2 MySqlBulkCopy 前提）。
-        // ITM-612/EVAL-1：驱动默认 false 出于安全考虑（恶意/被攻陷服务端可借 LOAD DATA LOCAL
-        // 读取客户端本地文件）。PalORM 只在用户未表态时提升，否则 BulkCopy 永远不可用。
-        // ITM-666：ADR-G（2026-08-15）登记攻击面并保留兜底通道。
-        // PROV-001（2026-09-23）：HasExplicitKey 已可区分"未设置"与"显式 false"（ADR-G 原前提
-        // "builder 层无法区分"被实测证伪）。
-        // ADR-G 修订（2026-11-24）：采纳"连接串显式意图优先"（ADR-G 决策 2 的落地）——
-        // 用户显式写 AllowLoadLocalInfile=false 时不再改写；此时 local_infile 探测仍会返回
-        // Disabled 或 BulkCopy 抛错后回退多值 INSERT（BulkInsertAsync 的 fallback 分支），
-        // 安全加固意图生效，代价是该连接失去 LOAD DATA 加速。
-        if (!HasExplicitKey(builder, "Allow Load Local Infile") && !builder.AllowLoadLocalInfile)
-        {
-            builder.AllowLoadLocalInfile = true;
-            changes?.Add("Allow Load Local Infile=True");
-        }
+        // AllowLoadLocalInfile: S02 起默认不翻转——驱动默认 false 保留（安全语义：恶意/被攻陷
+        // 服务端可借 LOAD DATA LOCAL 读取客户端本地文件）。需要 BulkCopy 加速时经
+        // ConnectionStringTuning.AllowLoadLocalInfile=true 或连接串显式键开启；
+        // 按操作启用（LOAD DATA 权限按需申请）见 S03。
         if (!HasExplicitKey(builder, "Server Redirection Mode")
             && builder.ServerRedirectionMode == MySqlServerRedirectionMode.Disabled)
         {

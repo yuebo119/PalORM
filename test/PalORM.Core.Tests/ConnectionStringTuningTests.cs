@@ -44,9 +44,12 @@ public sealed class ConnectionStringTuningTests
         using DbConnection conn = MySqlProvider.CreateConnection(cs, new DbOptions { ConnectionString = cs });
         var builder = new MySqlConnectionStringBuilder(conn.ConnectionString);
 
-        await Assert.That(builder.AutoEnlist).IsFalse()
-            .Because("未给出旋钮时按推荐策略改写（AutoEnlist=true→false）");
-        await Assert.That(builder.AllowLoadLocalInfile).IsTrue();
+        await Assert.That(builder.AutoEnlist).IsTrue()
+            .Because("S02：AutoEnlist 默认不翻转（保留驱动默认 true），需要关闭请显式设置");
+        await Assert.That(builder.AllowLoadLocalInfile).IsFalse()
+            .Because("S02：未表态时保留驱动默认 false（安全语义，不再提升）");
+        await Assert.That(builder.ConnectionReset).IsFalse()
+            .Because("ConnectionReset 归入复位策略并保持改写（驱动默认 true→false）");
     }
 
     [Test]
@@ -59,15 +62,17 @@ public sealed class ConnectionStringTuningTests
             ConnectionStringTuning = new ConnectionStringTuning
             {
                 AutoEnlist = true,
-                AllowLoadLocalInfile = false,
+                AllowLoadLocalInfile = true,
                 MaxPoolSize = 42,
             },
         };
         using DbConnection conn = MySqlProvider.CreateConnection(cs, options);
         var builder = new MySqlConnectionStringBuilder(conn.ConnectionString);
 
-        await Assert.That(builder.AutoEnlist).IsTrue().Because("显式 true 覆盖推荐策略");
-        await Assert.That(builder.AllowLoadLocalInfile).IsFalse().Because("显式 false 不被策略翻转");
+        // S02 后这两个旋钮默认不再翻转——显式值的判别力靠与驱动默认相反的方向体现。
+        await Assert.That(builder.AutoEnlist).IsTrue().Because("显式 true 覆盖驱动默认（true 与默认同值）");
+        await Assert.That(builder.AllowLoadLocalInfile).IsTrue()
+            .Because("显式 true 覆盖驱动默认 false（S02 后默认不提升，只有显式才开）");
         await Assert.That(builder.MaximumPoolSize).IsEqualTo(42u).Because("显式池上限覆盖默认策略值");
     }
 
@@ -127,9 +132,11 @@ public sealed class ConnectionStringTuningTests
         string audit = string.Join("\n", factory.Messages);
         await Assert.That(audit).Contains("MySQL connection string tuning applied")
             .Because("启动时打印一次实际改写清单（S01 验收）");
-        await Assert.That(audit).Contains("Auto Enlist=False");
-        await Assert.That(audit).Contains("Allow Load Local Infile=True");
+        // S02 后 AutoEnlist/AllowLoadLocalInfile 默认不翻转——清单只剩复位策略旋钮。
+        await Assert.That(audit).Contains("Connection Reset=False");
+        await Assert.That(audit).DoesNotContain("Allow Load Local Infile");
         await Assert.That(audit).Contains("PostgreSQL connection string tuning applied");
         await Assert.That(audit).Contains("No Reset On Close=True");
+        await Assert.That(audit).DoesNotContain("Enlist=False");
     }
 }

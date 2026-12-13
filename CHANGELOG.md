@@ -29,6 +29,7 @@
 - **`QueryMultiple` 接入执行内核（Q12）**：`GridReader` 的 reader 由会话内核打开——命令级 `OnExecuting`、观测与判死在查询时触发，不再直读裸 reader；`GridReader` 持有收尾对象，释放时回填多结果集累计行数（`OnExecuted`）或失败收尾（`OnFailed`）。观测（Activity/指标）在租约获取之后创建——租约获取失败时不再产生悬挂的 Activity。查询级拦截器契约不变（流式多结果集不接 `IQueryInterceptor`）。
 - **聚合与写入入口的 builder 投影（Q08）**：`ExecuteAggregateScalarAsync` 与 `ExecuteWriteCoreAsync` 在同步段把 builder 投影为执行状态（聚合复用 `QueryExecutionState<T>`，写入用专属状态包），async 段不再按值持有整个 `QueryBuilder<T>` 值——状态机体积与每调用拷贝随之下降。连接获取、复用槽、参数绑定、观测与判空语义逐位保持；分配面待 PerfHub 批次读数确认（M06 重跑时一并核对）。
 - **连接串调优旋钮显式化（S01）**：新增 `DbOptions.ConnectionStringTuning`，以 14 个可空属性列出两个 Provider 改写函数涉及的全部旋钮（池参数、预编译、缓冲、取消超时、环境事务、连接复位、LOAD DATA、服务端重定向）。三态语义：属性为 `null` 时按推荐策略改写（连接串显式键优先），非 `null` 时用户显式值覆盖策略与连接串内嵌值；首次建连时经 `LoggerFactory` 打印一次实际生效的改写清单（按连接串指纹去重）。`ConnectionStringFingerprint` 注释补明文边界：改写缓存的值仍是含凭据的连接串，明文常驻量由缓存上限（256 条）约束，指纹化不能消除该边界。
+- **三个语义旋钮默认不翻转（S02）**：MySQL 的 `Auto Enlist`、`Allow Load Local Infile` 与 PG 的 `Enlist` 不再被默认改写——环境事务语义与 LOAD DATA 安全语义保留驱动默认（需要时经 `ConnectionStringTuning` 或连接串显式键开启）。`ConnectionReset`（MySQL）与 `NoResetOnClose`（PG）归入复位策略并保持改写，出现在启动改写清单。**行为变更**：默认连接串下 MySQL BulkCopy 不再自动可用（回退多值 INSERT）；需要 LOAD DATA 加速请显式 `AllowLoadLocalInfile=true`，按操作启用见 S03。
 
 ### 优化
 

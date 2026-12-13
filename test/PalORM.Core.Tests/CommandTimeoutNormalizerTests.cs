@@ -41,8 +41,9 @@ public sealed class CommandTimeoutNormalizerTests
     [Test]
     public async Task SuccessJustBeforeToleranceWindow_ReturnsValue()
     {
-        // 容差只覆盖最后 50ms：0.90s 完成的 1s 超时查询必须正常返回。
-        long start = TimestampAgo(TimeSpan.FromMilliseconds(900));
+        // 容差只覆盖最后 50ms：0.50s 完成的 1s 超时查询必须正常返回（起点取 0.50s 而非 0.90s——
+        // 后者距容差线仅 50ms，全量并行负载下测试自身执行延迟即可越过截止线造成假红）。
+        long start = TimestampAgo(TimeSpan.FromMilliseconds(500));
         int value = await CommandTimeoutNormalizer.RunAsync(new ValueTask<int>(42), start, 1);
         await Assert.That(value).IsEqualTo(42);
     }
@@ -109,12 +110,13 @@ public sealed class CommandTimeoutNormalizerTests
             .Throws<TimeoutException>();
     }
 
-    /// <summary>容差外（约 0.90 s，距截止线 100 ms）仍是真实错误语义：原样上抛，
-    /// 防止容差把「早于超时返回的 SQL 错误」吞成超时。</summary>
+    /// <summary>容差外（约 0.50 s，距截止线 450 ms）仍是真实错误语义：原样上抛，
+    /// 防止容差把「早于超时返回的 SQL 错误」吞成超时。起点取 0.50s 而非 0.90s——后者距
+    /// 容差线（0.95s）仅 50ms，全量并行负载下测试自身执行延迟即可造成假红。</summary>
     [Test]
     public async Task NonTimeoutException_ClearlyBeforeDeadline_PropagatesUnchanged()
     {
-        long start = TimestampAgo(TimeSpan.FromMilliseconds(900));
+        long start = TimestampAgo(TimeSpan.FromMilliseconds(500));
         Task<int> failed = Task.FromException<int>(new InvalidOperationException("boom"));
         await Assert.That(async () => await CommandTimeoutNormalizer.RunAsync(failed, start, 1))
             .Throws<InvalidOperationException>();
