@@ -12,8 +12,9 @@ public sealed class DbOptionsTests
         await Assert.That(opts.MaxPoolSize).IsEqualTo(100);
         await Assert.That(opts.CircuitBreakerThreshold).IsEqualTo(5);
         await Assert.That(opts.CircuitBreakerResetAfter).IsEqualTo(TimeSpan.FromSeconds(30));
-        // 裸默认保持 Session（6.4.0 行为变更只动 Production 预设；CHANGELOG [未发布]）
-        await Assert.That(opts.CircuitBreakerScope).IsEqualTo(CircuitBreakerScope.Session);
+        // S10（2026-12-12 缺陷 11）：裸默认改为 Process——会话级熔断在"一请求一会话"下
+        // 形同虚设；会话级保留为显式选择。
+        await Assert.That(opts.CircuitBreakerScope).IsEqualTo(CircuitBreakerScope.Process);
     }
 
     [Test]

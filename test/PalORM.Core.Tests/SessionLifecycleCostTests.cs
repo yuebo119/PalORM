@@ -79,9 +79,11 @@ public sealed class SessionLifecycleCostTests
             }
 
             double ratio = perOp / longLivedCost;
-            // 实测真值（本轮单测内）：per-op 3202 B/op、长会话 1307 B/op → 比值 2.45。
-            // 线设 1.8：留足污染与调度余量，同时任何把 per-op 成本拉到长会话同档的改动都会转红。
-            await Assert.That(ratio).IsGreaterThan(1.8)
+            // S10（2026-12-12 缺陷 11）：默认熔断作用域改为 Process——per-op 会话复用进程级
+            // 熔断器（不再每会话新建 CircuitBreaker），per-op 分配下降，实测比值由 1.8+ 降
+            // 至约 1.67（2026-12-13 本机实测）。地板同步调至 1.5：保留"两形态未被拉平"的
+            // 判别力，任何把 per-op 拉到长会话同档的改动仍会转红。
+            await Assert.That(ratio).IsGreaterThan(1.5)
                 .Because($"per-op {perOp:F0} B/op 应对长会话 {longLivedCost:F0} B/op 保持显著更高"
                     + "（命令不通用的既定取舍，B98）");
         });

@@ -159,15 +159,17 @@ public sealed record DbOptions
     /// <summary>断路器：熔断后恢复等待时间（默认 30 秒）。</summary>
     public TimeSpan CircuitBreakerResetAfter { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>熔断器作用域（默认 <see cref="CircuitBreakerScope.Session"/>）。
-    /// <para><b>为什么需要选择</b>：会话级熔断器的失败计数随会话销毁——"一个请求一个会话"的
+    /// <summary>熔断器作用域（默认 <see cref="CircuitBreakerScope.Process"/>，S10 起；
+    /// 会话级仍可显式选择）。
+    /// <para><b>为什么默认进程级</b>：会话级熔断器的失败计数随会话销毁——"一个请求一个会话"的
     /// 推荐用法下默认阈值 5 几乎不可能达到，数据库真挂时每个请求各自重试再失败，熔断器形同虚设。
-    /// <see cref="CircuitBreakerScope.Process"/> 让同一 (Provider, 连接串) 的失败跨会话累计。</para>
+    /// <see cref="CircuitBreakerScope.Process"/> 让同一 (Provider, 连接串) 的失败跨会话累计。
+    /// 原实现默认会话级（S10，2026-12-12 全量重读审计缺陷 11 的默认面）。</para>
     /// <para>进程级的键含阈值与冷却时间——不同配置视为不同熔断器，避免 WithCircuitBreaker
     /// 改配置后仍复用旧阈值。代价：同一连接串上的所有会话共享开闸状态，多库/多租户部署请用
-    /// 独立连接串或保持会话级。</para>
+    /// 独立连接串，或显式选择 <see cref="CircuitBreakerScope.Session"/>。</para>
     /// <para>RES-002（2026-09-23）。</para></summary>
-    public CircuitBreakerScope CircuitBreakerScope { get; init; } = CircuitBreakerScope.Session;
+    public CircuitBreakerScope CircuitBreakerScope { get; init; } = CircuitBreakerScope.Process;
 
     /// <summary>查询拦截器列表（7.2.0 起随 <see cref="IQueryInterceptor"/> 标 Obsolete，v9 删除）。
     /// <para>迁移：改用 <see cref="CommandInterceptors"/>（覆盖全部执行路径）。</para></summary>

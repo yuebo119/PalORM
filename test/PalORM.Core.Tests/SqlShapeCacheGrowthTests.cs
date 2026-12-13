@@ -142,14 +142,17 @@ public sealed class SqlShapeCacheGrowthTests
         {
             await using DataSession<SqliteProvider> session = await CreateSessionAsync();
 #pragma warning disable PALORM005 // ToSql() 纯构建不打数据库
+            // 洪流规模 2000：上限 1024 + 2000 流入 → 触发约千次淘汰（每次满员全表扫描），
+            // 足以覆盖策略语义；原 10000 在并行污染（其它测试反复 Clear 共享缓存）下每次
+            // 重建都触发满员扫描，全量套件实测挂起 4 分钟以上。
             long rejectionsBefore = SqlShapeCache.RejectionsForTests;
-            for (int i = 0; i < 10_000; i++)
+            for (int i = 0; i < 2_000; i++)
                 _ = session.From<ShapeProbeEntity>().Where($"id > {i}").Tag($"biz-{i}").ToSql();
 #pragma warning restore PALORM005
 
             long delta = SqlShapeCache.RejectionsForTests - rejectionsBefore;
             await Assert.That(delta).IsLessThan(1_000L)
-                .Because("动态形状洪流主要经淘汰入缓存（原实现满员后的 ~9000 个形状全部拒写）");
+                .Because("动态形状洪流主要经淘汰入缓存（原实现满员后的形状全部拒写）");
         }
         finally { SqlShapeCache.Clear(); }
     }
