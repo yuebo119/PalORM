@@ -24,6 +24,10 @@ public sealed class ResilienceExecutor
     /// 显式调用方已声明要弹性语义（含命令超时包装），即使配置为零也保持行为一致。</para></summary>
     internal bool IsPassThrough => _maxRetries == 0 && !_circuitBreaker.IsEnabled;
 
+    /// <summary>B05（2026-12-12 缺陷 11）：熔断器当前闭合——直通判定在执行器已创建后
+    /// 仍可走首发直路（原判定要求 <c>_resilience is null</c>，执行器一旦创建即永久失去直通）。</summary>
+    internal bool CircuitClosed => _circuitBreaker.IsClosed;
+
     /// <summary>S3：是否还有重试预算（直发失败后决定续跑还是直接记账）。</summary>
     internal bool CanRetry => _maxRetries > 0;
 

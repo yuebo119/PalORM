@@ -790,13 +790,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             || _options.CircuitBreakerThreshold > 0
             || _options.OverallDeadline > TimeSpan.Zero;
 
-    /// <summary>S3：首次尝试直接执行的可用条件——尚无执行器（会话级熔断器恒从 Closed 起步，
-    /// 首次失败前无需 Enter 检查）、非进程级熔断（进程级必须先查共享开闸状态）、且未设总预算
-    /// （总预算由执行器统一执法）。满足时成功路径零执行器、零超时 CTS、零重试委托。</summary>
+    /// <summary>S3：首次尝试直接执行的可用条件——熔断器闭合（执行器未创建，或已创建但
+    /// 当前未开闸；B05 修正原「尚无执行器」判定——执行器一旦创建即永久失去直通，首次瞬时
+    /// 失败后读路径再也回不到零开销直路）、非进程级熔断（进程级必须先查共享开闸状态）、
+    /// 且未设总预算（总预算由执行器统一执法）。满足时成功路径零超时 CTS、零重试委托。</summary>
     internal bool DirectFirstReadAllowed
-        => _resilience is null
-            && _options.CircuitBreakerScope != CircuitBreakerScope.Process
-            && _options.OverallDeadline <= TimeSpan.Zero;
+        => _options.CircuitBreakerScope != CircuitBreakerScope.Process
+            && _options.OverallDeadline <= TimeSpan.Zero
+            && (_resilience is null || _resilience.CircuitClosed);
 
     ResilienceExecutor IQuerySessionResilience.GetResilienceExecutor() => Resilience;
     bool IQuerySessionResilience.SessionResilienceConfigured => ResilienceConfigured;

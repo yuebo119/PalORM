@@ -51,6 +51,10 @@ internal sealed class CircuitBreaker
 
     internal bool IsEnabled => _threshold > 0;
 
+    /// <summary>B05（2026-12-12 缺陷 11）：当前是否闭合（未开闸）——供直通判定在执行器
+    /// 已创建后仍能走首发直路；读取 <c>_isOpenFlag</c>（volatile 快照，与 Enter 的快路径同源）。</summary>
+    internal bool IsClosed => !_isOpenFlag;
+
     /// <summary>当前开闸代数（只读快照）——供直接首发失败路径在不经 Enter 的情况下
     /// 记录终结结果（ResilienceExecutor.RecordDirectFailure）。</summary>
     internal long CurrentGeneration => Volatile.Read(ref _generation);
