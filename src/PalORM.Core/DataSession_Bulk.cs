@@ -2408,7 +2408,11 @@ public sealed partial class DataSession<TProvider>
 
                 // OPT-14（2026-12-03）：先单遍计数默认键数——纯单向批零拷贝直接透传原集合，
                 // 混合批按精确容量分配，避免 20K 行场景双倍 LOH 列表预分配。
-                bool batchDefaultKeyInserts = TProvider.SupportsReturningClause
+                // B03（2026-12-12）：MySQL 自增主键的默认键段也走集合插入（多值 INSERT +
+                // LAST_INSERT_ID 推算），原实现因无 RETURNING 逐行 SaveCoreAsync——
+                // 往返次数随行数线性增长。
+                bool batchDefaultKeyInserts = (TProvider.SupportsReturningClause
+                        || (TProvider.Dialect == SqlDialect.MySql && mergeMetadata.IsIdentityPrimaryKey))
                     && mergeMetadata.InsertColumns.Count > 0;
                 int defaultKeyCount = 0;
                 for (int i = 0; i < entities.Count; i++)
@@ -2425,7 +2429,7 @@ public sealed partial class DataSession<TProvider>
                 }
                 if (defaultKeyCount == entities.Count && batchDefaultKeyInserts)
                 {
-                    affected += await BatchInsertReturningAsync(
+                    affected += await BatchInsertDefaultKeyAsync(
                         transaction, entities, mergeMetadata, CommandKind.BulkMerge, token, batchSize).ConfigureAwait(false);
                     return affected;
                 }
@@ -2460,7 +2464,7 @@ public sealed partial class DataSession<TProvider>
                         for (int i = segmentStart; i < segmentEnd; i++)
                             segment.Add(entities[i]);
                         affected += isDefaultKeySegment
-                            ? await BatchInsertReturningAsync(
+                            ? await BatchInsertDefaultKeyAsync(
                                 transaction, segment, mergeMetadata, CommandKind.BulkMerge, token, batchSize).ConfigureAwait(false)
                             : await BatchUpsertAsync(
                                 transaction, segment, mergeMetadata, token, batchSize).ConfigureAwait(false);
@@ -2619,6 +2623,79 @@ public sealed partial class DataSession<TProvider>
         return processed;
     }
 
+    /// <summary>B03（2026-12-12 缺陷：MySQL 默认键段逐行 SaveCoreAsync）：一条多值 INSERT
+    /// 插入整批默认键行，`SELECT LAST_INSERT_ID()` 取本批首个自增值并按行序推算回填。
+    /// <para>前提：单列无转换器主键（<see cref="CrudMetadata.IsIdentityPrimaryKey"/>）且行为
+    /// 默认键段。MySQL 对行数已知的 simple insert（多值 INSERT 属此类）保证块内连续分配，
+    /// 含 <c>innodb_autoinc_lock_mode=2</c>（interleaved）——官方文档：simple inserts 的
+    /// 分配在语句开始时已知行数，故 first+i 推算成立。</para>
+    /// <para>回填经 <see cref="BackfillGeneratedId"/>（自开事务延迟到提交后回放，TX-004 同语义）。
+    /// 每批两次往返（INSERT + LAST_INSERT_ID），与原逐行 N 次相比与行数无关。</para></summary>
+    private async Task<long> BatchInsertMySqlAutoIncrementAsync<T>(
+        DbTransaction? transaction,
+        IReadOnlyList<T> entities,
+        CrudMetadata metadata,
+        CommandKind commandKind,
+        CancellationToken ct,
+        int requestedBatchSize = 0) where T : class, new()
+    {
+        EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
+        Action<object, long>? backfill = info.SetId;
+        int columnCount = metadata.InsertColumns.Count;
+        int batchSize = BatchPlan.Clamp(
+            BatchPlan.RowsPerStatement(TProvider.Dialect, tenantParams: 0, columnCount, SqlLimits.MaxRowsPerBatch),
+            requestedBatchSize);
+        string quotedTable = TProvider.QuoteIdentifier(info.TableName);
+        string quotedColumns = SqlSlots<T>.InsertReturningQuotedColumnsOrBuild(metadata.InsertColumns);
+
+        long processed = 0;
+        for (int start = 0; start < entities.Count; start += batchSize)
+        {
+            int end = Math.Min(start + batchSize, entities.Count);
+            int rowCount = end - start;
+            await using DbCommand insert = CreateCommand();
+            insert.Transaction = transaction;
+            insert.CommandTimeout = _commandTimeoutSeconds;
+            insert.CommandText = BuildInsertBatchSql(quotedTable, quotedColumns, rowCount, columnCount);
+            for (int row = start; row < end; row++)
+                metadata.BindInsert(insert, entities[row], (row - start) * columnCount);
+            _ = await ExecuteRowsWithPoisonAsync(insert, commandKind, ct).ConfigureAwait(false);
+
+            if (backfill is not null)
+            {
+                await using DbCommand lastId = CreateCommand();
+                lastId.Transaction = transaction;
+                lastId.CommandTimeout = _commandTimeoutSeconds;
+                lastId.CommandText = "SELECT LAST_INSERT_ID()";
+                object? firstValue = await ExecuteScalarWithPoisonAsync(lastId, commandKind, ct)
+                    .ConfigureAwait(false);
+                long firstId = NormalizeGeneratedId(firstValue)
+                    ?? throw new InvalidOperationException(
+                        $"MySQL LAST_INSERT_ID() returned no usable value for '{typeof(T).Name}' "
+                        + $"(batch of {rowCount} rows); refusing to backfill.");
+                for (int i = 0; i < rowCount; i++)
+                    BackfillGeneratedId(backfill, entities[start + i], firstId + i);
+            }
+            processed += rowCount;
+        }
+        return processed;
+    }
+
+    /// <summary>B03：默认键段的批量插入分派——RETURNING 方言走 INSERT…RETURNING，MySQL
+    /// 走多值 INSERT + LAST_INSERT_ID 推算（两者回填语义由 TX-004 延迟回放统一）。</summary>
+    private async Task<long> BatchInsertDefaultKeyAsync<T>(
+        DbTransaction? transaction,
+        IReadOnlyList<T> entities,
+        CrudMetadata metadata,
+        CommandKind commandKind,
+        CancellationToken ct,
+        int requestedBatchSize = 0) where T : class, new()
+        => TProvider.SupportsReturningClause
+            ? await BatchInsertReturningAsync(
+                transaction, entities, metadata, commandKind, ct, requestedBatchSize).ConfigureAwait(false)
+            : await BatchInsertMySqlAutoIncrementAsync(
+                transaction, entities, metadata, commandKind, ct, requestedBatchSize).ConfigureAwait(false);
+
     /// <summary>Q01c：回填读循环物化策略状态——批次实体的回填所需上下文（会话用于
     /// 延迟回填判定、backfill 动作、实体切片与批内行数）。</summary>
     private readonly record struct InsertReturningMaterializeState<T>(
@@ -2715,6 +2792,21 @@ public sealed partial class DataSession<TProvider>
                     state.Session.BackfillGeneratedId(state.Backfill!, state.Entities[state.Start + i], returnedIds[i]);
     }
 
+    /// <summary>B03：多值 INSERT 语句构建（无 RETURNING，MySQL 批量默认键段用）。</summary>
+    private static string BuildInsertBatchSql(
+        string quotedTable, string quotedColumns, int rowCount, int columnCount)
+    {
+        Span<char> sqlBuffer = stackalloc char[512];
+        var sb = new ValueStringBuilder(sqlBuffer);
+        try
+        {
+            MultiValueBulkInsert.AppendInsertStatement(
+                ref sb, quotedTable, quotedColumns, rowCount, columnCount);
+            return sb.ToString();
+        }
+        finally { sb.Dispose(); }
+    }
+
     /// <summary>多行 INSERT..RETURNING 语句构建（同步方法收栈缓冲生命周期，与
     /// <see cref="MultiValueBulkInsert"/> 的 BuildBatchSql 同纪律——span 不跨 await）。</summary>
     private static string BuildInsertReturningBatchSql(
@@ -2724,8 +2816,7 @@ public sealed partial class DataSession<TProvider>
         var sb = new ValueStringBuilder(sqlBuffer);
         try
         {
-            MultiValueBulkInsert.AppendInsertStatement(
-                ref sb, quotedTable, quotedColumns, rowCount, columnCount);
+            sb.Append(BuildInsertBatchSql(quotedTable, quotedColumns, rowCount, columnCount));
             sb.Append(" RETURNING ");
             sb.Append(quotedPk);
             return sb.ToString();
