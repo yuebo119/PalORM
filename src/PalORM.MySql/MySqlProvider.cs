@@ -540,6 +540,9 @@ public sealed class MySqlProvider : IDbProvider
 
         // local_infile 能力检测：开启走 BulkCopy（对齐 PG 永远 COPY），关闭走多值 INSERT。
         // H19（2026-12-03）：先检查客户端连接串 AllowLoadLocalInfile，显式为 false 时零 RTT 直接走多值 INSERT。
+        // S03（2026-12-12）：默认连接串（S02 起不再提升 AllowLoadLocalInfile）恒走多值 INSERT；
+        // 驱动无 per-operation 本地文件开关，按操作启用需换临时连接（事务绑定与建连开销不划算），
+        // 因此保持"显式开启连接串才启用 BulkCopy"的策略（探针结论见 MySqlBulkCopyInserter 类注释）。
         if (conn is MySqlConnection mySqlConnection && IsClientLocalInfileAllowed(mySqlConnection.ConnectionString))
         {
             LocalInfileProbeResult probe = await ProbeLocalInfileAsync(

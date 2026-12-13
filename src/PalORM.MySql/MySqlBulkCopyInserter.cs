@@ -8,6 +8,13 @@ namespace PalORM.MySql;
 /// 快约 4.84 倍（roadmap 基准）。</para>
 /// <para><b>调用判据</b>：由 MySqlProvider.BulkInsertAsync 检测 local_infile=ON 后调用（无阈值）。
 /// local_infile=OFF 时走多值 INSERT 路径。</para>
+/// <para><b>S03（2026-12-12 全量重读审计缺陷 1）探针结论</b>：MySqlConnector 的
+/// <c>AllowLocalInfile</c> 是 <c>MySqlConnectionStringBuilder</c> 选项，只在<b>建连接时</b>生效；
+/// <c>MySqlBulkCopy</c> 无 per-operation 本地文件开关（公共面只有 DestinationTableName /
+/// ColumnMappings / BulkCopyTimeout / RowsCopied），打开后的连接无法临时启用。因此"按操作启用"
+/// 只能换临时连接，而 BulkCopy 与调用方事务同连接绑定、临时连接还会多付一次建连与池往返——
+/// 不采纳。策略：默认连接串走多值 INSERT；需要 LOAD DATA 加速时显式
+/// <c>AllowLoadLocalInfile=true</c>（连接串键或 <c>ConnectionStringTuning</c>）。</para>
 /// <para><b>取值路径（v5.6 起为 <see cref="EntityDataReader"/>）</b>：用生成器发射的
 /// <c>BindInsertValues</c> 把每行实体写进<b>复用</b>的参数对象池，读取器按序号直接读池值。
 /// <b>原实现在此填 DataTable</b>，并注明"MySqlBulkCopy 对 DataTable 路径有专门优化"——该判断
