@@ -1211,6 +1211,37 @@ internal sealed class GeneratorPhase2Tests
         await Assert.That(combined).Contains(@"RecentOrders = $""SELECT * FROM orders ORDER BY id DESC"";");
     }
 
+    /// <summary>T08a（2026-12-12 线索 B12）探针：非常量洞（方法内局部变量）不能提升为
+    /// 静态模板字段——生成器静默跳过模板（宿主方法保留手写实现），不产生 .g.cs 错误，
+    /// 证实线索所述「固化」实为「不生成」且与设计一致。</summary>
+    [Test]
+    public async Task SqlTemplate_NonConstantHole_DoesNotGenerateAndCompiles()
+    {
+        const string source = """
+            using PalORM;
+
+            public static class Queries
+            {
+                [SqlTemplate("WithLocal")]
+                public static System.FormattableString WithLocalTemplate()
+                {
+                    int limit = 10;
+                    return $"SELECT * FROM t LIMIT {limit}";
+                }
+            }
+            """;
+
+        GeneratorResult result = RunGenerator(source);
+        var templates = result.GeneratedSources
+            .Where(pair => pair.Key.StartsWith("SqlTemplate", StringComparison.Ordinal))
+            .ToList();
+
+        await Assert.That(FormatErrors(result.OutputCompilation)).IsEmpty()
+            .Because("跳过生成后宿主方法照常编译");
+        await Assert.That(templates.Count).IsEqualTo(0)
+            .Because("运行期变量洞不提升为静态字段，模板不生成");
+    }
+
     [Test]
     public async Task SqlTemplate_CommentContainingDollarQuote_DoesNotConfuseExtraction()
     {

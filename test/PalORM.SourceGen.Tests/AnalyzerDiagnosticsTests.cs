@@ -10,6 +10,32 @@ namespace PalORM.SourceGen.Tests;
 /// 见 SqlFile_MissingAdditionalFile_EmitsObsoleteErrorPlaceholder）。</summary>
 public sealed class AnalyzerDiagnosticsTests
 {
+    /// <summary>T08b（2026-12-12 线索 B13）探针：PALORM058 对派生类覆盖基类主键属性的
+    /// 形态——枚举按属性名去重且派生优先，基类 [Key] 属性被派生覆盖后不再枚举，
+    /// MySQL 字符串主键未声明 Length 会漏报。先以正向断言验证，红即证实漏报。</summary>
+    [Test]
+    public async Task OverrideKeyProperty_OnDerivedEntity_ReportsPalorm058()
+    {
+        const string source = """
+            using PalORM;
+            [Table("entities")]
+            public class EntityBase
+            {
+                [Key][Column("id")] public string Id { get; set; } = "";
+                [Column("name")] public string Name { get; set; } = "";
+            }
+            [Table("entities_derived")]
+            public sealed class Entity : EntityBase
+            {
+                public override string Id { get; set; }
+            }
+            """;
+
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM058")).IsTrue()
+            .Because("派生覆盖的基类 [Key] 字符串列未声明 Length 应报 PALORM058");
+    }
+
     [Test]
     public async Task PropertyWithoutColumn_ReportsPalorm002_WithoutCascadingErrors()
     {
