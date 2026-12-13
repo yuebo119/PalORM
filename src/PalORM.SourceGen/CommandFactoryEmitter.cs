@@ -927,9 +927,11 @@ internal static class CommandFactoryEmitter
 
         string sql = $"INSERT INTO {Quote(model.TableName)} ({columnList}) VALUES ({valueList})" +
             $" ON DUPLICATE KEY UPDATE {string.Join(", ", assignments)}";
-        // 后缀仅为保持 SQL 形态稳定；2026-10-22 终审 P0-2 起消费端不再回填非默认键
+        // B04（2026-12-12 缺陷：每行多一个结果集）：后缀 "; SELECT LAST_INSERT_ID()" 已移除——
+        // 非默认键 UPSERT 的实体键由入参确定，2026-10-22 终审 P0-2 起消费端不再回填
         //（租户护栏 IF 假分支下 LAST_INSERT_ID 是会话上一自增值，不能作为实体键）。
-        return isAutoIncrement ? $"{sql}; SELECT LAST_INSERT_ID()" : sql;
+        // 后缀仅为历史兼容保留过一次结果集，现改由运行时 ExecuteNonQuery 执行（无结果集）。
+        return sql;
     }
 
     private static void GenerateBindInsertBody(TableModel model, StringBuilder sb)

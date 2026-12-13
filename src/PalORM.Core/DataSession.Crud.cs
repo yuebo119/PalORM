@@ -2687,9 +2687,10 @@ public sealed partial class DataSession<TProvider>
 
         cmd.CommandText = UpsertGuardedSql<T>(sqls.UpsertMySql, tenantGuarded, softDeleteGuarded);
 
-        // 消费结果集但不回填：非默认键 UPSERT 的实体键已由入参确定，LAST_INSERT_ID 在
-        // 租户护栏假分支下是会话陈旧值。ExecuteScalar 与既有 SQL 后缀保持兼容。
-        _ = await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Upsert, ct).ConfigureAwait(false);
+        // B04（2026-12-12）：生成器不再追加 "; SELECT LAST_INSERT_ID()" 后缀——非默认键
+        // UPSERT 的实体键由入参确定（2026-10-22 终审 P0-2：租户护栏假分支下 LAST_INSERT_ID
+        // 是会话陈旧值，不能回填）。语句为纯 DML，走 ExecuteNonQuery（每行少一个空结果集）。
+        _ = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.Upsert, ct).ConfigureAwait(false);
         // F14：ODKU 无 WHERE 可判，恒计 1 行（守卫假分支的偏差登记于 CHANGELOG）。
         return (entity, true);
     }

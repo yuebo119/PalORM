@@ -248,16 +248,18 @@ internal sealed class SnapshotTests
     [Test]
     public async Task MySqlUpsert_AutoIncrementPk_IncludesLastInsertId_AndExplicitPkDoesNot()
     {
-        // ITM-608 防回退：自增 PK 实体的 MySQL upsert SQL 必须同时含
-        // ① "pk = LAST_INSERT_ID(pk)" 赋值（更新已有行时 SELECT LAST_INSERT_ID() 返回该行 PK）
-        // ② "; SELECT LAST_INSERT_ID()" 后缀（消费端 ExecuteScalarAsync 回读新行 PK）。
+        // ITM-608 防回退：自增 PK 实体的 MySQL upsert SQL 必须含 "pk = LAST_INSERT_ID(pk)"
+        // 赋值（更新已有行时 SELECT LAST_INSERT_ID() 返回该行 PK）。
+        // B04（2026-12-12）："; SELECT LAST_INSERT_ID()" 后缀已移除——非默认键 UPSERT 的实体键
+        // 由入参确定，消费端不回填（2026-10-22 终审 P0-2），后缀只白付一个空结果集。
         // v4.1 预构建曾因 updateColumns(排除 PK 再 Quote) 与 Quote(pk) 比较恒 false 两者全丢。
         // 评审 2026-09-02：legacy 无方言 const 已删除——直接断言方言 emitter 真源
         // （Registry 快照锁定同源形态，DialectSymmetryTests 锁定方言对称）。
         string autoUpsert = CommandFactoryEmitter.BuildUpsertMySqlSql(
             UpsertModel(pkAutoIncrement: true), SqlGenerationDialect.MySql);
         await Assert.That(autoUpsert).Contains("`Id` = LAST_INSERT_ID(`Id`)");
-        await Assert.That(autoUpsert).Contains("; SELECT LAST_INSERT_ID()");
+        await Assert.That(autoUpsert.Contains("; SELECT LAST_INSERT_ID()", StringComparison.Ordinal)).IsFalse()
+            .Because("B04：远端不回填，后缀只为空结果集");
 
         // 非自增 PK（Id 显式插入）的 upsert 不加 LAST_INSERT_ID——消费端走 ExecuteNonQueryAsync，
         // 多余结果集反而致错。

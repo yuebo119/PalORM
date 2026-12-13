@@ -42,6 +42,7 @@
 
 ### 优化
 
+- **MySQL 自增 UPSERT 去掉空结果集（B04）**：生成器不再在 ODKU 语句后追加 `; SELECT LAST_INSERT_ID()`——非默认键 UPSERT 的实体键由入参确定、消费端不回填（租户护栏假分支下该值是这个会话的上一个自增值，不能作为实体键）；运行时改为 `ExecuteNonQuery` 执行，每行少一个空结果集。`LAST_INSERT_ID(pk)` 赋值项保留（更新已有行时 ODKU 语义不变），自增主键回填用例不变。
 - **单语句批量删除跳过事务〔内部〕（B02b）**：键集不超过一批的批量删除只有一条 DML，语句级原子性已足够，`BulkDeleteAsync` 不再自开 BEGIN/COMMIT（往返从 3 降到 1）；存在活动事务时仍复用调用方事务，多批形态保持原事务语义（全有或全无）。新增「单批删除零 BEGIN」用例锁定。
 - **事务收尾状态机合一〔内部〕（B02a）**：`WithTransaction`、`RunInTransactionScopeAsync`、`RunInOwnedTransactionAsync` 与 PG/MySQL 批量写路径的五份「提交尝试 / 提交成功 / 是否回滚」标志组合收敛为 `TransactionCompletionState`（提交、回滚、`ShouldRollback`、`RollbackSucceeded` 单点）；Provider 两处内联裁决改经 `BulkOperationFramework.ShouldRollbackAfterFailure`。语义逐位不变：服务端返回错误的 COMMIT 跳过回滚、连接类失败照常回滚、回滚不受调用方取消影响。
 - **批量删除键集执行骨架合一〔内部〕（B01a/B01b）**：对象键与类型化键两条路径的数组（PG `ANY`）、json_each（SQLite）、JSON_TABLE（MySQL）六份批循环合并为 `ExecuteSingleParameterDeleteBatchesAsync` 单一执行体——命令与参数对象在循环外建一次、批间只写 `Value` 的 R-UNNESTB 纪律由单点保证（不 Clear、不换参数实例，避免 auto-prepare 缓存旧对象导致后续批静默重发前一批键）。IN 占位符形态因参数集合复用与末批短语句语义不同保留独立实现。行为与批宽不变，三方言删除用例全绿。
