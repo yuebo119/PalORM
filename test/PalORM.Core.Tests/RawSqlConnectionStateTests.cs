@@ -60,6 +60,60 @@ public sealed class RawSqlConnectionStateTests
         }
     }
 
+    /// <summary>T06：批执行器入口的置脏断言——承载任意用户 SQL（含 DDL/PRAGMA），
+    /// 构造期即标脏，连接态复位交给下次 Provider 初始化。</summary>
+    [Test]
+    public async Task CreateBatch_MarksConnectionStateDirty()
+    {
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        using SessionBatch<SqliteProvider> batch = session.CreateBatch();
+        await Assert.That(session.ConnectionStateMayBeDirtyForTests).IsTrue()
+            .Because("批执行器承载任意脚本，入口即标脏");
+    }
+
+    /// <summary>T06：逃生舱入口——交出原生连接后连接态不可信，立即标脏。</summary>
+    [Test]
+    public async Task GetRawConnection_MarksConnectionStateDirty()
+    {
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        _ = session.GetRawConnection();
+        await Assert.That(session.ConnectionStateMayBeDirtyForTests).IsTrue();
+    }
+
+    /// <summary>T06/S04：编译查询在构造期分类 SQL——只读计划不置脏（原实现无条件置脏）。</summary>
+    [Test]
+    public async Task CompiledReadOnlyQuery_DoesNotMarkConnectionStateDirty()
+    {
+        string connectionString = $"Data Source=rawdirty_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using DataSession<SqliteProvider> setup = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = connectionString });
+        await setup.MigrateAsync();
+        await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = connectionString });
+
+        using CompiledQuery<RawStateProbe, SqliteProvider> plan =
+            session.Compile<RawStateProbe>("SELECT \"Id\", \"name\" FROM raw_state_probe");
+        _ = await plan.ExecuteAsync();
+        await Assert.That(session.ConnectionStateMayBeDirtyForTests).IsFalse()
+            .Because("只读编译计划在构造期分类为不置脏（S04）");
+    }
+
+    /// <summary>T06：查询管道入口——只读查询经内核执行，不置连接态脏标记。</summary>
+    [Test]
+    public async Task QueryPipeline_ReadOnlyQuery_DoesNotMarkConnectionStateDirty()
+    {
+        string connectionString = $"Data Source=rawdirty_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using DataSession<SqliteProvider> setup = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = connectionString });
+        await setup.MigrateAsync();
+        await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = connectionString });
+        using QueryPipeline<SqliteProvider> pipeline = session.CreatePipeline();
+        _ = pipeline.Query(session.From<RawStateProbe>().Raw("WHERE 1=1"));
+        await pipeline.ExecuteAsync();
+        await Assert.That(session.ConnectionStateMayBeDirtyForTests).IsFalse();
+    }
+
     private static Task<DataSession<SqliteProvider>> CreateSessionAsync()
         => DataSession<SqliteProvider>.CreateAsync(new DbOptions
         {
