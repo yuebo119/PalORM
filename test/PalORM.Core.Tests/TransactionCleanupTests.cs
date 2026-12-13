@@ -183,6 +183,20 @@ public sealed class TransactionCleanupTests
         await Assert.That(transaction.CommitCalls).IsEqualTo(1);
     }
 
+    /// <summary>S09（2026-12-12 全量重读审计缺陷 6）：回滚超时与命令超时解耦——命令超时
+    /// 0/负值归一为独立默认上界（30 秒），网络黑洞下异常传播路径的回滚不会无限等待。</summary>
+    [Test]
+    public async Task RollbackTimeout_IsIndependentOfZeroCommandTimeout()
+    {
+        await Assert.That(TransactionCleanup.ResolveRollbackTimeoutSeconds(0))
+            .IsEqualTo(TransactionCleanup.DefaultRollbackTimeoutSeconds)
+            .Because("命令超时 0 时回滚仍用独立上界（S09）");
+        await Assert.That(TransactionCleanup.ResolveRollbackTimeoutSeconds(-5))
+            .IsEqualTo(TransactionCleanup.DefaultRollbackTimeoutSeconds);
+        await Assert.That(TransactionCleanup.ResolveRollbackTimeoutSeconds(5)).IsEqualTo(5)
+            .Because("正的命令超时仍沿用调用方值");
+    }
+
     [Test]
     public async Task Commit_CallerCancellation_PropagatesCancellation_NotTimeout()
     {

@@ -75,6 +75,11 @@ internal static class TransactionCleanup
         bool preferSynchronousIo = false,
         CancellationToken ct = default)
     {
+        // S09（2026-12-12 全量重读审计缺陷 6）：回滚超时与命令超时解耦——命令超时 0（无限等待）
+        // 时回滚仍用独立上界（默认 30 秒），避免网络黑洞下异常传播路径的 finally 永久挂起。
+        // 负值同样归一。原文档"≤0 = 调用方显式要求无限等待（与 CommandTimeout Zero 契约一致）"
+        // 的契约就此推翻：回滚不是业务命令，没有「无限等待」的合理语义。
+        rollbackTimeoutSeconds = ResolveRollbackTimeoutSeconds(rollbackTimeoutSeconds);
         // M4.5（2026-10-31 极致性能轮）：进程内引擎（SQLite）的回滚是同步执行，CTS 定时器
         // 无法中断阻塞中的调用，属纯固定成本——同步分支只保留调用方取消检查，异常分类
         // 与异步分支逐位一致。网络 Provider 保持异步 + 有界超时。
@@ -151,6 +156,11 @@ internal static class TransactionCleanup
 
     /// <summary>回滚的有界上限默认值（秒）——正常回滚是毫秒级本地往返；触发即异常路径。</summary>
     internal const int DefaultRollbackTimeoutSeconds = 30;
+
+    /// <summary>S09（2026-12-12 全量重读审计缺陷 6）：回滚超时的独立上界——命令超时 0/负值
+    /// 归一为默认上界（回滚与业务命令解耦：命令可以无限等待，回滚不能）。</summary>
+    internal static int ResolveRollbackTimeoutSeconds(int commandTimeoutSeconds)
+        => commandTimeoutSeconds > 0 ? commandTimeoutSeconds : DefaultRollbackTimeoutSeconds;
 
     /// <summary>S05（2026-12-10）：批量路径「自开事务 + 提交 + 跳过回滚裁决 + 保留清理」骨架的
     /// 单一实现。<c>MultiValueBulkInsert</c> 与 <c>RowPreparedBulkInsert</c> 原各有一份逐行同构的
