@@ -1280,9 +1280,15 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             // S07（2026-12-10）：释放路径按策略分派——CloseAndReopen/DriverPoolReset 直接清池：
             // MySQL 的 COM_RESET_CONNECTION 释放服务端语句但不清驱动客户端 prepared 映射，
             // 而 MySqlConnector 的连接池复用**连接对象**本身——复位后对象归还池、下一逻辑会话
-            // 复用它，Prepare 命中旧映射发已释放的 statement id（1243，真库实测复现
+            // 复用它，Prepare 命中旧映射仍发已释放的 statement id（1243，真库实测复现
             // "Unknown prepared statement handler"）。清池销毁脏对象（下一次建连付一次重建，
             // 正确性优先）；PG 的 RESET ALL 不销毁语句，原地复位安全；None 无动作。
+            // S06（2026-12-12 缺陷 4）探针结论：驱动没有「丢弃单物理连接」的公开入口——
+            // MySqlConnection 只有 ClearPool（整池）与 Close/Dispose（物理连接归还池且可被
+            // 同池复用）。毒化半径=同连接串的池化连接，且只在**非池化脏会话释放**时发生；
+            // 若把此处改为 Close，脏态（会话变量/sql_mode/临时表）会随物理连接进入驱动池并被
+            // 下一逻辑会话继承（P0-01 的复位路径正是被该冲突否证的）。按方案 §7.6 的前提机制
+            // 降级为保留整池清理 + 文档声明（CHANGELOG S06 条目与 state 未决区）。
             if (TProvider.SessionResetStrategy is SessionResetStrategy.CloseAndReopen
                 or SessionResetStrategy.DriverPoolReset)
             {
