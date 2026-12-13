@@ -32,6 +32,7 @@
 - **三个语义旋钮默认不翻转（S02）**：MySQL 的 `Auto Enlist`、`Allow Load Local Infile` 与 PG 的 `Enlist` 不再被默认改写——环境事务语义与 LOAD DATA 安全语义保留驱动默认（需要时经 `ConnectionStringTuning` 或连接串显式键开启）。`ConnectionReset`（MySQL）与 `NoResetOnClose`（PG）归入复位策略并保持改写，出现在启动改写清单。**行为变更**：默认连接串下 MySQL BulkCopy 不再自动可用（回退多值 INSERT）；需要 LOAD DATA 加速请显式 `AllowLoadLocalInfile=true`，按操作启用见 S03。
 - **LOAD DATA 权限保持显式（S03）**：`MySqlBulkCopy` 无按操作的本地文件开关（`AllowLocalInfile` 只在建连接时生效），"按操作启用"需临时连接并放弃事务绑定，不采纳。策略确定：默认连接串走多值 INSERT，需要 LOAD DATA 加速时显式开启；驱动 API 面由 `BulkCopyApiSurfaceTests` 机械锁定（未来新增开关即红，届时改为按操作启用），默认连接串的多值回退由 MySQL 真库用例验证。
 - **原始 SQL 标脏精确化（S04）**：`QueryAsync`/`QueryStructsAsync`/`ScalarAsync`/`ExecuteAsync`/`QueryMultipleAsync`/`CompiledQuery`/`QueryPipeline` 的原始 SQL 入口按语句首关键字分类（`RawSqlClassifier`）：明确只读的语句（`SELECT`/`VALUES`/`SHOW`/`EXPLAIN`/只读 `WITH` 且无多语句）不再置连接态脏标记，写入、DDL、会话命令（`SET`/`PRAGMA` 等）、多语句与无法判定一律置脏（保守面）。效果：只读原始 SQL 不再让下一次池化租出多付一次复位往返。对抗面覆盖注释前缀、CTE 主语句判定与多语句，编译计划在构造期分类一次。
+- **PG 池化复位补齐会话级临时对象（S05）**：复位命令在 `RESET ALL; RESET ROLE` 之外补 `DISCARD TEMP`（临时表与临时对象）、`UNLISTEN *`（LISTEN 订阅）与 `pg_advisory_unlock_all()`（会话级 advisory lock）——原实现只清 GUC 与角色，这三类状态随池化连接泄漏给下一个租客。PG 真库用例锁定复位前后的临时表、锁、订阅三项对比。
 
 ### 优化
 

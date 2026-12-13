@@ -60,6 +60,11 @@ public sealed class PostgreSqlProvider : IDbProvider
         await using DbCommand command = connection.CreateCommand();
         command.CommandTimeout = commandTimeoutSeconds;
         var sql = new System.Text.StringBuilder("RESET ALL; RESET ROLE");
+        // S05（2026-12-12 全量重读审计缺陷 4）：RESET 只清 GUC 与角色，不清会话级临时对象——
+        // 补齐三类残留：临时表（DISCARD TEMP，含临时表上的索引/视图等临时对象）、
+        // 会话级 advisory lock（pg_advisory_unlock_all）、LISTEN 订阅（UNLISTEN *）。
+        // 池化连接归还后下一个租客不应看到前任的临时表、持有前任的锁或被前任的通知唤醒。
+        sql.Append("; DISCARD TEMP; UNLISTEN *; SELECT pg_advisory_unlock_all()");
         AppendReplay(command, sql, builder.SearchPath, "search_path");
         AppendReplay(command, sql, builder.Timezone, "timezone");
         AppendReplay(command, sql, builder.ApplicationName, "application_name");
