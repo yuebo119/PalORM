@@ -188,7 +188,7 @@ public sealed class PalORM_RuntimeTests
             CrudMetadatas = new Dictionary<Type, CrudMetadata>
             {
                 [entityType] = new(
-                    new CrudBindings(BindWithOffset, null, Bind, Bind, new object()),
+                    CrudBindingsTestFactory.CreateEmpty(BindWithOffset, Bind, Bind),
                     new CrudColumns(insertColumns, upsertColumns, updateColumns),
                     null, static _ => false)
             },

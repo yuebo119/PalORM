@@ -452,7 +452,7 @@ public sealed partial class DataSession<TProvider>
     /// <para>前 <see cref="CommandReusePromotionThreshold"/>-1 次返回 null，调用方走新建路径
     /// （命令随操作释放，不泄漏）；第 <see cref="CommandReusePromotionThreshold"/> 次建池并晋升，
     /// 之后只走 <see cref="CrudMetadata.BindInsertValues"/> 写 Value（零 CreateParameter）。</para>
-    /// <para>旧模型程序集未发射 BindInsertValues 时恒返回 null，调用方回退逐行新建命令。</para>
+    /// <para>B06 前程序集未发射 BindInsertValues 时恒返回 null，调用方回退逐行新建命令。</para>
     /// <para><paramref name="commandText"/> 由调用方按 PL-3/RETURNING 形态算好传入（单一真源，
     /// 与新建路径同文本）；本方法只负责复用判定与绑定。</para>
     /// <para>返回的命令归会话所有（会话释放时统一 Dispose），调用方不得释放。</para></summary>
@@ -462,8 +462,7 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
     {
         needsPrepare = false;
-        if (plan.BindInsertValues is not { } valuesBinder)
-            return null;
+        Action<DbParameter[], object, int> valuesBinder = plan.BindInsertValues;
 
         if (_reusableInsert.Acquire(typeof(T)) is { } reusable)
         {
@@ -481,7 +480,7 @@ public sealed partial class DataSession<TProvider>
     }
 
     /// <summary>S5：取可复用的单行 UPSERT 命令并重绑实体（SaveAsync 非默认键路径）。
-    /// 门禁与 INSERT 槽同口径：旧生成器（无 BindUpsertValues）与租户实体不晋升；
+    /// 门禁与 INSERT 槽同口径：B06 前的生成器（无 BindUpsertValues）与租户实体不晋升；
     /// 命令归会话所有，会话释放时统一 Dispose。</summary>
     private DbCommand? TryAcquireUpsertCommand<T>(
         string commandText, CrudPlan plan, T entity, ref int servedOps, EntityFeatures features,
@@ -489,8 +488,9 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
     {
         needsPrepare = false;
-        if (plan.BindUpsertValues is not { } valuesBinder || HasTenantFilter(features))
+        if (HasTenantFilter(features))
             return null;
+        Action<DbParameter[], object, int> valuesBinder = plan.BindUpsertValues;
 
         if (_reusableUpsert.Acquire(typeof(T)) is { } reusable)
         {
@@ -517,8 +517,9 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
     {
         needsPrepare = false;
-        if (plan.BindUpdateValues is not { } valuesBinder || tenantFiltered)
+        if (tenantFiltered)
             return null;
+        Action<DbParameter[], object, int> valuesBinder = plan.BindUpdateValues;
 
         if (_reusableUpdate.Acquire(typeof(T)) is { } reusable)
         {
@@ -541,7 +542,7 @@ public sealed partial class DataSession<TProvider>
     /// 同一真源发射）就地写键参数 Value——与新建路径同一键类型转换语义（KeyConversionTests
     /// 契约），参数集合结构零触碰。</para>
     /// <para>C3（2026-10-11）：原 keyProbe 探针命令形态退役——晋升门禁要求
-    /// <see cref="CrudMetadata.ConvertDeleteKey"/> 非空（复合主键 / 旧生成器程序集不晋升，
+    /// <see cref="CrudMetadata.ConvertDeleteKey"/> 非空（复合主键 / B06 前的生成器程序集不晋升，
     /// 与 <see cref="CrudMetadata.BindUpdateValues"/> 的旧程序集回退判定同模式），委托在晋升时
     /// 存入槽内、命中分支零注册表查找。</para>
     /// <para><paramref name="commandText"/> 与新建路径同源（GetGetByKeySql 缓存）；本方法只
@@ -578,7 +579,7 @@ public sealed partial class DataSession<TProvider>
             return reused;
         }
 
-        // 晋升门禁：单键转换委托缺失（复合主键 / 旧生成器程序集）永不晋升。
+        // 晋升门禁：单键转换委托缺失（复合主键 / B06 前的生成器程序集）永不晋升。
         if (plan.ConvertDeleteKey is not { } promotedConverter)
             return null;
         return PromoteReusableCrudCommand(
@@ -595,7 +596,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>取可复用的单行物理 DELETE 命令（R3，2026-10-12）——GetByKey 槽的同型第四槽：
     /// 键值经 <see cref="CrudMetadata.ConvertDeleteKey"/> 就地写池参数（与 BindDelete 的 @p0
-    /// 同一真源）。租户实体/复合主键/旧生成器程序集不晋升（与 GetByKey 槽同门禁）；
+    /// 同一真源）。租户实体/复合主键/B06 前的生成器程序集不晋升（与 GetByKey 槽同门禁）；
     /// 返回的命令归会话所有，调用方不得释放。</summary>
     private DbCommand? TryAcquireDeleteCommand<T>(
         string commandText, object key, CrudPlan plan, EntityRuntimeInfo info, DbTransaction? activeTransaction,
@@ -633,7 +634,7 @@ public sealed partial class DataSession<TProvider>
     }
 
     /// <summary>S5：取可复用的软删除命令（[SoftDelete] 的 UPDATE deleted_at）。门禁与物理
-    /// 删除槽同口径：租户实体/复合主键/旧生成器不晋升；键值经 ConvertDeleteKey 就地写。</summary>
+    /// 删除槽同口径：租户实体/复合主键/B06 前的生成器不晋升；键值经 ConvertDeleteKey 就地写。</summary>
     private DbCommand? TryAcquireSoftDeleteCommand<T>(
         string commandText, object key, CrudPlan plan, EntityRuntimeInfo info, DbTransaction? activeTransaction,
         out bool needsPrepare)
@@ -746,7 +747,7 @@ public sealed partial class DataSession<TProvider>
         else
             commandText = sqls.InsertWithLastInsertId;
 
-        // PL-2：命令/参数复用路径。未晋升（前两次或旧模型程序集）时返回 null，
+        // PL-2：命令/参数复用路径。未晋升（前两次或B06 前程序集）时返回 null，
         // 走下方新建路径——命令随操作释放，不泄漏。
         DbCommand? reusedInsert = TryAcquireInsertCommand(
             commandText, plan, entity, ref _insertWriteOps, activeTransaction, out bool prepareInsert);
@@ -960,7 +961,7 @@ public sealed partial class DataSession<TProvider>
         if (tenantFiltered || softDeleteGuarded)
             updateSql = GetUpdateWithFiltersSqlFast<T>(updateSql, tenantFiltered, softDeleteGuarded);
 
-        // PL-2：命令/参数复用路径。未晋升（前两次、租户实体或旧模型程序集）时返回 null，
+        // PL-2：命令/参数复用路径。未晋升（前两次、租户实体或B06 前程序集）时返回 null，
         // 走下方新建路径——命令随操作释放，不泄漏。
         // F07（2026-12-04）：软删护栏形态放行复用——护栏只是 SQL 文本多一个
         // "AND deleted_at IS NULL"（无额外参数），文本切换由 ApplyReusableCommandState 处理；
@@ -2371,7 +2372,7 @@ public sealed partial class DataSession<TProvider>
             TProvider.SupportsReturningClause ? sqls.UpsertReturning : sqls.UpsertMySql,
             tenantGuarded, softDeleteGuarded);
 
-        // S5：无守卫形态接命令/参数复用槽（旧生成器无 BindUpsertValues 时返回 null）。
+        // S5：无守卫形态接命令/参数复用槽（B06 前的生成器无 BindUpsertValues 时返回 null）。
         if (!tenantGuarded
             && !softDeleteGuarded
             && TryAcquireUpsertCommand(
@@ -2487,13 +2488,13 @@ public sealed partial class DataSession<TProvider>
         // G5（2026-10-13 五轮微项包）：刀1 同型静态缓存——Register 拒绝对已注册类型重复注册，
         // 类型级注册表条目单调不可变（ITM-758 live 读安全性论证同源），首次成功查找后按
         // (TProvider, T) 钉死，后续每操作零字典查找。未命中走既有快照路径（异常消息逐位保留），
-        // 旧生成器程序集缺方言键的抛出发生在缓存写入之前，失败不缓存。
+        // B06 前的生成器程序集缺方言键的抛出发生在缓存写入之前，失败不缓存。
         if (SqlSlots<T>.CommandSqls is { } cached)
             return cached;
         // r19/ITM-703：读调用方传入的同一注册表快照——不再直读 live 注册表
         // （热重载/Register 窗口内避免同一操作跨版本混用元数据）。
         // 评审 2026-09-02 收敛：legacy 无方言 SQL 已从生成物移除（运行时此前即拒绝消费，
-        // 见 ITM-684），方言 SQL 是唯一真源。旧生成器模型程序集缺方言键时明确拒绝——
+        // 见 ITM-684），方言 SQL 是唯一真源。B06 前的生成器模型程序集缺方言键时明确拒绝——
         // 其 legacy 标识符未经引用转义，回退即错误语句。
         if (!state._commandSqlsByDialect.TryGetValue(
                 typeof(T), out CommandSqlByDialect sqls))

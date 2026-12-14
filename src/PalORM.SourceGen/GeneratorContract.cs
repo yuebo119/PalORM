@@ -11,6 +11,8 @@ namespace PalORM.SourceGen;
 internal static class GeneratorContract
 {
     /// <summary>当前协议版本（与 PalORM.Core 的 <c>PalORM_Runtime.ContractApiVersion</c> 同步）。
-    /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26 内部契约收口）。</summary>
-    internal const int ApiVersion = 2;
+    /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26 内部契约收口）。
+    /// v3（7.7.0）：B06 移除旧生成器回退面——<c>CrudBindings</c> 八个委托成员去可空、
+    /// 删除兼容构造重载。</summary>
+    internal const int ApiVersion = 3;
 }

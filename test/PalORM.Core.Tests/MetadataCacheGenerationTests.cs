@@ -45,7 +45,7 @@ public sealed class MetadataCacheGenerationTests
             CrudMetadatas = new Dictionary<Type, CrudMetadata>
             {
                 [typeof(GenCacheEntity)] = new(
-                    new CrudBindings(static (_, _, _) => { }, null, static (_, _) => { }, static (_, _) => { }, new object()),
+                    CrudBindingsTestFactory.CreateEmpty(),
                     new CrudColumns([columnName], [columnName], [columnName]),
                     null, static _ => false)
             },

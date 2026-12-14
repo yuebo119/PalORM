@@ -40,7 +40,7 @@ public sealed partial class DataSession<TProvider>
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         List<string> issues = [];
         // ITM-671：未注册实体/缺元数据必须显式失败——静默空 issues 与"schema 完全匹配"
-        // 不可区分，掩盖未注册/旧生成器问题（与 GetAsync/InsertAsync 未注册失败口径对齐）。
+        // 不可区分，掩盖未注册/B06 前的生成器问题（与 GetAsync/InsertAsync 未注册失败口径对齐）。
         if (!PalORM_Runtime.TableNames.TryGetValue(typeof(T), out string? tableName))
             throw new InvalidOperationException($"Type '{typeof(T).Name}' has no generated table metadata.");
         if (!PalORM_Runtime.ColumnNames.TryGetValue(typeof(T), out IReadOnlyList<string>? expectedColumns))
@@ -118,7 +118,7 @@ public sealed partial class DataSession<TProvider>
         var tableEntries = new List<(Type Type, string Ddl, IReadOnlyList<string> IndexDdls)>(entityCount);
         foreach (var type in PalORM_Runtime.TableNames.Keys)
         {
-            // ITM-569：拒绝回退 legacy 单方言 DDL（与 GetCommandSqls 对称）——旧生成器片段缺
+            // ITM-569：拒绝回退 legacy 单方言 DDL（与 GetCommandSqls 对称）——B06 前的生成器片段缺
             // CreateTableSqlByDialect 键即明确拒绝；其 legacy CreateTableSql 恒为 SQLite 风格
             // 双引号，MySQL 上报语法错而非清晰的"请重新编译"。
             if (!PalORM_Runtime.CreateTableSqlByDialect.TryGetValue(
@@ -131,7 +131,7 @@ public sealed partial class DataSession<TProvider>
             // ITM-672 定稿：与建表 DDL 缺键（ITM-569）对称——索引元数据缺键必须显式拒绝，
             // 不能建表成功、索引静默缺失（中间版本生成器的表会以"无索引"形态运行）。
             // r18 配套契约：RegistryEmitter 对零索引实体也发射空 CreateIndexSqlSet，
-            // 因此"键缺失"只可能是旧生成器或手工片段——当前生成器永不缺键。
+            // 因此"键缺失"只可能是B06 前的生成器或手工片段——当前生成器永不缺键。
             if (!PalORM_Runtime.CreateIndexSqlByDialect.TryGetValue(
                     type, out CreateIndexSqlSet indexSqls))
             {

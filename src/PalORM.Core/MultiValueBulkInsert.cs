@@ -57,7 +57,7 @@ public static class MultiValueBulkInsert
         // v4.1：BindInsertToBatch 直绑--binder 支持 paramOffset，消除 rowCommand scratch
         Action<DbCommand, object, int> binder = metadata.BindInsert;
         // v4.6：参数复用路径 -- 仅改 Value 不 CreateParameter（满批跨批复用）
-        Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
+        Action<DbParameter[], object, int> valuesBinder = metadata.BindInsertValues;
         int columnCount = metadata.InsertColumns.Count;
         // v4.3：源生成器保证 binder 参数数 == 列数，probe 只需首次验证（InsertBinderValidated=true 时跳过）
         if (!metadata.InsertBinderValidated)
@@ -183,8 +183,8 @@ public static class MultiValueBulkInsert
         IReadOnlyList<T> entities, int effectiveBatchSize, int columnCount,
         string quotedTable, string quotedColumns,
         Action<DbCommand, object, int> binder,
-        Action<DbParameter[], object, int>? valuesBinder,
-        Action<DbParameter[], int>? initInsertParameters,
+        Action<DbParameter[], object, int> valuesBinder,
+        Action<DbParameter[], int> initInsertParameters,
         int commandTimeoutSeconds, string typeName, CancellationToken ct,
         Action<DbCommand>? normalizeParameters = null) where T : class, new()
     {
@@ -207,8 +207,7 @@ public static class MultiValueBulkInsert
                 // B12（2026-10-01 全 API 逐项轮）：池可用（已建）时所有批走池前缀路径——
                 // 末批不再 Clear 后逐行重建 R×cols 个参数；池未建时仅满批建池
                 // （首批即非满批的单批小数据保持老路径，避免小批白建满批规格池）。
-                bool poolUsable = valuesBinder is not null
-                    && (paramPool is not null || batchLength == effectiveBatchSize);
+                bool poolUsable = paramPool is not null || batchLength == effectiveBatchSize;
 
                 // CommandText 仅在批大小变化时重建（首批 + 末尾不满批时）。
                 // 2026-10-07 修复：构建缓冲的 stackalloc 原声明在 async 方法体内（PERF-004
@@ -238,10 +237,7 @@ public static class MultiValueBulkInsert
                             batchCmd.Parameters.Add(p);
                             paramPool[i] = p;
                         }
-                        // B21（2026-10-01）+ C1（2026-12-03）：按行步长一次性初始化整池所有行的 DbType；
-                        // null（旧生成器程序集）时其 BindInsertValues 自写 DbType 的旧形态。
-                        // B06：过渡期计数（v8 移除回退面后本分支随之删除）
-                        LegacyGeneratorFallbacks.RecordIfNull(initInsertParameters, "InitInsertParameters");
+                        // B21（2026-10-01）+ C1（2026-12-03）：按行步长一次性初始化整池所有行的 DbType。
                         InitializeParameterPoolRows(initInsertParameters, paramPool, effectiveBatchSize, columnCount);
                     }
                     // B12（2026-10-01 全 API 逐项轮）：末批复用池前缀——集合裁剪到本批需要数
@@ -254,11 +250,11 @@ public static class MultiValueBulkInsert
                         batchCmd.Parameters.RemoveAt(i);
                     // valuesBinder 只改 Value，不 Clear/Add
                     for (int row = 0; row < batchLength; row++)
-                        valuesBinder!(paramPool, entities[start + row], row * columnCount);
+                        valuesBinder(paramPool, entities[start + row], row * columnCount);
                 }
                 else
                 {
-                    // 无 valuesBinder（旧模型程序集）或首批即非满批（单批小数据）：走老路径
+                    // 首批即非满批（单批小数据）：走老路径
                     // PARAM-REUSE-OK[noautoprep] 该路径可达方言均无语句准备缓存：PG 走 Binary COPY、
                     // MySQL 走 ODku/BulkCopy、SQLite 无 auto-prepare；新程序集仅单批时进入（无复用）
                     batchCmd.Parameters.Clear();
@@ -293,11 +289,11 @@ public static class MultiValueBulkInsert
         return total;
     }
 
-    /// <summary>C1（2026-12-03）：按行步长初始化多行参数池全部行的 DbType 提示。</summary>
+    /// <summary>C1（2026-12-03）：按行步长初始化多行参数池全部行的 DbType 提示。
+    /// B06（2026-12-14）：生成器恒发射 init 委托，参数非空；B06 前的生成器程序集由 ApiVersion 握手拒绝。</summary>
     internal static void InitializeParameterPoolRows(
-        Action<DbParameter[], int>? initRow, DbParameter[] pool, int rowCount, int paramsPerRow)
+        Action<DbParameter[], int> initRow, DbParameter[] pool, int rowCount, int paramsPerRow)
     {
-        if (initRow is null) return;
         for (int r = 0; r < rowCount; r++)
             initRow(pool, r * paramsPerRow);
     }

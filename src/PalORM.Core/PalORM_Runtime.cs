@@ -10,7 +10,7 @@ namespace PalORM;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class RegistryFragment
 {
-    /// <summary>生成器与运行时的契约协议版本（P1-8/D9，2026-12-06）。0 = 旧生成器未赋值
+    /// <summary>生成器与运行时的契约协议版本（P1-8/D9，2026-12-06）。0 = B06 前的生成器未赋值
     /// （兼容路径，跳过校验）；非 0 且与运行时支持版本不符时 <see cref="PalORM_Runtime.Register"/>
     /// 抛带迁移指引的异常。生成物由 <c>PalORM.SourceGen</c> 在用户程序集编译，Core 与 SourceGen
     /// 是两个独立 NuGet 包——本字段是两者唯一的版本握手点。</summary>
@@ -158,7 +158,7 @@ public sealed class EntityRuntimeInfo
     /// <summary>并发令牌列名（注册期快照）——版本化单语句批量更新用；不可走该形态的实体为 null。</summary>
     public string? ConcurrencyColumn { get; init; }
 
-    /// <summary>版本值参数绑定委托（MySQL VALUES ROW 形态用）；旧生成器或不可用形态为 null。</summary>
+    /// <summary>版本值参数绑定委托（MySQL VALUES ROW 形态用）；B06 前的生成器或不可用形态为 null。</summary>
     public Action<DbParameter[], object, int>? BindVersionValue { get; init; }
 
     /// <summary>版本数组元素类型（PG UNNEST 形态用）；不可用形态为 null。</summary>
@@ -269,8 +269,9 @@ public static class PalORM_Runtime
     /// 变更（删除/改名/改类型/改构造签名/新增 required 成员）必须递增本值；生成器在
     /// <see cref="RegistryFragment.ApiVersion"/> 写入同一值，混用版本在模块初始化期即得到
     /// 可读异常而非 MissingMethodException / NRE。
-    /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26）。</summary>
-    public const int ContractApiVersion = 2;
+    /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26）。
+    /// v3（7.7.0）：B06 移除B06 前的生成器回退面（<c>CrudBindings</c> 八成员去可空、删兼容构造）。</summary>
+    public const int ContractApiVersion = 3;
 
     /// <summary>原子验证并合并一个模型程序集生成的实体元数据片段。</summary>
     /// <exception cref="InvalidOperationException">同一实体类型已由另一个片段注册，或
@@ -279,7 +280,7 @@ public static class PalORM_Runtime
     {
         ArgumentNullException.ThrowIfNull(fragment);
 
-        // P1-8/D9：版本握手先于一切校验——0 是旧生成器（未赋值）走兼容路径；
+        // P1-8/D9：版本握手先于一切校验——0 是B06 前的生成器（未赋值）走兼容路径；
         // 非 0 且不等于当前协议版本时给出可操作的迁移指引（堆栈会指向用户模块初始化，
         // 若无本消息排查成本极高：旧生成物在新运行时上表现为 MissingMethodException/NRE）。
         if (fragment.ApiVersion != 0 && fragment.ApiVersion != ContractApiVersion)
@@ -452,7 +453,7 @@ public static class PalORM_Runtime
     }
 
     /// <summary>建表拓扑序合并：按片段注册序拼接（每片段内部已生成期拓扑排序）。
-    /// 任一片段携带即产生序列；全部缺省（旧生成器）保持 null。</summary>
+    /// 任一片段携带即产生序列；全部缺省（B06 前的生成器）保持 null。</summary>
     private static Type[]? MergeMigrationOrder(Type[]? current, IReadOnlyList<Type>? fragment)
     {
         if (fragment is null) return current;

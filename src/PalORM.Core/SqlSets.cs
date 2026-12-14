@@ -12,7 +12,7 @@ namespace PalORM;
 /// 而不是"SQL 生成失败"。<see cref="Update"/>/<see cref="Delete"/> 两族皆有值。</para></summary>
 /// <param name="Insert">纯 INSERT 语句（无读返回）。PL-3 起由 <c>InsertNoReturning</c> 实体消费
 /// （显式主键 + 全列恒等，生成器静态判定）；其余实体运行时走
-/// <see cref="InsertReturning"/> 或 <see cref="InsertWithLastInsertId"/>。旧生成器模型程序集为 <c>""</c>。</param>
+/// <see cref="InsertReturning"/> 或 <see cref="InsertWithLastInsertId"/>。B06 前的生成器模型程序集为 <c>""</c>。</param>
 /// <param name="Update">按主键 UPDATE 语句。两族皆有值。</param>
 /// <param name="Delete">按主键 DELETE 语句。两族皆有值。</param>
 /// <param name="InsertReturning">带主键回填的 INSERT 语句（RETURNING）。仅 PostgreSQL/SQLite 有值。</param>

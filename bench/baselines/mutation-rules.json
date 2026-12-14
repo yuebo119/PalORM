@@ -119,10 +119,10 @@
     {
       "id": "R-C02",
       "file": "src/PalORM.Core/RowPreparedBulkInsert.cs",
-      "original": "                    valuesBinder(pool, entity, 0);\n                    // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）\n                    normalizeParameters?.Invoke(cmd);\n                    total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);",
-      "mutated": "                    if (ReferenceEquals(entity, entities[entities.Count - 1])) break;\n                    valuesBinder(pool, entity, 0);\n                    // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）\n                    normalizeParameters?.Invoke(cmd);\n                    total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);",
+      "original": "                valuesBinder(pool, entity, 0);\n                // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）\n                normalizeParameters?.Invoke(cmd);\n                total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);",
+      "mutated": "                if (ReferenceEquals(entity, entities[entities.Count - 1])) break;\n                valuesBinder(pool, entity, 0);\n                // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）\n                normalizeParameters?.Invoke(cmd);\n                total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
-      "note": "SQLite 行预编译批量插入漏掉末行（影响行数一并少 1）。2026-12-07 重锚：执行前新增 normalizeParameters 归一调用",
+      "note": "SQLite 行预编译批量插入漏掉末行（影响行数一并少 1）。2026-12-07 重锚：执行前新增 normalizeParameters 归一调用；2026-12-14 B06 重锚：池路径去掉旧生成器 if/else 包裹后缩进降一级",
       "expectedContracts": [
         "D-BULKIN-01"
       ]

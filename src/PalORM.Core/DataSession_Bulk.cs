@@ -233,9 +233,7 @@ public sealed partial class DataSession<TProvider>
         // 直写参数 Value——7caa357 否决"生成器写入器方案"的成本前提（需动 SourceGen+注册链+
         // 快照+旧模型回退）已被 C3 的委托基建整体沉没，此处零生成器改动消费既有委托，消除
         // 每键一次 scratch 参数创建 + 两次集合操作（20K 键约省 1.9 万个短命参数对象）。
-        // 复合主键 / 旧生成器程序集为 null——保留 scratch 载体回退，行为不变。
-        // B06：过渡期计数（v8 移除回退面后本分支随之删除）
-        LegacyGeneratorFallbacks.RecordIfNull(info.Crud.ConvertDeleteKey, "ConvertDeleteKey", _logger);
+        // 复合主键为 null——保留 scratch 载体回退，行为不变。
         InFormKeyBinding keyBinding = new(bindKey, info.Crud.ConvertDeleteKey);
 
         return await ExecuteDeleteBatchesAsync(
@@ -574,7 +572,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>F2 + H12（2026-12-03）：类型化直拷的等同性门控——优先使用生成器静态发射的
     /// <see cref="CrudMetadata.IsIdentityPrimaryKey"/>（彻底消除前两键恰好规范化时的探针误判）；
-    /// 仅在旧生成器未发射静态标志时才保守返回 false 回退对象路径。</summary>
+    /// 仅在B06 前的生成器未发射静态标志时才保守返回 false 回退对象路径。</summary>
     private static bool CanUseTypedKeyArrayCopy<T, TKey>(IReadOnlyList<TKey> keys)
         where T : class, new()
         where TKey : notnull
@@ -677,7 +675,7 @@ public sealed partial class DataSession<TProvider>
     /// 本形态消除复发窗口的方式不是恢复 B4，而是对齐数组形态（<see cref="ExecuteArrayFormDeleteAsync{T}"/>）
     /// 的纪律：满批参数对象从首批转移进集合后从不替换、不 Clear，后续满批优先经
     /// <see cref="CrudMetadata.ConvertDeleteKey"/> 直写 <c>Value</c>（C3 延伸，2026-10-11：单键
-    /// 委托非空时零 scratch 参数创建，与 GetByKey 复用槽同一委托），复合主键/旧生成器回退
+    /// 委托非空时零 scratch 参数创建，与 GetByKey 复用槽同一委托），复合主键/B06 前的生成器回退
     /// scratch 载体读出 provider 值（与 <see cref="BindRowValuesViaProbeAsync{T}"/> 同一模式）——
     /// auto-prepare 缓存的参数引用始终有效，Clear/Add 错配窗口在源头不存在。末批语句文本不同，
     /// 单独新命令 + 全新参数集合（一次性成本，批数占比 1/N），不复用满批集合故无裁剪争议。</para></summary>
@@ -995,7 +993,7 @@ public sealed partial class DataSession<TProvider>
     private const string ArrayParameterName = "@ids";
 
     /// <summary><c>BulkDeleteAsync</c> 数组形态的能力检测（UNNEST-1，2026-10-02）。
-    /// <para>两条件全真才为 true：生成物提供主键数组构造器（非 null——复合主键与旧生成器为 null）、
+    /// <para>两条件全真才为 true：生成物提供主键数组构造器（非 null——复合主键与B06 前的生成器为 null）、
     /// Provider 支持数组参数（<see cref="IDbProvider.CreateArrayParameter"/> 对该主键的
     /// <b>真实元素类型</b>返回非 null）。<b>能力检测而非方言枚举</b>：自定义 Provider 只要实现
     /// 数组参数即自动获得该路径（对齐 O25 阈值改能力检测的教训）。</para>
@@ -1089,7 +1087,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>等长批与末批前缀的键值写入——单键转换委托（<see cref="CrudMetadata.ConvertDeleteKey"/>，
     /// C3 延伸 2026-10-11）非空时直写 <c>Value</c>：每键零参数创建、零集合操作；null（复合主键 /
-    /// 旧生成器程序集）回退 scratch 载体承载键绑定器的转换产出（与
+    /// B06 前的生成器程序集）回退 scratch 载体承载键绑定器的转换产出（与
     /// <see cref="BindRowValuesViaProbeAsync{T}"/> 同一模式），只把 <c>Value</c> 写进目标集合的
     /// 既有参数实例。两条路径不创建、不替换、不 Clear 目标集合（R-UNNESTB 变体 C 的 Clear+重加
     /// 窗口在本形态下不存在；scratch 里的短命参数从不执行、从不进目标命令，与 auto-prepare 无关）；
@@ -1173,7 +1171,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>IN 形态批量删除的键绑定器对（C3 延伸 2026-10-11）——<see cref="Build"/> 经 scratch
     /// 载体建池（首批转移 / 末批短语句）；<see cref="Convert"/> 非空时后续满批直写参数 Value
-    /// （零 scratch 参数创建，见 <see cref="WriteInFormValues{T}"/>），null（复合主键 / 旧生成器
+    /// （零 scratch 参数创建，见 <see cref="WriteInFormValues{T}"/>），null（复合主键 / B06 前的生成器
     /// 程序集）回退 scratch 读出形态。</summary>
     private readonly record struct InFormKeyBinding(
         Action<DbCommand, object> Build, Func<object, object?>? Convert);
@@ -1230,7 +1228,7 @@ public sealed partial class DataSession<TProvider>
     /// <para>自动路由：非版本化实体在 PG/MySQL 走单语句批量；版本化实体在生成物提供并发
     /// 令牌参数/数组能力、PG UNNEST 或 MySQL JOIN VALUES ROW 可用时同样走单语句（逐行
     /// version 谓词 + <c>version = version + 1</c>）。冲突检测为计数级，异常类型与逐条
-    /// DbBatch 路径一致；能力不全（SQLite、低版本 MySQL、旧生成器）回退逐条。</para>
+    /// DbBatch 路径一致；能力不全（SQLite、低版本 MySQL、B06 前的生成器）回退逐条。</para>
     /// <para>ITM-556: [ConcurrencyCheck] 实体的内存 version 回填延迟到事务提交成功后统一执行——
     /// 中途冲突整批回滚时，已成功条目的内存状态与 DB 保持一致，重试不产生假冲突。
     /// 复用外部事务时回填发生在本方法返回前；若调用方随后回滚该外部事务，
@@ -1338,7 +1336,7 @@ public sealed partial class DataSession<TProvider>
     /// 1457~1625 B，是 BulkInsert（148~736 B）的 2.2~11 倍——同一文件的
     /// <see cref="MultiValueBulkInsert"/> 早有「命令跨批复用 + 参数池 + 只写 Value」范式，
     /// 逐条 UPDATE 是漏项。现按生成器是否发射 <see cref="CrudMetadata.BindUpdateValues"/>
-    /// 分派：有则走池化路径（零 CreateParameter），无则回退原逐条路径（旧模型程序集）。</para>
+    /// 分派：有则走池化路径（零 CreateParameter），无则回退原逐条路径（B06 前程序集）。</para>
     /// <para><b>乐观锁语义保持不变</b>：affectedRows 的 0 行 / 多行检查与 version 内存回填
     /// 的时机（提交成功后统一执行）都按原契约保留——池化只改「参数怎么来」，不改判定。</para></summary>
     private async ValueTask<long> ExecuteBulkUpdateRowByRowAsync<T>(
@@ -1351,11 +1349,8 @@ public sealed partial class DataSession<TProvider>
 
         var (total, deferredVersionIncrements) = await RunInTransactionScopeAsync(
             operationOwner,
-            async (transaction, token) => metadata.BindUpdateValues is { } valuesBinder
-                ? await ExecuteBulkUpdatePooledAsync(
-                    entities, metadata, valuesBinder, transaction, token).ConfigureAwait(false)
-                : await ExecuteBulkUpdateLegacyAsync(
-                    entities, operationOwner, token).ConfigureAwait(false),
+            async (transaction, token) => await ExecuteBulkUpdatePooledAsync(
+                entities, metadata, metadata.BindUpdateValues, transaction, token).ConfigureAwait(false),
             ct).ConfigureAwait(false);
 
         // ITM-556：内存 version 回填在提交成功后统一执行——中途冲突整批回滚时，
@@ -1599,23 +1594,6 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    /// <summary>P0-1 的旧版模型程序集回退路径：无 <see cref="CrudMetadata.BindUpdateValues"/>
-    /// 时逐行 <c>UpdateCoreAsync</c>（每行新建命令与参数）。语义与池化路径逐位一致，
-    /// 参数创建量回到改前水平——这是旧程序集的既有成本，不是回归。</summary>
-    private async ValueTask<(long Total, List<DeferredVersionIncrement> Increments)> ExecuteBulkUpdateLegacyAsync<T>(
-        IReadOnlyList<T> entities, object? operationOwner, CancellationToken token)
-        where T : class, new()
-    {
-        long total = 0;
-        List<DeferredVersionIncrement> increments = [];
-        foreach (T entity in entities)
-        {
-            total += await UpdateCoreAsync(
-                entity, operationOwner, token, increments).ConfigureAwait(false);
-        }
-        return (total, increments);
-    }
-
     /// <summary>v5.0 阶段 4.3b：批量更新（单语句批量 UPDATE，方案 Y 严格版）。
     /// <para><b>与 <see cref="BulkUpdateAsync{T}"/> 的差异</b>：本方法走批量 SQL
     /// （PG: UPDATE FROM VALUES；MySQL: CASE WHEN），单次 RTT 完成 N 行更新。</para>
@@ -1739,7 +1717,7 @@ public sealed partial class DataSession<TProvider>
                 string quotedTable = TProvider.QuoteIdentifier(tableName);
                 // r19/ITM-684：缺 PkColumns 不再静默回退主键 "id"——错列更新比明确失败更危险。
                 // Register 的必填键校验使此分支经公共 API 不可达（防御纵深），但与 GetPkColumn/
-                // ITM-672 缺键拒绝族保持同口径：旧生成器/手工片段必须显式失败。
+                // ITM-672 缺键拒绝族保持同口径：B06 前的生成器/手工片段必须显式失败。
                 string quotedPk = state._pkColumns.TryGetValue(typeof(T), out string? pkCol)
                     ? TProvider.QuoteIdentifier(pkCol)
                     : throw new InvalidOperationException(
@@ -1862,7 +1840,7 @@ public sealed partial class DataSession<TProvider>
     }
 
     /// <summary>UNNEST 阶段 B：批量 UPDATE 的数组形态能力检测。
-    /// <para>两条件全真：生成物提供逐列数组填充器/元素类型表/数组分配器（旧生成器为 null）、
+    /// <para>两条件全真：生成物提供逐列数组填充器/元素类型表/数组分配器（B06 前的生成器为 null）、
     /// Provider 接受<b>全部列的</b>元素类型的数组参数（<see cref="IDbProvider.CreateTypedArrayParameter"/>
     /// 对每列非 null）。任一列不支持即整体回退 VALUES 形态——不做"部分列走数组、部分列逐个"的混合，
     /// 那种半形态是不对称缺陷的温床（B120 族）。</para>
@@ -2029,7 +2007,7 @@ public sealed partial class DataSession<TProvider>
     /// 实测一致），重复主键使受影响数小于输入数，按冲突抛出。</para>
     /// <para><b>版本回填</b>：语句批全部成功后、事务作用域返回后统一递增全部实体。中途冲突
     /// 抛异常，作用域回滚，递增不执行；外部事务形态保持“方法返回前回填”的既有语义。</para>
-    /// <returns>成功返回受影响行数；能力不全（旧生成器/SQLite/低版本 MySQL/无数组能力）返回
+    /// <returns>成功返回受影响行数；能力不全（B06 前的生成器/SQLite/低版本 MySQL/无数组能力）返回
     /// null，调用方回退逐条路径。</returns></summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -2045,7 +2023,7 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
     {
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
-        if (info.ConcurrencyColumn is null || metadata.BindUpdateValues is null)
+        if (info.ConcurrencyColumn is null)
             return null;
         if (!state._tableNames.TryGetValue(typeof(T), out string? tableName))
             return null;
@@ -2140,7 +2118,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>版本化 VALUES 形态的适配器（2026-11-23，D3 内核合一）：内核已并入
     /// <see cref="ExecuteBulkUpdateBatchesAsync{T}"/> 的可选槽 <see cref="VersionRowSlot"/>。
-    /// 顺带修掉原版漂移——版本化内核此前用 <c>BindUpdateValues!</c> 直接解引用，旧生成器程序集
+    /// 顺带修掉原版漂移——版本化内核此前用 <c>BindUpdateValues!</c> 直接解引用，B06 前的生成器程序集
     /// 的 probe 回退路径不可达；合一后与本体共用同一条回退。</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S107:MethodsShouldNotHaveTooManyParameters",
@@ -2257,7 +2235,7 @@ public sealed partial class DataSession<TProvider>
     /// 无连接翻转面，收益为纯往返摊销）。</summary>
     private const int UnnestArraysMaxRowsPerBatch = 20000;
 
-    /// <summary>旧版生成器模型程序集的回退取值：probe 命令逐行 <c>BindUpdate</c> 建参数，
+    /// <summary>B06 前的生成器程序集的回退取值：probe 命令逐行 <c>BindUpdate</c> 建参数，
     /// 再把值写进池。语义与 <see cref="CrudMetadata.BindUpdateValues"/> 一致，参数创建量回到
     /// 改前水平（这是旧程序集的既有成本，不是本路径的回归）。
     /// probe 命令由会话连接创建（<see cref="CreateCommand(DbTransaction?)"/> 带事务/超时口径）。</summary>
@@ -2518,7 +2496,7 @@ public sealed partial class DataSession<TProvider>
         // R3（2026-10-12）：参数池化——原每批 fresh 命令 + 每行 BindInsert 建参（PG 默认键
         // merge 20000 行约 20 万参数对象）。镜像 MultiValueBulkInsert 的 R-UNNESTB 安全池形态：
         // 命令跨批复用 + 池参数就地写 Value（不 Clear 不 Add 新实例）；末批 RemoveAt 只裁池尾
-        //（ITM-785：短批恒为末次，裁后不回满批）。旧生成器程序集（无 BindInsertValues）与
+        //（ITM-785：短批恒为末次，裁后不回满批）。B06 前的生成器程序集（无 BindInsertValues）与
         // 首批即非满批的单批小数据保持 fresh 路径（与 MultiValueBulkInsert 的池纪律同款）。
         long processed = 0;
         Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
@@ -2826,7 +2804,7 @@ public sealed partial class DataSession<TProvider>
         finally { sb.Dispose(); }
     }
 
-    /// <summary>旧模型程序集回退路径：scratch 命令逐行 BindUpsert → 值拷贝进池（PL-3.2 抽出）。</summary>
+    /// <summary>B06 前程序集回退路径：scratch 命令逐行 BindUpsert → 值拷贝进池（PL-3.2 抽出）。</summary>
     private static void BindUpsertRowViaScratch<T>(
         DbCommand scratch, CrudMetadata metadata, T entity,
         DbParameter[] pool, int rowBase, int columnCount) where T : class, new()
@@ -2949,7 +2927,7 @@ public sealed partial class DataSession<TProvider>
 
         // 绑定策略：BindUpsert 每行从 @p0 起命名且 MySQL 参数集合在 Add 时校验重名——
         // 不能直接往批命令里逐行 Append。PL-3.2：生成器发射 BindUpsertValues 时直写参数池
-        // （零 CreateParameter）；旧模型程序集回退 scratch 命令绑定 → 值拷贝进预建参数池。
+        // （零 CreateParameter）；B06 前程序集回退 scratch 命令绑定 → 值拷贝进预建参数池。
         // S1：新生成器路径不需要 scratch 命令，惰性化后每调用省一个命令对象。
         Action<DbParameter[], object, int>? upsertValuesBinder = metadata.BindUpsertValues;
         await using DbCommand? scratch = upsertValuesBinder is null ? CreateCommand() : null;
@@ -2966,9 +2944,6 @@ public sealed partial class DataSession<TProvider>
         int tenantParams = CountTenantParams(tenantGuarded);
         var pool = CreateUpsertParameterPool<T>(fullRowCount, columnCount, tenantGuarded);
         // N4（2026-10-04 全量复读）+ C1（2026-12-03）：按行步长初始化整池所有行的可空/byte[] DbType。
-        // 旧生成器程序集 Init 委托为 null：不调，其 BindUpsertValues 保持自写 DbType 的旧形态。
-        // B06：过渡期计数（v8 移除回退面后本分支随之删除）
-        LegacyGeneratorFallbacks.RecordIfNull(metadata.InitUpsertParameters, "InitUpsertParameters", _logger);
         MultiValueBulkInsert.InitializeParameterPoolRows(metadata.InitUpsertParameters, pool, fullRowCount, columnCount);
 
         string? lastSql = null;
@@ -3014,7 +2989,7 @@ public sealed partial class DataSession<TProvider>
     /// <para>池布局镜像批路径：[columnCount 行参数][租户参数?]——租户参数值建池时
     /// 一次写入（与批路径的 <c>TProvider.CreateParameter(_tenantParameterName, _tenantId)</c>
     /// 同源），行 binder 恒从下标 0 写入。</para>
-    /// <para>旧生成器程序集（<c>BindUpsertValues</c> 为 null）经 scratch 命令逐行
+    /// <para>B06 前的生成器程序集（<c>BindUpsertValues</c> 为 null）经 scratch 命令逐行
     /// 绑定后值拷贝进池（<see cref="BindUpsertRowViaScratch"/>），形态与批路径回退一致。</para></summary>
     private async Task<long> ExecuteRowPreparedUpsertAsync<T>(
         DbTransaction transaction,

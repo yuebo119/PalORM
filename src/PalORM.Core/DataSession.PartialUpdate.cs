@@ -17,7 +17,7 @@ public sealed partial class DataSession<TProvider>
     /// 成功后回填内存 version；租户会话自动追加 <c>tenant_id = @__tenant0</c>；活动事务照常绑定。
     /// 选择主键、并发令牌、租户列、计算列或非映射属性会在访问数据库前明确失败。</para>
     /// <para><b>性能</b>：新生成器为选中列 + 主键/版本逐列建参，客户端参数分配随子集下降
-    /// （10 列 SQLite 每操作 A/B：4104 → 3216 B/op，约 −22%）；旧生成器程序集回退“整行建参后
+    /// （10 列 SQLite 每操作 A/B：4104 → 3216 B/op，约 −22%）；B06 前的生成器程序集回退“整行建参后
     /// 裁剪”的兼容路径。SQL 文本与服务端 SET 列数同样只含选中列。</para></summary>
     /// <typeparam name="T">实体类型。</typeparam>
     /// <param name="entity">携带新值与主键/版本值的实体。</param>
@@ -311,7 +311,7 @@ public sealed partial class DataSession<TProvider>
     /// <para><b>M15</b>：软删护栏位与租户位同进缓存键——<see cref="DbOptions.IgnoreSoftDeleteOnUpdate"/>
     /// 或 <c>IgnoreFilters()</c> 的取值变化不会复用另一形状的 SQL。</para>
     /// <para><b>回退面</b>：无单一主键（复合主键）或「有版本绑定但无列名」时退回文本反解
-    /// <see cref="BuildLegacyPartialUpdateSql{T}"/>，覆盖边缘实体形态与旧生成器程序集。</para></summary>
+    /// <see cref="BuildLegacyPartialUpdateSql{T}"/>，覆盖边缘实体形态与B06 前的生成器程序集。</para></summary>
     private static string GetPartialUpdateSql<T>(
         EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected,
         bool tenantFiltered, bool softDeleteGuarded)
@@ -373,7 +373,7 @@ public sealed partial class DataSession<TProvider>
         return true;
     }
 
-    /// <summary>旧路径：从生成的全列 UPDATE 文本反解 WHERE 与版本列（复合主键与旧生成器程序集回退）。
+    /// <summary>旧路径：从生成的全列 UPDATE 文本反解 WHERE 与版本列（复合主键与B06 前的生成器程序集回退）。
     /// <para><b>格式依赖</b>：生成器的 UPDATE 恒为 <c>UPDATE … SET … WHERE …</c>，并发令牌
     /// 谓词是 WHERE 的最后一个 <c>AND</c> 分支。列子集不同只改 SET 段，WHERE 文本结构稳定。</para></summary>
     private static string BuildLegacyPartialUpdateSql<T>(
