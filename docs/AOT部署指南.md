@@ -1,6 +1,6 @@
 # PalORM Native AOT 部署指南
 
-> 严格 Native AOT 验收要求发布后运行真实数据库路径。三方言与 NuGet 消费方四条路径均已在 CI 服务容器实测通过（2026-10-24 起，含 2026-11-22 依赖 GA 线升级后）；2026-12-08 起 SQLite 臂与 NuGet consumer 臂扩展为 5 平台矩阵（linux-x64 / linux-arm64 / win-x64 / osx-x64 / osx-arm64），每个宿主先断言架构再测。任何 IL/AOT 警告均不得抑制。
+> 严格 Native AOT 验收要求发布后运行真实数据库路径。三方言与 NuGet 消费方四条路径均已在 CI 服务容器实测通过（2026-10-24 起，含 2026-11-22 依赖 GA 线升级后）；2026-12-08 起 SQLite 臂与 NuGet consumer 臂扩展为 5 平台矩阵（linux-x64 / linux-arm64 / win-x64 / osx-x64 / osx-arm64），每个宿主先断言架构再测。2026-12-15 起该矩阵只在 tag 发版链运行（普通 PR 与 push 仅测 linux-x64），原因是 GitHub arm64 macOS 池容量告急、osx-arm64 排队 15 分钟即被平台取消，会卡住 PR 必需检查；发版前的五平台覆盖不变。任何 IL/AOT 警告均不得抑制。
 
 ## 快速开始
 
