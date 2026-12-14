@@ -100,6 +100,9 @@ jobs:
               with:
                   global-json-file: global.json
 
+            - name: Prewarm package-validation baseline
+              uses: ./.github/actions/prewarm-baseline
+
             - name: Pack local net10 packages
               run: |
                   dotnet pack src/PalORM.Core -c Release -o artifacts/packages --nologo

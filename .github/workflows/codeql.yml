@@ -51,6 +51,11 @@ jobs:
                   build-mode: manual
                   config-file: ./.github/codeql/codeql-config.yml
 
+            # 基线预热（2026-12-14）：build 的 restore 期 ApiCompat 以精确版本 PackageDownload
+            # PackageValidationBaselineVersion，发版后索引窗口会报 NU1102（7.6.0 收口轮实测）。
+            - name: Prewarm package-validation baseline
+              uses: ./.github/actions/prewarm-baseline
+
             - name: Build (PalORM.ci.slnf)
               # --no-incremental 是硬要求：CodeQL 的 C# 提取器只收集本次真实编译的源文件，
               # 增量构建会跳过未变更项目，导致数据库缺文件甚至提取 0 个文件（本地复现踩过）。
