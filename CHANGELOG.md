@@ -7,7 +7,7 @@
 
 JOIN 过滤修复堵跨租户读，连接与弹性多项行为变更，生成器契约升 4。
 
-### 💔 破坏性/行为变更
+### 破坏性/行为变更
 
 - **JOIN 默认过滤修复（安全）**：软删/租户条件改为按表限定并注入 JOIN 子句 ON；RIGHT JOIN 任一侧有默认过滤时抛 `NotSupportedException`（改用 LEFT JOIN 或显式 `IgnoreFilters()`）。依赖 JOIN SQL 文本做审计的调用方按新文本调整；单表查询与更新/删除的 SQL 文本不变；被连接的 `[SoftDelete]` 实体已删行与 `[TenantAware]` 实体跨租户行不再经 JOIN 可见，两个带过滤实体 JOIN 原报 `ambiguous column` 的现在可用，`IgnoreFilters()` 对全部参与实体生效，租户参数复用同一参数名 `@__tenant0`，往返次数不增加，条件幂等。
 - **MySQL BulkCopy 默认连接串不再自动可用**：三处语义旋钮不再默认改写，MySQL BulkCopy 默认连接串走多值 INSERT；需要 LOAD DATA 加速的显式设 `AllowLocalInfile=true`（连接串键或 `DbOptions.ConnectionStringTuning`）。`Auto Enlist`、`Allow Load Local Infile` 与 PG `Enlist` 保留驱动默认。

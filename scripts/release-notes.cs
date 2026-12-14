@@ -14,7 +14,7 @@
 //
 // 派生规则（单一事实源：CHANGELOG 版本段，禁止手写第二份）:
 //   头条一句话      = 版本标题下第一段（≤80 字）
-//   ⚠️ 升级须知     = ### 💔 段，取「短标题：动作句」（截到第一句）
+//   升级须知        = 破坏性/行为变更段，取「短标题：动作句」（截到第一句）
 //   本版变更        = 其余段落的条目，只取短标题，跳过 〔内部〕 标记项
 //   包清单          = 一行 NuGet 链接，替代逐包表格
 //   页脚            = 完整变更日志 + compare 链接
@@ -153,7 +153,9 @@ foreach (var line in section)
         Console.Error.WriteLine($"::warning::条目标题 {b.Title.Length} 字，超出 32 字建议值：{b.Title}");
     }
 
-    if (currentGroup.StartsWith("### 💔", StringComparison.Ordinal))
+    // 2026-12-14：段落标题不再带 emoji（### 破坏性/行为变更）；历史版本段的 ### 💔 … 兼容识别。
+    if (currentGroup.StartsWith("### 💔", StringComparison.Ordinal)
+        || currentGroup.StartsWith("### 破坏性", StringComparison.Ordinal))
     {
         breaking.Add(b);
     }
@@ -177,7 +179,7 @@ sb.Append(headline).Append("\n\n");
 var breakingOut = breaking.Where(b => !b.Internal).ToList();
 if (breakingOut.Count > 0)
 {
-    sb.Append("## ⚠️ 升级须知\n\n");
+    sb.Append("## 升级须知\n\n");
     foreach (var b in breakingOut)
     {
         var detail = FirstSentence(b.Detail);

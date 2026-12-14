@@ -141,24 +141,26 @@ if (bulletCount == 0)
     fail = 1;
 }
 
-// 段标题以 "### 💔" 开头即认（新格式为 "### 💔 破坏性/行为变更"，
-// 历史段的 "### 💔 破坏性变更" 同样识别——💔 是语义标记，措辞可微调）
-var breakIdx = Array.FindIndex(section, l => l.StartsWith("### 💔", StringComparison.Ordinal));
+// 段标题：新格式 "### 破坏性/行为变更"（2026-12-14 起去 emoji）；历史版本段的
+// "### 💔 破坏性变更" 与 "### 💔 破坏性/行为变更" 兼容识别
+var breakIdx = Array.FindIndex(section, l =>
+    l.StartsWith("### 💔", StringComparison.Ordinal)
+    || l.StartsWith("### 破坏性", StringComparison.Ordinal));
 if (breakIdx >= 0)
 {
     var breakEnd = Array.FindIndex(section, breakIdx + 1, l => l.StartsWith("### ", StringComparison.Ordinal));
     var breakSpan = breakEnd >= 0 ? section[(breakIdx + 1)..breakEnd] : section[(breakIdx + 1)..];
     var breakBullets = breakSpan.Count(l => l.StartsWith("- ", StringComparison.Ordinal));
-    Console.WriteLine($"  💔 段: 存在（{section[breakIdx]}），{breakBullets} 条");
+    Console.WriteLine($"  破坏性段: 存在（{section[breakIdx]}），{breakBullets} 条");
     if (breakBullets == 0)
     {
-        Console.Error.WriteLine("::error::💔 段存在但无条目（空段必须整段删除）");
+        Console.Error.WriteLine("::error::破坏性/行为变更段存在但无条目（空段必须整段删除）");
         fail = 1;
     }
 
-    // ── 6. PATCH 版本带 💔 判 FAIL（2026-11-05 由警告升级为阻断）──
-    // 依据：项目政策明文规定「行为变更走 MINOR + 💔 段 + 升级指南」（发布变更日志规范 §二），
-    // 那么 PATCH 段出现 💔 就是政策自相矛盾，警告等于没有约束。
+    // ── 6. PATCH 版本带破坏性段判 FAIL（2026-11-05 由警告升级为阻断）──
+    // 依据：项目政策明文规定「行为变更走 MINOR + 破坏性段 + 升级指南」（发布变更日志规范 §二），
+    // 那么 PATCH 段出现破坏性段就是政策自相矛盾，警告等于没有约束。
     if (oldVersion.Length > 0 && semVer.IsMatch(oldVersion))
     {
         var o = oldVersion.Split('-')[0].Split('+')[0].Split('.');
@@ -170,8 +172,8 @@ if (breakIdx >= 0)
         if (bump == "PATCH")
         {
             Console.Error.WriteLine(
-                "::error::PATCH 版本段出现 💔 段——行为变更按项目政策必须走 MINOR"
-                + "（见发布变更日志规范 §二）；若确为纯缺陷修复请删除 💔 段");
+                "::error::PATCH 版本段出现破坏性/行为变更段——按项目政策必须走 MINOR"
+                + "（见发布变更日志规范 §二）；若确为纯缺陷修复请删除该段");
             fail = 1;
         }
         else
@@ -182,7 +184,7 @@ if (breakIdx >= 0)
 }
 else
 {
-    Console.WriteLine("  💔 段: 无（本版无破坏性/行为变更）");
+    Console.WriteLine("  破坏性段: 无（本版无破坏性/行为变更）");
 }
 
 if (fail != 0)
