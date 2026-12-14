@@ -9,12 +9,12 @@
 //     --check                形态校验：头条存在、每条带短标题、body 体量 ≤ 上限
 //     --packages-dir <dir>   从实际 nupkg 推导包清单（默认 artifacts/packages，缺省回退内置 5 包）
 //     --tag <name>           覆盖对比链接的 tag 名（默认 v<version>）
-//     --max-chars <n>        body 字符上限（默认 1600，仅 --check 生效）
+//     --max-chars <n>        body 字符上限（默认 4000，仅 --check 生效）
 // 退出码: 0 = 成功/校验通过；1 = FAIL；2 = 用法错
 //
 // 派生规则（单一事实源：CHANGELOG 版本段，禁止手写第二份）:
 //   头条一句话      = 版本标题下第一段（≤80 字）
-//   ⚠️ 升级须知     = ### 💔 段，取「短标题：动作句」（截到第一句）
+//   升级须知        = 破坏性/行为变更段，取「短标题：动作句」（截到第一句）
 //   本版变更        = 其余段落的条目，只取短标题，跳过 〔内部〕 标记项
 //   包清单          = 一行 NuGet 链接，替代逐包表格
 //   页脚            = 完整变更日志 + compare 链接
@@ -36,7 +36,8 @@ var writePath = "";
 var checkMode = false;
 var packagesDir = "artifacts/packages";
 var tagName = version == "unreleased" ? "" : $"v{version}";
-var maxChars = 1600;
+// 2026-12-14：1600→4000——本版变更由纯标题改为「标题 + 30~80 字摘要」，30 余条合计增量约 1800 字符。
+var maxChars = 4000;
 
 for (var i = 1; i < args.Length; i++)
 {
@@ -152,7 +153,9 @@ foreach (var line in section)
         Console.Error.WriteLine($"::warning::条目标题 {b.Title.Length} 字，超出 32 字建议值：{b.Title}");
     }
 
-    if (currentGroup.StartsWith("### 💔", StringComparison.Ordinal))
+    // 2026-12-14：段落标题不再带 emoji（### 破坏性/行为变更）；历史版本段的 ### 💔 … 兼容识别。
+    if (currentGroup.StartsWith("### 💔", StringComparison.Ordinal)
+        || currentGroup.StartsWith("### 破坏性", StringComparison.Ordinal))
     {
         breaking.Add(b);
     }
@@ -176,7 +179,7 @@ sb.Append(headline).Append("\n\n");
 var breakingOut = breaking.Where(b => !b.Internal).ToList();
 if (breakingOut.Count > 0)
 {
-    sb.Append("## ⚠️ 升级须知\n\n");
+    sb.Append("## 升级须知\n\n");
     foreach (var b in breakingOut)
     {
         var detail = FirstSentence(b.Detail);
@@ -191,7 +194,10 @@ if (changesOut.Count > 0)
     sb.Append("## 本版变更\n\n");
     foreach (var b in changesOut)
     {
-        sb.Append($"- **{b.Title}**\n");
+        // 2026-12-14：本版变更为「标题 + 第一句摘要」——CHANGELOG 条目的第一句写明该条
+        // 变更的主要内容（30~80 汉字），标题单独成行时读者无法判断改了什么。
+        var detail = FirstSentence(b.Detail);
+        sb.Append(detail.Length > 0 ? $"- **{b.Title}**：{detail}\n" : $"- **{b.Title}**\n");
     }
     sb.Append('\n');
 }
