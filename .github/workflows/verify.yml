@@ -627,12 +627,12 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                include:
-                    - { os: ubuntu-22.04, rid: linux-x64, arch: x86_64, exe: "" }
-                    - { os: ubuntu-22.04-arm, rid: linux-arm64, arch: aarch64, exe: "", jit: "1" }
-                    - { os: windows-2022, rid: win-x64, arch: x86_64, exe: ".exe" }
-                    - { os: macos-15-intel, rid: osx-x64, arch: x86_64, exe: "" }
-                    - { os: macos-15, rid: osx-arm64, arch: arm64, exe: "" }
+                # 2026-12-15：普通 PR/push 只跑 linux-x64，五平台矩阵仅在 tag 发布时跑。
+                # 原因：GitHub arm64 macOS 池容量告急，osx-arm64 排队 15 分钟即被平台取消
+                # （runner_id 0、无步骤），卡住 PR 必需检查。发版链由 release.yml 以 tag 上下文
+                # 调用本 workflow（github.ref_type == 'tag'），五平台照常验证。
+                # 分支保护 required contexts 同步收窄为 Native AOT (linux-x64) 一个 AOT 项。
+                include: ${{ fromJSON(github.ref_type == 'tag' && '[{"os":"ubuntu-22.04","rid":"linux-x64","arch":"x86_64","exe":""},{"os":"ubuntu-22.04-arm","rid":"linux-arm64","arch":"aarch64","exe":"","jit":"1"},{"os":"windows-2022","rid":"win-x64","arch":"x86_64","exe":".exe"},{"os":"macos-15-intel","rid":"osx-x64","arch":"x86_64","exe":""},{"os":"macos-15","rid":"osx-arm64","arch":"arm64","exe":""}]' || '[{"os":"ubuntu-22.04","rid":"linux-x64","arch":"x86_64","exe":""}]') }}
         defaults:
             run:
                 shell: bash
