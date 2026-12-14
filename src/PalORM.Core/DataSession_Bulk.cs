@@ -159,11 +159,11 @@ public sealed partial class DataSession<TProvider>
         // 租户过滤与单条 DeleteAsync 对齐（ITM-404）：跨租户主键命中 0 行
         // M1（v5.6.0）：后缀 per-Dialect 缓存（语句随批次占位符变化，仅后缀可缓存）
         bool hasTenant = HasTenantFilter(info.Features);
-        string tenantFilter = hasTenant ? GetTenantAppendFragment() : "";
+        string tenantFilter = hasTenant ? GetTenantAppendFragment(typeof(T)) : "";
         // L5：标识符与时间表达式集合一次算好——原实现每批重算
         // （QuoteIdentifier("deleted_at") × 2 + CurrentTimestampExpression 取值）
         DeleteIdentifiers identifiers = new(
-            quotedTable, quotedPrimaryKey, TProvider.QuoteIdentifier("deleted_at"),
+            quotedTable, quotedPrimaryKey, TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))),
             TProvider.CurrentTimestampExpression, tenantFilter);
         int tenantParamCount = hasTenant ? 1 : 0;
 
@@ -381,8 +381,8 @@ public sealed partial class DataSession<TProvider>
         bool isSoftDelete = (info.Features & EntityFeatures.SoftDelete) != 0;
         DeleteIdentifiers identifiers = new(
             TProvider.QuoteIdentifier(info.TableName), TProvider.QuoteIdentifier(pkCol),
-            TProvider.QuoteIdentifier("deleted_at"), TProvider.CurrentTimestampExpression,
-            HasTenantFilter(info.Features) ? GetTenantAppendFragment() : "");
+            TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))), TProvider.CurrentTimestampExpression,
+            HasTenantFilter(info.Features) ? GetTenantAppendFragment(typeof(T)) : "");
         return await ExecuteDeleteBatchesAsync(
             operation.Owner,
             singleStatement: keys.Count <= UnnestArraysMaxRowsPerBatch,
@@ -399,8 +399,8 @@ public sealed partial class DataSession<TProvider>
         bool hasTenant = HasTenantFilter(info.Features);
         DeleteIdentifiers identifiers = new(
             TProvider.QuoteIdentifier(info.TableName), TProvider.QuoteIdentifier(info.PkColumn!),
-            TProvider.QuoteIdentifier("deleted_at"), TProvider.CurrentTimestampExpression,
-            hasTenant ? GetTenantAppendFragment() : "");
+            TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))), TProvider.CurrentTimestampExpression,
+            hasTenant ? GetTenantAppendFragment(typeof(T)) : "");
         int batchSize = BatchPlan.RowsPerStatement(
             TProvider.Dialect, hasTenant ? 1 : 0, parametersPerRow: 1, rowCap: SqlLimits.MaxRowsPerBatch);
         InFormKeyBinding keyBinding = new(info.BindDelete!, info.Crud.ConvertDeleteKey);
@@ -524,8 +524,8 @@ public sealed partial class DataSession<TProvider>
         bool isSoftDelete = (info.Features & EntityFeatures.SoftDelete) != 0;
         DeleteIdentifiers identifiers = new(
             TProvider.QuoteIdentifier(typedTableName), TProvider.QuoteIdentifier(typedPkCol),
-            TProvider.QuoteIdentifier("deleted_at"), TProvider.CurrentTimestampExpression,
-            HasTenantFilter(info.Features) ? GetTenantAppendFragment() : "");
+            TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))), TProvider.CurrentTimestampExpression,
+            HasTenantFilter(info.Features) ? GetTenantAppendFragment(typeof(T)) : "");
         // 深挖轮：数组形态批宽提升（见 UnnestArraysMaxRowsPerBatch 注释）
         int batchSize = UnnestArraysMaxRowsPerBatch;
         return await ExecuteDeleteBatchesAsync(
@@ -1735,7 +1735,8 @@ public sealed partial class DataSession<TProvider>
         return new BatchUpdateContext(
             cached.SetColumns, cached.QuotedTable, cached.QuotedPk, HasTenantFilter<T>(),
             softDeleteGuarded,
-            softDeleteGuarded ? TProvider.QuoteIdentifier("deleted_at") : null);
+            softDeleteGuarded ? TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))) : null,
+            HasTenantFilter<T>() ? TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T))) : null);
     }
 
     /// <summary><b>M1/L2</b>：批量 UPDATE 的分批执行内核——拥有批次循环，命令、参数池与
@@ -1807,7 +1808,8 @@ public sealed partial class DataSession<TProvider>
                     batchLen, ctx.HasTenantFilter, _tenantParameterName, form,
                     quotedConcurrencyColumn: version?.QuotedColumn,
                     hasSoftDeleteGuard: ctx.HasSoftDeleteGuard,
-                    quotedSoftDeleteColumn: ctx.QuotedSoftDeleteColumn);
+                    quotedSoftDeleteColumn: ctx.QuotedSoftDeleteColumn,
+                    quotedTenantColumn: ctx.QuotedTenantColumn);
                 lastBatchLength = batchLen;
                 AttachParameters(cmd, pool, rowParamCount, poolRowParamCount, tenantParams);
             }
@@ -1959,7 +1961,8 @@ public sealed partial class DataSession<TProvider>
             form: BatchUpdateSqlBuilder.BatchUpdateForm.UnnestArrays,
             quotedConcurrencyColumn: version?.QuotedColumn,
             hasSoftDeleteGuard: ctx.HasSoftDeleteGuard,
-            quotedSoftDeleteColumn: ctx.QuotedSoftDeleteColumn);
+            quotedSoftDeleteColumn: ctx.QuotedSoftDeleteColumn,
+                    quotedTenantColumn: ctx.QuotedTenantColumn);
 
         // 参数对象建一次（每列一个），批间只换 Value
         var parameters = new DbParameter[parameterCount];
@@ -2300,7 +2303,7 @@ public sealed partial class DataSession<TProvider>
     /// （全部成分是编译期缓存的引用与一个会话态布尔，值语义足够）。</summary>
     private readonly record struct BatchUpdateContext(
         string[] SetColumns, string QuotedTable, string QuotedPk, bool HasTenantFilter,
-        bool HasSoftDeleteGuard, string? QuotedSoftDeleteColumn)
+        bool HasSoftDeleteGuard, string? QuotedSoftDeleteColumn, string? QuotedTenantColumn)
     {
         public int SetColumnCount => SetColumns.Length;
     }
@@ -3238,10 +3241,12 @@ public sealed partial class DataSession<TProvider>
             return new UpsertSqlShape(quotedTableName, cached.QuotedColumns, cached.ConflictClause);
 
         static string quote(string identifier) => TProvider.QuoteIdentifier(identifier);
+        // G04（2026-12-14）：租户列名由模型发射（PalORM_Runtime），不再硬编码 "tenant_id"。
+        string tenantColumnName = PalORM_Runtime.TenantColumnOrDefault(entityType);
         List<string> updateColumns =
         [
             .. metadata.UpsertColumns.Where(c => !string.Equals(c, pkColumn, StringComparison.Ordinal)
-                && !(excludeTenantColumn && string.Equals(c, "tenant_id", StringComparison.Ordinal)))
+                && !(excludeTenantColumn && string.Equals(c, tenantColumnName, StringComparison.Ordinal)))
         ];
         if (updateColumns.Count == 0)
             throw new NotSupportedException(

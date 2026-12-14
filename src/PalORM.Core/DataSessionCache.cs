@@ -40,15 +40,14 @@ internal static class DataSessionCache
     /// 构建期真源。）</summary>
     internal static readonly ConcurrentDictionary<(Type, SqlDialect, bool, bool), DefaultFilterForms> FilterFormsCache = new();
 
-    /// <summary>per-Dialect 缓存租户过滤追加片段（" AND {quote(tenant_id)} = @__tenant0"，
-    /// M1，v5.6.0）——片段只含方言标识符与 const 参数名，方言内恒定；原先四处调用点每次
-    /// 2 次 QuoteIdentifier + 插值。供 BulkDeleteAsync（语句随批次占位符变化，仅后缀可缓存）
-    /// 及 SqlSlots 的 UPDATE/DELETE 租户全句构建期复用。</summary>
-    internal static readonly ConcurrentDictionary<SqlDialect, string> TenantAppendFragmentCache = new();
+    /// <summary>G04（2026-12-14）：缓存键并入列名——软删/租户列名由模型发射后，不同实体可映射
+    /// 不同列名（[Column("CustomTenant")] 等），per-Dialect 单键会串实体。片段只含方言标识符
+    /// 与 const 参数名，同 (方言, 列名) 内恒定。供 BulkDeleteAsync（语句随批次占位符变化，
+    /// 仅后缀可缓存）及 SqlSlots 的 UPDATE/DELETE 租户/软删全句构建期复用。</summary>
+    internal static readonly ConcurrentDictionary<(SqlDialect Dialect, string Column), string> TenantAppendFragmentCache = new();
 
-    /// <summary>per-Dialect 缓存软删更新护栏追加片段（" AND {quote(deleted_at)} IS NULL"，
-    /// M15，2026-12-03）——片段只含方言标识符，方言内恒定；供 UPDATE 过滤后缀槽构建期复用。</summary>
-    internal static readonly ConcurrentDictionary<SqlDialect, string> SoftDeleteAppendFragmentCache = new();
+    /// <summary>G04：同上，软删更新护栏追加片段键并入列名。</summary>
+    internal static readonly ConcurrentDictionary<(SqlDialect Dialect, string Column), string> SoftDeleteAppendFragmentCache = new();
 
     /// <summary>B9（2026-10-01 全 API 逐项轮）：批量 UPDATE 上下文（SET 列集 + 引用表名/主键）
     /// 按 (Type, Dialect) 缓存——生成器三处（SQL/Bind/元数据）一致性是编译期事实，probe 验证

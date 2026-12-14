@@ -441,6 +441,10 @@ M:PalORM.OwnedJsonAttribute|.ctor(System.Type)
 M:PalORM.PalORMException|.ctor(System.String)
 M:PalORM.PalORMException|.ctor(System.String, System.Exception)
 M:PalORM.PalORM_Runtime|Register(PalORM.RegistryFragment)|System.Void|static
+M:PalORM.PalORM_Runtime|SoftDeleteColumn(System.Type)|System.String|static
+M:PalORM.PalORM_Runtime|SoftDeleteColumnOrDefault(System.Type)|System.String|static
+M:PalORM.PalORM_Runtime|TenantColumn(System.Type)|System.String|static
+M:PalORM.PalORM_Runtime|TenantColumnOrDefault(System.Type)|System.String|static
 M:PalORM.ParameterNameCache|GetName(System.Int32)|System.String|static
 M:PalORM.ProjectionAttribute|.ctor()
 M:PalORM.QueryBuilderExtensions|AnyAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Boolean, System.Private.CoreLib]]|static
@@ -743,8 +747,10 @@ P:PalORM.RegistryFragment|PropertyToColumn|System.Collections.Generic.IReadOnlyD
 P:PalORM.RegistryFragment|RowFactories|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Object, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|SensitiveColumnMasks|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|SetIdDelegates|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`2[[System.Object, System.Private.CoreLib],[System.Int64, System.Private.CoreLib]], System.Private.CoreLib]]
+P:PalORM.RegistryFragment|SoftDeleteColumns|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|TableMigrationOrder|System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|TableNames|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
+P:PalORM.RegistryFragment|TenantColumns|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|VersionArrayElementTypes|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Type, System.Private.CoreLib]]
 P:PalORM.SensitiveDataAttribute|Mask|System.String
 P:PalORM.SqlFileAttribute|Path|System.String

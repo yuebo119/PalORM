@@ -108,6 +108,15 @@ public sealed class RegistryFragment
     public IReadOnlyDictionary<Type, IReadOnlyDictionary<string, string>> SensitiveColumnMasks { get; init; }
         = FrozenDictionary<Type, IReadOnlyDictionary<string, string>>.Empty;
 
+    /// <summary>G04（2026-12-14）：类型 → 软删列名（[SoftDelete] 实体）。运行时据此构造
+    /// `deleted_at IS NULL` 与软删 UPDATE，不再硬编码列名。可选键：非软删实体缺省。</summary>
+    public IReadOnlyDictionary<Type, string> SoftDeleteColumns { get; init; }
+        = FrozenDictionary<Type, string>.Empty;
+
+    /// <summary>G04：类型 → 租户列名（[TenantAware] 实体）。可选键：非租户实体缺省。</summary>
+    public IReadOnlyDictionary<Type, string> TenantColumns { get; init; }
+        = FrozenDictionary<Type, string>.Empty;
+
     /// <summary>建表拓扑序（ADR-B 限制④）：实体类型数组，被 FK 引用的表排在引用表之前，
     /// 保证空库首迁时前向 FK 引用可建（MigrateAsync 按此序排建表 DDL）。
     /// <para>可选：旧版本生成器片段缺省——缺省实体由 MigrateAsync 按注册字典枚举序兜底。
@@ -265,6 +274,48 @@ public static class PalORM_Runtime
     public static IReadOnlyList<Type>? TableMigrationOrder
         => Volatile.Read(ref _state)._tableMigrationOrder;
 
+    /// <summary>G04（2026-12-14）：[SoftDelete] 实体的软删列名（生成期由模型发射）。
+    /// 未注册/非软删实体抛明确异常——运行时不再硬编码 "deleted_at"。</summary>
+    public static string SoftDeleteColumn(Type entityType)
+    {
+        ArgumentNullException.ThrowIfNull(entityType);
+        return Volatile.Read(ref _state)._softDeleteColumns.TryGetValue(entityType, out string? column)
+            ? column
+            : throw new InvalidOperationException(
+                $"Type '{entityType.FullName}' has no soft-delete column registered; "
+                + "the model assembly was generated before G04 or the entity is not [SoftDelete].");
+    }
+
+    /// <summary>G04：软删列名的 "deleted_at" 既有契约回退——注册表尚未含该类型时（旧片段、
+    /// 手工构造夹具）使用约定名，保持 B06 前行为。</summary>
+    public static string SoftDeleteColumnOrDefault(Type entityType)
+    {
+        ArgumentNullException.ThrowIfNull(entityType);
+        return Volatile.Read(ref _state)._softDeleteColumns.TryGetValue(entityType, out string? column)
+            ? column
+            : "deleted_at";
+    }
+
+    /// <summary>G04：[TenantAware] 实体的租户列名（生成期由模型发射）。</summary>
+    public static string TenantColumn(Type entityType)
+    {
+        ArgumentNullException.ThrowIfNull(entityType);
+        return Volatile.Read(ref _state)._tenantColumns.TryGetValue(entityType, out string? column)
+            ? column
+            : throw new InvalidOperationException(
+                $"Type '{entityType.FullName}' has no tenant column registered; "
+                + "the model assembly was generated before G04 or the entity is not [TenantAware].");
+    }
+
+    /// <summary>G04：租户列名的 "tenant_id" 既有契约回退（旧片段/手工夹具）。</summary>
+    public static string TenantColumnOrDefault(Type entityType)
+    {
+        ArgumentNullException.ThrowIfNull(entityType);
+        return Volatile.Read(ref _state)._tenantColumns.TryGetValue(entityType, out string? column)
+            ? column
+            : "tenant_id";
+    }
+
     /// <summary>当前运行时支持的生成器契约协议版本（P1-8/D9，2026-12-06）。内部契约的破坏性
     /// 变更（删除/改名/改类型/改构造签名/新增 required 成员）必须递增本值；生成器在
     /// <see cref="RegistryFragment.ApiVersion"/> 写入同一值，混用版本在模块初始化期即得到
@@ -328,6 +379,10 @@ public static class PalORM_Runtime
             ValidateOptionalKeys(entityTypes, fragment.SetIdDelegates.Keys, nameof(fragment.SetIdDelegates));
             ValidateOptionalKeys(entityTypes, fragment.SensitiveColumnMasks.Keys,
                 nameof(fragment.SensitiveColumnMasks));
+            ValidateOptionalKeys(entityTypes, fragment.SoftDeleteColumns.Keys,
+                nameof(fragment.SoftDeleteColumns));
+            ValidateOptionalKeys(entityTypes, fragment.TenantColumns.Keys,
+                nameof(fragment.TenantColumns));
 
             Type? duplicate = entityTypes
                 .Where(current._tableNames.ContainsKey)
@@ -396,6 +451,8 @@ public static class PalORM_Runtime
                 _crudMetadatas = crudMetadatas.ToFrozenDictionary(),
                 _entityFeatures = Merge(current._entityFeatures, fragment.EntityFeatures),
                 _sensitiveColumnMasks = sensitiveMasks.ToFrozenDictionary(),
+                _softDeleteColumns = Merge(current._softDeleteColumns, fragment.SoftDeleteColumns),
+                _tenantColumns = Merge(current._tenantColumns, fragment.TenantColumns),
                 _tableMigrationOrder = MergeMigrationOrder(
                     current._tableMigrationOrder, fragment.TableMigrationOrder)
             };
@@ -530,6 +587,8 @@ public static class PalORM_Runtime
         internal FrozenDictionary<Type, EntityFeatures> _entityFeatures { get; init; } = FrozenDictionary<Type, EntityFeatures>.Empty;
         internal FrozenDictionary<Type, IReadOnlyDictionary<string, string>> _sensitiveColumnMasks { get; init; }
             = FrozenDictionary<Type, IReadOnlyDictionary<string, string>>.Empty;
+        internal FrozenDictionary<Type, string> _softDeleteColumns { get; init; } = FrozenDictionary<Type, string>.Empty;
+        internal FrozenDictionary<Type, string> _tenantColumns { get; init; } = FrozenDictionary<Type, string>.Empty;
         // P1-2：合并视图由 Register 在源字典定型后填充——init-only 属性无法支持
         // "构建自同批合并结果"的两步形态（private set 对外围类不可见），故用 internal 字段。
         internal FrozenDictionary<Type, EntityRuntimeInfo> _entityInfo

@@ -219,7 +219,7 @@ public sealed partial class DataSession<TProvider>
             selected.Add(bit);
         }
         string built = TryBuildStructuredPartialUpdate(
-                info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
+                typeof(T), info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
             ? structured
             : BuildLegacyPartialUpdateSql<T>(info, plan, selected, tenantFiltered, softDeleteGuarded);
         DataSessionCache.TryAddPartialUpdateMaskSql(cacheKey, built);
@@ -324,7 +324,7 @@ public sealed partial class DataSession<TProvider>
             return cached;
 
         string built = TryBuildStructuredPartialUpdate(
-                info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
+                typeof(T), info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
             ? structured
             : BuildLegacyPartialUpdateSql<T>(info, plan, selected, tenantFiltered, softDeleteGuarded);
         DataSessionCache.TryAddPartialUpdateSql(cacheKey, built);
@@ -335,7 +335,7 @@ public sealed partial class DataSession<TProvider>
     /// 「选中 SET 列数」起连续——与 <c>UpdateColumnsEntryAsync</c> 的 <c>bindWhere(entity, cmd, parameterIndex)</c>
     /// 逐位对应。租户/软删护栏都是无参字面量谓词，追加在 WHERE 末尾。</summary>
     private static bool TryBuildStructuredPartialUpdate(
-        EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected,
+        Type entityType, EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected,
         bool tenantFiltered, bool softDeleteGuarded, out string sql)
     {
         sql = "";
@@ -363,10 +363,10 @@ public sealed partial class DataSession<TProvider>
             versionSet = $", {quotedVersion} = {quotedVersion} + 1";
         }
         string tenantSuffix = tenantFiltered
-            ? $" AND {TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
+            ? $" AND {TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(entityType))} = {_tenantParameterName}"
             : "";
         string softDeleteSuffix = softDeleteGuarded
-            ? $" AND {TProvider.QuoteIdentifier("deleted_at")} IS NULL"
+            ? $" AND {TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(entityType))} IS NULL"
             : "";
         sql = $"UPDATE {TProvider.QuoteIdentifier(info.TableName)} SET {string.Join(", ", setItems)}"
             + $"{versionSet}{where}{tenantSuffix}{softDeleteSuffix}";
@@ -426,10 +426,10 @@ public sealed partial class DataSession<TProvider>
                     : match.Value;
             });
         string tenantSuffix = tenantFiltered
-            ? $" AND {TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
+            ? $" AND {TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)))} = {_tenantParameterName}"
             : "";
         string softDeleteSuffix = softDeleteGuarded
-            ? $" AND {TProvider.QuoteIdentifier("deleted_at")} IS NULL"
+            ? $" AND {TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NULL"
             : "";
         return $"UPDATE {TProvider.QuoteIdentifier(info.TableName)} SET {string.Join(", ", setItems)}" +
             $"{versionSet}{rewrittenWhere}{tenantSuffix}{softDeleteSuffix}";

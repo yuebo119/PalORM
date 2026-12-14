@@ -361,10 +361,10 @@
     {
       "id": "R-C24",
       "file": "src/PalORM.Core/DataSession.cs",
-      "original": "        string softDelete = hasSoftDelete ? $\"{TProvider.QuoteIdentifier(\"deleted_at\")} IS NULL\" : \"\";",
-      "mutated": "        string softDelete = hasSoftDelete ? $\"{TProvider.QuoteIdentifier(\"deleted_at\")} IS NOT NULL\" : \"\";",
+      "original": "        string softDelete = hasSoftDelete\n            ? $\"{TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NULL\"\n            : \"\";",
+      "mutated": "        string softDelete = hasSoftDelete\n            ? $\"{TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NOT NULL\"\n            : \"\";",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
-      "note": "软删默认过滤条件反号（只查出已删行）",
+      "note": "软删默认过滤条件反号（只查出已删行）；2026-12-14 G04 重锚：列名改经注册表",
       "expectedContracts": [
         "D-GETALL-01"
       ]
@@ -662,10 +662,10 @@
     {
       "id": "R-M-B09",
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
-      "original": "        string tenantFilter = hasTenant ? GetTenantAppendFragment() : \"\";",
+      "original": "        string tenantFilter = hasTenant ? GetTenantAppendFragment(typeof(T)) : \"\";",
       "mutated": "        string tenantFilter = \"\";",
       "filter": "/*/*/TenantIsolationTests/*",
-      "note": "批量删除丢弃租户过滤（跨租户键也被删）"
+      "note": "批量删除丢弃租户过滤（跨租户键也被删）；2026-12-14 G04 重锚：GetTenantAppendFragment 带实体类型参数"
     },
     {
       "id": "R-M-B12",

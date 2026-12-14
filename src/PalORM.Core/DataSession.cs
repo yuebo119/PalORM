@@ -1521,7 +1521,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         (Type, SqlDialect, bool, bool) key = (typeof(T), TProvider.Dialect, hasSoftDelete, hasTenant);
         if (DataSessionCache.FilterFormsCache.TryGetValue(key, out DefaultFilterForms cached))
             return cached;
-        string softDelete = hasSoftDelete ? $"{TProvider.QuoteIdentifier("deleted_at")} IS NULL" : "";
+        string softDelete = hasSoftDelete
+            ? $"{TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NULL"
+            : "";
         string condition;
         if (!hasTenant)
         {
@@ -1529,7 +1531,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
         else
         {
-            string tenant = $"{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}";
+            string tenant = $"{TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)))} = {_tenantParameterName}";
             condition = softDelete.Length == 0 ? tenant : $"{softDelete} AND {tenant}";
         }
         DefaultFilterForms forms = DefaultFilterForms.FromCondition(condition);
@@ -1562,14 +1564,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // 物理追加 / BulkDeleteAsync 后缀）。命中走 TryGetValue（v5.6 口径，无闭包分配），
     // 并发下同键可能被构建多次，同输入恒同输出，正确性无影响。
 
-    /// <summary>租户过滤追加片段（per-Dialect 缓存）：" AND {quote(tenant_id)} = @__tenant0"。</summary>
-    private static string GetTenantAppendFragment()
+    /// <summary>租户过滤追加片段（per-(方言, 列名) 缓存）：" AND {quote(租户列)} = @__tenant0"。
+    /// G04（2026-12-14）：列名由模型发射（PalORM_Runtime.TenantColumnOrDefault），不再硬编码。</summary>
+    private static string GetTenantAppendFragment(Type entityType)
     {
-        SqlDialect dialect = TProvider.Dialect;
-        if (DataSessionCache.TenantAppendFragmentCache.TryGetValue(dialect, out string? cached))
+        string column = PalORM_Runtime.TenantColumnOrDefault(entityType);
+        (SqlDialect, string) key = (TProvider.Dialect, column);
+        if (DataSessionCache.TenantAppendFragmentCache.TryGetValue(key, out string? cached))
             return cached;
-        string fragment = $" AND {TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}";
-        DataSessionCache.TenantAppendFragmentCache.TryAdd(dialect, fragment);
+        string fragment = $" AND {TProvider.QuoteIdentifier(column)} = {_tenantParameterName}";
+        DataSessionCache.TenantAppendFragmentCache.TryAdd(key, fragment);
         return fragment;
     }
 
@@ -1603,12 +1607,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         where T : class, new()
     {
         string table = QualifiedTableRef<T>();
+        string tenantColumn = TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)));
+        string softDeleteColumn = TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)));
         if (hasTenantGuard && hasSoftDeleteGuard)
-            return $"{table}.{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
-                + $" AND {table}.{TProvider.QuoteIdentifier("deleted_at")} IS NULL";
+            return $"{table}.{tenantColumn} = {_tenantParameterName}"
+                + $" AND {table}.{softDeleteColumn} IS NULL";
         return hasTenantGuard
-            ? $"{table}.{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
-            : $"{table}.{TProvider.QuoteIdentifier("deleted_at")} IS NULL";
+            ? $"{table}.{tenantColumn} = {_tenantParameterName}"
+            : $"{table}.{softDeleteColumn} IS NULL";
     }
 
     /// <summary>表名的引号包裹引用（守卫谓词的限定前缀）。</summary>
@@ -1656,17 +1662,19 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// UPDATE 侧已由 <see cref="GetUpdateWithFiltersSqlFast{T}"/> 的 4 槽族取代（M15 批量面，
     /// 2026-12-04；原 UpdateWithTenant 单值槽随之删除）。</summary>
     private static string GetDeleteWithTenantSqlFast<T>(string baseSql) where T : class, new()
-        => SqlSlots<T>.DeleteWithTenant ??= baseSql + GetTenantAppendFragment();
+        => SqlSlots<T>.DeleteWithTenant ??= baseSql + GetTenantAppendFragment(typeof(T));
 
     /// <summary>软删更新护栏追加片段（" AND deleted_at IS NULL"）——与租户片段同形，
     /// 值只由方言决定，按 <see cref="SqlDialect"/> 缓存（M15）。</summary>
-    private static string GetSoftDeleteAppendFragment()
+    /// <summary>软删护栏追加片段（per-(方言, 列名) 缓存）。G04：列名来自模型发射。</summary>
+    private static string GetSoftDeleteAppendFragment(Type entityType)
     {
-        SqlDialect dialect = TProvider.Dialect;
-        if (DataSessionCache.SoftDeleteAppendFragmentCache.TryGetValue(dialect, out string? cached))
+        string column = PalORM_Runtime.SoftDeleteColumnOrDefault(entityType);
+        (SqlDialect, string) key = (TProvider.Dialect, column);
+        if (DataSessionCache.SoftDeleteAppendFragmentCache.TryGetValue(key, out string? cached))
             return cached;
-        string fragment = $" AND {TProvider.QuoteIdentifier("deleted_at")} IS NULL";
-        DataSessionCache.SoftDeleteAppendFragmentCache.TryAdd(dialect, fragment);
+        string fragment = $" AND {TProvider.QuoteIdentifier(column)} IS NULL";
+        DataSessionCache.SoftDeleteAppendFragmentCache.TryAdd(key, fragment);
         return fragment;
     }
 
@@ -1680,8 +1688,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         int slot = (hasTenant ? 1 : 0) | (hasSoftDeleteGuard ? 2 : 0);
         if (SqlSlots<T>.UpdateWithFilters[slot] is { } cached)
             return cached;
-        string suffix = (hasTenant ? GetTenantAppendFragment() : "")
-            + (hasSoftDeleteGuard ? GetSoftDeleteAppendFragment() : "");
+        string suffix = (hasTenant ? GetTenantAppendFragment(typeof(T)) : "")
+            + (hasSoftDeleteGuard ? GetSoftDeleteAppendFragment(typeof(T)) : "");
         string built = baseSql + suffix;
         SqlSlots<T>.UpdateWithFilters[slot] = built;
         return built;
@@ -1691,12 +1699,12 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     ///（M1 原注释：原先 DeleteAsync 软删路径每次调用 5 次 QuoteIdentifier + 全句插值）。</summary>
     private static string GetSoftDeleteUpdateSql<T>(string tableName, bool hasTenant) where T : class, new()
     {
-        string tenantFilter = hasTenant ? GetTenantAppendFragment() : "";
+        string tenantFilter = hasTenant ? GetTenantAppendFragment(typeof(T)) : "";
         // S2077 报备（M1-5，与原调用点同）：插值成分全为 QuoteIdentifier 标识符、
         // CurrentTimestampExpression 与 const 参数名——用户值经 @p0 绑定
 #pragma warning disable S2077
         var quotedTable = TProvider.QuoteIdentifier(tableName);
-        var quotedDeletedAt = TProvider.QuoteIdentifier("deleted_at");
+        var quotedDeletedAt = TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)));
         var quotedPk = TProvider.QuoteIdentifier(GetPkColumn<T>());
         return $"UPDATE {quotedTable} SET {quotedDeletedAt} = {TProvider.CurrentTimestampExpression} "
             + $"WHERE {quotedPk} = @p0 AND {quotedDeletedAt} IS NULL{tenantFilter}";
@@ -1720,12 +1728,12 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 重复恢复返回 0 行（幂等，不刷新时间戳）。</summary>
     private static string GetRestoreUpdateSql<T>(string tableName, bool hasTenant) where T : class, new()
     {
-        string tenantFilter = hasTenant ? GetTenantAppendFragment() : "";
+        string tenantFilter = hasTenant ? GetTenantAppendFragment(typeof(T)) : "";
         // S2077 报备（同 GetSoftDeleteUpdateSql）：插值成分全为 QuoteIdentifier 标识符与
         // const 参数名——用户值经 @p0 绑定
 #pragma warning disable S2077
         var quotedTable = TProvider.QuoteIdentifier(tableName);
-        var quotedDeletedAt = TProvider.QuoteIdentifier("deleted_at");
+        var quotedDeletedAt = TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)));
         var quotedPk = TProvider.QuoteIdentifier(GetPkColumn<T>());
         return $"UPDATE {quotedTable} SET {quotedDeletedAt} = NULL "
             + $"WHERE {quotedPk} = @p0 AND {quotedDeletedAt} IS NOT NULL{tenantFilter}";

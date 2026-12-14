@@ -454,6 +454,8 @@ internal static class PalORM_RegistryInitializer
                 obj => CommandFactory_global__FullFeatureEntity_4964faa8.IncrementVersion((global::FullFeatureEntity)obj),
                 obj => CommandFactory_global__FullFeatureEntity_4964faa8.HasDefaultKey((global::FullFeatureEntity)obj));
         draft.EntityFeatures[typeof(global::FullFeatureEntity)] = global::PalORM.EntityFeatures.SoftDelete | global::PalORM.EntityFeatures.TenantAware;
+        draft.SoftDeleteColumns[typeof(global::FullFeatureEntity)] = "deleted_at";
+        draft.TenantColumns[typeof(global::FullFeatureEntity)] = "tenant_id";
         draft.PkColumns[typeof(global::FullFeatureEntity)] = "Id";
         draft.ConcurrencyColumns[typeof(global::FullFeatureEntity)] = "version";
         draft.BindVersionValues[typeof(global::FullFeatureEntity)] = (parameters, obj, index) => CommandFactory_global__FullFeatureEntity_4964faa8.BindVersionValue(parameters, (global::FullFeatureEntity)obj, index);
@@ -695,6 +697,8 @@ internal static class PalORM_RegistryInitializer
             CreateIndexSqlByDialect = draft.CreateIndexSqlByDialect,
             SetIdDelegates = draft.SetIdDelegates,
             SensitiveColumnMasks = draft.SensitiveColumnMasks,
+            SoftDeleteColumns = draft.SoftDeleteColumns,
+            TenantColumns = draft.TenantColumns,
             TableMigrationOrder = draft.TableMigrationOrder,
         });
     }
@@ -723,5 +727,7 @@ internal static class PalORM_RegistryInitializer
         internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::System.Action<object, long>> SetIdDelegates = new();
         internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::System.Collections.Generic.IReadOnlyDictionary<string, string>> SensitiveColumnMasks = new();
         internal readonly global::System.Collections.Generic.List<global::System.Type> TableMigrationOrder = new();
+        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, string> SoftDeleteColumns = new();
+        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, string> TenantColumns = new();
     }
 }

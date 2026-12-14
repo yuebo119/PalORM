@@ -459,8 +459,8 @@ public sealed partial class DataSession<TProvider>
         bool isSoftDelete = (info.Features & EntityFeatures.SoftDelete) != 0;
         DeleteIdentifiers identifiers = new(
             TProvider.QuoteIdentifier(info.TableName), TProvider.QuoteIdentifier(pkCol),
-            TProvider.QuoteIdentifier("deleted_at"), TProvider.CurrentTimestampExpression,
-            HasTenantFilter(info.Features) ? GetTenantAppendFragment() : "");
+            TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))), TProvider.CurrentTimestampExpression,
+            HasTenantFilter(info.Features) ? GetTenantAppendFragment(typeof(T)) : "");
         return await ExecuteDeleteBatchesAsync(
             operation.Owner,
             singleStatement: keys.Count <= UnnestArraysMaxRowsPerBatch,

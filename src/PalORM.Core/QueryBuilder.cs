@@ -1666,7 +1666,7 @@ public struct QueryBuilder<T> where T : class, new()
                 sb.Append("UPDATE ");
                 sb.Append(_quoteIdentifier(_tableName));
                 sb.Append(" SET ");
-                sb.Append(_quoteIdentifier("deleted_at"));
+                sb.Append(_quoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))));
                 sb.Append(" = ");
                 sb.Append(CurrentTimestampExpressionFor(_dialect));
                 sb.Append(' ');
@@ -1683,7 +1683,7 @@ public struct QueryBuilder<T> where T : class, new()
             if (isSoftDelete && _softDeleteFilterCondition is null)
             {
                 sb.Append("WHERE ");
-                sb.Append(_quoteIdentifier("deleted_at"));
+                sb.Append(_quoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))));
                 sb.Append(" IS NULL");
                 if (HasClause(QueryClauseKind.Where))
                 {
@@ -1982,10 +1982,10 @@ public struct QueryBuilder<T> where T : class, new()
         string quotedTable = _quoteIdentifier(joinTable);
         string? condition = null;
         if (softDelete)
-            condition = quotedTable + "." + _quoteIdentifier("deleted_at") + " IS NULL";
+            condition = quotedTable + "." + _quoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))) + " IS NULL";
         if (tenant)
         {
-            string tenantCondition = quotedTable + "." + _quoteIdentifier("tenant_id")
+            string tenantCondition = quotedTable + "." + _quoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)))
                 + " = " + QueryBuilderShared.TenantFilterParameterName;
             condition = condition is null ? tenantCondition : condition + " AND " + tenantCondition;
             _joinTenantFilter = true;

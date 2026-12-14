@@ -7,23 +7,15 @@ namespace PalORM;
 public sealed partial class DataSession<TProvider>
     where TProvider : IDbProvider
 {
-    /// <summary>软删过滤条件文本（PERF-002，2026-09-23）——只由 Provider 的引用符决定，与实体类型无关；
-    /// 按封闭泛型类型静态缓存一次（每个 Provider 一份）。原先每次 <c>From&lt;T&gt;()</c> 付一次
-    /// QuoteIdentifier 扫描 + 插值。</summary>
-    private static readonly string SoftDeleteFilterCondition =
-        $"{TProvider.QuoteIdentifier("deleted_at")} IS NULL";
-
-    /// <summary>租户过滤条件文本（S5）——条件与参数名都是 (TProvider) 常量，值经
-    /// TProvider.CreateParameter 单次绑定；不再走 FormattableString 格式化。</summary>
-    private static readonly string TenantFilterCondition =
-        $"{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}";
-
     /// <summary>创建查询构建器——每次调用创建新的 struct QueryBuilder（值类型）。
     /// <para><b>为什么是 struct</b>: 避免每次查询的堆分配。高 QPS 场景(10K+)每秒省 ~2MB 堆分配。</para>
     /// <para><b>为什么每次新建</b>: GORM #7437——条件残留在构建器实例上导致数据错误。全新构建器保证条件隔离。</para>
     /// <para>自动附加: 租户过滤([TenantAware])、软删除过滤([SoftDelete])；会话事务在执行时解析。</para>
     /// <para>ITM-774(r21)：本 doc 原悬空在 DataSession.cs 的 IgnoreFilters 之上（孤儿注释，
     /// 编译产物把两个 summary 并列到 IgnoreFilters 节点）——已迁回方法本体。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("CodeQuality", "S2696",
+        Justification = "G04：per-T 过滤条件文本缓存（SqlSlots<T> 静态槽），与既有 SqlSlots 缓存族同形态；"
+            + "会话单活动操作契约下无并发写竞争。")]
     public QueryBuilder<T> From<T>() where T : class, new()
     {
         _operationState.EnsureAvailable();
@@ -100,14 +92,17 @@ public sealed partial class DataSession<TProvider>
         builder._sessionTenantId = tenantId;
         builder._sessionIgnoreFilters = ignoreFilters;
         if (!ignoreFilters && (features & EntityFeatures.SoftDelete) != 0)
-            builder._softDeleteFilterCondition = SoftDeleteFilterCondition;
+            builder._softDeleteFilterCondition = SqlSlots<T>.SoftDeleteFilter ??=
+                $"{TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NULL";
         if (tenantId is not null && !ignoreFilters && (features & EntityFeatures.TenantAware) != 0)
         {
             // S5：条件文本静态、参数对象单次创建——原 FormattableStringFactory + 格式化
             // 缓存查找 + 参数表每次租户查询都白付一遍。
             // J01：条件由 WHERE 段生成（JOIN 下按主表限定）；参数计数增量与旧单参 DefaultFilter
             // 子句逐位一致——@__tenant0 占 1 位，用户 @pN 起始编号不变。
-            builder._tenantFilterCondition = TenantFilterCondition;
+            // G04（2026-12-14）：条件文本按实体列名缓存在 SqlSlots<T>，不再用 Provider 级常量。
+            builder._tenantFilterCondition = SqlSlots<T>.TenantFilter ??=
+                $"{TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)))} = {_tenantParameterName}";
             builder._parameterCount += 1;
         }
         // ADR-L：缓存租户作用域与过滤注入同点冻结——查询的租户可见性在此刻定型
@@ -1211,6 +1206,12 @@ public sealed partial class DataSession<TProvider>
 
         /// <summary>带租户后缀的 DELETE 全句（单值）。</summary>
         public static string? DeleteWithTenant;
+
+        /// <summary>G04（2026-12-14）：软删过滤条件文本（per-T；列名由模型发射）。</summary>
+        public static string? SoftDeleteFilter;
+
+        /// <summary>G04：租户过滤条件文本（per-T；列名由模型发射）。</summary>
+        public static string? TenantFilter;
 
         /// <summary>CountAsync 基底句（SELECT COUNT(*) FROM …；无过滤形态）。</summary>
         public static string? CountBase;

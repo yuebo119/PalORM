@@ -42,6 +42,7 @@
 
 ### 优化
 
+- **软删/租户列名进入模型（G04）**：生成器把软删列名与租户列名发射进注册表（`RegistryFragment.SoftDeleteColumns`/`TenantColumns`），运行时的默认过滤、软删 UPDATE、恢复、批量删除/更新、UPSERT 守卫与 JOIN 过滤全部改为消费注册表列名（`PalORM_Runtime.SoftDeleteColumnOrDefault`/`TenantColumnOrDefault`）；Core 内 `"deleted_at"`/`"tenant_id"` 硬编码清零（仅保留两处约定名回退，供注册表缺键的旧片段与手工夹具）。过滤片段缓存键并入列名，避免不同实体列名互相串用。
 - **枚举列 StoreAs 显式化提示（G06）**：新增 PALORM066（Info 级）：枚举列（含可空枚举）未声明 `[Column(StoreAs = ...)]` 时提示显式声明存储形态（默认按字符串存储并在读写时做名称解析）；默认行为不变，Info 级不阻断既有实体构建。诊断总数 57（52 分析器 + 5 生成器），README 中英文与 API 参考同步。
 - **移除旧生成器回退面〔破坏性·内部契约〕（B06）**：`CrudBindings` 的八个委托成员由可空改为非空（`BindInsertValues`/`BindUpsertValues`/`BindUpdateValues`/`InitInsertParameters`/`InitUpsertParameters`/`InitUpdateParameters`/`BindUpdateColumn`/`BindUpdateWhere`），删除 23 参与 4 参两个二进制兼容构造；运行时 10 处「为 null 时回退」分支删除（批量 UPDATE 逐行回退、批量插入逐行整建参数、IN 形态 scratch 回退等）。能力面成员（PG 数组/COPY、复合主键键转换）保持可空。生成器契约 `ApiVersion` 升到 3：旧版生成器编译的模型程序集在模块初始化期被拒绝并给出重新编译指引。快照已重录。
 - **读路径直通判定不再依赖执行器创建（B05，缺陷 11）**：`DirectFirstReadAllowed` 从「尚无执行器（`_resilience is null`）」改为「熔断器闭合」——原判定使执行器一经创建（首次瞬时失败或任一弹性读触发）即永久失去零开销直路；会话级熔断闭合时继续走首发直路，进程级熔断与总预算仍强制经执行器（必须先查共享开闸状态）。新增锁定用例并做反向验证（恢复旧判定即红）。GetByKey / GetAll / GetByKeyMany（对象与类型化两族）/ 聚合标量四处同构编排进一步合为泛型 `ExecuteReadWithResilienceAsync` 单点（静态 lambda + 值元组状态，零闭包）；聚合标量的直调超时解包经 `unwrapTimeout` 注入，行为逐位不变。六个 `TryAcquire*Command` 的同构晋升尾部（计数→阈值→新建绑定→发布→淘汰释放→needsPrepare）再合为 `PromoteReusableCrudCommand` + `ReusablePromotionContext` 单点（净减约 164 行），各入口门禁与 Acquire 快路径不变；槽位互换回归断言改为对账各入口传参与公共体的 `context.Slot.Clear()`。

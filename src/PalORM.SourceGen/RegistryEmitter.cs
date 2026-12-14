@@ -338,6 +338,12 @@ internal static class RegistryEmitter
             ? "global::PalORM.EntityFeatures.None"
             : string.Join(" | ", parts);
         sb.AppendLine($"        draft.EntityFeatures[typeof({m.EntityTypeName})] = {features};");
+        // G04（2026-12-14）：软删/租户列名进入注册表——运行时过滤与软删 SQL 不再硬编码
+        // "deleted_at"/"tenant_id"（列名契约仍由 PALORM014/018 保证存在）。
+        if (m.SoftDeleteColumnName is { Length: > 0 } softDeleteColumn)
+            sb.AppendLine($"        draft.SoftDeleteColumns[typeof({m.EntityTypeName})] = {MigrationEmitter.ToCSharpLiteral(softDeleteColumn)};");
+        if (m.TenantColumnName is { Length: > 0 } tenantColumn)
+            sb.AppendLine($"        draft.TenantColumns[typeof({m.EntityTypeName})] = {MigrationEmitter.ToCSharpLiteral(tenantColumn)};");
 
         // ITM-581: CanGenerateEntity 契约保证恰一个 [Key]——此处缺 PK 是上游破坏，
         // 静默兜底 "id" 会让错误列名进注册表，改为立即失败暴露契约破坏点。
@@ -448,6 +454,8 @@ internal static class RegistryEmitter
         sb.AppendLine("            CreateIndexSqlByDialect = draft.CreateIndexSqlByDialect,");
         sb.AppendLine("            SetIdDelegates = draft.SetIdDelegates,");
         sb.AppendLine("            SensitiveColumnMasks = draft.SensitiveColumnMasks,");
+        sb.AppendLine("            SoftDeleteColumns = draft.SoftDeleteColumns,");
+        sb.AppendLine("            TenantColumns = draft.TenantColumns,");
         sb.AppendLine("            TableMigrationOrder = draft.TableMigrationOrder,");
         sb.AppendLine("        });");
         sb.AppendLine("    }");
@@ -482,6 +490,8 @@ internal static class RegistryEmitter
         sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::System.Action<object, long>> SetIdDelegates = new();");
         sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::System.Collections.Generic.IReadOnlyDictionary<string, string>> SensitiveColumnMasks = new();");
         sb.AppendLine("        internal readonly global::System.Collections.Generic.List<global::System.Type> TableMigrationOrder = new();");
+        sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, string> SoftDeleteColumns = new();");
+        sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, string> TenantColumns = new();");
         sb.AppendLine("    }");
     }
 

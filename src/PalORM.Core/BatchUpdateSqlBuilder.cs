@@ -71,6 +71,8 @@ internal static class BatchUpdateSqlBuilder
     /// <param name="hasSoftDeleteGuard">是否在 WHERE/ON 之后追加软删谓词；true 时
     /// <paramref name="quotedSoftDeleteColumn"/> 必填。</param>
     /// <param name="quotedSoftDeleteColumn">已引号包裹的软删列名（方言引号由调用方决定）。</param>
+    /// <param name="quotedTenantColumn">已引号包裹的租户列名（G04，模型发射）。null 时回退
+    /// 约定名 "tenant_id"（旧调用方兼容）。</param>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
         Justification = "方言 × 形态 × 版本化三维修正项：分派、参数序与租户/软删谓词落位共享同一组"
@@ -86,7 +88,8 @@ internal static class BatchUpdateSqlBuilder
         BatchUpdateForm form,
         string? quotedConcurrencyColumn,
         bool hasSoftDeleteGuard,
-        string? quotedSoftDeleteColumn)
+        string? quotedSoftDeleteColumn,
+        string? quotedTenantColumn = null)
     {
         ArgumentNullException.ThrowIfNull(setColumns);
         // R9：空 SET 集会生成 "UPDATE t AS tgt SET  FROM ..." / "UPDATE t SET  WHEN ..."，
@@ -165,9 +168,8 @@ internal static class BatchUpdateSqlBuilder
                     sb.Append(" WHERE tgt.");
                     hasWhereClause = true;
                 }
-                sb.Append(q);
-                sb.Append("tenant_id");
-                sb.Append(q);
+                // G04（2026-12-14）：租户列名由调用方传入（模型发射）；旧调用方回退约定名。
+                sb.Append(quotedTenantColumn ?? $"{q}tenant_id{q}");
                 sb.Append(" = ");
                 sb.Append(tenantParameterName);
             }
