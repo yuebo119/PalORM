@@ -22,7 +22,7 @@
     }
   },
   "coverage": {
-    "core": 75,
+    "core": 76,
     "mysql": 79,
     "postgresql": 55,
     "sqlite": 61,
