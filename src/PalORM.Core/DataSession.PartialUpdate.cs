@@ -38,7 +38,7 @@ public sealed partial class DataSession<TProvider>
         EnsureUpdatablePlan<T>(plan);
         // OPT-11（2026-12-03）：≤64 列实体在同步入口消费 Span 生成 ulong 位掩码，
         // 零 ToArray()、零 SortedSet<int>、零 string.Join 分配。
-        if (plan.UpdateColumns.Count <= 64)
+        if (plan.Columns.Update.Count <= 64)
         {
             ulong mask = ResolveUpdateColumnMask<T>(plan, columns);
             return UpdateColumnsMaskEntryAsync(entity, info, plan, mask, ct);
@@ -63,7 +63,7 @@ public sealed partial class DataSession<TProvider>
         EntityRuntimeInfo info = GetEntityInfo<T>();
         CrudPlan plan = GetCrudPlan<T>(info);
         EnsureUpdatablePlan<T>(plan);
-        if (plan.UpdateColumns.Count <= 64)
+        if (plan.Columns.Update.Count <= 64)
         {
             ulong mask = ResolveUpdateColumnMaskByName<T>(plan, columnOrPropertyNames);
             return UpdateColumnsMaskEntryAsync(entity, info, plan, mask, ct);
@@ -89,10 +89,10 @@ public sealed partial class DataSession<TProvider>
     private static void EnsureUpdatablePlan<T>(CrudPlan plan)
         where T : class, new()
     {
-        if (plan.BindUpdate is null)
+        if (plan.Bindings.BindUpdate is null)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no generated update binder; recompile the model assembly against the current PalORM version.");
-        if (plan.UpdateColumns.Count == 0)
+        if (plan.Columns.Update.Count == 0)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no updatable columns.");
     }
@@ -100,9 +100,9 @@ public sealed partial class DataSession<TProvider>
     private static int FindUpdateColumnIndex<T>(CrudPlan plan, string columnName, string paramName)
         where T : class, new()
     {
-        for (int i = 0; i < plan.UpdateColumns.Count; i++)
+        for (int i = 0; i < plan.Columns.Update.Count; i++)
         {
-            if (string.Equals(plan.UpdateColumns[i], columnName, StringComparison.Ordinal))
+            if (string.Equals(plan.Columns.Update[i], columnName, StringComparison.Ordinal))
                 return i;
         }
         throw new ArgumentException(
@@ -115,9 +115,9 @@ public sealed partial class DataSession<TProvider>
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
         // 先按列名直匹配，再按 C# 属性名映射（支持传 nameof(Entity.Prop) 或 DB 列名）
-        for (int i = 0; i < plan.UpdateColumns.Count; i++)
+        for (int i = 0; i < plan.Columns.Update.Count; i++)
         {
-            if (string.Equals(plan.UpdateColumns[i], name, StringComparison.Ordinal))
+            if (string.Equals(plan.Columns.Update[i], name, StringComparison.Ordinal))
                 return i;
         }
         string mapped = MemberResolver.GetColumnName<T>(name);
@@ -165,7 +165,7 @@ public sealed partial class DataSession<TProvider>
         await using DbCommand cmd = CreateCommand(transaction);
         cmd.CommandText = sql;
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        if (plan.BindUpdateColumn is { } bindColumn && plan.BindUpdateWhere is { } bindWhere)
+        if (plan.Bindings.BindUpdateColumn is { } bindColumn && plan.Bindings.BindUpdateWhere is { } bindWhere)
         {
             int parameterIndex = 0;
             ulong remaining = mask;
@@ -183,9 +183,9 @@ public sealed partial class DataSession<TProvider>
         }
         else
         {
-            plan.BindUpdate(cmd, entity);
+            plan.Bindings.BindUpdate(cmd, entity);
             // PARAM-REUSE-OK[fresh] 本命令每次操作新建，参数集合仅本次绑定后裁剪一次，不跨执行复用
-            for (int index = plan.UpdateColumns.Count - 1; index >= 0; index--)
+            for (int index = plan.Columns.Update.Count - 1; index >= 0; index--)
             {
                 if ((mask & (1UL << index)) == 0)
                     cmd.Parameters.RemoveAt(index);
@@ -239,7 +239,7 @@ public sealed partial class DataSession<TProvider>
         await using DbCommand cmd = CreateCommand(transaction);
         cmd.CommandText = sql;
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        if (plan.BindUpdateColumn is { } bindColumn && plan.BindUpdateWhere is { } bindWhere)
+        if (plan.Bindings.BindUpdateColumn is { } bindColumn && plan.Bindings.BindUpdateWhere is { } bindWhere)
         {
             int parameterIndex = 0;
             foreach (int oldIndex in selected)
@@ -254,9 +254,9 @@ public sealed partial class DataSession<TProvider>
         }
         else
         {
-            plan.BindUpdate(cmd, entity);
+            plan.Bindings.BindUpdate(cmd, entity);
             // PARAM-REUSE-OK[fresh] 本命令每次操作新建，参数集合仅本次绑定后裁剪一次，不跨执行复用
-            for (int index = plan.UpdateColumns.Count - 1; index >= 0; index--)
+            for (int index = plan.Columns.Update.Count - 1; index >= 0; index--)
             {
                 if (!selected.Contains(index))
                     cmd.Parameters.RemoveAt(index);
@@ -275,7 +275,7 @@ public sealed partial class DataSession<TProvider>
     [GeneratedRegex(@"@p(\d+)", RegexOptions.None, matchTimeoutMilliseconds: 1000)]
     private static partial Regex PartialUpdateParameterRegex();
 
-    /// <summary>解析列选择：属性表达式 → 列名 → <see cref="CrudPlan.UpdateColumns"/> 索引；
+    /// <summary>解析列选择：属性表达式 → 列名 → <see cref="CrudColumns.Update"/> 索引；
     /// 去重后按原列序返回（参数顺序 = SET 子句顺序）。</summary>
     private static SortedSet<int> ResolveUpdateColumnSelection<T>(
         CrudPlan plan, ReadOnlySpan<Expression<Func<T, object?>>> columns)
@@ -350,7 +350,7 @@ public sealed partial class DataSession<TProvider>
         foreach (int oldIndex in selected)
         {
             setItems[newIndex] =
-                $"{TProvider.QuoteIdentifier(plan.UpdateColumns[oldIndex])} = {ParameterNameCache.GetName(newIndex)}";
+                $"{TProvider.QuoteIdentifier(plan.Columns.Update[oldIndex])} = {ParameterNameCache.GetName(newIndex)}";
             newIndex++;
         }
 
@@ -405,12 +405,12 @@ public sealed partial class DataSession<TProvider>
             versionSet = $", {versionColumn} = {versionColumn} + 1";
         }
 
-        int setColumnCount = plan.UpdateColumns.Count;
+        int setColumnCount = plan.Columns.Update.Count;
         var setItems = new string[selected.Count];
         int newIndex = 0;
         foreach (int oldIndex in selected)
         {
-            setItems[newIndex] = $"{TProvider.QuoteIdentifier(plan.UpdateColumns[oldIndex])} = {ParameterNameCache.GetName(newIndex)}";
+            setItems[newIndex] = $"{TProvider.QuoteIdentifier(plan.Columns.Update[oldIndex])} = {ParameterNameCache.GetName(newIndex)}";
             newIndex++;
         }
 

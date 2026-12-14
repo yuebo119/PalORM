@@ -55,10 +55,10 @@ public static class MultiValueBulkInsert
         if (entities.Count == 0) return 0;
 
         // v4.1：BindInsertToBatch 直绑--binder 支持 paramOffset，消除 rowCommand scratch
-        Action<DbCommand, object, int> binder = metadata.BindInsert;
+        Action<DbCommand, object, int> binder = metadata.Bindings.BindInsert;
         // v4.6：参数复用路径 -- 仅改 Value 不 CreateParameter（满批跨批复用）
-        Action<DbParameter[], object, int> valuesBinder = metadata.BindInsertValues;
-        int columnCount = metadata.InsertColumns.Count;
+        Action<DbParameter[], object, int> valuesBinder = metadata.Bindings.BindInsertValues;
+        int columnCount = metadata.Columns.Insert.Count;
         // v4.3：源生成器保证 binder 参数数 == 列数，probe 只需首次验证（InsertBinderValidated=true 时跳过）
         if (!metadata.InsertBinderValidated)
         {
@@ -89,7 +89,7 @@ public static class MultiValueBulkInsert
         }
         else
         {
-            quotedColumns = string.Join(", ", metadata.InsertColumns.Select(quoteIdentifier));
+            quotedColumns = string.Join(", ", metadata.Columns.Insert.Select(quoteIdentifier));
             QuotedColumnsCache.TryAdd(columnsCacheKey, quotedColumns);
         }
         long total = 0;
@@ -103,7 +103,7 @@ public static class MultiValueBulkInsert
             conn, transaction, ctx.IsolationLevel, SqlDialect.MySql, commandTimeoutSeconds,
             tran => ExecuteBatchesAsync(
                 conn, tran, entities, effectiveBatchSize, columnCount,
-                quotedTable, quotedColumns, binder, valuesBinder, metadata.InitInsertParameters,
+                quotedTable, quotedColumns, binder, valuesBinder, metadata.Bindings.InitInsertParameters,
                 commandTimeoutSeconds, typeof(T).Name, ct,
                 // C01（2026-12-12 全量重读审计缺陷 5）：曾漏传 ctx.NormalizeParameters——
                 // PG 在 Binary COPY 列类型为 Unknown 时经本方法回退多值 INSERT，归一回调

@@ -260,8 +260,11 @@ internal static class RegistryEmitter
             ? $"(entities, start, count, arrays, arrayOffset) => CommandFactory_{m.GeneratedTypeSuffix}"
               + $".FillUpdateColumnArrays(entities, start, count, arrays, arrayOffset)"
             : "null";
+        // G05（2026-12-14）：元素类型数组在发射点包 Array.AsReadOnly——注册期不再做
+        // CrudMetadata.SnapshotElementTypes 的二次快照（生成物传入的静态数组裸引用即被包装），
+        // 新增委托成员因此只需改 CrudBindings 定义与本发射点两处。
         string updateElementTypesArg = dialects.PostgreSql
-            ? $"CommandFactory_{m.GeneratedTypeSuffix}.UpdateColumnArrayElementTypes()"
+            ? $"global::System.Array.AsReadOnly(CommandFactory_{m.GeneratedTypeSuffix}.UpdateColumnArrayElementTypes())"
             : "null";
         string createUpdateArraysArg = dialects.PostgreSql
             ? $"CommandFactory_{m.GeneratedTypeSuffix}.CreateUpdateColumnArrays"
@@ -270,7 +273,7 @@ internal static class RegistryEmitter
             ? $"(entities, start, count, arrays, arrayOffset) => CommandFactory_{m.GeneratedTypeSuffix}.FillUpsertColumnArrays(entities, start, count, arrays, arrayOffset)"
             : "null";
         string upsertElementTypesArg = dialects.PostgreSql
-            ? $"CommandFactory_{m.GeneratedTypeSuffix}.UpsertColumnArrayElementTypes()"
+            ? $"global::System.Array.AsReadOnly(CommandFactory_{m.GeneratedTypeSuffix}.UpsertColumnArrayElementTypes())"
             : "null";
         string createUpsertArraysArg = dialects.PostgreSql
             ? $"CommandFactory_{m.GeneratedTypeSuffix}.CreateUpsertColumnArrays"

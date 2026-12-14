@@ -185,7 +185,7 @@ public sealed partial class DataSession<TProvider>
                 operation.Owner,
                 singleStatement: keys.Count <= UnnestArraysMaxRowsPerBatch,
                 (tran, token) => ExecuteJsonEachDeleteAsync<T>(
-                    tran, info.Crud.ConvertDeleteKey, keys, identifiers, isSoftDelete, token),
+                    tran, info.Crud.Bindings.ConvertDeleteKey, keys, identifiers, isSoftDelete, token),
                 ct).ConfigureAwait(false);
         }
 
@@ -198,7 +198,7 @@ public sealed partial class DataSession<TProvider>
                 operation.Owner,
                 singleStatement: keys.Count <= UnnestArraysMaxRowsPerBatch,
                 (tran, token) => ExecuteJsonTableDeleteAsync<T>(
-                    tran, info.Crud.ConvertDeleteKey, keys, identifiers, isSoftDelete, jsonTableColumn, token),
+                    tran, info.Crud.Bindings.ConvertDeleteKey, keys, identifiers, isSoftDelete, jsonTableColumn, token),
                 ct).ConfigureAwait(false);
         }
 
@@ -234,7 +234,7 @@ public sealed partial class DataSession<TProvider>
         // 快照+旧模型回退）已被 C3 的委托基建整体沉没，此处零生成器改动消费既有委托，消除
         // 每键一次 scratch 参数创建 + 两次集合操作（20K 键约省 1.9 万个短命参数对象）。
         // 复合主键为 null——保留 scratch 载体回退，行为不变。
-        InFormKeyBinding keyBinding = new(bindKey, info.Crud.ConvertDeleteKey);
+        InFormKeyBinding keyBinding = new(bindKey, info.Crud.Bindings.ConvertDeleteKey);
 
         return await ExecuteDeleteBatchesAsync(
             operation.Owner,
@@ -313,7 +313,7 @@ public sealed partial class DataSession<TProvider>
         => !SqlSlots<T>.ForceJsonEachInForm
             && IsSupportedJsonEachKeyType<TKey>()
             && keys.Count > 0
-            && GetEntityInfoForCrud<T>().Crud is { IsIdentityPrimaryKey: true } crud
+            && GetEntityInfoForCrud<T>().Crud is { Bindings.IsIdentityPrimaryKey: true } crud
             && JsonEachKeyTypeMatches(crud, keys[0]);
 
     /// <summary>F03（2026-12-04，P0-03）：json_each 键类型的运行时探针——转换器对样本键的
@@ -323,7 +323,7 @@ public sealed partial class DataSession<TProvider>
     /// <c>pk IN (SELECT value FROM json_each(...))</c> 恒不相等，批量删除/多键读静默返回 0 行。
     /// IN 形态经 <c>BindDelete</c> 的生成物转换（<c>Convert.ToInt64(key)</c>）不会出此问题，
     /// 故不匹配时回退 IN 形态即恢复正确语义。</para>
-    /// <para><b>零生成器契约改动</b>（§7.3 裁决）：以 <see cref="CrudMetadata.ConvertDeleteKey"/>
+    /// <para><b>零生成器契约改动</b>（§7.3 裁决）：以 <see cref="CrudBindings.ConvertDeleteKey"/>
     /// 对样本键的产出类型替代"主键 CLR 类型"字段。转换器为 null（旧生成物/复合主键）时无法
     /// 判型，保守回退 IN——旧程序集本就不走 typed 快路径（<c>IsIdentityPrimaryKey</c> 默认 false）。</para>
     /// <para><b>类型等价</b>：完全相同，或双方均为 JSON 数值族（整型互通——JSON 数值无宽度，
@@ -335,7 +335,7 @@ public sealed partial class DataSession<TProvider>
         // json_each 的 JSON 值语义承载（原实现即排除此族）；保留该门控再叠加类型一致探针。
         if (!IsSupportedJsonEachKeyType(sampleKey.GetType()))
             return false;
-        if (crud.ConvertDeleteKey is not { } convert)
+        if (crud.Bindings.ConvertDeleteKey is not { } convert)
             return false;
         object? converted;
         try
@@ -403,7 +403,7 @@ public sealed partial class DataSession<TProvider>
             hasTenant ? GetTenantAppendFragment(typeof(T)) : "");
         int batchSize = BatchPlan.RowsPerStatement(
             TProvider.Dialect, hasTenant ? 1 : 0, parametersPerRow: 1, rowCap: SqlLimits.MaxRowsPerBatch);
-        InFormKeyBinding keyBinding = new(info.BindDelete!, info.Crud.ConvertDeleteKey);
+        InFormKeyBinding keyBinding = new(info.BindDelete!, info.Crud.Bindings.ConvertDeleteKey);
         return await RunInTransactionScopeAsync(
             operationOwner,
             (tran, token) => ExecuteInFormDeleteAsync<T>(
@@ -571,7 +571,7 @@ public sealed partial class DataSession<TProvider>
             ct).ConfigureAwait(false);
 
     /// <summary>F2 + H12（2026-12-03）：类型化直拷的等同性门控——优先使用生成器静态发射的
-    /// <see cref="CrudMetadata.IsIdentityPrimaryKey"/>（彻底消除前两键恰好规范化时的探针误判）；
+    /// <see cref="CrudBindings.IsIdentityPrimaryKey"/>（彻底消除前两键恰好规范化时的探针误判）；
     /// 仅在B06 前的生成器未发射静态标志时才保守返回 false 回退对象路径。</summary>
     private static bool CanUseTypedKeyArrayCopy<T, TKey>(IReadOnlyList<TKey> keys)
         where T : class, new()
@@ -581,7 +581,7 @@ public sealed partial class DataSession<TProvider>
             || buildKeyArray is null)
             return false;
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
-        if (!info.Crud.IsIdentityPrimaryKey)
+        if (!info.Crud.Bindings.IsIdentityPrimaryKey)
             return false;
         (Type, Type) cacheKey = (typeof(T), typeof(TKey));
         if (DataSessionCache.TypedKeyIdentityCache.TryGetValue(cacheKey, out bool cached))
@@ -674,7 +674,7 @@ public sealed partial class DataSession<TProvider>
     /// PG auto-prepare 下第 3 个等长批重发第 2 批的键、静默少删），代价 +71%（20K 键 39→66ms）。
     /// 本形态消除复发窗口的方式不是恢复 B4，而是对齐数组形态（<see cref="ExecuteArrayFormDeleteAsync{T}"/>）
     /// 的纪律：满批参数对象从首批转移进集合后从不替换、不 Clear，后续满批优先经
-    /// <see cref="CrudMetadata.ConvertDeleteKey"/> 直写 <c>Value</c>（C3 延伸，2026-10-11：单键
+    /// <see cref="CrudBindings.ConvertDeleteKey"/> 直写 <c>Value</c>（C3 延伸，2026-10-11：单键
     /// 委托非空时零 scratch 参数创建，与 GetByKey 复用槽同一委托），复合主键/B06 前的生成器回退
     /// scratch 载体读出 provider 值（与 <see cref="BindRowValuesViaProbeAsync{T}"/> 同一模式）——
     /// auto-prepare 缓存的参数引用始终有效，Clear/Add 错配窗口在源头不存在。末批语句文本不同，
@@ -736,7 +736,7 @@ public sealed partial class DataSession<TProvider>
     /// <summary>E 方案能力检测（ADR-R，2026-10-25）——三层门控：
     /// ① 方言为 SQLite（json_each 是 SQLite 引擎形态；PG 用原生数组 ANY、MySQL 尊重
     /// 服务端优化器信息维持 IN 分批，EF Core 8→10 三代往返的教训）；
-    /// ② 首键（经 <see cref="CrudMetadata.ConvertDeleteKey"/> 转换后）为整型——字符串/GUID
+    /// ② 首键（经 <see cref="CrudBindings.ConvertDeleteKey"/> 转换后）为整型——字符串/GUID
     /// 主键需 JSON 转义，首版不覆盖，回退 IN 形态；
     /// ③ 引擎探测 json_each 可用（每 (TProvider, T) 一次，<see cref="SqlSlots{T}"/> 缓存；
     /// 消费方自带旧 e_sqlite3 bundle 且 JSON1 未编译时抛 DbException，缓存 false 回退）。</summary>
@@ -1007,7 +1007,7 @@ public sealed partial class DataSession<TProvider>
     {
         buildKeyArray = null;
         EntityRuntimeInfo info = GetEntityInfo<T>();
-        Func<IReadOnlyList<object>, int, int, Array?>? builder = info.Crud.BuildDeleteKeyArray;
+        Func<IReadOnlyList<object>, int, int, Array?>? builder = info.Crud.Bindings.BuildDeleteKeyArray;
         if (builder is null)
         {
             SqlSlots<T>.DeleteArraySupported = false;
@@ -1085,7 +1085,7 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    /// <summary>等长批与末批前缀的键值写入——单键转换委托（<see cref="CrudMetadata.ConvertDeleteKey"/>，
+    /// <summary>等长批与末批前缀的键值写入——单键转换委托（<see cref="CrudBindings.ConvertDeleteKey"/>，
     /// C3 延伸 2026-10-11）非空时直写 <c>Value</c>：每键零参数创建、零集合操作；null（复合主键 /
     /// B06 前的生成器程序集）回退 scratch 载体承载键绑定器的转换产出（与
     /// <see cref="BindRowValuesViaProbeAsync{T}"/> 同一模式），只把 <c>Value</c> 写进目标集合的
@@ -1335,7 +1335,7 @@ public sealed partial class DataSession<TProvider>
     /// 每行新建 DbCommand + 重建全部参数 + 新建 async 委托。三方言实测每行
     /// 1457~1625 B，是 BulkInsert（148~736 B）的 2.2~11 倍——同一文件的
     /// <see cref="MultiValueBulkInsert"/> 早有「命令跨批复用 + 参数池 + 只写 Value」范式，
-    /// 逐条 UPDATE 是漏项。现按生成器是否发射 <see cref="CrudMetadata.BindUpdateValues"/>
+    /// 逐条 UPDATE 是漏项。现按生成器是否发射 <see cref="CrudBindings.BindUpdateValues"/>
     /// 分派：有则走池化路径（零 CreateParameter），无则回退原逐条路径（B06 前程序集）。</para>
     /// <para><b>乐观锁语义保持不变</b>：affectedRows 的 0 行 / 多行检查与 version 内存回填
     /// 的时机（提交成功后统一执行）都按原契约保留——池化只改「参数怎么来」，不改判定。</para></summary>
@@ -1350,7 +1350,7 @@ public sealed partial class DataSession<TProvider>
         var (total, deferredVersionIncrements) = await RunInTransactionScopeAsync(
             operationOwner,
             async (transaction, token) => await ExecuteBulkUpdatePooledAsync(
-                entities, metadata, metadata.BindUpdateValues, transaction, token).ConfigureAwait(false),
+                entities, metadata, metadata.Bindings.BindUpdateValues, transaction, token).ConfigureAwait(false),
             ct).ConfigureAwait(false);
 
         // ITM-556：内存 version 回填在提交成功后统一执行——中途冲突整批回滚时，
@@ -1394,7 +1394,7 @@ public sealed partial class DataSession<TProvider>
             DbCommand probe = CreateCommand();
             try
             {
-                metadata.BindUpdate(probe, entities[0]);
+                metadata.Bindings.BindUpdate(probe, entities[0]);
                 paramsPerRow = probe.Parameters.Count;
             }
             finally
@@ -1423,7 +1423,7 @@ public sealed partial class DataSession<TProvider>
         DbParameter[] pool = BatchUpdateSqlBuilder.CreateParameterArray(
             paramsPerRow, hasTenant, _tenantParameterName, _tenantId,
             TProvider.CreateParameter);
-        metadata.InitUpdateParameters?.Invoke(pool, 0);
+        metadata.Bindings.InitUpdateParameters?.Invoke(pool, 0);
 
         if (SupportsBatchedPooledUpdate)
         {
@@ -1685,7 +1685,7 @@ public sealed partial class DataSession<TProvider>
     {
         // ITM-642：SET 列集直接消费生成器发射的 UpdateColumns（与 BuildUpdateSql/BindUpdate
         // 同源同序，ITM-552 单一谓词）——不再解析生成 SQL 文本反解列名。
-        int setColumnCount = metadata.UpdateColumns.Count;
+        int setColumnCount = metadata.Columns.Update.Count;
         if (setColumnCount <= 0)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no updatable columns.");
@@ -1699,7 +1699,7 @@ public sealed partial class DataSession<TProvider>
             DbCommand probe = CreateCommand();
             try
             {
-                metadata.BindUpdate(probe, firstEntity);
+                metadata.Bindings.BindUpdate(probe, firstEntity);
                 int totalParams = probe.Parameters.Count;
                 // 并发令牌列不在 UpdateColumns 里（SET 列表排除），但 BindUpdate 的末位参数
                 // 是版本令牌（单行 UPDATE 的 WHERE version=@p 用）。版本化单语句路径也经
@@ -1712,7 +1712,7 @@ public sealed partial class DataSession<TProvider>
                         $"declares {setColumnCount} update columns (+1 primary key"
                         + (metadata.IncrementVersion is not null ? " +1 concurrency token" : "")
                         + "). Recompile the model assembly.");
-                string[] setColumns = metadata.UpdateColumns
+                string[] setColumns = metadata.Columns.Update
                     .Select(TProvider.QuoteIdentifier).ToArray();
                 string quotedTable = TProvider.QuoteIdentifier(tableName);
                 // r19/ITM-684：缺 PkColumns 不再静默回退主键 "id"——错列更新比明确失败更危险。
@@ -1747,7 +1747,7 @@ public sealed partial class DataSession<TProvider>
     /// 三件套（<see cref="MultiValueBulkInsert.ExecuteBatchesAsync"/>），UPDATE 路径是同类未收敛点。
     /// 本方法把整套范式搬过来：命令与参数池在进入循环前建一次，逐批只写 <c>Value</c>；
     /// SQL 文本仅在批大小变化时重建（满批恒等，仅末批可能不同）。</para>
-    /// <para><b>取值路径</b>：优先走生成器发射的 <see cref="CrudMetadata.BindUpdateValues"/>
+    /// <para><b>取值路径</b>：优先走生成器发射的 <see cref="CrudBindings.BindUpdateValues"/>
     /// （零 CreateParameter）。旧版模型程序集该绑定器为 null 时回退 probe 取值，语义不变、
     /// 参数创建量回到改前水平。</para>
     /// <para>参数名与顺序与 <see cref="BatchUpdateSqlBuilder"/> 的占位符逐位对应，由
@@ -1786,10 +1786,10 @@ public sealed partial class DataSession<TProvider>
             poolRowParamCount, ctx.HasTenantFilter, _tenantParameterName, _tenantId,
             TProvider.CreateParameter);
         // N4（2026-10-04 全量复读）+ C1（2026-12-03）：按行步长初始化整池所有行的可空/byte[] DbType
-        MultiValueBulkInsert.InitializeParameterPoolRows(metadata.InitUpdateParameters, pool, poolRows, paramsPerRow);
+        MultiValueBulkInsert.InitializeParameterPoolRows(metadata.Bindings.InitUpdateParameters, pool, poolRows, paramsPerRow);
         AttachParameters(cmd, pool, poolRowParamCount, poolRowParamCount, tenantParams);
 
-        Action<DbParameter[], object, int>? valuesBinder = metadata.BindUpdateValues;
+        Action<DbParameter[], object, int>? valuesBinder = metadata.Bindings.BindUpdateValues;
         string? lastBatchSql = null;
         int lastBatchLength = -1;
         long totalAffected = 0;
@@ -1859,9 +1859,9 @@ public sealed partial class DataSession<TProvider>
         // 第三方 Provider 实现数组能力时会绑 @u* 数组参数却得到 VALUES 形态 SQL（参数错位）
         if (TProvider.Dialect != SqlDialect.PostgreSql)
             return false;
-        if (metadata.FillUpdateColumnArrays is null
-            || metadata.CreateUpdateColumnArrays is null
-            || metadata.UpdateColumnArrayElementTypes is not { Count: > 0 } elementTypes)
+        if (metadata.Bindings.FillUpdateColumnArrays is null
+            || metadata.Bindings.CreateUpdateColumnArrays is null
+            || metadata.Bindings.UpdateColumnArrayElementTypes is not { Count: > 0 } elementTypes)
         {
             SqlSlots<T>.UpdateArraySupported = false;
             return false;
@@ -1872,7 +1872,7 @@ public sealed partial class DataSession<TProvider>
             arrayElementTypes = known ? elementTypes : null;
             return known;
         }
-        Array[] probes = metadata.CreateUpdateColumnArrays(1);
+        Array[] probes = metadata.Bindings.CreateUpdateColumnArrays(1);
         for (int c = 0; c < elementTypes.Count; c++)
         {
             if (TProvider.CreateTypedArrayParameter("@probe", probes[c], elementTypes[c]) is null)
@@ -1912,8 +1912,8 @@ public sealed partial class DataSession<TProvider>
         int requestedBatchSize = 0)
         where T : class, new()
     {
-        Action<IReadOnlyList<object>, int, int, Array[], int> fillArrays = metadata.FillUpdateColumnArrays!;
-        Func<int, Array[]> createArrays = metadata.CreateUpdateColumnArrays!;
+        Action<IReadOnlyList<object>, int, int, Array[], int> fillArrays = metadata.Bindings.FillUpdateColumnArrays!;
+        Func<int, Array[]> createArrays = metadata.Bindings.CreateUpdateColumnArrays!;
         int columnCount = arrayElementTypes.Count;
         // 契约断言（2026-10-02）：生成物的数组列序 = SET 列 + 主键，与数组形态 SQL 的
         // UNNEST(@u0…@u{SetColumnCount}) 参数个数逐位对应。不符即生成器与 Core 漂移——
@@ -2239,7 +2239,7 @@ public sealed partial class DataSession<TProvider>
     private const int UnnestArraysMaxRowsPerBatch = 20000;
 
     /// <summary>B06 前的生成器程序集的回退取值：probe 命令逐行 <c>BindUpdate</c> 建参数，
-    /// 再把值写进池。语义与 <see cref="CrudMetadata.BindUpdateValues"/> 一致，参数创建量回到
+    /// 再把值写进池。语义与 <see cref="CrudBindings.BindUpdateValues"/> 一致，参数创建量回到
     /// 改前水平（这是旧程序集的既有成本，不是本路径的回归）。
     /// probe 命令由会话连接创建（<see cref="CreateCommand(DbTransaction?)"/> 带事务/超时口径）。</summary>
     private async ValueTask BindRowValuesViaProbeAsync<T>(
@@ -2252,7 +2252,7 @@ public sealed partial class DataSession<TProvider>
         {
             // PARAM-REUSE-OK[carrier] probe 从不执行，只把逐行 BindUpdate 的值搬进池
             probe.Parameters.Clear();
-            metadata.BindUpdate(probe, entities[i]);
+            metadata.Bindings.BindUpdate(probe, entities[i]);
             int baseIndex = (i - start) * paramsPerRow;
             for (int c = 0; c < paramsPerRow; c++)
                 pool[baseIndex + c].Value = probe.Parameters[c].Value;
@@ -2369,7 +2369,7 @@ public sealed partial class DataSession<TProvider>
         // upsert 用同一谓词列集（UpsertColumns，含 PK）；[ConcurrencyCheck] 实体
         // 维持逐条路径——SaveCoreAsync 会以同消息拒绝（UPSERT 无法尊重乐观锁，ITM-503）。
         bool rowByRow = mergeMetadata.IncrementVersion is not null
-            || mergeMetadata.UpsertColumns.Count == 0;
+            || mergeMetadata.Columns.Upsert.Count == 0;
 
         return await RunInTransactionScopeAsync(
             operation.Owner,
@@ -2395,8 +2395,8 @@ public sealed partial class DataSession<TProvider>
                 // LAST_INSERT_ID 推算），原实现因无 RETURNING 逐行 SaveCoreAsync——
                 // 往返次数随行数线性增长。
                 bool batchDefaultKeyInserts = (TProvider.SupportsReturningClause
-                        || (TProvider.Dialect == SqlDialect.MySql && mergeMetadata.IsIdentityPrimaryKey))
-                    && mergeMetadata.InsertColumns.Count > 0;
+                        || (TProvider.Dialect == SqlDialect.MySql && mergeMetadata.Bindings.IsIdentityPrimaryKey))
+                    && mergeMetadata.Columns.Insert.Count > 0;
                 int defaultKeyCount = 0;
                 for (int i = 0; i < entities.Count; i++)
                 {
@@ -2487,14 +2487,14 @@ public sealed partial class DataSession<TProvider>
         string insertTableName = info.TableName;
         Action<object, long>? backfill = info.SetId;
 
-        int columnCount = metadata.InsertColumns.Count;
+        int columnCount = metadata.Columns.Insert.Count;
         int batchSize = BatchPlan.Clamp(
             BatchPlan.RowsPerStatement(TProvider.Dialect, tenantParams: 0, columnCount, SqlLimits.MaxRowsPerBatch),
             requestedBatchSize);
         string quotedTable = TProvider.QuoteIdentifier(insertTableName);
         string quotedPk = TProvider.QuoteIdentifier(pkColumn);
         // S1：引用列清单由 (TProvider, T) 唯一决定，每类型构建一次。
-        string quotedColumns = SqlSlots<T>.InsertReturningQuotedColumnsOrBuild(metadata.InsertColumns);
+        string quotedColumns = SqlSlots<T>.InsertReturningQuotedColumnsOrBuild(metadata.Columns.Insert);
 
         // R3（2026-10-12）：参数池化——原每批 fresh 命令 + 每行 BindInsert 建参（PG 默认键
         // merge 20000 行约 20 万参数对象）。镜像 MultiValueBulkInsert 的 R-UNNESTB 安全池形态：
@@ -2502,7 +2502,7 @@ public sealed partial class DataSession<TProvider>
         //（ITM-785：短批恒为末次，裁后不回满批）。B06 前的生成器程序集（无 BindInsertValues）与
         // 首批即非满批的单批小数据保持 fresh 路径（与 MultiValueBulkInsert 的池纪律同款）。
         long processed = 0;
-        Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
+        Action<DbParameter[], object, int>? valuesBinder = metadata.Bindings.BindInsertValues;
         int fullBatchRows = Math.Min(batchSize, entities.Count);
         DbCommand? pooledCmd = null;
         DbParameter[]? pool = null;
@@ -2536,7 +2536,7 @@ public sealed partial class DataSession<TProvider>
                             pool[i] = pooled;
                         }
                         // B21 同款 + C1（2026-12-03）：按行步长一次性建立整池所有行的 DbType
-                        MultiValueBulkInsert.InitializeParameterPoolRows(metadata.InitInsertParameters, pool, fullBatchRows, columnCount);
+                        MultiValueBulkInsert.InitializeParameterPoolRows(metadata.Bindings.InitInsertParameters, pool, fullBatchRows, columnCount);
                     }
                     int neededParameters = rowCount * columnCount;
                     // PARAM-REUSE-OK[pool:pool] 末批裁剪只移除池尾实例，保留前缀实例不变（valuesBinder 只改其 Value）
@@ -2564,7 +2564,7 @@ public sealed partial class DataSession<TProvider>
                         cmd.CommandText = BuildInsertReturningBatchSql(
                             quotedTable, quotedColumns, quotedPk, rowCount, columnCount);
                         for (int row = start; row < end; row++)
-                            metadata.BindInsert(cmd, entities[row], (row - start) * columnCount);
+                            metadata.Bindings.BindInsert(cmd, entities[row], (row - start) * columnCount);
                     }
                     catch
                     {
@@ -2608,7 +2608,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>B03（2026-12-12 缺陷：MySQL 默认键段逐行 SaveCoreAsync）：一条多值 INSERT
     /// 插入整批默认键行，`SELECT LAST_INSERT_ID()` 取本批首个自增值并按行序推算回填。
-    /// <para>前提：单列无转换器主键（<see cref="CrudMetadata.IsIdentityPrimaryKey"/>）且行为
+    /// <para>前提：单列无转换器主键（<see cref="CrudBindings.IsIdentityPrimaryKey"/>）且行为
     /// 默认键段。MySQL 对行数已知的 simple insert（多值 INSERT 属此类）保证块内连续分配，
     /// 含 <c>innodb_autoinc_lock_mode=2</c>（interleaved）——官方文档：simple inserts 的
     /// 分配在语句开始时已知行数，故 first+i 推算成立。</para>
@@ -2624,12 +2624,12 @@ public sealed partial class DataSession<TProvider>
     {
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
         Action<object, long>? backfill = info.SetId;
-        int columnCount = metadata.InsertColumns.Count;
+        int columnCount = metadata.Columns.Insert.Count;
         int batchSize = BatchPlan.Clamp(
             BatchPlan.RowsPerStatement(TProvider.Dialect, tenantParams: 0, columnCount, SqlLimits.MaxRowsPerBatch),
             requestedBatchSize);
         string quotedTable = TProvider.QuoteIdentifier(info.TableName);
-        string quotedColumns = SqlSlots<T>.InsertReturningQuotedColumnsOrBuild(metadata.InsertColumns);
+        string quotedColumns = SqlSlots<T>.InsertReturningQuotedColumnsOrBuild(metadata.Columns.Insert);
 
         long processed = 0;
         for (int start = 0; start < entities.Count; start += batchSize)
@@ -2641,7 +2641,7 @@ public sealed partial class DataSession<TProvider>
             insert.CommandTimeout = _commandTimeoutSeconds;
             insert.CommandText = BuildInsertBatchSql(quotedTable, quotedColumns, rowCount, columnCount);
             for (int row = start; row < end; row++)
-                metadata.BindInsert(insert, entities[row], (row - start) * columnCount);
+                metadata.Bindings.BindInsert(insert, entities[row], (row - start) * columnCount);
             _ = await ExecuteRowsWithPoisonAsync(insert, commandKind, ct).ConfigureAwait(false);
 
             if (backfill is not null)
@@ -2814,7 +2814,7 @@ public sealed partial class DataSession<TProvider>
     {
         // PARAM-REUSE-OK[carrier] scratch 从不执行，只承载逐行 BindUpsert 的值产出
         scratch.Parameters.Clear();
-        metadata.BindUpsert(scratch, entity);
+        metadata.Bindings.BindUpsert(scratch, entity);
         if (scratch.Parameters.Count != columnCount)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' upsert binder produced {scratch.Parameters.Count} " +
@@ -2856,7 +2856,7 @@ public sealed partial class DataSession<TProvider>
     {
         if (entities.Count == 0) return 0;
 
-        int columnCount = metadata.UpsertColumns.Count;
+        int columnCount = metadata.Columns.Upsert.Count;
         // BULK-001（2026-09-23）：按方言取参数上限——原硬编码 900（SQLite 999 的余量）把 PG/MySQL
         // 的 65535 上限钳到 900：20 列实体 45 行/批、10K 行 223 次往返（同上限只需 4 批）。
         // SQLite 侧 32766 大值经 2026-09-26 同轮 A/B 实测证伪（批量劣化 6~16×），维持 999。
@@ -2932,7 +2932,7 @@ public sealed partial class DataSession<TProvider>
         // 不能直接往批命令里逐行 Append。PL-3.2：生成器发射 BindUpsertValues 时直写参数池
         // （零 CreateParameter）；B06 前程序集回退 scratch 命令绑定 → 值拷贝进预建参数池。
         // S1：新生成器路径不需要 scratch 命令，惰性化后每调用省一个命令对象。
-        Action<DbParameter[], object, int>? upsertValuesBinder = metadata.BindUpsertValues;
+        Action<DbParameter[], object, int>? upsertValuesBinder = metadata.Bindings.BindUpsertValues;
         await using DbCommand? scratch = upsertValuesBinder is null ? CreateCommand() : null;
 
         // PERF-004（2026-09-23）：命令与参数池跨批复用——池按满批大小建一次（下标 0..N-1 逐批同义），
@@ -2947,7 +2947,7 @@ public sealed partial class DataSession<TProvider>
         int tenantParams = CountTenantParams(tenantGuarded);
         var pool = CreateUpsertParameterPool<T>(fullRowCount, columnCount, tenantGuarded);
         // N4（2026-10-04 全量复读）+ C1（2026-12-03）：按行步长初始化整池所有行的可空/byte[] DbType。
-        MultiValueBulkInsert.InitializeParameterPoolRows(metadata.InitUpsertParameters, pool, fullRowCount, columnCount);
+        MultiValueBulkInsert.InitializeParameterPoolRows(metadata.Bindings.InitUpsertParameters, pool, fullRowCount, columnCount);
 
         string? lastSql = null;
         int lastRowCount = -1;
@@ -3003,7 +3003,7 @@ public sealed partial class DataSession<TProvider>
         CancellationToken ct) where T : class, new()
     {
         if (entities.Count == 0) return 0;
-        int columnCount = metadata.UpsertColumns.Count;
+        int columnCount = metadata.Columns.Upsert.Count;
         // 单行语句（含租户守卫的冲突子句）——每次调用构建一次，行长 ~百字符级，
         // 相对 N 次行执行可忽略，不做跨调用缓存（shape 含会话态租户守卫，缓存键复杂度不值）
         string sql = BuildUpsertBatchSql(1, columnCount, shape);
@@ -3016,13 +3016,13 @@ public sealed partial class DataSession<TProvider>
         int tenantParams = CountTenantParams(tenantGuarded);
         // PARAM-REUSE-OK[pool:pool] 池建后只写 Value（BindUpsertValues/scratch 契约），无集合变更
         DbParameter[] pool = CreateUpsertParameterPool<T>(1, columnCount, tenantGuarded);
-        metadata.InitUpsertParameters?.Invoke(pool, 0);
+        metadata.Bindings.InitUpsertParameters?.Invoke(pool, 0);
         for (int i = 0; i < columnCount + tenantParams; i++)
         {
             cmd.Parameters.Add(pool[i]);
         }
 
-        Action<DbParameter[], object, int>? upsertValuesBinder = metadata.BindUpsertValues;
+        Action<DbParameter[], object, int>? upsertValuesBinder = metadata.Bindings.BindUpsertValues;
         await using DbCommand? scratch = upsertValuesBinder is null ? CreateCommand() : null;
 
         long processed = 0;
@@ -3111,9 +3111,9 @@ public sealed partial class DataSession<TProvider>
         // 方言前置（同 UseUnnestArraysForUpdate：UNNEST 语法 PG 专有，能力检测与 SQL 构造同源）
         if (TProvider.Dialect != SqlDialect.PostgreSql)
             return false;
-        if (metadata.FillUpsertColumnArrays is null
-            || metadata.CreateUpsertColumnArrays is null
-            || metadata.UpsertColumnArrayElementTypes is not { Count: > 0 } elementTypes)
+        if (metadata.Bindings.FillUpsertColumnArrays is null
+            || metadata.Bindings.CreateUpsertColumnArrays is null
+            || metadata.Bindings.UpsertColumnArrayElementTypes is not { Count: > 0 } elementTypes)
         {
             SqlSlots<T>.UpsertArraySupported = false;
             return false;
@@ -3124,7 +3124,7 @@ public sealed partial class DataSession<TProvider>
             arrayElementTypes = known ? elementTypes : null;
             return known;
         }
-        Array[] probes = metadata.CreateUpsertColumnArrays(1);
+        Array[] probes = metadata.Bindings.CreateUpsertColumnArrays(1);
         for (int c = 0; c < elementTypes.Count; c++)
         {
             if (TProvider.CreateTypedArrayParameter("@probe", probes[c], elementTypes[c]) is null)
@@ -3159,16 +3159,16 @@ public sealed partial class DataSession<TProvider>
         int requestedBatchSize = 0)
         where T : class, new()
     {
-        Action<IReadOnlyList<object>, int, int, Array[], int> fillArrays = metadata.FillUpsertColumnArrays!;
-        Func<int, Array[]> createArrays = metadata.CreateUpsertColumnArrays!;
+        Action<IReadOnlyList<object>, int, int, Array[], int> fillArrays = metadata.Bindings.FillUpsertColumnArrays!;
+        Func<int, Array[]> createArrays = metadata.Bindings.CreateUpsertColumnArrays!;
         int columnCount = arrayElementTypes.Count;
         // 契约断言（2026-10-06，镜像 UPDATE 侧哨兵/ExecuteBulkUpdateArrayBatchesAsync）：生成物的
         // 数组列序 = UpsertColumns 全集，与数组形态 SQL 的 UNNEST(@u0…) 参数个数及 INSERT 列清单
         // 逐位对应。不符即生成器与 Core 漂移——明确抛错而非静默错绑（哨兵范式同 UPDATE 侧）。
-        if (columnCount != metadata.UpsertColumns.Count)
+        if (columnCount != metadata.Columns.Upsert.Count)
         {
             throw new InvalidOperationException(
-                $"Type '{typeof(T).Name}': UNNEST array form expects {metadata.UpsertColumns.Count} column arrays "
+                $"Type '{typeof(T).Name}': UNNEST array form expects {metadata.Columns.Upsert.Count} column arrays "
                 + $"(upsert columns) but the generated filler provides {columnCount}. "
                 + "The generator and batch upsert SQL disagree; recompile the model assembly.");
         }
@@ -3256,7 +3256,7 @@ public sealed partial class DataSession<TProvider>
         string tenantColumnName = PalORM_Runtime.TenantColumnOrDefault(entityType);
         List<string> updateColumns =
         [
-            .. metadata.UpsertColumns.Where(c => !string.Equals(c, pkColumn, StringComparison.Ordinal)
+            .. metadata.Columns.Upsert.Where(c => !string.Equals(c, pkColumn, StringComparison.Ordinal)
                 && !(excludeTenantColumn && string.Equals(c, tenantColumnName, StringComparison.Ordinal)))
         ];
         if (updateColumns.Count == 0)
@@ -3277,7 +3277,7 @@ public sealed partial class DataSession<TProvider>
         string conflictClause = UpsertSqlTemplate.Build(
             new UpsertSqlParts(conflictHead, assignmentColumns, string.Empty, false),
             TProvider.Dialect, null);
-        string quotedColumns = string.Join(", ", metadata.UpsertColumns.Select(quote));
+        string quotedColumns = string.Join(", ", metadata.Columns.Upsert.Select(quote));
         DataSessionCache.UpsertShapeCache.TryAdd(shapeKey, new UpsertShapeCacheEntry(
             quotedColumns, conflictClause, conflictHead, assignmentColumns, false));
         return new UpsertSqlShape(

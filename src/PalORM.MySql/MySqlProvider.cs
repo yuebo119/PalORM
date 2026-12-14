@@ -790,12 +790,12 @@ public sealed class MySqlProvider : IDbProvider
                 entities,
                 new MySqlBulkCopyContext(
                     quotedTable,
-                    entryMetadata.Crud.InsertColumns,
+                    entryMetadata.Crud.Columns.Insert,
                     pkColumns,
-                    entryMetadata.Crud.BindInsert,
+                    entryMetadata.Crud.Bindings.BindInsert,
                     settings.CommandTimeoutSeconds,
                     settings.BatchSize,
-                    entryMetadata.Crud.BindInsertValues),
+                    entryMetadata.Crud.Bindings.BindInsertValues),
                 ct).ConfigureAwait(false);
             // R2/T2：自管事务的 COMMIT 纳入 commandTimeoutSeconds 超时窗口。
             // BulkCopyTimeout 只覆盖 LOAD DATA，不覆盖 COMMIT——此前 ct == default 时提交

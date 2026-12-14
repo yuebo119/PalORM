@@ -56,9 +56,9 @@ public static class RowPreparedBulkInsert
         (CrudMetadata metadata, string tableName) = BulkOperationFramework.EnsureInsertMetadata(typeof(T));
         if (entities.Count == 0) return 0;
 
-        Action<DbCommand, object, int> binder = metadata.BindInsert;
-        Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
-        int columnCount = metadata.InsertColumns.Count;
+        Action<DbCommand, object, int> binder = metadata.Bindings.BindInsert;
+        Action<DbParameter[], object, int>? valuesBinder = metadata.Bindings.BindInsertValues;
+        int columnCount = metadata.Columns.Insert.Count;
         // ITM-846 同族独立防御位
         if (columnCount == 0)
             throw new NotSupportedException(
@@ -80,7 +80,7 @@ public static class RowPreparedBulkInsert
         }
         else
         {
-            string quotedColumns = string.Join(", ", metadata.InsertColumns.Select(ctx.QuoteIdentifier));
+            string quotedColumns = string.Join(", ", metadata.Columns.Insert.Select(ctx.QuoteIdentifier));
             Span<char> sqlBuffer = stackalloc char[512];
             var sb = new ValueStringBuilder(sqlBuffer);
             try
@@ -104,7 +104,7 @@ public static class RowPreparedBulkInsert
         return await TransactionCleanup.RunInOwnedTransactionAsync(
             conn, transaction, ctx.IsolationLevel, SqlDialect.Sqlite, ctx.CommandTimeoutSeconds,
             tran => ExecuteRowsAsync(conn, tran, entities, sql, binder, valuesBinder,
-                metadata.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct,
+                metadata.Bindings.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct,
                 ctx.NormalizeParameters),
             ct).ConfigureAwait(false);
     }

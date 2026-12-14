@@ -898,8 +898,8 @@ public sealed class PostgreSqlProvider : IDbProvider
                 "The transaction must belong to the supplied connection.", nameof(transaction));
         if (entities.Count == 0) return 0;
 
-        Action<DbCommand, object, int> binder = metadata.BindInsert;
-        int columnCount = metadata.InsertColumns.Count;
+        Action<DbCommand, object, int> binder = metadata.Bindings.BindInsert;
+        int columnCount = metadata.Columns.Insert.Count;
         // v5.3：源生成器保证 binder 合法，probe 只需首次验证。
         // R50（2026-09-26）：首次并发经 Lazy<Task> 单实例化——原无锁双检让同 (Type, Dialect)
         // 的并发首触各建一次探测命令（binder 绑定 + 参数数校验 + Dispose，无 I/O）。
@@ -940,8 +940,8 @@ public sealed class PostgreSqlProvider : IDbProvider
         // local_infile=OFF 回退同一骨架）；该路径自建/接管事务，不能落在本方法随后创建的
         // bulkTransaction 生命周期里。批宽取 SqlLimits.MaxRowsPerBatch——多值语句文本随
         // 行数×列数增长，PG 的 COPY 侧 1000 行上限不适用于此形态。
-        Action<IBinaryRowSink, object>? copyWriter = metadata.CopyWriteRow;
-        Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
+        Action<IBinaryRowSink, object>? copyWriter = metadata.Bindings.CopyWriteRow;
+        Action<DbParameter[], object, int>? valuesBinder = metadata.Bindings.BindInsertValues;
         NpgsqlDbType[]? columnTypes = null;
         if (copyWriter is not null && valuesBinder is not null)
         {
@@ -1235,7 +1235,7 @@ public sealed class PostgreSqlProvider : IDbProvider
                 $"Type '{entityType.Name}' has no generated CRUD.");
         System.Threading.Interlocked.Increment(ref QuotedTargetBuildCount);
         string quotedTable = QuoteIdentifier(tableName);
-        string quotedColumns = string.Join(", ", crud.InsertColumns.Select(QuoteIdentifier));
+        string quotedColumns = string.Join(", ", crud.Columns.Insert.Select(QuoteIdentifier));
         return (
             quotedTable,
             quotedColumns,

@@ -109,7 +109,7 @@ public sealed partial class DataSession<TProvider>
         int tenantParamCount = HasTenantFilter(info.Features) ? 1 : 0;
         int batchSize = BatchPlan.RowsPerStatement(
             TProvider.Dialect, tenantParamCount, parametersPerRow: 1, rowCap: SqlLimits.MaxRowsPerBatch);
-        Func<object, object?>? convertKey = info.Crud.ConvertDeleteKey;
+        Func<object, object?>? convertKey = info.Crud.Bindings.ConvertDeleteKey;
 
         var current = new Dictionary<TKey, long>(keys.Count);
         for (int start = 0; start < keys.Count; start += batchSize)

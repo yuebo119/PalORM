@@ -43,6 +43,7 @@
 
 ### 优化
 
+- **元数据三层投影减层〔内部契约〕（G05）**：`CrudMetadata` 与 `CrudPlan` 不再把 `CrudBindings` 的 25 个委托与载荷成员逐个复制成同名字段，改为整体持有（`Bindings` / `Columns`）。新增一个委托成员的同步点从 6 处（`CrudBindings` 定义、`CrudMetadata` 字段与构造、`CrudMetadata.Copy` 的 25 参重建、`CrudPlan` 字段与构造、生成器发射、注册校验）降到 2 处（`CrudBindings` 定义、`RegistryEmitter` 发射）。元素类型数组的只读快照上移到发射点（`Array.AsReadOnly`），注册期不再二次拷贝。热路径仍持 `CrudPlan` 引用，`plan.Bindings.X` 是对引用类型内 struct 字段的直接寻址，不产生 200B 级副本。
 - **UPSERT 守卫改为结构化拼装〔内部契约〕（G01）**：生成器不再发射整串 UPSERT SQL 再由运行时做二次文本加工。改为发射切段描述（`UpsertSqlParts`：冲突动作开头、逐列引用、`RETURNING` 尾、末项位）与守卫位，运行时用单一模板（`UpsertSqlTemplate.Build`）拼出守卫形态——PG/SQLite 在冲突子句后插 `WHERE`，MySQL 逐赋值项包 `IF(谓词, 表达式, 列)`；赋值项为空（`DO NOTHING`）即不插 `WHERE`，取代原来的 `EndsWith("DO NOTHING")` 文本判定。删除了 `WrapMySqlUpsertAssignments`（GeneratedRegex 逐项匹配）与 `InsertUpsertGuardBeforeReturning`（`LastIndexOf(" RETURNING")` + 切片），单行与批量 UPSERT 共用同一模板与同一份拼装原料。守卫语义逐位不变（冲突不命中 = 0 行受影响，静默跳过）；生成物快照体积 −186 字节（−0.079%，列名在生成物中由每项两次降为一次）。生成器契约 `ApiVersion` 升到 4：旧版生成器编译的模型程序集在模块初始化期被拒绝并给出重新编译指引。
 - **软删/租户列名进入模型（G04）**：生成器把软删列名与租户列名发射进注册表（`RegistryFragment.SoftDeleteColumns`/`TenantColumns`），运行时的默认过滤、软删 UPDATE、恢复、批量删除/更新、UPSERT 守卫与 JOIN 过滤全部改为消费注册表列名（`PalORM_Runtime.SoftDeleteColumnOrDefault`/`TenantColumnOrDefault`）；Core 内 `"deleted_at"`/`"tenant_id"` 硬编码清零（仅保留两处约定名回退，供注册表缺键的旧片段与手工夹具）。过滤片段缓存键并入列名，避免不同实体列名互相串用。
 - **枚举列 StoreAs 显式化提示（G06）**：新增 PALORM066（Info 级）：枚举列（含可空枚举）未声明 `[Column(StoreAs = ...)]` 时提示显式声明存储形态（默认按字符串存储并在读写时做名称解析）；默认行为不变，Info 级不阻断既有实体构建。诊断总数 57（52 分析器 + 5 生成器），README 中英文与 API 参考同步。

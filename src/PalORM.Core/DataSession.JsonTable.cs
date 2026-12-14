@@ -41,7 +41,7 @@ public sealed partial class DataSession<TProvider>
         columnType = null;
         if (!IsJsonTableKeyType(sampleKey.GetType()))
             return false;
-        if (crud.ConvertDeleteKey is not { } convert)
+        if (crud.Bindings.ConvertDeleteKey is not { } convert)
             return false;
         object? converted;
         try
@@ -261,7 +261,7 @@ public sealed partial class DataSession<TProvider>
             && !SqlSlots<T>.ForceJsonTableInForm
             && IsSupportedJsonEachKeyType<TKey>()
             && keys.Count > 0
-            && GetEntityInfoForCrud<T>().Crud is { IsIdentityPrimaryKey: true } crud
+            && GetEntityInfoForCrud<T>().Crud is { Bindings.IsIdentityPrimaryKey: true } crud
             && JsonEachKeyTypeMatches(crud, keys[0]);
 
     // ─── 读：对象路径 ────────────────────────────────────────────────

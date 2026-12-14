@@ -446,7 +446,7 @@ public sealed partial class DataSession<TProvider>
     /// <summary>取可复用的单行 INSERT 命令并把实体绑到参数池。
     /// <para>前 <see cref="CommandReusePromotionThreshold"/>-1 次返回 null，调用方走新建路径
     /// （命令随操作释放，不泄漏）；第 <see cref="CommandReusePromotionThreshold"/> 次建池并晋升，
-    /// 之后只走 <see cref="CrudMetadata.BindInsertValues"/> 写 Value（零 CreateParameter）。</para>
+    /// 之后只走 <see cref="CrudBindings.BindInsertValues"/> 写 Value（零 CreateParameter）。</para>
     /// <para>B06 前程序集未发射 BindInsertValues 时恒返回 null，调用方回退逐行新建命令。</para>
     /// <para><paramref name="commandText"/> 由调用方按 PL-3/RETURNING 形态算好传入（单一真源，
     /// 与新建路径同文本）；本方法只负责复用判定与绑定。</para>
@@ -457,7 +457,7 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
     {
         needsPrepare = false;
-        Action<DbParameter[], object, int> valuesBinder = plan.BindInsertValues;
+        Action<DbParameter[], object, int> valuesBinder = plan.Bindings.BindInsertValues;
 
         if (_reusableInsert.Acquire(typeof(T)) is { } reusable)
         {
@@ -470,7 +470,7 @@ public sealed partial class DataSession<TProvider>
 
         return PromoteReusableCrudCommand(
             new(_reusableInsert, typeof(T), commandText, activeTransaction,
-                () => CreateCommand(), cmd => plan.BindInsert(cmd, entity, 0), null, false),
+                () => CreateCommand(), cmd => plan.Bindings.BindInsert(cmd, entity, 0), null, false),
             ref servedOps, out needsPrepare);
     }
 
@@ -485,7 +485,7 @@ public sealed partial class DataSession<TProvider>
         needsPrepare = false;
         if (HasTenantFilter(features))
             return null;
-        Action<DbParameter[], object, int> valuesBinder = plan.BindUpsertValues;
+        Action<DbParameter[], object, int> valuesBinder = plan.Bindings.BindUpsertValues;
 
         if (_reusableUpsert.Acquire(typeof(T)) is { } reusable)
         {
@@ -496,7 +496,7 @@ public sealed partial class DataSession<TProvider>
 
         return PromoteReusableCrudCommand(
             new(_reusableUpsert, typeof(T), commandText, activeTransaction,
-                () => CreateCommand(activeTransaction), cmd => plan.BindUpsert(cmd, entity), null, false),
+                () => CreateCommand(activeTransaction), cmd => plan.Bindings.BindUpsert(cmd, entity), null, false),
             ref servedOps, out needsPrepare);
     }
 
@@ -514,7 +514,7 @@ public sealed partial class DataSession<TProvider>
         needsPrepare = false;
         if (tenantFiltered)
             return null;
-        Action<DbParameter[], object, int> valuesBinder = plan.BindUpdateValues;
+        Action<DbParameter[], object, int> valuesBinder = plan.Bindings.BindUpdateValues;
 
         if (_reusableUpdate.Acquire(typeof(T)) is { } reusable)
         {
@@ -526,7 +526,7 @@ public sealed partial class DataSession<TProvider>
 
         return PromoteReusableCrudCommand(
             new(_reusableUpdate, typeof(T), updateSql, activeTransaction,
-                () => CreateCommand(), cmd => plan.BindUpdate(cmd, entity), null, false),
+                () => CreateCommand(), cmd => plan.Bindings.BindUpdate(cmd, entity), null, false),
             ref servedOps, out needsPrepare);
     }
 
@@ -537,8 +537,8 @@ public sealed partial class DataSession<TProvider>
     /// 同一真源发射）就地写键参数 Value——与新建路径同一键类型转换语义（KeyConversionTests
     /// 契约），参数集合结构零触碰。</para>
     /// <para>C3（2026-10-11）：原 keyProbe 探针命令形态退役——晋升门禁要求
-    /// <see cref="CrudMetadata.ConvertDeleteKey"/> 非空（复合主键 / B06 前的生成器程序集不晋升，
-    /// 与 <see cref="CrudMetadata.BindUpdateValues"/> 的旧程序集回退判定同模式），委托在晋升时
+    /// <see cref="CrudBindings.ConvertDeleteKey"/> 非空（复合主键 / B06 前的生成器程序集不晋升，
+    /// 与 <see cref="CrudBindings.BindUpdateValues"/> 的旧程序集回退判定同模式），委托在晋升时
     /// 存入槽内、命中分支零注册表查找。</para>
     /// <para><paramref name="commandText"/> 与新建路径同源（GetGetByKeySql 缓存）；本方法只
     /// 负责复用判定与键值绑定。返回的命令归会话所有（会话释放时统一 Dispose），调用方不得释放；
@@ -575,7 +575,7 @@ public sealed partial class DataSession<TProvider>
         }
 
         // 晋升门禁：单键转换委托缺失（复合主键 / B06 前的生成器程序集）永不晋升。
-        if (plan.ConvertDeleteKey is not { } promotedConverter)
+        if (plan.Bindings.ConvertDeleteKey is not { } promotedConverter)
             return null;
         return PromoteReusableCrudCommand(
             new(_reusableGetByKey, typeof(T), commandText, activeTransaction,
@@ -585,12 +585,12 @@ public sealed partial class DataSession<TProvider>
                     BindGeneratedKeyParameter<T>(info, cmd, key);
                     BindDefaultFilterParameters(cmd, info.Features);
                 },
-                promotedConverter, plan.IsIdentityLongKey),
+                promotedConverter, plan.Bindings.IsIdentityLongKey),
             ref _getByKeyReadOps, out needsPrepare);
     }
 
     /// <summary>取可复用的单行物理 DELETE 命令（R3，2026-10-12）——GetByKey 槽的同型第四槽：
-    /// 键值经 <see cref="CrudMetadata.ConvertDeleteKey"/> 就地写池参数（与 BindDelete 的 @p0
+    /// 键值经 <see cref="CrudBindings.ConvertDeleteKey"/> 就地写池参数（与 BindDelete 的 @p0
     /// 同一真源）。租户实体/复合主键/B06 前的生成器程序集不晋升（与 GetByKey 槽同门禁）；
     /// 返回的命令归会话所有，调用方不得释放。</summary>
     private DbCommand? TryAcquireDeleteCommand<T>(
@@ -614,7 +614,7 @@ public sealed partial class DataSession<TProvider>
         }
 
         // P1-2：元数据经调用方传入（合并视图，同一 state 快照）
-        if (plan.ConvertDeleteKey is not { } promotedConverter)
+        if (plan.Bindings.ConvertDeleteKey is not { } promotedConverter)
             return null;
         return PromoteReusableCrudCommand(
             new(_reusableDelete, typeof(T), commandText, activeTransaction,
@@ -624,7 +624,7 @@ public sealed partial class DataSession<TProvider>
                     BindGeneratedKeyParameter<T>(info, cmd, key);
                     BindDefaultFilterParameters(cmd, info.Features);
                 },
-                promotedConverter, plan.IsIdentityLongKey),
+                promotedConverter, plan.Bindings.IsIdentityLongKey),
             ref _deleteWriteOps, out needsPrepare);
     }
 
@@ -647,13 +647,13 @@ public sealed partial class DataSession<TProvider>
             return reusable.Command;
         }
 
-        if (plan.ConvertDeleteKey is not { } promotedConverter)
+        if (plan.Bindings.ConvertDeleteKey is not { } promotedConverter)
             return null;
         return PromoteReusableCrudCommand(
             new(_reusableSoftDelete, typeof(T), commandText, activeTransaction,
                 () => CreateCommand(activeTransaction),
                 cmd => BindGeneratedKeyParameter<T>(info, cmd, key),
-                promotedConverter, plan.IsIdentityLongKey),
+                promotedConverter, plan.Bindings.IsIdentityLongKey),
             ref _softDeleteWriteOps, out needsPrepare);
     }
 
@@ -722,7 +722,7 @@ public sealed partial class DataSession<TProvider>
         // S1：回填委托与主键列名并入同一静态视图，Insert 路径不再读 CurrentState 快照。
         EntityRuntimeInfo info = GetEntityInfo<T>();
         CrudPlan plan = GetCrudPlan<T>(info);
-        if (plan.InsertColumns.Count == 0)
+        if (plan.Columns.Insert.Count == 0)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no generated insert metadata.");
         // 刀2：事务单次取用贯穿槽路径与执行（原槽内每次重取，长事务写循环每行多一次锁）
@@ -735,7 +735,7 @@ public sealed partial class DataSession<TProvider>
         //（拆账 .ai/perf-probe/TxPathDiag.cs：该段约占 InsertAsync 路径 3.1 µs/条）。
         // 其余形态：PG/SQLite 走 RETURNING，MySQL 走 LAST_INSERT_ID。
         string commandText;
-        if (plan.InsertNoReturning)
+        if (plan.Bindings.InsertNoReturning)
             commandText = sqls.Insert;
         else if (TProvider.SupportsReturningClause)
             commandText = sqls.InsertReturning;
@@ -761,7 +761,7 @@ public sealed partial class DataSession<TProvider>
             {
                 cmd.CommandText = commandText;
                 cmd.CommandTimeout = _commandTimeoutSeconds;
-                plan.BindInsert(cmd, entity, 0);
+                plan.Bindings.BindInsert(cmd, entity, 0);
                 ownsCommand = true;
             }
             catch
@@ -777,7 +777,7 @@ public sealed partial class DataSession<TProvider>
         {
             try
             {
-                if (plan.InsertNoReturning)
+                if (plan.Bindings.InsertNoReturning)
                 {
                     int affected = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.Insert, ct).ConfigureAwait(false);
                     if (affected != 1)
@@ -822,7 +822,7 @@ public sealed partial class DataSession<TProvider>
         // v5.6.0 收窄路径：RETURNING 只回主键（生成器保守判定，见 CrudBindings.InsertReturningKeyOnly）。
         // 结果集与插入值恒等——整行物化等价于返回调用方实体 + 回填 ID；
         // 标量读取省去 reader 行缓冲与整行物化（宽表实体分配 −1 实体 −N 列读取）。
-        if (plan.InsertReturningKeyOnly)
+        if (plan.Bindings.InsertReturningKeyOnly)
         {
             long? narrowId = NormalizeGeneratedId(await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Insert, ct).ConfigureAwait(false));
             if (narrowId is null)
@@ -836,7 +836,7 @@ public sealed partial class DataSession<TProvider>
         if (!await ReadAsync(reader, ct).ConfigureAwait(false))
             throw new InvalidOperationException($"INSERT failed for '{typeof(T).Name}'.");
 
-        T materialized = ((Func<DbDataReader, T>)plan.RowFactory)(reader);
+        T materialized = ((Func<DbDataReader, T>)plan.Bindings.RowFactory)(reader);
         execution.Completion.Complete(1);
         // 回填对齐 MySQL 路径（ITM-325）；S1：回填委托与主键列名来自同一注册期静态视图；
         // 2026-10-20：ordinal 也在注册期算好（RowFactory 与 RETURNING 同列序），命中路径免名称查找。
@@ -974,7 +974,7 @@ public sealed partial class DataSession<TProvider>
         await using DbCommand cmd = CreateCommand(activeTransaction);
         cmd.CommandText = updateSql;
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        plan.BindUpdate(cmd, entity);
+        plan.Bindings.BindUpdate(cmd, entity);
         BindDefaultFilterParameters(cmd, info.Features);
 
         // P2-1：直调重载——省掉 async lambda 的委托与 display class（实测约 208 B/行）
@@ -2064,7 +2064,7 @@ public sealed partial class DataSession<TProvider>
             // PT-3（2026-12-03）：json_each / = ANY 两条单语句形态的文本走 (T, 方言, 过滤位)
             // 静态槽，命中路径零 QuoteIdentifier 与零拼接；IN 回退的语句成分在进入回退前构建，
             // 单语句形态不再为回退面白付一次成分构造。
-            Func<object, object?>? convertKey = info.Crud.ConvertDeleteKey;
+            Func<object, object?>? convertKey = info.Crud.Bindings.ConvertDeleteKey;
 
             // ① SQLite：json_each 单参数（键形态与引擎能力双门控，见 UseJsonEachReadForm）
             const int maxPerBatch = SqlLimits.KeySetBatchMaxRows;
@@ -2389,10 +2389,10 @@ public sealed partial class DataSession<TProvider>
 
         await using DbCommand cmd = CreateCommand(upsertTransaction);
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        plan.BindUpsert(cmd, entity);
-        if (plan.UpsertColumns.Count != cmd.Parameters.Count)
+        plan.Bindings.BindUpsert(cmd, entity);
+        if (plan.Columns.Upsert.Count != cmd.Parameters.Count)
             throw new InvalidOperationException(
-                $"Type '{typeof(T).Name}' generated {plan.UpsertColumns.Count} upsert columns but " +
+                $"Type '{typeof(T).Name}' generated {plan.Columns.Upsert.Count} upsert columns but " +
                 $"{cmd.Parameters.Count} parameters.");
         if (tenantGuarded)
             BindDefaultFilterParameters<T>(cmd);
@@ -2443,7 +2443,7 @@ public sealed partial class DataSession<TProvider>
         {
             bool hasRow = await ReadRowAsync(reader, ct).ConfigureAwait(false);
             execution.Completion.Complete(hasRow ? 1 : 0);
-            return (hasRow ? ((Func<DbDataReader, T>)plan.RowFactory)(reader) : entity, hasRow);
+            return (hasRow ? ((Func<DbDataReader, T>)plan.Bindings.RowFactory)(reader) : entity, hasRow);
         }
     }
 

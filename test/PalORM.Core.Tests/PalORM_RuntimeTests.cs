@@ -106,8 +106,8 @@ public sealed class PalORM_RuntimeTests
 
         await Assert.That(PalORM_Runtime.ColumnNames[typeof(MutableFragmentEntity)][0]).IsEqualTo("original");
         CrudMetadata metadata = PalORM_Runtime.CrudMetadatas[typeof(MutableFragmentEntity)];
-        await Assert.That(metadata.InsertColumns[0]).IsEqualTo("original");
-        await Assert.That(metadata.UpsertColumns[0]).IsEqualTo("original");
+        await Assert.That(metadata.Columns.Insert[0]).IsEqualTo("original");
+        await Assert.That(metadata.Columns.Upsert[0]).IsEqualTo("original");
     }
 
     [Test]
@@ -144,8 +144,8 @@ public sealed class PalORM_RuntimeTests
         await Assert.That(ReferenceEquals(info.RowFactory, PalORM_Runtime.RowFactories[typeof(MergedViewEntity)])).IsTrue();
         await Assert.That(ReferenceEquals(info.TableName, PalORM_Runtime.TableNames[typeof(MergedViewEntity)])).IsTrue();
         CrudMetadata sourceCrud = PalORM_Runtime.CrudMetadatas[typeof(MergedViewEntity)];
-        await Assert.That(info.Crud.BindInsert).IsEqualTo(sourceCrud.BindInsert);
-        await Assert.That(info.Crud.InsertColumns).IsEquivalentTo(sourceCrud.InsertColumns);
+        await Assert.That(info.Crud.Bindings.BindInsert).IsEqualTo(sourceCrud.Bindings.BindInsert);
+        await Assert.That(info.Crud.Columns.Insert).IsEquivalentTo(sourceCrud.Columns.Insert);
         await Assert.That(info.Features).IsEqualTo(PalORM_Runtime.EntityFeatures[typeof(MergedViewEntity)]);
 
         // 模块初始化器注册的全部实体都在合并视图内（键集 = TableNames 全集）
