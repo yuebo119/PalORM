@@ -42,7 +42,7 @@ Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象
 
 ## 🆚 与主流 ORM 对比
 
-> 版本（2026-12-11 核对）：PalORM 7.6.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1。
+> 版本（2026-12-14 核对）：PalORM 7.7.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1。
 
 | 特性                    | **PalORM**                                                      | Dapper                                                               | EF Core                                                         | RepoDb                                       |
 | ----------------------- |:---------------------------------------------------------------:|:--------------------------------------------------------------------:|:---------------------------------------------------------------:|:--------------------------------------------:|
@@ -82,7 +82,7 @@ Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象
 
 AOT 选型的核心变量是各库对运行时反射的替代策略：**编译期源生成**（PalORM、Dapper.AOT）、**表达式解释 + 裁剪注解**（RepoDb）、**运行时构建 + 可选预生成**（EF Core）、**运行时反射无适配**（FreeSql）。
 
-| 选型维度             | PalORM 7.6.0                                                                    | Dapper.AOT 1.1.0                                                                    | RepoDb 1.17.1                                              | EF Core 10.0.15                                      | FreeSql 3.5.312                                                                  |
+| 选型维度             | PalORM 7.7.0                                                                    | Dapper.AOT 1.1.0                                                                    | RepoDb 1.17.1                                              | EF Core 10.0.15                                      | FreeSql 3.5.312                                                                  |
 | -------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------- |
 | **实现路线**         | 实体 CRUD 编译期源生成，链式查询运行期构建；运行时零反射                          | 源生成 + 拦截器替换调用点                                                           | 运行时表达式树，AOT 下解释执行                             | 运行时表达式树编译 + 模型构建                       | 运行时反射，无 AOT 适配                                                          |
 | **AOT 支持程度**     | ✅ **完全支持**：三方言发布通过，零 IL 告警，5 平台 CI 矩阵                        | 🟦 **高**：核心 API 生成实现，须显式启用                                             | 🟨 **中**：常规实体与 LINQ 可用                             | 🟧 **低**：Compiled Model + 预编译查询，实验性       | 🟥 **不支持**：零注解、无 AOT CI，默认发布 9 项中 7 项失败                        |
@@ -282,8 +282,8 @@ dotnet run --project tools/PalORM.PerfCli -c Release -- crossbench
 > `.NET 10`（全部包单目标 `net10.0`）+ SDK 版本由 `global.json` 精确钉住（当前 `10.0.401`），IDE 需支持 Roslyn 源生成器；Native AOT 发布另需约 4 GB 内存（ILC 编译期，非运行时）。
 
 ```xml
-<PackageReference Include="PalORM.PostgreSql" Version="7.6.0" />   <!-- 或 PalORM.MySql / PalORM.Sqlite -->
-<PackageReference Include="PalORM.SourceGen" Version="7.6.0" PrivateAssets="all" />
+<PackageReference Include="PalORM.PostgreSql" Version="7.7.0" />   <!-- 或 PalORM.MySql / PalORM.Sqlite -->
+<PackageReference Include="PalORM.SourceGen" Version="7.7.0" PrivateAssets="all" />
 ```
 
 Provider 包自动带入 `PalORM.Core` 与驱动；源生成器须另行引用 `PalORM.SourceGen`（`PrivateAssets="all"` 使它不流向下游）。六步跑通，完整写法与决策项见[最佳实践](docs/最佳实践.md)。
@@ -372,7 +372,7 @@ await db.BulkMergeAsync(users);                  // 多行 UPSERT
 
 ## 🔧 配置
 
-> 三预设起步（Development / Production / Testing），32 项配置按需覆盖；连接串自动调优只补默认。全量项见 [docs/配置参考.md](docs/配置参考.md)。
+> 三预设起步（Development / Production / Testing），33 项配置按需覆盖；连接串自动调优只补默认。全量项见 [docs/配置参考.md](docs/配置参考.md)。
 
 ```csharp
 var dev  = DbOptions.Development(connectionString);            // 开发环境
@@ -399,7 +399,7 @@ var env  = DbOptions.FromEnvironment("PALORM_CONNECTION");    // 环境变量（
 Pal.ORM/
 ├── src/                                  # 产品代码（5 个 NuGet 包 + 共享源）
 │   ├── PalORM.Core/                      # 运行时：会话、查询构建、批量、事务、池
-│   ├── PalORM.SourceGen/                 # 分析器与源生成器（PALORM001-064）
+│   ├── PalORM.SourceGen/                 # 分析器与源生成器（PALORM001-066）
 │   ├── PalORM.Sqlite/                    # 三方言驱动适配
 │   ├── PalORM.PostgreSql/
 │   ├── PalORM.MySql/

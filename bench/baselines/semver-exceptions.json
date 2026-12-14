@@ -13,6 +13,21 @@
         "CHANGELOG.md",
         "docs/升级指南.md"
       ]
+    },
+    {
+      "version": "7.7.0",
+      "declared": "MINOR",
+      "required": "MAJOR",
+      "approvedBy": "用户（项目所有者）",
+      "approvedAt": "2026-12-14",
+      "reason": "用户裁决：生成器契约重构（G05 把 CrudMetadata 的 25 个委托字段收为 Bindings 聚合；B06 删除 CrudBindings 两个兼容构造并收紧八个委托为非空；G01 改 CommandSqlSet 成员类型并发射结构化切段描述）使 internal 分片相对 7.6.0 有 34 行删除/改形，机械判据要求 MAJOR。按内部契约处理保持 7.7.0（MINOR）：CrudMetadata/CrudBindings 标 [EditorBrowsable(Never)] 且源码注释声明「生成代码契约，不保证兼容」；公共 surface 分片只新增 19 行（ConnectionStringTuning 等）；旧生成器程序集由 ApiVersion 4 校验在模块初始化期拒绝并给出重编译指引，不是静默错。破坏清单见 src/PalORM.Core/CompatibilitySuppressions.xml（34 条 CP0002：28 个 CrudMetadata 字段 + 4 个 CommandSqlSet 方法 + 2 个 CrudBindings 构造函数）。",
+      "evidence": [
+        "CHANGELOG.md",
+        "bench/baselines/public-api/v7.6.0/",
+        "bench/baselines/public-api/v7.7.0/",
+        "src/PalORM.Core/CrudMetadata.cs",
+        "src/PalORM.Core/CompatibilitySuppressions.xml"
+      ]
     }
   ]
 }
