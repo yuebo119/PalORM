@@ -321,8 +321,9 @@ public static class PalORM_Runtime
     /// <see cref="RegistryFragment.ApiVersion"/> 写入同一值，混用版本在模块初始化期即得到
     /// 可读异常而非 MissingMethodException / NRE。
     /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26）。
-    /// v3（7.7.0）：B06 移除B06 前的生成器回退面（<c>CrudBindings</c> 八成员去可空、删兼容构造）。</summary>
-    public const int ContractApiVersion = 3;
+    /// v3（7.7.0）：B06 移除 B06 前的生成器回退面（<c>CrudBindings</c> 八成员去可空、删兼容构造）。
+    /// v4（7.7.0）：G01——<c>CommandSqlSet</c> 的 UPSERT 两个成员改为 <c>UpsertSqlParts</c> 切段描述。</summary>
+    public const int ContractApiVersion = 4;
 
     /// <summary>原子验证并合并一个模型程序集生成的实体元数据片段。</summary>
     /// <exception cref="InvalidOperationException">同一实体类型已由另一个片段注册，或

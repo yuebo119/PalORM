@@ -34,8 +34,10 @@ internal sealed class StatementSqlShapeTests
         CommandSqlSet pg = PalORM_Runtime.CommandSqlsByDialect[typeof(UpsertShapeProbe)].PostgreSql;
 
         // T14 判据：不只断言 "ON CONFLICT" 四个字，冲突列名与 DO UPDATE 赋值形态一并锁住
-        await Assert.That(pg.UpsertReturning).Contains("ON CONFLICT (\"Id\") DO UPDATE SET");
-        await Assert.That(pg.UpsertReturning).Contains("\"name\" = excluded.\"name\"");
+        await Assert.That(FullUpsertSql(pg.UpsertReturning, SqlDialect.PostgreSql))
+            .Contains("ON CONFLICT (\"Id\") DO UPDATE SET");
+        await Assert.That(FullUpsertSql(pg.UpsertReturning, SqlDialect.PostgreSql))
+            .Contains("\"name\" = excluded.\"name\"");
     }
 
     [Test]
@@ -44,9 +46,12 @@ internal sealed class StatementSqlShapeTests
         CommandSqlSet mySql = PalORM_Runtime.CommandSqlsByDialect[typeof(UpsertShapeProbe)].MySql;
 
         // T15 判据：MySQL 无冲突列语法（唯一索引全表生效），锁 VALUES(col) 赋值与自增回填
-        await Assert.That(mySql.UpsertMySql).Contains("ON DUPLICATE KEY UPDATE");
-        await Assert.That(mySql.UpsertMySql).Contains("`name` = VALUES(`name`)");
-        await Assert.That(mySql.UpsertMySql).Contains("LAST_INSERT_ID(`Id`)");
+        await Assert.That(FullUpsertSql(mySql.UpsertMySql, SqlDialect.MySql))
+            .Contains("ON DUPLICATE KEY UPDATE");
+        await Assert.That(FullUpsertSql(mySql.UpsertMySql, SqlDialect.MySql))
+            .Contains("`name` = VALUES(`name`)");
+        await Assert.That(FullUpsertSql(mySql.UpsertMySql, SqlDialect.MySql))
+            .Contains("LAST_INSERT_ID(`Id`)");
     }
 
     [Test]
@@ -55,9 +60,16 @@ internal sealed class StatementSqlShapeTests
         CommandSqlSet sqlite = PalORM_Runtime.CommandSqlsByDialect[typeof(UpsertShapeProbe)].Sqlite;
 
         // T16 判据：SQLite 与 PG 同形，冲突列 + DO UPDATE 两个片段都要在
-        await Assert.That(sqlite.UpsertReturning).Contains("ON CONFLICT (\"Id\")");
-        await Assert.That(sqlite.UpsertReturning).Contains("DO UPDATE SET");
+        await Assert.That(FullUpsertSql(sqlite.UpsertReturning, SqlDialect.Sqlite))
+            .Contains("ON CONFLICT (\"Id\")");
+        await Assert.That(FullUpsertSql(sqlite.UpsertReturning, SqlDialect.Sqlite))
+            .Contains("DO UPDATE SET");
     }
+
+    /// <summary>G01（2026-12-14）：切段描述 → 无守卫完整 SQL。走运行时同一模板
+    /// （<see cref="UpsertSqlTemplate.Build"/>），断言的就是实际执行的语句文本。</summary>
+    private static string FullUpsertSql(UpsertSqlParts parts, SqlDialect dialect)
+        => UpsertSqlTemplate.Build(parts, dialect, null);
 
     [Test]
     public async Task MultiValueInsert_EmitsOneValueTuplePerRow()

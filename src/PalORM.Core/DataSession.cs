@@ -1580,24 +1580,24 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// <summary>UPSERT 冲突更新的守卫（租户 + 软删，2026-12-04 软删面并入）：带租户会话的
     /// SaveAsync/BulkMerge 冲突更新只允许改写本租户的行；带软删护栏的会话（M15）只允许改写
     /// <c>deleted_at IS NULL</c> 的活跃行——两条护栏同机制、可选组合。
-    /// <para><b>路由</b>：PG/SQLite 在 RETURNING 子句前插 WHERE（冲突不命中 = 0 行受影响，
-    /// 静默跳过）；MySQL ODKU 无 WHERE，把每个赋值项包 <c>IF(谓词, 原表达式, col)</c>
-    /// （IF 短路求值，谓词不成立时 VALUES/LAST_INSERT_ID 分支不求值，行为 = 静默跳过）。</para>
+    /// <para><b>拼装</b>（G01，2026-12-14）：不再对整串 SQL 做文本手术（原正则包 IF 与
+    /// <c>LastIndexOf(" RETURNING")</c> 插 WHERE）。生成器发射 <see cref="UpsertSqlParts"/>
+    /// 切段描述，本方法拼出守卫谓词后交给 <see cref="UpsertSqlTemplate.Build"/> 的单一模板；
+    /// 4 槽静态缓存按 (T, 方言, bit0=租户, bit1=软删) 分片。槽 0（无守卫）同样进槽缓存——
+    /// 拆段后必须拼装，首次构建一次后零分配。</para>
     /// <para><b>表名限定</b>：PG 的 DO UPDATE 中裸列名对目标表与 excluded 关系歧义（42702 实测）
-    /// ——守卫条件必须以表名限定。槽位键 = (T, 方言, bit0=租户, bit1=软删)，会话态变化不会
-    /// 复用另一种形状的 SQL。</para></summary>
+    /// ——守卫条件必须以表名限定。</para></summary>
     private static string UpsertGuardedSql<T>(
-        string baseSql, bool hasTenantGuard, bool hasSoftDeleteGuard) where T : class, new()
+        UpsertSqlParts parts, bool hasTenantGuard, bool hasSoftDeleteGuard) where T : class, new()
     {
         int slot = (hasTenantGuard ? 1 : 0) | (hasSoftDeleteGuard ? 2 : 0);
-        if (slot == 0)
-            return baseSql;
         SqlSlots<T>.EnsureSqlSlotsGeneration();   // B02：注册表代际切换后清空 SQL 槽
         if (SqlSlots<T>.UpsertGuarded[slot] is { } cached)
             return cached;
-        string sql = TProvider.Dialect == SqlDialect.MySql
-            ? WrapMySqlUpsertAssignments(baseSql, UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard))
-            : InsertUpsertGuardBeforeReturning(baseSql, UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard));
+        string? predicate = slot == 0
+            ? null
+            : UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard);
+        string sql = UpsertSqlTemplate.Build(parts, TProvider.Dialect, predicate);
         SqlSlots<T>.UpsertGuarded[slot] = sql;
         return sql;
     }
@@ -1624,39 +1624,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             throw new InvalidOperationException($"Type '{typeof(T).Name}' has no [Table] attribute.");
         return TProvider.QuoteIdentifier(tableName);
     }
-    [System.Text.RegularExpressions.GeneratedRegex(
-        @"((?:`(?:[^`]|``)+`|\w+)) = (VALUES|LAST_INSERT_ID)\(\1\)",
-        System.Text.RegularExpressions.RegexOptions.None,
-        matchTimeoutMilliseconds: 2000)]
-    private static partial System.Text.RegularExpressions.Regex MySqlUpsertAssignmentRegex();
-
-    /// <summary>MySQL ODKU 赋值项守卫：`col` = VALUES(`col`) / `pk` = LAST_INSERT_ID(`pk`)
-    /// 逐项包 <c>IF(谓词, 原表达式, col)</c>。M3（2026-12-03）：改用 MatchEvaluator 避免
-    /// 表名含 `$` 时被 Regex.Replace 误展开，且正则支持反引号内 ` `` ` 双反引号转义。
-    /// 2026-12-04：谓词泛化为租户/软删任意组合（原仅租户条件）。</summary>
-    private static string WrapMySqlUpsertAssignments(string sql, string predicate)
-        => MySqlUpsertAssignmentRegex().Replace(
-            sql,
-            match => $"{match.Groups[1].Value} = IF({predicate}, {match.Groups[2].Value}({match.Groups[1].Value}), {match.Groups[1].Value})");
-
-    /// <summary>PG/SQLite：把守卫 WHERE 落到 UPSERT 语句上（谓词已含表名限定列）。
-    /// 两种形态：完整语句（含 <c>RETURNING</c>，插在 RETURNING 前）与批量冲突子句片段
-    /// （不含 RETURNING，追加到末尾）。DO NOTHING 不更新任何行，守卫无作用对象，原样返回。</summary>
-    private static string InsertUpsertGuardBeforeReturning(string sql, string predicate)
-    {
-        // 手术锚点：生成器形态 "… DO UPDATE SET … RETURNING …"（BuildUpsertReturningSql），
-        // RETURNING 关键字恰一次；列名经引号包裹，裸 RETURNING 只能是子句关键字。
-        int returningIndex = sql.LastIndexOf(" RETURNING", StringComparison.Ordinal);
-        string head = returningIndex < 0 ? sql : sql[..returningIndex];
-        // 2026-10-22 终审 P1-1：DO NOTHING 冲突不更新任何行，守卫没有作用对象；
-        // 在 RETURNING 前插 WHERE 会生成 "DO NOTHING WHERE …" 语法错误。
-        if (head.TrimEnd().EndsWith("DO NOTHING", StringComparison.Ordinal))
-            return sql;
-        return returningIndex < 0
-            ? sql + " WHERE " + predicate
-            : sql[..returningIndex] + " WHERE " + predicate + sql[returningIndex..];
-    }
-
     /// <summary>G4：带租户后缀的 DELETE 全句单值静态槽——值 = 生成语句 + 租户追加片段，
     /// 由 (T, 方言) 唯一决定（非租户形态不走本槽）。
     /// UPDATE 侧已由 <see cref="GetUpdateWithFiltersSqlFast{T}"/> 的 4 槽族取代（M15 批量面，

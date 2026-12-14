@@ -9,9 +9,12 @@ internal static class DataSessionCache
     /// <summary>R3（2026-10-12）：per-(Type, Dialect) 缓存 Upsert 列清单与冲突子句——
     /// BuildUpsertSqlShape 原每次调用 1 LINQ 迭代器 + 2 string.Join + 插值（与
     /// QuotedColumnsCache 同纪律；值由编译期注册表元数据唯一决定）。空 updateColumns 的
-    /// 不支持形态不缓存（异常逐次抛出，语义不变）。</summary>
+    /// 不支持形态不缓存（异常逐次抛出，语义不变）。
+    /// <para>G01（2026-12-14）：条目增带拼装原料（<see cref="UpsertShapeCacheEntry"/>）——
+    /// 守卫形态改由结构字段经 <see cref="UpsertSqlTemplate.Build"/> 拼装，不再对
+    /// <see cref="UpsertShapeCacheEntry.ConflictClause"/> 做文本手术。</para></summary>
     internal static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Type EntityType, SqlDialect Dialect), (string QuotedColumns, string ConflictClause)> UpsertShapeCache = new();
+        (Type EntityType, SqlDialect Dialect), UpsertShapeCacheEntry> UpsertShapeCache = new();
 
     /// <summary>R3（2026-10-12）：per-(Type, Dialect) 缓存逐条 UPDATE 池化路径的每行参数数
     ///（原每次调用建 probe 命令数参；哨兵语义随 B9 先例转为每进程一次）。</summary>
@@ -141,3 +144,16 @@ internal readonly record struct DefaultFilterForms(string Condition, string AndF
             ? Empty
             : new DefaultFilterForms(condition, " AND " + condition, " WHERE " + condition);
 }
+
+/// <summary>R3/G01：批量 UPSERT 形状的 per-(Type, Dialect) 缓存条目。
+/// <para><see cref="ConflictClause"/> 是无守卫形态的最终文本（构建期由
+/// <see cref="UpsertSqlTemplate.Build"/> 从本条目其余字段拼出并缓存）；
+/// <see cref="ConflictHead"/>/<see cref="AssignmentColumns"/>/<see cref="LastAssignmentIsLastInsertId"/>
+/// 是守卫形态的拼装原料——G01 起守卫子句由结构字段现场拼装，不再对
+/// <see cref="ConflictClause"/> 做正则 / <c>LastIndexOf</c> 文本手术。</para></summary>
+internal readonly record struct UpsertShapeCacheEntry(
+    string QuotedColumns,
+    string ConflictClause,
+    string ConflictHead,
+    string[] AssignmentColumns,
+    bool LastAssignmentIsLastInsertId);

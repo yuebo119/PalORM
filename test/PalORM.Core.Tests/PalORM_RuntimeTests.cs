@@ -173,7 +173,7 @@ public sealed class PalORM_RuntimeTests
         {
             RowFactories = new Dictionary<Type, object> { [entityType] = new object() },
             TableNames = new Dictionary<Type, string> { [entityType] = tableName },
-            CommandSqls = new Dictionary<Type, CommandSqlSet> { [entityType] = new("I", "U", "D", "IR", "UR", "UM", "IL") },
+            CommandSqls = new Dictionary<Type, CommandSqlSet> { [entityType] = new("I", "U", "D", "IR", default, default, "IL") },
             BindInsert = new Dictionary<Type, Action<System.Data.Common.DbCommand, object, int>> { [entityType] = BindWithOffset },
             BindUpdate = new Dictionary<Type, Action<System.Data.Common.DbCommand, object>> { [entityType] = Bind },
             BindDelete = new Dictionary<Type, Action<System.Data.Common.DbCommand, object>> { [entityType] = Bind },
@@ -220,12 +220,16 @@ public sealed class PalORM_RuntimeTests
     [Test]
     public async Task CommandSqlSet_IsRecordStruct()
     {
-        var set = new CommandSqlSet("I", "U", "D", "IR", "UR", "UM", "IL");
+        // G01（2026-12-14）：UPSERT 两成员改为 UpsertSqlParts 切段描述（内部契约 v4）。
+        UpsertSqlParts parts = new("HEAD", ["`Id`"], " RETURNING `Id`", true);
+        var set = new CommandSqlSet("I", "U", "D", "IR", parts, default, "IL");
         await Assert.That(set.Insert).IsEqualTo("I");
         await Assert.That(set.Update).IsEqualTo("U");
         await Assert.That(set.Delete).IsEqualTo("D");
         await Assert.That(set.InsertReturning).IsEqualTo("IR");
-        await Assert.That(set.UpsertReturning).IsEqualTo("UR");
-        await Assert.That(set.UpsertMySql).IsEqualTo("UM");
+        await Assert.That(set.UpsertReturning.Head).IsEqualTo("HEAD");
+        await Assert.That(set.UpsertReturning.AssignmentColumns[0]).IsEqualTo("`Id`");
+        await Assert.That(set.UpsertReturning.LastAssignmentIsLastInsertId).IsTrue();
+        await Assert.That(set.UpsertMySql.Head).IsNull();
     }
 }

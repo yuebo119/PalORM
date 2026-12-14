@@ -78,6 +78,7 @@ I:PalORM.EntityFeatures|System.IComparable
 I:PalORM.EntityFeatures|System.IConvertible
 I:PalORM.EntityFeatures|System.IFormattable
 I:PalORM.EntityFeatures|System.ISpanFormattable
+I:PalORM.UpsertSqlParts|System.IEquatable`1[[PalORM.UpsertSqlParts, PalORM.Core]]
 M:PalORM.BulkContext|.ctor(System.Int32, System.Int32, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]], System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]], System.Int32, System.Data.IsolationLevel, System.Action`1[[System.Data.Common.DbCommand, System.Data.Common]])
 M:PalORM.BulkContext|Deconstruct(System.Int32&, System.Int32&, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]&, System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]]&, System.Int32&, System.Data.IsolationLevel&, System.Action`1[[System.Data.Common.DbCommand, System.Data.Common]]&)|System.Void|instance
 M:PalORM.BulkContext|Equals(PalORM.BulkContext)|System.Boolean|instance
@@ -99,8 +100,8 @@ M:PalORM.CommandSqlByDialect|Equals(System.Object)|System.Boolean|instance
 M:PalORM.CommandSqlByDialect|Get(PalORM.SqlDialect)|PalORM.CommandSqlSet|instance
 M:PalORM.CommandSqlByDialect|GetHashCode()|System.Int32|instance
 M:PalORM.CommandSqlByDialect|ToString()|System.String|instance
-M:PalORM.CommandSqlSet|.ctor(System.String, System.String, System.String, System.String, System.String, System.String, System.String)
-M:PalORM.CommandSqlSet|Deconstruct(System.String&, System.String&, System.String&, System.String&, System.String&, System.String&, System.String&)|System.Void|instance
+M:PalORM.CommandSqlSet|.ctor(System.String, System.String, System.String, System.String, PalORM.UpsertSqlParts, PalORM.UpsertSqlParts, System.String)
+M:PalORM.CommandSqlSet|Deconstruct(System.String&, System.String&, System.String&, System.String&, PalORM.UpsertSqlParts&, PalORM.UpsertSqlParts&, System.String&)|System.Void|instance
 M:PalORM.CommandSqlSet|Equals(PalORM.CommandSqlSet)|System.Boolean|instance
 M:PalORM.CommandSqlSet|Equals(System.Object)|System.Boolean|instance
 M:PalORM.CommandSqlSet|GetHashCode()|System.Int32|instance
@@ -156,6 +157,12 @@ M:PalORM.ResilienceExecutor|ExecuteWithTimeoutAsync<1>(Func`2, System.Threading.
 M:PalORM.ResilienceExecutor|ExecuteWithTimeoutAsync<2>(Func`3, TState, System.Threading.CancellationToken)|ValueTask`1|instance
 M:PalORM.RowPreparedBulkInsert|ExecuteAsync<1>(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, IReadOnlyList`1, PalORM.BulkContext, System.Threading.CancellationToken)|System.Threading.Tasks.Task`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.SqlLimits|MaxBindParametersFor(PalORM.SqlDialect)|System.Int32|static
+M:PalORM.UpsertSqlParts|.ctor(System.String, System.String[], System.String, System.Boolean)
+M:PalORM.UpsertSqlParts|Deconstruct(System.String&, System.String[]&, System.String&, System.Boolean&)|System.Void|instance
+M:PalORM.UpsertSqlParts|Equals(PalORM.UpsertSqlParts)|System.Boolean|instance
+M:PalORM.UpsertSqlParts|Equals(System.Object)|System.Boolean|instance
+M:PalORM.UpsertSqlParts|GetHashCode()|System.Int32|instance
+M:PalORM.UpsertSqlParts|ToString()|System.String|instance
 P:PalORM.BulkContext|BatchSize|System.Int32
 P:PalORM.BulkContext|CommandTimeoutSeconds|System.Int32
 P:PalORM.BulkContext|CreateParameter|System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]]
@@ -172,8 +179,8 @@ P:PalORM.CommandSqlSet|InsertReturning|System.String
 P:PalORM.CommandSqlSet|InsertWithLastInsertId|System.String
 P:PalORM.CommandSqlSet|Insert|System.String
 P:PalORM.CommandSqlSet|Update|System.String
-P:PalORM.CommandSqlSet|UpsertMySql|System.String
-P:PalORM.CommandSqlSet|UpsertReturning|System.String
+P:PalORM.CommandSqlSet|UpsertMySql|PalORM.UpsertSqlParts
+P:PalORM.CommandSqlSet|UpsertReturning|PalORM.UpsertSqlParts
 P:PalORM.CreateIndexSqlSet|MySql|System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]
 P:PalORM.CreateIndexSqlSet|PostgreSql|System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]
 P:PalORM.CreateIndexSqlSet|Sqlite|System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]
@@ -236,6 +243,10 @@ P:PalORM.RegistryFragment|TableMigrationOrder|System.Collections.Generic.IReadOn
 P:PalORM.RegistryFragment|TableNames|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|TenantColumns|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|VersionArrayElementTypes|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Type, System.Private.CoreLib]]
+P:PalORM.UpsertSqlParts|AssignmentColumns|System.String[]
+P:PalORM.UpsertSqlParts|Head|System.String
+P:PalORM.UpsertSqlParts|LastAssignmentIsLastInsertId|System.Boolean
+P:PalORM.UpsertSqlParts|Tail|System.String
 T:PalORM.BulkContext|base=System.ValueType
 T:PalORM.BulkOperationFramework|base=System.Object
 T:PalORM.CommandSqlByDialect|base=System.ValueType
@@ -256,3 +267,4 @@ T:PalORM.RegistryFragment|base=System.Object
 T:PalORM.ResilienceExecutor|base=System.Object
 T:PalORM.RowPreparedBulkInsert|base=System.Object
 T:PalORM.SqlLimits|base=System.Object
+T:PalORM.UpsertSqlParts|base=System.ValueType

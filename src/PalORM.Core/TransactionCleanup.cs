@@ -165,11 +165,19 @@ internal static class TransactionCleanup
     /// <summary>B02a（2026-12-12 缺陷 S2）：自开事务的提交/回滚收尾状态机——五处骨架
     /// （<c>WithTransaction</c>、<c>RunInTransactionScopeAsync</c>、<c>RunInOwnedTransactionAsync</c>、
     /// PG/MySQL 批量插入）原各持一份 <c>commitAttempted</c> / <c>commitSucceeded</c> /
-    /// <c>rollbackAttempted</c> 判定与「COMMIT 失败是否跳过回滚」表达式。本结构把三者收敛为
+    /// <c>rollbackAttempted</c> 判定与「COMMIT 失败是否跳过回滚」表达式。本类型把三者收敛为
     /// 单点：调用方只负责提交前的资源排空与提交后的回填重放，事务状态不再各自推断。
     /// <para>语义与五份原实现逐位一致：提交失败进 <see cref="ShouldRollback"/> 时，仅「服务端
-    /// 返回错误的 COMMIT」跳过回滚（见 <see cref="TrySkipRollbackAfterCommitFailure"/>）。</para></summary>
-    internal struct TransactionCompletionState
+    /// 返回错误的 COMMIT」跳过回滚（见 <see cref="TrySkipRollbackAfterCommitFailure"/>）。</para>
+    /// <para><b>必须是引用类型</b>（2026-12-14 实测修正）：<see cref="CommitAsync"/> 与
+    /// <see cref="RollbackAsync"/> 是 async 实例方法，对 struct 而言 <c>this</c> 会被复制进
+    /// 状态机——<c>CommitAttempted = true</c> / <c>RollbackAttempted = true</c> 写在副本上，
+    /// 调用方的变量永远是 default：<see cref="ShouldRollback"/> 恒为 true（本应跳过的回滚
+    /// 被发起并挂 <c>PalORM.RollbackException</c>），<see cref="RollbackSucceeded"/> 恒为 false
+    /// （COMMIT 超时后的回填重放也被丢弃）。PG 提交失败用例
+    /// <c>CommitFailureDialectTests.PostgreSql_CommitFailure_SkipsRollback_AndKeepsPrimaryException</c>
+    /// 是唯一能暴露该形态的载体（SQLite 的跳过判定恒为 false，掩盖了差异）。</para></summary>
+    internal sealed class TransactionCompletionState
     {
         public bool CommitAttempted { get; private set; }
         public bool CommitSucceeded { get; private set; }
@@ -188,7 +196,7 @@ internal static class TransactionCleanup
 
         /// <summary>失败后是否执行回滚：未尝试提交 → 必回滚；提交失败且服务端已终止事务 → 跳过；
         /// 其余（连接类失败/超时/业务异常）→ 回滚。</summary>
-        public readonly bool ShouldRollback(SqlDialect dialect, Exception exception)
+        public bool ShouldRollback(SqlDialect dialect, Exception exception)
             => !CommitAttempted
                 || (!CommitSucceeded && !TrySkipRollbackAfterCommitFailure(dialect, exception));
 
@@ -213,7 +221,7 @@ internal static class TransactionCleanup
         public void MarkRollbackAttempted() => RollbackAttempted = true;
 
         /// <summary>回滚是否成功（未尝试 = false；三类回滚失败标记挂在主异常 Data）。</summary>
-        public readonly bool RollbackSucceeded(Exception exception)
+        public bool RollbackSucceeded(Exception exception)
             => RollbackAttempted
                 && !exception.Data.Contains("PalORM.RollbackException")
                 && !exception.Data.Contains("PalORM.RollbackCancelledException")
@@ -240,7 +248,7 @@ internal static class TransactionCleanup
             ?? await connection.BeginTransactionAsync(isolationLevel, ct).ConfigureAwait(false);
         bool ownsTransaction = transaction is null;
         Exception? primaryException = null;
-        TransactionCompletionState completion = default;
+        TransactionCompletionState completion = new();
         try
         {
             long total = await body(activeTransaction).ConfigureAwait(false);

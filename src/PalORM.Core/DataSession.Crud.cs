@@ -1285,9 +1285,10 @@ public sealed partial class DataSession<TProvider>
         /// <summary>S1：多行 INSERT ... RETURNING 的引用列清单（(TProvider, T) 恒定）。</summary>
         public static string? InsertReturningQuotedColumns;
 
-        /// <summary>UPSERT 守卫后的完整 SQL：bit0=租户，bit1=软删（2026-12-04 软删面并入；
-        /// slot 0 = 无守卫不缓存）。MySQL 的 IF(...) 包装含正则，缓存后消除每次 UPSERT 的
-        /// Regex.Replace；槽位键含会话态位，不同守卫组合不会复用错误 SQL。</summary>
+        /// <summary>UPSERT 守卫后的完整 SQL：bit0=租户，bit1=软删（2026-12-04 软删面并入）。
+        /// G01（2026-12-14）：slot 0（无守卫）也进槽——生成器改发切段描述
+        /// （<see cref="UpsertSqlParts"/>）后必须经模板拼装，原「slot 0 直接返回生成串」
+        /// 的零成本直取不再成立；拼装只在首次构建一次，之后命中零分配。</summary>
         public static readonly string?[] UpsertGuarded = new string?[4];
 
         /// <summary>UPSERT 守卫后的冲突子句片段（批量 UPSERT，无 RETURNING）：槽位布局同

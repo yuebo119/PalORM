@@ -173,6 +173,7 @@ I:PalORM.StoreAs|System.IConvertible
 I:PalORM.StoreAs|System.IFormattable
 I:PalORM.StoreAs|System.ISpanFormattable
 I:PalORM.UniqueConstraintViolationException|System.Runtime.Serialization.ISerializable
+I:PalORM.UpsertSqlParts|System.IEquatable`1[[PalORM.UpsertSqlParts, PalORM.Core]]
 M:PalORM.AuditCommandInterceptor|.ctor(Microsoft.Extensions.Logging.ILogger, System.Boolean)
 M:PalORM.AuditCommandInterceptor|OnExecuted(PalORM.CommandContext&, PalORM.CommandResult&)|System.Void|instance
 M:PalORM.AuditCommandInterceptor|OnExecuting(PalORM.CommandContext&)|System.Void|instance
@@ -216,8 +217,8 @@ M:PalORM.CommandSqlByDialect|Equals(System.Object)|System.Boolean|instance
 M:PalORM.CommandSqlByDialect|Get(PalORM.SqlDialect)|PalORM.CommandSqlSet|instance
 M:PalORM.CommandSqlByDialect|GetHashCode()|System.Int32|instance
 M:PalORM.CommandSqlByDialect|ToString()|System.String|instance
-M:PalORM.CommandSqlSet|.ctor(System.String, System.String, System.String, System.String, System.String, System.String, System.String)
-M:PalORM.CommandSqlSet|Deconstruct(System.String&, System.String&, System.String&, System.String&, System.String&, System.String&, System.String&)|System.Void|instance
+M:PalORM.CommandSqlSet|.ctor(System.String, System.String, System.String, System.String, PalORM.UpsertSqlParts, PalORM.UpsertSqlParts, System.String)
+M:PalORM.CommandSqlSet|Deconstruct(System.String&, System.String&, System.String&, System.String&, PalORM.UpsertSqlParts&, PalORM.UpsertSqlParts&, System.String&)|System.Void|instance
 M:PalORM.CommandSqlSet|Equals(PalORM.CommandSqlSet)|System.Boolean|instance
 M:PalORM.CommandSqlSet|Equals(System.Object)|System.Boolean|instance
 M:PalORM.CommandSqlSet|GetHashCode()|System.Int32|instance
@@ -547,6 +548,12 @@ M:PalORM.TableAttribute|.ctor(System.String)
 M:PalORM.TenantAwareAttribute|.ctor()
 M:PalORM.TimestampAttribute|.ctor()
 M:PalORM.UniqueAttribute|.ctor()
+M:PalORM.UpsertSqlParts|.ctor(System.String, System.String[], System.String, System.Boolean)
+M:PalORM.UpsertSqlParts|Deconstruct(System.String&, System.String[]&, System.String&, System.Boolean&)|System.Void|instance
+M:PalORM.UpsertSqlParts|Equals(PalORM.UpsertSqlParts)|System.Boolean|instance
+M:PalORM.UpsertSqlParts|Equals(System.Object)|System.Boolean|instance
+M:PalORM.UpsertSqlParts|GetHashCode()|System.Int32|instance
+M:PalORM.UpsertSqlParts|ToString()|System.String|instance
 P:PalORM.AuditCommandInterceptor|Priority|System.Int32
 P:PalORM.AuditInterceptor|Priority|System.Int32
 P:PalORM.BulkContext|BatchSize|System.Int32
@@ -583,8 +590,8 @@ P:PalORM.CommandSqlSet|InsertReturning|System.String
 P:PalORM.CommandSqlSet|InsertWithLastInsertId|System.String
 P:PalORM.CommandSqlSet|Insert|System.String
 P:PalORM.CommandSqlSet|Update|System.String
-P:PalORM.CommandSqlSet|UpsertMySql|System.String
-P:PalORM.CommandSqlSet|UpsertReturning|System.String
+P:PalORM.CommandSqlSet|UpsertMySql|PalORM.UpsertSqlParts
+P:PalORM.CommandSqlSet|UpsertReturning|PalORM.UpsertSqlParts
 P:PalORM.CompiledQuery`2|Sql|System.String
 P:PalORM.ComputedAttribute|Expression|System.String
 P:PalORM.ConnectionStringTuning|AllowLoadLocalInfile|System.Nullable`1[[System.Boolean, System.Private.CoreLib]]
@@ -757,6 +764,10 @@ P:PalORM.SqlFileAttribute|Path|System.String
 P:PalORM.SqlFileAttribute|Provider|System.String
 P:PalORM.SqlTemplateAttribute|Name|System.String
 P:PalORM.TableAttribute|Name|System.String
+P:PalORM.UpsertSqlParts|AssignmentColumns|System.String[]
+P:PalORM.UpsertSqlParts|Head|System.String
+P:PalORM.UpsertSqlParts|LastAssignmentIsLastInsertId|System.Boolean
+P:PalORM.UpsertSqlParts|Tail|System.String
 T:PalORM.AuditCommandInterceptor|base=System.Object
 T:PalORM.AuditInterceptor|base=System.Object
 T:PalORM.BoundedQueryCache|base=System.Object
@@ -844,3 +855,4 @@ T:PalORM.TenantAwareAttribute|base=System.Attribute
 T:PalORM.TimestampAttribute|base=System.Attribute
 T:PalORM.UniqueAttribute|base=System.Attribute
 T:PalORM.UniqueConstraintViolationException|base=PalORM.PalORMException
+T:PalORM.UpsertSqlParts|base=System.ValueType

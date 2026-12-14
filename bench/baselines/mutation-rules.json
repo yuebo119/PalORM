@@ -206,11 +206,11 @@
     },
     {
       "id": "R-C10",
-      "file": "src/PalORM.SourceGen/CommandFactoryEmitter.cs",
-      "original": "                $\"{column} = excluded.{column}\"));",
-      "mutated": "                $\"{column} = {column}\"));",
+      "file": "src/PalORM.Core/SqlSets.cs",
+      "original": "                sql.Append(column).Append(\" = excluded.\").Append(column);",
+      "mutated": "                sql.Append(column).Append(\" = \").Append(column);",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
-      "note": "UPSERT 冲突分支 SET 自赋值（已存在行不更新）",
+      "note": "UPSERT 冲突分支 SET 自赋值（已存在行不更新）；G01 起表达式模板在运行时单点（UpsertSqlTemplate.Build）",
       "expectedContracts": [
         "D-SAVE-02"
       ]

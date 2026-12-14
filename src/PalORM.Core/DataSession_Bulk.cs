@@ -3045,13 +3045,20 @@ public sealed partial class DataSession<TProvider>
         return processed;
     }
 
-    /// <summary>UPSERT 语句的可复用片段（方言分派一次，逐批复用）。</summary>
-    private readonly record struct UpsertSqlShape(string QuotedTable, string QuotedColumns, string ConflictClause);
+    /// <summary>UPSERT 语句的可复用片段（方言分派一次，逐批复用）。
+    /// <para>G01（2026-12-14）：<see cref="ConflictClause"/> 为无守卫形态的最终文本；
+    /// <see cref="ConflictHead"/>/<see cref="AssignmentColumns"/>/<see cref="LastAssignmentIsLastInsertId"/>
+    /// 是守卫形态的拼装原料（与单行 UPSERT 共用 <see cref="UpsertSqlTemplate.Build"/>）。</para></summary>
+    private readonly record struct UpsertSqlShape(
+        string QuotedTable, string QuotedColumns, string ConflictClause,
+        string ConflictHead, string[] AssignmentColumns, bool LastAssignmentIsLastInsertId);
 
     /// <summary>UPSERT 守卫形态（2026-10-06 租户面 + 2026-12-04 软删面）：守卫开启时冲突子句带
     /// 谓词——PG/SQLite 冲突子句后追加 WHERE（片段形态，无 RETURNING）；MySQL 逐赋值项包
     /// <c>IF(谓词, …)</c>（ODKU 无 WHERE）。values 与 UNNEST 两路共用同一 shape，4 槽缓存键
-    /// = (T, 方言, bit0=租户, bit1=软删)。</summary>
+    /// = (T, 方言, bit0=租户, bit1=软删)。
+    /// <para>G01：守卫子句由 <see cref="UpsertSqlTemplate.Build"/> 从结构字段现场拼装，
+    /// 原实现的正则包 IF 与 <c>LastIndexOf(" RETURNING")</c> 手术已删除。</para></summary>
     private static UpsertSqlShape ApplyUpsertGuardToShape<T>(
         UpsertSqlShape shape, bool hasTenantGuard, bool hasSoftDeleteGuard) where T : class, new()
     {
@@ -3061,12 +3068,14 @@ public sealed partial class DataSession<TProvider>
         if (SqlSlots<T>.UpsertGuardedShape[slot] is not { } guarded)
         {
             string predicate = UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard);
-            guarded = TProvider.Dialect == SqlDialect.MySql
-                ? WrapMySqlUpsertAssignments(shape.ConflictClause, predicate)
-                : InsertUpsertGuardBeforeReturning(shape.ConflictClause, predicate);
+            guarded = UpsertSqlTemplate.Build(
+                new UpsertSqlParts(
+                    shape.ConflictHead, shape.AssignmentColumns, string.Empty,
+                    shape.LastAssignmentIsLastInsertId),
+                TProvider.Dialect, predicate);
             SqlSlots<T>.UpsertGuardedShape[slot] = guarded;
         }
-        return new UpsertSqlShape(shape.QuotedTable, shape.QuotedColumns, guarded);
+        return shape with { ConflictClause = guarded };
     }
 
     /// <summary>租户护栏参数槽数量（守卫开启时池尾 1 个 @__tenant0 槽）。</summary>
@@ -3237,8 +3246,10 @@ public sealed partial class DataSession<TProvider>
             quotedTableName = TProvider.QuoteIdentifier(tableName);
             DataSessionCache.QuotedTableNameCache.TryAdd(shapeKey, quotedTableName);
         }
-        if (DataSessionCache.UpsertShapeCache.TryGetValue(shapeKey, out (string QuotedColumns, string ConflictClause) cached))
-            return new UpsertSqlShape(quotedTableName, cached.QuotedColumns, cached.ConflictClause);
+        if (DataSessionCache.UpsertShapeCache.TryGetValue(shapeKey, out UpsertShapeCacheEntry cached))
+            return new UpsertSqlShape(
+                quotedTableName, cached.QuotedColumns, cached.ConflictClause,
+                cached.ConflictHead, cached.AssignmentColumns, cached.LastAssignmentIsLastInsertId);
 
         static string quote(string identifier) => TProvider.QuoteIdentifier(identifier);
         // G04（2026-12-14）：租户列名由模型发射（PalORM_Runtime），不再硬编码 "tenant_id"。
@@ -3257,14 +3268,20 @@ public sealed partial class DataSession<TProvider>
         // 行为正确——分派双形态（row alias 要求 8.0.19+）当前无收益信号，只引入 UpsertSqlShape
         // 生成/快照/三序一致的双份维护面。维持单形态 + 哨兵测试：未来版本真报弃用错误时
         // 探针自动转红，届时按 MySQL-7 ResolveMySqlUpdateFormAsync 先例（版本探测 + 每连接缓存）分派。
-        string conflictClause = TProvider.Dialect == SqlDialect.MySql
-            ? " ON DUPLICATE KEY UPDATE " + string.Join(", ",
-                updateColumns.Select(c => $"{quote(c)} = VALUES({quote(c)})"))
-            : $" ON CONFLICT ({quote(pkColumn)}) DO UPDATE SET " + string.Join(", ",
-                updateColumns.Select(c => $"{quote(c)} = excluded.{quote(c)}"));
+        // G01（2026-12-14）：冲突子句与守卫形态同源——先给出结构字段（冲突动作开头 + 逐列引用），
+        // 无守卫文本由 UpsertSqlTemplate.Build 拼出（与守卫形态逐字对齐，杜绝两套拼法漂移）。
+        string conflictHead = TProvider.Dialect == SqlDialect.MySql
+            ? " ON DUPLICATE KEY UPDATE "
+            : $" ON CONFLICT ({quote(pkColumn)}) DO UPDATE SET ";
+        string[] assignmentColumns = updateColumns.Select(quote).ToArray();
+        string conflictClause = UpsertSqlTemplate.Build(
+            new UpsertSqlParts(conflictHead, assignmentColumns, string.Empty, false),
+            TProvider.Dialect, null);
         string quotedColumns = string.Join(", ", metadata.UpsertColumns.Select(quote));
-        DataSessionCache.UpsertShapeCache.TryAdd(shapeKey, (quotedColumns, conflictClause));
-        return new UpsertSqlShape(quotedTableName, quotedColumns, conflictClause);
+        DataSessionCache.UpsertShapeCache.TryAdd(shapeKey, new UpsertShapeCacheEntry(
+            quotedColumns, conflictClause, conflictHead, assignmentColumns, false));
+        return new UpsertSqlShape(
+            quotedTableName, quotedColumns, conflictClause, conflictHead, assignmentColumns, false);
     }
 
     /// <summary>构建单批的多值 UPSERT SQL——参数已由调用方按批内连续下标预建绑定，

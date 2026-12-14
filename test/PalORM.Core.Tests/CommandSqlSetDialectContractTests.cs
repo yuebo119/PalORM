@@ -24,8 +24,8 @@ internal sealed class CommandSqlSetDialectContractTests
             await Assert.That(set.Update).IsNotEmpty();
             await Assert.That(set.Delete).IsNotEmpty();
             await Assert.That(set.InsertReturning).IsNotEmpty();
-            await Assert.That(set.UpsertReturning).IsNotEmpty();
-            await Assert.That(set.UpsertMySql).IsEmpty();
+            await Assert.That(set.UpsertReturning.Head).IsNotEmpty();
+            await Assert.That(set.UpsertMySql.Head).IsNullOrEmpty();
             await Assert.That(set.InsertWithLastInsertId).IsEmpty();
             await Assert.That(set.Insert).IsNotEmpty(); // PL-3：InsertNoReturning 实体消费
             _ = dialect;
@@ -34,10 +34,10 @@ internal sealed class CommandSqlSetDialectContractTests
         // MySQL 族：LAST_INSERT_ID 与 ON DUPLICATE KEY 有值，RETURNING 变体为空
         await Assert.That(sets.MySql.Update).IsNotEmpty();
         await Assert.That(sets.MySql.Delete).IsNotEmpty();
-        await Assert.That(sets.MySql.UpsertMySql).IsNotEmpty();
+        await Assert.That(sets.MySql.UpsertMySql.Head).IsNotEmpty();
         await Assert.That(sets.MySql.InsertWithLastInsertId).IsNotEmpty();
         await Assert.That(sets.MySql.InsertReturning).IsEmpty();
-        await Assert.That(sets.MySql.UpsertReturning).IsEmpty();
+        await Assert.That(sets.MySql.UpsertReturning.Head).IsNullOrEmpty();
         await Assert.That(sets.MySql.Insert).IsNotEmpty(); // PL-3：同上
     }
 
@@ -52,9 +52,16 @@ internal sealed class CommandSqlSetDialectContractTests
         await Assert.That(sets.Sqlite.Update).IsEqualTo(sets.PostgreSql.Update);
         await Assert.That(sets.Sqlite.Delete).IsEqualTo(sets.PostgreSql.Delete);
         await Assert.That(sets.Sqlite.InsertReturning).IsEqualTo(sets.PostgreSql.InsertReturning);
-        await Assert.That(sets.Sqlite.UpsertReturning).IsEqualTo(sets.PostgreSql.UpsertReturning);
+        // G01：UPSERT 载荷是切段描述（含数组，record struct 的默认 Equals 按引用比较），
+        // 逐位相同改为比较拼装后的完整 SQL。
+        await Assert.That(FullUpsertSql(sets.Sqlite.UpsertReturning, SqlDialect.Sqlite))
+            .IsEqualTo(FullUpsertSql(sets.PostgreSql.UpsertReturning, SqlDialect.PostgreSql));
         await Assert.That(sets.Sqlite.Insert).IsEqualTo(sets.PostgreSql.Insert);
     }
+
+    /// <summary>G01（2026-12-14）：切段描述 → 无守卫完整 SQL（运行时同一模板）。</summary>
+    private static string FullUpsertSql(UpsertSqlParts parts, SqlDialect dialect)
+        => UpsertSqlTemplate.Build(parts, dialect, null);
 
     [Test]
     public async Task Get_MissingDialect_ThrowsActionableError()
@@ -64,7 +71,7 @@ internal sealed class CommandSqlSetDialectContractTests
         // 报"语法错误"，把配置问题伪装成 SQL 问题）。
         var byDialect = new CommandSqlByDialect(
             default,
-            new CommandSqlSet("", "UPDATE t SET x = @p0", "DELETE FROM t WHERE Id = @p0", "", "", "", ""),
+            new CommandSqlSet("", "UPDATE t SET x = @p0", "DELETE FROM t WHERE Id = @p0", "", default, default, ""),
             default);
 
         await Assert.That(byDialect.Get(SqlDialect.PostgreSql).Update).IsEqualTo("UPDATE t SET x = @p0");

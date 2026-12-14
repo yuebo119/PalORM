@@ -30,7 +30,7 @@ public sealed class MetadataCacheGenerationTests
         {
             RowFactories = new Dictionary<Type, object> { [typeof(GenCacheEntity)] = new object() },
             TableNames = new Dictionary<Type, string> { [typeof(GenCacheEntity)] = "gen_cache" },
-            CommandSqls = new Dictionary<Type, CommandSqlSet> { [typeof(GenCacheEntity)] = new("I", "U", "D", "IR", "UR", "UM", "IL") },
+            CommandSqls = new Dictionary<Type, CommandSqlSet> { [typeof(GenCacheEntity)] = new("I", "U", "D", "IR", default, default, "IL") },
             BindInsert = new Dictionary<Type, Action<System.Data.Common.DbCommand, object, int>> { [typeof(GenCacheEntity)] = static (_, _, _) => { } },
             BindUpdate = new Dictionary<Type, Action<System.Data.Common.DbCommand, object>> { [typeof(GenCacheEntity)] = static (_, _) => { } },
             BindDelete = new Dictionary<Type, Action<System.Data.Common.DbCommand, object>> { [typeof(GenCacheEntity)] = static (_, _) => { } },

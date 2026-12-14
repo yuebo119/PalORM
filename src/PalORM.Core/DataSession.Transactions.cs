@@ -136,7 +136,7 @@ public sealed partial class DataSession<TProvider>
         Exception? primaryException = null;
         // B02a（2026-12-12 缺陷 S2）：提交尝试/成功与「COMMIT 失败是否跳过回滚」的判定收敛到
         // TransactionCompletionState（原为五处逐字同构的本地标志组合）。
-        TransactionCleanup.TransactionCompletionState completion = default;
+        TransactionCleanup.TransactionCompletionState completion = new();
         try
         {
             owner = _operationState.EnterTransactionFlow();
@@ -395,7 +395,7 @@ public sealed partial class DataSession<TProvider>
         bool ownsTransaction = previousTransaction is null;
         Exception? primaryException = null;
         // B02a（2026-12-12 缺陷 S2）：与 WithTransaction 共用事务收尾状态机（原四处本地标志组合）。
-        TransactionCleanup.TransactionCompletionState completion = default;
+        TransactionCleanup.TransactionCompletionState completion = new();
         // TX-004（2026-09-23）：自开事务时持有提交权——生成 ID 等回填延迟到提交成功后回放。
         if (ownsTransaction)
             _operationState.DefersPostCommitActions = true;

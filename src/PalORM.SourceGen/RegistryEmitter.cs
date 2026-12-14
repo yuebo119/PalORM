@@ -544,8 +544,14 @@ internal static class RegistryEmitter
         string update = CommandFactoryEmitter.BuildUpdateSql(model, dialect);
         string delete = CommandFactoryEmitter.BuildDeleteSql(model, dialect);
         string returning = mySqlFamily ? string.Empty : CommandFactoryEmitter.BuildInsertReturningSql(model, dialect);
-        string upsertReturning = mySqlFamily ? string.Empty : CommandFactoryEmitter.BuildUpsertReturningSql(model, dialect);
-        string upsertMySql = mySqlFamily ? CommandFactoryEmitter.BuildUpsertMySqlSql(model, dialect) : string.Empty;
+        // G01（2026-12-14）：UPSERT 发射切段描述（Head + 赋值列 + Tail + 末项位），
+        // 守卫形态由运行时 UpsertSqlTemplate.Build 拼装；本族之外的成员为 default。
+        var upsertReturning = mySqlFamily
+            ? default
+            : CommandFactoryEmitter.BuildUpsertReturningParts(model, dialect);
+        var upsertMySql = mySqlFamily
+            ? CommandFactoryEmitter.BuildUpsertMySqlParts(model, dialect)
+            : default;
         string insertLastId = mySqlFamily
             ? CommandFactoryEmitter.BuildInsertWithLastInsertIdSql(model, dialect)
             : string.Empty;
@@ -554,9 +560,24 @@ internal static class RegistryEmitter
         builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(update)},");
         builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(delete)},");
         builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(returning)},");
-        builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(upsertReturning)},");
-        builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(upsertMySql)},");
+        builder.AppendLine($"{pad}    {EmitUpsertSqlParts(upsertReturning)},");
+        builder.AppendLine($"{pad}    {EmitUpsertSqlParts(upsertMySql)},");
         builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(insertLastId)}){(isLast ? "" : ",")}");
+    }
+
+    /// <summary>G01：<c>UpsertSqlParts</c> 的 C# 字面量。<paramref name="parts"/> 为 default 时
+    /// 发射空描述（Head/Tail 空串、空数组、末项位 false）——对应「该方言族不发射本族载荷」。</summary>
+    private static string EmitUpsertSqlParts(
+        (string Head, string[] AssignmentColumns, string Tail, bool LastAssignmentIsLastInsertId) parts)
+    {
+        string columns = parts.AssignmentColumns is null or { Length: 0 }
+            ? "global::System.Array.Empty<string>()"
+            : BuildStringArrayLiteral(parts.AssignmentColumns);
+        return "new global::PalORM.UpsertSqlParts("
+            + $"{MigrationEmitter.ToCSharpLiteral(parts.Head ?? string.Empty)}, "
+            + $"{columns}, "
+            + $"{MigrationEmitter.ToCSharpLiteral(parts.Tail ?? string.Empty)}, "
+            + $"{(parts.LastAssignmentIsLastInsertId ? "true" : "false")})";
     }
 
     internal static string BuildStringArrayLiteral(IEnumerable<string> values)
