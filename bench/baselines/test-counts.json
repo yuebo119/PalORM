@@ -42,8 +42,8 @@
       },
       "mySqlProvider": {
         "type": "MySqlProvider",
-        "line": 69,
-        "branch": 76
+        "line": 52,
+        "branch": 58
       },
       "postgreSqlProvider": {
         "type": "PostgreSqlProvider",
