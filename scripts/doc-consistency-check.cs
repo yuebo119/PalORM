@@ -1274,8 +1274,11 @@ static List<string> ValidateAgentsMd(string text, int budgetBytes, string pkgVer
         if (token.StartsWith("http", StringComparison.OrdinalIgnoreCase)) continue;
         if (token.StartsWith("~/", StringComparison.Ordinal)) continue;
         string rel = token.TrimEnd('/');
-        if (rel.StartsWith(".ai/", StringComparison.Ordinal) && !Directory.Exists(".ai")) continue;
-        if (!File.Exists(rel) && !Directory.Exists(rel))
+        // 本地开发工件（.gitignore 排除，不随主仓 checkout）：.ai 嵌套仓库与 vendored BDN fork。
+        // CI checkout 不含它们；工作树存在时下方存在性检查照常生效，不存在且属本地工件则跳过。
+        bool localOnlyArtifact = rel == ".ai" || rel.StartsWith(".ai/", StringComparison.Ordinal)
+            || rel == "bench/BenchmarkDotNet" || rel.StartsWith("bench/BenchmarkDotNet/", StringComparison.Ordinal);
+        if (!File.Exists(rel) && !Directory.Exists(rel) && !localOnlyArtifact)
             problems.Add($"AGENTS.md 引用路径不存在: {rel}");
     }
 

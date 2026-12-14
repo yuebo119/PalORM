@@ -122,8 +122,8 @@ public sealed class PoolSessionStateResetTests
                 await using System.Data.Common.DbCommand dirty = readConnection.CreateCommand();
                 dirty.CommandText = "SET search_path TO pg_catalog";
                 await dirty.ExecuteNonQueryAsync();
-                // 主连接原生 SQL 置会话级脏标记（S-01 复位路径的门槛）
-                _ = await session.ScalarAsync<long>($"SELECT 1");
+                // 主连接会话命令置脏（S04 起只读 SELECT 不再标脏，须走写入/会话命令的保守面）
+                await session.ExecuteAsync($"SET palorm.dirty_probe = '1'");
             }
 
             await using (var session = await pool.RentAsync())
