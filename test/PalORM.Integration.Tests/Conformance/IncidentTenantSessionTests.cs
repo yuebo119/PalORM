@@ -7,6 +7,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// 期望值来自裸 ADO 读出的 tenant_id 分布。</para>
 /// <para>族 5 判据：契约与复位点。`IgnoreFilters` 在同会话内是粘性且无公开复位 API（契约），
 /// 可观测的复位点只有会话归还（`DataSession.cs:835`）。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class IncidentTenantSessionTests
 {
     private const string SelectTenant = """SELECT "Id", "tenant_id", "value" FROM cf_tenant""";

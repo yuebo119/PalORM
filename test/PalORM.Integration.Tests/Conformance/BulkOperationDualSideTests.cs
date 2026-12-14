@@ -13,6 +13,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// 数据形状固定为 2~3 行的常规形态；本类只跑 SQLite，专攻 §4.6 的<b>形状边界</b>——
 /// 空列表、单行、跨批宽（2500 行）、主键乱序。前者回答"三方言是否一致"，后者回答
 /// "形状极端时批量骨架是否仍逐行对应"。两者互补，不重复。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class BulkOperationDualSideTests
 {
     private const string MirrorDdl = """

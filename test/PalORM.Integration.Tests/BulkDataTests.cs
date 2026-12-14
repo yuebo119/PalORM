@@ -2,6 +2,7 @@ using PalORM.Testing;
 
 namespace PalORM.Integration.Tests;
 
+[NotInParallel("ExtBulkTable")]
 public sealed class BulkDataTests
 {
     [Test]

@@ -6,6 +6,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <para>全程黑盒：只用公开 API 与可观察结果判定，不反射内部字段。每条一个测试，失败名即不变量编号。</para>
 /// <para>I1 用 <c>maxIdleSize: 1</c> 的单槽池保证"重租的是同一实例"（`_idle` 是 FIFO 队列，
 /// 容量大于 1 时不保证）；I5/I6 用注入的计数缓存观测命中；I9 用两个独立库区分主副本。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class StateInvariantTests
 {
     private static async ValueTask<SharedSqliteDb> SeedSoftDeleteAsync(string name, CancellationToken ct = default)

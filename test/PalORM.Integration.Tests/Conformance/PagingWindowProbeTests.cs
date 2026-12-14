@@ -5,6 +5,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <summary>0b 补充：窗口函数与键集续页。
 /// <para>窗口值不进实体（`Select` 投影触发 PALORM033），因此窗口函数的可观测面是
 /// "加入窗口列后实体行集不变、SQL 语法合法"。键集续页的可观测面是"两页并集等于前 N 行且无重复"。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class PagingWindowProbeTests
 {
     private const string PlainMirrorDdl = """

@@ -11,7 +11,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// （2026-11-04 FIX-7 由 12 提到 200），跑完打印 <c>FUZZ-EXPLORE-RAN</c> 标记。</para>
 /// <para>标记为何必须打印：夜间 lane 以标记数自证「探索真的跑了」。环境变量缺失时本用例直接
 /// 返回且不打标记——静默跳过会被夜间判红，而不是被当成通过。</para></summary>
-[NotInParallel("ConformanceFuzz")]
+[NotInParallel(new[] { "ConformanceFuzz", "ExtBulkTable" })]
 public sealed class RandomDiffTests
 {
     private static readonly int[] FixedSeeds = [1, 7, 42, 100, 2026, 20261029];

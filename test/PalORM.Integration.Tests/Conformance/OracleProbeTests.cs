@@ -7,6 +7,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// 产品侧 P5/P6 由 <c>scripts/conformance-mutation-replay.cs</c> 承担。本类补 P1 与 P4。</para>
 /// <para>两条都断言"注入后判据必须报红"。它们自身是套件自检：一旦判据被放宽到看不见这种形态，
 /// 本类先红。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class OracleProbeTests
 {
     private const string MirrorDdl = """

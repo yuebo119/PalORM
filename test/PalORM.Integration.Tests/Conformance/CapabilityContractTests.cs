@@ -9,6 +9,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <para>元数据自检单列一条：两个契约目录（能力 10 条 + 方言 20 条）合起来检查 ID 全局唯一、
 /// 前缀合规、前置/后置/来源非空、来源可追溯。它防的是"新加契约忘了填来源"或"复制粘贴后 ID 重复"
 /// 这类元数据退化。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class CapabilityContractTests
 {
     private static readonly Dictionary<string, ContractEntry> ById =

@@ -9,6 +9,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <para>同一语义的两条路径互证：批量对逐行、合并对插入加更新、批量删除对逐行删除、
 /// 幂等（两次等于一次）、分页并集对全量、切批对逐批、流式对批量读。这些关系不需要手写 SQL，
 /// 边际成本低，但盲区是两条路径共享缺陷，因此每个操作族仍保留手写 SQL 锚点（0b 的双侧对照）。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class MetamorphicRelationTests
 {
     private static CfBulkPlainEntity Plain(long id, string name, long amount)

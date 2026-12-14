@@ -183,7 +183,7 @@ public sealed class ErrorContractTests
     /// 空列表（查询被中断的"部分结果"）而静默成功。</summary>
     [Test]
     [Property("Category", "ExternalDatabase")]
-    [NotInParallel("CfTimeoutProbe")]
+    [NotInParallel(new[] { "CfTimeoutProbe", "ExtBulkTable" })]
     public async Task E4_MySql_QueryPipelineTimeout_ThrowsTimeoutException()
     {
         await using DataSession<MySqlProvider> db = await TestDb.MySqlAsync();

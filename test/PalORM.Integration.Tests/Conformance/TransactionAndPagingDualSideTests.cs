@@ -5,6 +5,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <summary>事务与分页的双侧对照（阶段 0b）。
 /// <para>事务：提交、回滚、Savepoint 回滚三态。手写侧用 SQLite 的 BEGIN / COMMIT / ROLLBACK
 /// 与 SAVEPOINT / ROLLBACK TO。分页：`ToPageAsync` 键集分页的首页与总数。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class TransactionAndPagingDualSideTests
 {
     private const string MirrorDdl = """

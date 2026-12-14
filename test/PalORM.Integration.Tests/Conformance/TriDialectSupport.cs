@@ -117,7 +117,7 @@ internal static class DialectSql
 }
 
 /// <summary>能力键测试专用镜像表的清理与建表（三方言共用）。</summary>
-[NotInParallel("ConformanceRemote")]
+[NotInParallel(new[] { "ConformanceRemote", "ExtBulkTable" })]
 internal static class MirrorTable
 {
     public const string BulkTable = "cf_bulk_plain";

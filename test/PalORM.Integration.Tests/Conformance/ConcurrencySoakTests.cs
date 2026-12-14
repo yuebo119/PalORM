@@ -12,6 +12,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// （2026-11-07 实测占 Integration 总时长 64%）。需要时间维度长稳时用
 /// <c>PALORM_SOAK_SECONDS=&lt;秒&gt;</c> 切换回时间窗口（每次操作数下限 100），
 /// 混合读写长稳另见 <c>ConcurrencyMixedSoakTests</c>（<c>PALORM_CS22_ROUNDS</c>）。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class ConcurrencySoakTests
 {
     private const int WorkerCount = 8;

@@ -5,6 +5,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <summary>事故族 1：SET 谓词与绑定漂移（ITM-552/642），8 条定向用例。
 /// <para>缺陷形态：UPDATE 的 SET 列序与绑定循环漂移，导致值写进相邻列。断言取"逐列独立核对"
 /// 与"四列同时改后对照手写 UPDATE"两种形态，前者定位到列、后者保证整体等价。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class IncidentSetBindingTests
 {
     private const string MirrorDdl = """

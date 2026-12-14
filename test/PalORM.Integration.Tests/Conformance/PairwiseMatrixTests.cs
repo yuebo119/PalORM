@@ -7,7 +7,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// 枚举核对 432 对全部有处置，因此"覆盖"不是靠人记，而是可机械核对。</para>
 /// <para>不适用只登记两类：主键形状不匹配（16 形状主键均为自增，显式主键操作无落点），以及
 /// 编译期已被分析器拒绝的组合（PALORM031）。</para></summary>
-[NotInParallel("ConformanceMatrix")]
+[NotInParallel(new[] { "ConformanceMatrix", "ExtBulkTable" })]
 public sealed class PairwiseMatrixTests
 {
     private static readonly MatrixOperation[] Operations = [.. Enum.GetValues<MatrixOperation>()];
