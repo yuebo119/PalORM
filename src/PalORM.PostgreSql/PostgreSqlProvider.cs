@@ -739,7 +739,11 @@ public sealed class PostgreSqlProvider : IDbProvider
             return null;  // 不支持的 CLR 元素类型：调用方回退 VALUES 形态
         }
 
-        return new NpgsqlParameter(name, values) { NpgsqlDbType = NpgsqlDbType.Array | element };
+        // G02（2026-12-14，缺陷 18）：PG 的 byte 列在 DDL 上是 SMALLINT，但 CLR 元素数组
+        // 是 byte[]——Npgsql 对 byte[] 有 bytea 特判（Array|Smallint 被它覆盖），真库实测
+        // `unnest(bytea) does not exist`（42883）。线类型是 SMALLINT 就必须以 short[] 承载。
+        Array parameterValues = WidenByteElements(values) ?? values;
+        return new NpgsqlParameter(name, parameterValues) { NpgsqlDbType = NpgsqlDbType.Array | element };
     }
 
     /// <summary>创建数组参数（2026-10-02，UNNEST 形态）——<c>NpgsqlDbType.Array | element</c>。
@@ -769,8 +773,37 @@ public sealed class PostgreSqlProvider : IDbProvider
             return null;  // 不支持的 CLR 元素类型：调用方回退 IN 占位符形态
         }
 
-        var parameter = new NpgsqlParameter(name, values) { NpgsqlDbType = NpgsqlDbType.Array | element };
+        // G02：byte 元素数组按 SMALLINT 线类型承载（见 CreateTypedArrayParameter 同注）。
+        Array parameterValues = WidenByteElements(values) ?? values;
+        var parameter = new NpgsqlParameter(name, parameterValues) { NpgsqlDbType = NpgsqlDbType.Array | element };
         return parameter;
+    }
+
+    /// <summary>G02（2026-12-14，缺陷 18）：<c>byte</c> 元素数组拓宽为 <c>short</c> 元素数组。
+    /// <para><b>为什么必须拓宽</b>：PG 的 <c>byte</c> 列 DDL 是 SMALLINT（<c>byte[]</c> 列才是
+    /// BYTEA），但生成器为 <c>byte</c> 列建的运行时数组是 <c>byte[]</c>；Npgsql 对
+    /// <c>byte[]</c> 有 bytea 专用句柄，会覆盖显式设置的 <c>Array | Smallint</c>，真库实测
+    /// <c>unnest(bytea) does not exist</c>（42883，探针 2026-12-14）。线类型是 SMALLINT 时
+    /// 以 <c>short[]</c> 承载，驱动按 <c>smallint[]</c> 逐项绑定。</para>
+    /// <para>可空形态 <c>byte?[]</c> 同理拓宽为 <c>short?[]</c>（PG 数组元素本身承载 NULL）；
+    /// 其余元素类型返回 null 表示无需转换。</para></summary>
+    private static Array? WidenByteElements(Array values)
+    {
+        if (values is byte[] bytes)
+        {
+            var widened = new short[bytes.Length];
+            for (int i = 0; i < bytes.Length; i++)
+                widened[i] = bytes[i];
+            return widened;
+        }
+        if (values is byte?[] nullableBytes)
+        {
+            var widened = new short?[nullableBytes.Length];
+            for (int i = 0; i < nullableBytes.Length; i++)
+                widened[i] = nullableBytes[i];
+            return widened;
+        }
+        return null;
     }
 
     /// <summary>数组元素 CLR 类型 → 驱动的元素 <see cref="NpgsqlDbType"/>。null = 不支持数组形态。

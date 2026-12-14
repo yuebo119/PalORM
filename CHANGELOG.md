@@ -39,6 +39,7 @@
 - **回滚超时独立上界（S09）**：`RollbackPreservingAsync` 把命令超时 0/负值归一为独立默认上界（30 秒）——原契约「命令超时 0 = 回滚无限等待」被推翻：回滚是异常传播路径上的网络往返，网络黑洞下无界等待会把一次快速失败拖成永久卡死。正的命令超时值仍沿用。
 - **熔断器默认作用域改为进程级（S10）**：`DbOptions.CircuitBreakerScope` 默认由 `Session` 改为 `Process`——「一请求一会话」的推荐用法下会话级熔断阈值几乎不可达，数据库真挂时每个请求各自重试再失败；进程级按 (Provider, 连接串指纹, 阈值, 冷却) 跨会话累计失败。会话级保留为显式选择；登记表为软上限（键空间随连接串变体收敛，不淘汰活跃状态）。副效应：per-op 会话复用进程级熔断器，per-op 分配比下降（`SessionLifecycleCostTests` 地板由 1.8 调至 1.5，实测比值约 1.67）。
 - **SQLite 迁移互斥的写锁语义显式化（S11）**：SQLite 没有迁移锁原语（`SupportsMigrationLock=false`），多进程/多连接并发迁移同一文件由 SQLite 写锁串行化。迁移事务现显式要求 `IsolationLevel.Serializable`——Microsoft.Data.Sqlite 对非 deferred 事务（`deferred` 缺省 false）把 Serializable 映射 `BEGIN IMMEDIATE`，事务开始即取写锁；配合连接初始化已有的 `busy_timeout=5000`，后到者在引擎内等待首个迁移提交，而不是在首条 DDL 才从读事务升级写锁（deferred 升级失败需整事务重试）。新增两会话并发迁移同一文件库的回归用例：两个迁移均成功，第三个会话立即迁移并写入验证无残留锁。
+- **PG 数组形态的 `byte` 列类型错配（G02，缺陷 18）**：`BulkUpdate`/`BulkMerge` 的 UNNEST 数组形态对 `byte` 列把 CLR `byte[]` 直接交给驱动——Npgsql 对 `byte[]` 有 bytea 专用句柄，会覆盖显式设置的 `NpgsqlDbType.Array | Smallint`，真库报 `function pg_catalog.unnest(bytea) does not exist`（42883），整条批量写失败。数组参数创建现把 `byte` 元素数组拓宽为 `short` 元素数组（可空 `byte?[]` 同步拓宽为 `short?[]`），按 SMALLINT 线类型绑定（PG 的 `byte` 列 DDL 本就是 SMALLINT）；单值参数路径不变。新增 PG 真库用例（`byte`、`byte?`、`byte[]` 同表，批量插入后批量更新并读回），移除拓宽后该用例复现 42883。
 
 ### 优化
 
