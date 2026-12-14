@@ -26,27 +26,32 @@ internal sealed class PgMigrationLockScopeTests
         string cs = TestEnvironment.ResolvePostgreSqlConnectionString();
         await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(new DbOptions { ConnectionString = cs });
         NpgsqlConnection raw = (NpgsqlConnection)db.BatchConnection;
-        await using (NpgsqlCommand drop = raw.CreateCommand())
+        try
         {
-            drop.CommandText = "DROP TABLE IF EXISTS s07_migration_probe";
-            await drop.ExecuteNonQueryAsync();
-        }
+            await using (NpgsqlCommand drop = raw.CreateCommand())
+            {
+                drop.CommandText = "DROP TABLE IF EXISTS s07_migration_probe";
+                await drop.ExecuteNonQueryAsync();
+            }
 
-        await using (var transaction = await db.BeginTransactionAsync())
+            await using (var transaction = await db.BeginTransactionAsync())
+            {
+                await db.MigrateAsync();
+                long held = await CountAdvisoryLocksAsync(raw);
+                await Assert.That(held).IsGreaterThanOrEqualTo(1L)
+                    .Because("迁移事务内应持有 advisory 锁（事务级）");
+                await transaction.RollbackAsync();
+            }
+
+            long after = await CountAdvisoryLocksAsync(raw);
+            await Assert.That(after).IsEqualTo(0L)
+                .Because("事务回滚必须自动释放事务级迁移锁（S07；会话级锁会残留到连接关闭）");
+        }
+        finally
         {
-            await db.MigrateAsync();
-            long held = await CountAdvisoryLocksAsync(raw);
-            await Assert.That(held).IsGreaterThanOrEqualTo(1L)
-                .Because("迁移事务内应持有 advisory 锁（事务级）");
-            await transaction.RollbackAsync();
+            // 断言失败或迁移半途时表可能残留，无条件清理（T6 要求 finally）。
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS s07_migration_probe");
         }
-
-        long after = await CountAdvisoryLocksAsync(raw);
-        await Assert.That(after).IsEqualTo(0L)
-            .Because("事务回滚必须自动释放事务级迁移锁（S07；会话级锁会残留到连接关闭）");
-
-        // 清理：回滚后表不存在，显式删一次（避免遗留给其它用例）
-        await db.ExecuteAsync($"DROP TABLE IF EXISTS s07_migration_probe");
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities",
