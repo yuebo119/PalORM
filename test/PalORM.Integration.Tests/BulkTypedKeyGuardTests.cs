@@ -17,8 +17,8 @@ public sealed class BulkTypedKeyGuardTests
         {
             // 注意：DDL 表名必须是字面量——FormattableString 的洞会被参数化（DROP TABLE $1 语法错）
             await db.ExecuteAsync($"DROP TABLE IF EXISTS typed_string_key_probe CASCADE");
-            await db.ExecuteAsync(
-                $"CREATE TABLE typed_string_key_probe (id TEXT PRIMARY KEY, v TEXT NOT NULL)");
+            await TestDb.ExecuteDdlAsync(db,
+                "CREATE TABLE typed_string_key_probe (id TEXT PRIMARY KEY, v TEXT NOT NULL)");
             await db.ExecuteAsync(
                 $"INSERT INTO typed_string_key_probe (id, v) VALUES ({"a"}, {"1"}), ({"b"}, {"2"})");
 
@@ -41,8 +41,8 @@ public sealed class BulkTypedKeyGuardTests
         try
         {
             await db.ExecuteAsync($"DROP TABLE IF EXISTS typed_object_key_probe CASCADE");
-            await db.ExecuteAsync(
-                $"CREATE TABLE typed_object_key_probe (id BIGINT PRIMARY KEY, v TEXT NOT NULL)");
+            await TestDb.ExecuteDdlAsync(db,
+                "CREATE TABLE typed_object_key_probe (id BIGINT PRIMARY KEY, v TEXT NOT NULL)");
             await db.ExecuteAsync(
                 $"INSERT INTO typed_object_key_probe (id, v) VALUES ({1L}, {"1"}), ({2L}, {"2"}), ({3L}, {"3"})");
 

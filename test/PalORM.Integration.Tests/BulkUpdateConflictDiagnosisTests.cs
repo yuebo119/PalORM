@@ -39,7 +39,7 @@ public sealed class BulkUpdateConflictDiagnosisTests
                 values = "(1, 'a', 1, 7, NULL), (2, 'b', 1, 7, NULL), (3, 'c', 1, 7, NULL)";
         }
         ddl += ")";
-        await db.ExecuteAsync(FormattableStringFactory.Create(ddl));
+        await TestDb.ExecuteDdlAsync(db, ddl);
         await db.ExecuteAsync(FormattableStringFactory.Create(
             $"INSERT INTO {table} ({columns}) VALUES {values}"));
     }
