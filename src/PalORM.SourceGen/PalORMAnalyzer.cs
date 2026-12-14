@@ -356,6 +356,16 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         // Info 仍随编译器详细日志与 IDE 展示，不阻断。
         "PalORM", DiagnosticSeverity.Info, true);
 
+    // PALORM066（G06，2026-12-14 缺陷 19）：枚举列未声明 [Column(StoreAs = ...)]——默认按
+    // 字符串存储（EnumStorageKind.AsString），DDL 落 VARCHAR 且读写走名称解析；显式声明可
+    // 消除"以为存数值"的隐式假设。Info 级（与 PALORM058 同口径）：大量既有枚举列未声明，
+    // Warning 会让开启 TreatWarningsAsErrors 的项目升级即构建失败；默认存储行为不变。
+    public static readonly DiagnosticDescriptor EnumColumnMissingStoreAs = new(
+        "PALORM066", "Enum column has no explicit StoreAs",
+        "Enum column '{0}' on type '{1}' has no [Column(StoreAs = ...)]; the default storage is a string "
+        + "(VARCHAR) with runtime name parsing. Declare StoreAs = AsInt32/AsInt64/AsString to make the storage explicit.",
+        "PalORM", DiagnosticSeverity.Info, true);
+
     // PALORM059（API-02，2026-12-05；P1-4 B 语义定案后收窄判据）：QueryBuilder<T> 链式方法
     // 返回值作为语句丢弃且接收者是临时值（From<T>() 调用/new/条件/属性）——调用不生效，条件静默
     // 丢失；ExecuteDeleteAsync 等终结链可能退化为全表操作。变量/参数/字段/this 接收者上的调用
@@ -413,7 +423,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
          InvalidColumnSchemaArgs,
          IndexNameTooLong, StoreAsMisuse, KeyPreventIdReuseWithoutAutoIncrement,
          MySqlIndexColumnTooLong, ComputedAutoIncrementConflict, MySqlIndexColumnMissingLength,
-         ChainedResultDiscarded, SelectPreviewOnly, CompileSqlLiteralInvalid, UnknownForeignKeyColumn];
+         ChainedResultDiscarded, SelectPreviewOnly, CompileSqlLiteralInvalid, UnknownForeignKeyColumn,
+         EnumColumnMissingStoreAs];
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -1145,7 +1156,31 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         CheckInsertableColumns(ctx, type, mappedProperties);    // PALORM023
         CheckUpdatableColumns(ctx, type, mappedProperties);     // PALORM024
         CheckNullableContext(ctx, type, mappedProperties);      // PALORM036
+        CheckEnumColumnStoreAs(ctx, type, mappedProperties);     // PALORM066
         CheckPropertyLevelDiagnostics(ctx, type, mappedProperties, ref assemblyTables, ref assemblyColumns, identifierComparer, analyzedProperties, dialects); // PALORM002/003/004/017/019/025/026/027/034/035/037
+    }
+
+    /// <summary>G06（2026-12-14 缺陷 19）：枚举列未声明 [Column(StoreAs = ...)]——默认字符串
+    /// 存储（见 TableModel.TryResolveEnumStorage 的 `_ => AsString` 分支），提示显式声明。
+    /// 可空枚举同判（UnwrapNullable）；无 [Column] 的属性由 PALORM002 处理，此处不重复。</summary>
+    private static void CheckEnumColumnStoreAs(
+        SymbolAnalysisContext ctx, INamedTypeSymbol type, ImmutableArray<IPropertySymbol> mappedProperties)
+    {
+        foreach (IPropertySymbol property in mappedProperties)
+        {
+            if (SourceGenerationValidation.UnwrapNullable(property.Type).TypeKind != TypeKind.Enum)
+                continue;
+            var columnAttr = property.GetAttributes().FirstOrDefault(a =>
+                SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column));
+            if (columnAttr is null)
+                continue;
+            if (columnAttr.NamedArguments.Any(static na => na.Key == "StoreAs"))
+                continue;
+            ctx.ReportDiagnostic(Diagnostic.Create(
+                EnumColumnMissingStoreAs,
+                property.Locations.FirstOrDefault() ?? type.Locations[0],
+                property.Name, type.Name));
+        }
     }
 
     /// <summary>PALORM014：[SoftDelete] 实体必须映射 deleted_at 列。

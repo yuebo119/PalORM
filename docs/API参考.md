@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.5.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2410 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2412 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -20,7 +20,7 @@
 | M4 | `[Unique]` / `[Index]` | `Annotations.cs` | 三方言索引 DDL（ADR-B） |
 | M5 | `[Index(name,cols,unique)]` | `Annotations.cs` | 复合索引 |
 
-### 编译时验证 — 56 条 PALORM 诊断（51 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
+### 编译时验证 — 57 条 PALORM 诊断（52 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
 > P3-18 边界说明：`PalORM.SourceGen` 的公开 `DiagnosticDescriptor` 构成公开面（规则 ID 与
 > 描述文本供测试、抑制配置与 IDE 引用），但生成器/分析器类型本身不承诺 API 兼容；诊断 ID 永不复用。
 > PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）；
@@ -87,7 +87,7 @@
 | PALORM055 | [Key(PreventIdReuse = true)] 与 AutoIncrement = false 并存 | P1 | 删除 `PreventIdReuse = true`，或把 `AutoIncrement` 改为 true |
 | PALORM057 | [Computed] 与自增 [Key] 同标 | P0 | 删除 `[Computed]`，或把主键改为 `AutoIncrement = false` |
 
-#### 列映射（12 条）
+#### 列映射（13 条）
 
 | 规则 | 说明 | 层级 | 修复 |
 |------|------|------|------|
@@ -103,6 +103,7 @@
 | PALORM053 | [Column(StoreAs)] 适用面非法 | P1 | 只在枚举属性上用 StoreAs；移除与 `[Converter]` 的重复通道；宽枚举改用 AsInt64 |
 | PALORM056 | MySQL 索引键超 3072 字节 | P0 | 降低 `[Column(Length)]` 使 4×Length≤3072，或把列移出索引 |
 | PALORM058 | MySQL 索引字符串列未显式声明 Length（回退 VARCHAR(255)） | P1 | 补 `[Column(Length = n)]` 显式声明，或把列移出索引与主键 |
+| PALORM066 | 枚举列未声明 `[Column(StoreAs = ...)]`（默认按字符串存储，Info 级） | P2 | 按存储意图补 `StoreAs = AsInt32/AsInt64/AsString` 显式声明 |
 
 #### 查询调用（9 条）
 
@@ -622,7 +623,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 注入 `DbOptions.QueryCache` | 全局可变状态（ADR-C）；且静态入口读共享单桶，与 `WithCache` 的连接分桶**不共享存储** |
 | `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
 | `ScopedQueryCache`（public 形态） | 默认实例由 internal `ScopedQueryCache.Default` 持有；外部注入用 `QueryCache` | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
-| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 56 = 51 + 5） |
+| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 57 = 52 + 5） |
 | `PalORM_Runtime.CommandSqls` / `CreateTableSql`（公共只读视图） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` | API-26：运行时内部字段保留，旧生成物注册兼容不受影响 |
 | `CrudMetadata.Sqls` 与 legacy 6 参构造（内部契约） | 方言 SQL（`CommandSqlsByDialect`） | 契约协议版本升至 2；旧模型程序集与新 Core 混用由版本握手拦为可读异常 |
 

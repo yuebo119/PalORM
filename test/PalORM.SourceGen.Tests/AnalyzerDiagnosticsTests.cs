@@ -36,6 +36,51 @@ public sealed class AnalyzerDiagnosticsTests
             .Because("派生覆盖的基类 [Key] 字符串列未声明 Length 应报 PALORM058");
     }
 
+    /// <summary>G06（2026-12-14 缺陷 19）：枚举列未声明 [Column(StoreAs)] 报 PALORM066（Info），
+    /// 默认字符串存储行为不变。</summary>
+    [Test]
+    public async Task EnumColumnWithoutStoreAs_ReportsPalorm066()
+    {
+        const string source = """
+            using PalORM;
+            public enum ProbeStatus { A = 0, B = 1 }
+            [Table("entities")]
+            public sealed class Entity
+            {
+                [Key] public long Id { get; set; }
+                [Column("status")] public ProbeStatus Status { get; set; }
+            }
+            """;
+
+        (ImmutableArray<Diagnostic> diagnostics, ImmutableArray<Diagnostic> compileErrors) =
+            await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM066")).IsTrue();
+        await Assert.That(diagnostics.Single(d => d.Id == "PALORM066").Severity)
+            .IsEqualTo(DiagnosticSeverity.Info);
+        await Assert.That(compileErrors).IsEmpty();
+    }
+
+    /// <summary>G06 负向：显式 StoreAs 时不报 PALORM066。</summary>
+    [Test]
+    public async Task EnumColumnWithStoreAs_DoesNotReportPalorm066()
+    {
+        const string source = """
+            using PalORM;
+            public enum ProbeStatus { A = 0, B = 1 }
+            [Table("entities")]
+            public sealed class Entity
+            {
+                [Key] public long Id { get; set; }
+                [Column("status", StoreAs = StoreAs.AsInt32)] public ProbeStatus Status { get; set; }
+            }
+            """;
+
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM066")).IsFalse();
+    }
+
     [Test]
     public async Task PropertyWithoutColumn_ReportsPalorm002_WithoutCascadingErrors()
     {
