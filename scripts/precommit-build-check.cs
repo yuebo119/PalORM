@@ -116,7 +116,14 @@ var sw = Stopwatch.StartNew();
 var failures = new List<string>();
 foreach (var p in projects)
 {
-    var one = RunCapture("dotnet", $"build \"{p}\" -c Debug -v q --nologo");
+    // 2026-12-12：预提交构建统一 --no-restore。原因：本机沙箱对
+    // Program Files (x86)/NuGet/Config 无读权限，一旦 restore 真正执行（assets 指纹变化，
+    // 例如 bench 项目带额外全局属性 restore 后 src 项目的 dgSpecHash 失效）就恒失败，拦下
+    // 全部提交；且 bench 项目不在 ci.slnf、restore 依赖本地 BDN fork 与 vendored feed。
+    // 预提交段只回答「编译是否断裂」：assets 缺失/过期时 --no-restore 给出显式
+    // NETSDK1004/NETSDK1064（提示先手动 restore），不会假绿。日常改动 csproj 或包版本后
+    // 请先 restore（dotnet restore <项目或 PalORM.ci.slnf> --configfile NuGet.Config）。
+    var one = RunCapture("dotnet", $"build \"{p}\" -c Debug -v q --nologo --no-restore");
     if (one.Code != 0)
     {
         failures.Add(p);

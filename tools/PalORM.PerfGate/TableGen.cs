@@ -11,7 +11,7 @@ namespace PalORM.PerfGate;
 /// <para><b>表格组</b>：表一 CRUD / 表二 批量 / 表三 事务 / 表四 跨方言比值 / 表五 分配 /
 /// 表六 补充读，外加覆盖账本与异常判读。每格两行：主值 + 派生值（时延表 = P/ADO 比值，
 /// 分配表 = 相对 ADO 百分比）。</para>
-/// <para><b>口径</b>沿用 2026-10-04/10-05 定标：色标六档、📌 = 比值 ≥1.50 或 ≤0.67（标记待看，
+/// <para><b>口径</b>沿用 2026-10-04/10-05 定标：色标七档、📌 = 比值 ≥1.50 或 ≤0.67（标记待看，
 /// 非警告）、⚠ = 任一侧 ErrorRatio &gt; 5%（判别力弱）。时延数值自带单位。</para>
 /// </summary>
 internal static class TableGen
@@ -95,7 +95,7 @@ internal static class TableGen
         md.AppendLine("**图例**");
         md.AppendLine();
         md.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"- 百分比 = 该组时延 ÷ 同方言同操作同档 ADO 基准 − 1；色标六档（🟢 ≤−30% · 🟩 −29%~−10% · 🔹 −9%~−1% · ⚪ 0% · 🔸 +1%~+9% · 🟧 +10%~+29% · 🟥 ≥+30%）。精确倍数（两位小数）见表四。"));
+            $"- 百分比 = 该组时延 ÷ 同方言同操作同档 ADO 基准 − 1；色标七档（🟢 ≤−30% · 🟩 −29%~−10% · 🔹 −9%~−1% · ⚪ 0% · 🔸 +1%~+9% · 🟧 +10%~+29% · 🟥 ≥+30%）。精确倍数（两位小数）见表四。"));
         md.AppendLine("- 📌 = 比值 ≥1.50 或 ≤0.67：劣化方向是回归风险，远优方向是基准健全性待核，两者都需人工判读，不等于告警。");
         md.AppendLine(string.Create(CultureInfo.InvariantCulture,
             $"- ⚠ = 判别力弱：该格任一侧 ErrorRatio（标准误/均值）> {NoiseLine * 100:0}%，比值落在噪声带内、不足以支撑结论。"));

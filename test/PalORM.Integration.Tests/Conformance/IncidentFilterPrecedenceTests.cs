@@ -7,6 +7,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// 期望集合来自裸 ADO 读出的划分，不来自 PalORM 的查询结果。</para>
 /// <para>族 3 的判据是手写 SQL 对照：按方法文档承诺的形态 <c>((A) OR (B)) AND (C)</c> 展开，
 /// 数据与谓词都构造成让两种求值产生不同集合。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class IncidentFilterPrecedenceTests
 {
     private const string PlainMirrorDdl = """

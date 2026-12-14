@@ -7,6 +7,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// 五个聚合函数与软删 Delete 的排除语义。</para>
 /// <para>软删 Delete 只比较"被排除的行集合"，不比较 deleted_at 的时间戳文本：
 /// PalORM 自动生成时间戳，手写侧无法预测；标记列的格式另有专门断言负责。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class SingleRowDualSideTests
 {
     private const string PlainMirrorDdl = """

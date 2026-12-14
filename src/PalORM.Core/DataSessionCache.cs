@@ -9,9 +9,12 @@ internal static class DataSessionCache
     /// <summary>R3（2026-10-12）：per-(Type, Dialect) 缓存 Upsert 列清单与冲突子句——
     /// BuildUpsertSqlShape 原每次调用 1 LINQ 迭代器 + 2 string.Join + 插值（与
     /// QuotedColumnsCache 同纪律；值由编译期注册表元数据唯一决定）。空 updateColumns 的
-    /// 不支持形态不缓存（异常逐次抛出，语义不变）。</summary>
+    /// 不支持形态不缓存（异常逐次抛出，语义不变）。
+    /// <para>G01（2026-12-14）：条目增带拼装原料（<see cref="UpsertShapeCacheEntry"/>）——
+    /// 守卫形态改由结构字段经 <see cref="UpsertSqlTemplate.Build"/> 拼装，不再对
+    /// <see cref="UpsertShapeCacheEntry.ConflictClause"/> 做文本手术。</para></summary>
     internal static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Type EntityType, SqlDialect Dialect), (string QuotedColumns, string ConflictClause)> UpsertShapeCache = new();
+        (Type EntityType, SqlDialect Dialect), UpsertShapeCacheEntry> UpsertShapeCache = new();
 
     /// <summary>R3（2026-10-12）：per-(Type, Dialect) 缓存逐条 UPDATE 池化路径的每行参数数
     ///（原每次调用建 probe 命令数参；哨兵语义随 B9 先例转为每进程一次）。</summary>
@@ -40,15 +43,14 @@ internal static class DataSessionCache
     /// 构建期真源。）</summary>
     internal static readonly ConcurrentDictionary<(Type, SqlDialect, bool, bool), DefaultFilterForms> FilterFormsCache = new();
 
-    /// <summary>per-Dialect 缓存租户过滤追加片段（" AND {quote(tenant_id)} = @__tenant0"，
-    /// M1，v5.6.0）——片段只含方言标识符与 const 参数名，方言内恒定；原先四处调用点每次
-    /// 2 次 QuoteIdentifier + 插值。供 BulkDeleteAsync（语句随批次占位符变化，仅后缀可缓存）
-    /// 及 SqlSlots 的 UPDATE/DELETE 租户全句构建期复用。</summary>
-    internal static readonly ConcurrentDictionary<SqlDialect, string> TenantAppendFragmentCache = new();
+    /// <summary>G04（2026-12-14）：缓存键并入列名——软删/租户列名由模型发射后，不同实体可映射
+    /// 不同列名（[Column("CustomTenant")] 等），per-Dialect 单键会串实体。片段只含方言标识符
+    /// 与 const 参数名，同 (方言, 列名) 内恒定。供 BulkDeleteAsync（语句随批次占位符变化，
+    /// 仅后缀可缓存）及 SqlSlots 的 UPDATE/DELETE 租户/软删全句构建期复用。</summary>
+    internal static readonly ConcurrentDictionary<(SqlDialect Dialect, string Column), string> TenantAppendFragmentCache = new();
 
-    /// <summary>per-Dialect 缓存软删更新护栏追加片段（" AND {quote(deleted_at)} IS NULL"，
-    /// M15，2026-12-03）——片段只含方言标识符，方言内恒定；供 UPDATE 过滤后缀槽构建期复用。</summary>
-    internal static readonly ConcurrentDictionary<SqlDialect, string> SoftDeleteAppendFragmentCache = new();
+    /// <summary>G04：同上，软删更新护栏追加片段键并入列名。</summary>
+    internal static readonly ConcurrentDictionary<(SqlDialect Dialect, string Column), string> SoftDeleteAppendFragmentCache = new();
 
     /// <summary>B9（2026-10-01 全 API 逐项轮）：批量 UPDATE 上下文（SET 列集 + 引用表名/主键）
     /// 按 (Type, Dialect) 缓存——生成器三处（SQL/Bind/元数据）一致性是编译期事实，probe 验证
@@ -142,3 +144,16 @@ internal readonly record struct DefaultFilterForms(string Condition, string AndF
             ? Empty
             : new DefaultFilterForms(condition, " AND " + condition, " WHERE " + condition);
 }
+
+/// <summary>R3/G01：批量 UPSERT 形状的 per-(Type, Dialect) 缓存条目。
+/// <para><see cref="ConflictClause"/> 是无守卫形态的最终文本（构建期由
+/// <see cref="UpsertSqlTemplate.Build"/> 从本条目其余字段拼出并缓存）；
+/// <see cref="ConflictHead"/>/<see cref="AssignmentColumns"/>/<see cref="LastAssignmentIsLastInsertId"/>
+/// 是守卫形态的拼装原料——G01 起守卫子句由结构字段现场拼装，不再对
+/// <see cref="ConflictClause"/> 做正则 / <c>LastIndexOf</c> 文本手术。</para></summary>
+internal readonly record struct UpsertShapeCacheEntry(
+    string QuotedColumns,
+    string ConflictClause,
+    string ConflictHead,
+    string[] AssignmentColumns,
+    bool LastAssignmentIsLastInsertId);

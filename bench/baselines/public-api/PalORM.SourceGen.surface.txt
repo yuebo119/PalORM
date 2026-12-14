@@ -7,6 +7,7 @@ F:PalORM.SourceGen.PalORMAnalyzer|ConcurrencyCheckWithIgnoreOnInsert|Microsoft.C
 F:PalORM.SourceGen.PalORMAnalyzer|ConverterOwnedJsonConflict|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|DefaultValueConflicts|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|DuplicateColumnName|Microsoft.CodeAnalysis.DiagnosticDescriptor
+F:PalORM.SourceGen.PalORMAnalyzer|EnumColumnMissingStoreAs|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|IndexNameTooLong|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|InvalidColumnSchemaArgs|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|InvalidComputedExpression|Microsoft.CodeAnalysis.DiagnosticDescriptor
@@ -36,6 +37,7 @@ F:PalORM.SourceGen.PalORMAnalyzer|ProjectionOwnedJsonUnsupported|Microsoft.CodeA
 F:PalORM.SourceGen.PalORMAnalyzer|ProjectionTableConflict|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|RequiredWithNullableAnnotation|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|SaveWithConcurrencyToken|Microsoft.CodeAnalysis.DiagnosticDescriptor
+F:PalORM.SourceGen.PalORMAnalyzer|SaveWithSecondaryUniqueIndex|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|SelectPreviewOnly|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|SelectProjectionWithToList|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|StoreAsMisuse|Microsoft.CodeAnalysis.DiagnosticDescriptor

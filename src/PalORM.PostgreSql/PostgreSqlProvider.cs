@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Diagnostics;
 using Npgsql;
+using Microsoft.Extensions.Logging;
 using NpgsqlTypes;
 
 namespace PalORM.PostgreSql;
@@ -23,8 +24,12 @@ public sealed class PostgreSqlProvider : IDbProvider
     /// DataSession 不自愈。transient 错误重试前重建物理连接是安全的上界（死锁等也走重建，
     /// 略贵但正确）。</para></summary>
     public static bool IsConnectionFailure(Exception exception)
-        => (exception is DbException { IsTransient: true })
-            || (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" or "57P05" or "08003" or "08006" })
+        // S08（2026-12-12 全量重读审计缺陷 16）：判死只看驱动状态与错误码——原实现的
+        // `DbException { IsTransient: true }` 首条把驱动瞬态（序列化失败 40001、死锁 40P01、
+        // 查询取消等）一并判成连接故障，触发不必要的连接重建。消息子串只用于 SqlState 缺失
+        // 且无内层网络异常时的驱动特有形态（末位兜底）。
+        => (exception is NpgsqlException { SqlState: "57P01" or "57P02" or "57P03" or "57P05"
+                or "08001" or "08003" or "08004" or "08006" })
             || (exception is NpgsqlException { SqlState: null } npg
                 && (npg.InnerException is System.IO.IOException or System.Net.Sockets.SocketException
                     || npg.Message.Contains("Reading as fast as possible", System.StringComparison.Ordinal)
@@ -59,6 +64,11 @@ public sealed class PostgreSqlProvider : IDbProvider
         await using DbCommand command = connection.CreateCommand();
         command.CommandTimeout = commandTimeoutSeconds;
         var sql = new System.Text.StringBuilder("RESET ALL; RESET ROLE");
+        // S05（2026-12-12 全量重读审计缺陷 4）：RESET 只清 GUC 与角色，不清会话级临时对象——
+        // 补齐三类残留：临时表（DISCARD TEMP，含临时表上的索引/视图等临时对象）、
+        // 会话级 advisory lock（pg_advisory_unlock_all）、LISTEN 订阅（UNLISTEN *）。
+        // 池化连接归还后下一个租客不应看到前任的临时表、持有前任的锁或被前任的通知唤醒。
+        sql.Append("; DISCARD TEMP; UNLISTEN *; SELECT pg_advisory_unlock_all()");
         AppendReplay(command, sql, builder.SearchPath, "search_path");
         AppendReplay(command, sql, builder.Timezone, "timezone");
         AppendReplay(command, sql, builder.ApplicationName, "application_name");
@@ -174,6 +184,60 @@ public sealed class PostgreSqlProvider : IDbProvider
     private static string RewriteConnectionString(string connectionString, DbOptions options)
     {
         var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        // S01（2026-12-12 全量重读审计缺陷 2）：改写清单收集（仅配置 LoggerFactory 时分配），
+        // 首次建连打印一次（按连接串指纹去重）。
+        List<string>? changes = options.LoggerFactory is null ? null : [];
+        // S01：显式清单优先——非 null 的旋钮直接写入，覆盖连接串内嵌值与下方推荐策略。
+        var tuning = options.ConnectionStringTuning;
+        if (tuning is not null)
+        {
+            if (tuning.MaxPoolSize is { } maxPool)
+            {
+                builder.MaxPoolSize = maxPool;
+                changes?.Add($"Maximum Pool Size={maxPool}");
+            }
+            if (tuning.MinPoolSize is { } minPool)
+            {
+                builder.MinPoolSize = minPool;
+                changes?.Add($"Minimum Pool Size={minPool}");
+            }
+            if (tuning.PoolIdleTimeoutSeconds is { } idle)
+            {
+                builder.ConnectionIdleLifetime = idle;
+                changes?.Add($"Connection Idle Lifetime={idle}");
+            }
+            if (tuning.PoolLifetimeMinutes is { } lifetime)
+            {
+                builder.ConnectionLifetime = checked(lifetime * 60);
+                changes?.Add($"Connection Lifetime={lifetime * 60}s");
+            }
+            if (tuning.PrepareCacheSize is { } prepareCache)
+            {
+                builder.MaxAutoPrepare = prepareCache;
+                changes?.Add($"Max Auto Prepare={prepareCache}");
+            }
+            if (tuning.PrepareThreshold is { } prepareThreshold)
+            {
+                builder.AutoPrepareMinUsages = prepareThreshold;
+                changes?.Add($"Auto Prepare Min Usages={prepareThreshold}");
+            }
+            if (tuning.BufferSize is { } buffer)
+            {
+                builder.ReadBufferSize = buffer;
+                builder.WriteBufferSize = buffer;
+                changes?.Add($"Read/Write Buffer Size={buffer}");
+            }
+            if (tuning.NoResetOnClose is { } noReset)
+            {
+                builder.NoResetOnClose = noReset;
+                changes?.Add($"No Reset On Close={noReset}");
+            }
+            if (tuning.Enlist is { } enlist)
+            {
+                builder.Enlist = enlist;
+                changes?.Add($"Enlist={enlist}");
+            }
+        }
         // ITM-612：池参数遵循下方系列的"仅默认时覆盖"策略——原对象初始化器在连接串解析后
         // 无条件覆盖，连接串内嵌 "Max Pool Size=500" 被静默改写为 DbOptions 默认值。
         // Npgsql 10 实测默认值：MaxPoolSize=100 / ConnectionIdleLifetime=300 / ConnectionLifetime=3600
@@ -184,47 +248,94 @@ public sealed class PostgreSqlProvider : IDbProvider
         // 仍能识别"未设置"）。键名经 Npgsql 10.0.3 探针实测（注意规范键是 "Maximum Pool Size"，
         // 不是 "Max Pool Size"——写错会静默失效）。
         if (!HasExplicitKey(builder, "Maximum Pool Size") && builder.MaxPoolSize == 100)
+        {
             builder.MaxPoolSize = options.MaxPoolSize;
+            changes?.Add($"Maximum Pool Size={options.MaxPoolSize}");
+        }
         // C4（v5.6.0）：空闲保留下限——0 = 不覆盖（Npgsql 默认 0）。>0 时空闲修剪
         // （ConnectionIdleLifetime 到期）至少保留这么多条连接，避免稀疏流量清池后
         // 突发查询重建物理连接（远程建连实测 ~8.5 ms/条）。
         if (options.MinPoolSize > 0 && !HasExplicitKey(builder, "Minimum Pool Size") && builder.MinPoolSize == 0)
+        {
             builder.MinPoolSize = options.MinPoolSize;
+            changes?.Add($"Minimum Pool Size={options.MinPoolSize}");
+        }
         // v5.6：0 = 不覆盖（保留 Npgsql 默认 300 秒）——原默认 30 秒把驱动的空闲超时砍到 1/10，
         // 间隔超过 30 秒的首次查询须重建物理连接（跨网段实测多付 13.2 ms）。
         if (options.PoolIdleTimeoutSeconds > 0 && !HasExplicitKey(builder, "Connection Idle Lifetime")
             && builder.ConnectionIdleLifetime == 300)
         {
             builder.ConnectionIdleLifetime = options.PoolIdleTimeoutSeconds;
+            changes?.Add($"Connection Idle Lifetime={options.PoolIdleTimeoutSeconds}");
         }
         if (!HasExplicitKey(builder, "Connection Lifetime") && builder.ConnectionLifetime == 3600)
+        {
             builder.ConnectionLifetime = checked(options.PoolLifetimeMinutes * 60);
+            changes?.Add($"Connection Lifetime={options.PoolLifetimeMinutes * 60}s");
+        }
 
         // v5.0 阶段 3.1：仅当属性当前值等于 ADO.NET 默认值（且连接串未显式给出该键）时覆盖为调优推荐值。
         // Npgsql 默认值（已通过 ConnectionStringBuilder 属性默认核实）：MaxAutoPrepare=0，
         // AutoPrepareMinUsages=5，NoResetOnClose=false，ReadBufferSize/WriteBufferSize=8192，Enlist=true。
         if (!HasExplicitKey(builder, "Max Auto Prepare") && builder.MaxAutoPrepare == 0)
+        {
             builder.MaxAutoPrepare = options.PrepareCacheSize;
+            changes?.Add($"Max Auto Prepare={options.PrepareCacheSize}");
+        }
         if (!HasExplicitKey(builder, "Auto Prepare Min Usages") && builder.AutoPrepareMinUsages == 5)
+        {
             builder.AutoPrepareMinUsages = options.PrepareThreshold;
+            changes?.Add($"Auto Prepare Min Usages={options.PrepareThreshold}");
+        }
         // ITM-652(r4) 登记：NoResetOnClose=true 使归池连接跳过 DISCARD ALL——经 raw SQL
         // 的 SET/临时表/会话状态会泄漏给下一个池租客（吞吐收益的既定取舍）。需要会话
         // 状态隔离的场景请用独立连接（连接串 Max Pool Size=1）或显式 DISCARD。
         if (!HasExplicitKey(builder, "No Reset On Close") && !builder.NoResetOnClose)
+        {
             builder.NoResetOnClose = true;
+            changes?.Add("No Reset On Close=True");
+        }
         if (!HasExplicitKey(builder, "Read Buffer Size") && builder.ReadBufferSize == 8192)
+        {
             builder.ReadBufferSize = 16384;
+            changes?.Add("Read Buffer Size=16384");
+        }
         if (!HasExplicitKey(builder, "Write Buffer Size") && builder.WriteBufferSize == 8192)
+        {
             builder.WriteBufferSize = 16384;
+            changes?.Add("Write Buffer Size=16384");
+        }
         // ITM-643(r4) 登记：显式 Enlist=true 与默认 true 此前不可区分（同 ADR-G 的
         // AllowLoadLocalInfile 形态）——依赖 TransactionScope 的用户被静默脱离环境事务。
-        // PROV-001（2026-09-23）：ContainsKey 现已可区分（键集只含显式出现的键），显式
-        // Enlist=true 不再被改写。缓解措施仍适用：环境事务场景请用 BeginTransaction 显式事务。
-        if (!HasExplicitKey(builder, "Enlist") && builder.Enlist)
-            builder.Enlist = false;
+        // PROV-001（2026-09-23）：ContainsKey 现已可区分（键集只含显式出现的键）。
+        // S02（2026-12-12 全量重读审计缺陷 2）：Enlist 默认不再翻转——环境事务语义保留
+        // 驱动默认 true；需要关闭时经 ConnectionStringTuning.Enlist=false 或连接串显式键。
+        // S02：Enlist 默认不再翻转（保留驱动默认 true）——改写点已移除，
+        // 显式关闭经 ConnectionStringTuning.Enlist 或连接串键。
 
-        return builder.ConnectionString;
+        string rewritten = builder.ConnectionString;
+        LogTuningOnce(options, connectionString, changes);
+        return rewritten;
     }
+
+    /// <summary>S01：实际改写的旋钮清单打印一次（按连接串指纹去重，上限 256 与改写缓存同纪律；
+    /// 只在配置 LoggerFactory 且确有改写时发生）。</summary>
+    private static void LogTuningOnce(DbOptions options, string connectionString, List<string>? changes)
+    {
+        if (changes is not { Count: > 0 } || options.LoggerFactory is null) return;
+        ulong fingerprint = ConnectionStringFingerprint.Compute(connectionString);
+        if (TuningLogged.Count >= 256) TuningLogged.Clear();
+        if (!TuningLogged.TryAdd(fingerprint, 0)) return;
+        LogTuningApplied(
+            options.LoggerFactory.CreateLogger("PalORM.PostgreSqlProvider"),
+            string.Join("; ", changes), null);
+    }
+
+    private static readonly Action<ILogger, string, Exception?> LogTuningApplied =
+        LoggerMessage.Define<string>(LogLevel.Information, new EventId(1, "ConnectionStringTuning"),
+            "PostgreSQL connection string tuning applied: {Changes}");
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, byte> TuningLogged = new();
 
     /// <summary>连接串是否显式给出某键（PROV-001，2026-09-23）。
     /// <b>不能用</b> <c>NpgsqlConnectionStringBuilder.ContainsKey</c>——Npgsql 10.0.3 实测对
@@ -307,13 +418,21 @@ public sealed class PostgreSqlProvider : IDbProvider
     }
 
     /// <summary>尝试获取 PG 迁移锁（轮询实现，见 <see cref="SupportsMigrationLock"/>）。
-    /// <paramref name="timeout"/> 为零时单次尝试；<see cref="Timeout.InfiniteTimeSpan"/> 时无限轮询。</summary>
+    /// <paramref name="timeout"/> 为零时单次尝试；<see cref="Timeout.InfiniteTimeSpan"/> 时无限轮询。
+    /// <para><b>S07（2026-12-12 全量重读审计缺陷 7）</b>：调用方事务存在时改用事务级
+    /// <c>pg_try_advisory_xact_lock</c>——锁随事务提交/回滚自动释放，事务内迁移失败不会把
+    /// 会话级锁留在池化连接上（原实现用会话级锁，事务回滚后仍持有直到 lease 释放或连接关闭）。
+    /// 无事务时保留会话级锁（锁由 lease 释放，连接断开由服务端回收）。</para></summary>
     public static async Task<bool> TryAcquireMigrationLockAsync(
         DbConnection connection, DbTransaction? transaction,
         string lockKey, TimeSpan timeout, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        const string acquireSql = "SELECT pg_try_advisory_lock(@p0, hashtext(current_database()))";
+        // S07：事务级锁只在该事务内有效（隐式单语句事务下会立即释放），因此仅当 transaction
+        // 非 null 时才用 xact 变体；其余场景保持会话级。
+        string acquireSql = transaction is not null
+            ? "SELECT pg_try_advisory_xact_lock(@p0, hashtext(current_database()))"
+            : "SELECT pg_try_advisory_lock(@p0, hashtext(current_database()))";
         Stopwatch clock = Stopwatch.StartNew();
         while (true)
         {
@@ -620,7 +739,11 @@ public sealed class PostgreSqlProvider : IDbProvider
             return null;  // 不支持的 CLR 元素类型：调用方回退 VALUES 形态
         }
 
-        return new NpgsqlParameter(name, values) { NpgsqlDbType = NpgsqlDbType.Array | element };
+        // G02（2026-12-14，缺陷 18）：PG 的 byte 列在 DDL 上是 SMALLINT，但 CLR 元素数组
+        // 是 byte[]——Npgsql 对 byte[] 有 bytea 特判（Array|Smallint 被它覆盖），真库实测
+        // `unnest(bytea) does not exist`（42883）。线类型是 SMALLINT 就必须以 short[] 承载。
+        Array parameterValues = WidenByteElements(values) ?? values;
+        return new NpgsqlParameter(name, parameterValues) { NpgsqlDbType = NpgsqlDbType.Array | element };
     }
 
     /// <summary>创建数组参数（2026-10-02，UNNEST 形态）——<c>NpgsqlDbType.Array | element</c>。
@@ -650,8 +773,37 @@ public sealed class PostgreSqlProvider : IDbProvider
             return null;  // 不支持的 CLR 元素类型：调用方回退 IN 占位符形态
         }
 
-        var parameter = new NpgsqlParameter(name, values) { NpgsqlDbType = NpgsqlDbType.Array | element };
+        // G02：byte 元素数组按 SMALLINT 线类型承载（见 CreateTypedArrayParameter 同注）。
+        Array parameterValues = WidenByteElements(values) ?? values;
+        var parameter = new NpgsqlParameter(name, parameterValues) { NpgsqlDbType = NpgsqlDbType.Array | element };
         return parameter;
+    }
+
+    /// <summary>G02（2026-12-14，缺陷 18）：<c>byte</c> 元素数组拓宽为 <c>short</c> 元素数组。
+    /// <para><b>为什么必须拓宽</b>：PG 的 <c>byte</c> 列 DDL 是 SMALLINT（<c>byte[]</c> 列才是
+    /// BYTEA），但生成器为 <c>byte</c> 列建的运行时数组是 <c>byte[]</c>；Npgsql 对
+    /// <c>byte[]</c> 有 bytea 专用句柄，会覆盖显式设置的 <c>Array | Smallint</c>，真库实测
+    /// <c>unnest(bytea) does not exist</c>（42883，探针 2026-12-14）。线类型是 SMALLINT 时
+    /// 以 <c>short[]</c> 承载，驱动按 <c>smallint[]</c> 逐项绑定。</para>
+    /// <para>可空形态 <c>byte?[]</c> 同理拓宽为 <c>short?[]</c>（PG 数组元素本身承载 NULL）；
+    /// 其余元素类型返回 null 表示无需转换。</para></summary>
+    private static Array? WidenByteElements(Array values)
+    {
+        if (values is byte[] bytes)
+        {
+            var widened = new short[bytes.Length];
+            for (int i = 0; i < bytes.Length; i++)
+                widened[i] = bytes[i];
+            return widened;
+        }
+        if (values is byte?[] nullableBytes)
+        {
+            var widened = new short?[nullableBytes.Length];
+            for (int i = 0; i < nullableBytes.Length; i++)
+                widened[i] = nullableBytes[i];
+            return widened;
+        }
+        return null;
     }
 
     /// <summary>数组元素 CLR 类型 → 驱动的元素 <see cref="NpgsqlDbType"/>。null = 不支持数组形态。
@@ -746,8 +898,8 @@ public sealed class PostgreSqlProvider : IDbProvider
                 "The transaction must belong to the supplied connection.", nameof(transaction));
         if (entities.Count == 0) return 0;
 
-        Action<DbCommand, object, int> binder = metadata.BindInsert;
-        int columnCount = metadata.InsertColumns.Count;
+        Action<DbCommand, object, int> binder = metadata.Bindings.BindInsert;
+        int columnCount = metadata.Columns.Insert.Count;
         // v5.3：源生成器保证 binder 合法，probe 只需首次验证。
         // R50（2026-09-26）：首次并发经 Lazy<Task> 单实例化——原无锁双检让同 (Type, Dialect)
         // 的并发首触各建一次探测命令（binder 绑定 + 参数数校验 + Dispose，无 I/O）。
@@ -788,8 +940,8 @@ public sealed class PostgreSqlProvider : IDbProvider
         // local_infile=OFF 回退同一骨架）；该路径自建/接管事务，不能落在本方法随后创建的
         // bulkTransaction 生命周期里。批宽取 SqlLimits.MaxRowsPerBatch——多值语句文本随
         // 行数×列数增长，PG 的 COPY 侧 1000 行上限不适用于此形态。
-        Action<IBinaryRowSink, object>? copyWriter = metadata.CopyWriteRow;
-        Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
+        Action<IBinaryRowSink, object>? copyWriter = metadata.Bindings.CopyWriteRow;
+        Action<DbParameter[], object, int>? valuesBinder = metadata.Bindings.BindInsertValues;
         NpgsqlDbType[]? columnTypes = null;
         if (copyWriter is not null && valuesBinder is not null)
         {
@@ -994,8 +1146,7 @@ public sealed class PostgreSqlProvider : IDbProvider
             // ITM-870（r23）：服务端错误的 COMMIT 失败跳过回滚（三 Provider 与 Core 共享同一份
             // 语义——此前 PG COPY 路径无条件回滚，与同文件注释声称不符）
             if (ownsTransaction
-                && (!commitAttempted
-                    || !BulkOperationFramework.TrySkipRollbackAfterCommitFailure(thrown)))
+                && BulkOperationFramework.ShouldRollbackAfterFailure(commitAttempted, thrown))
             {
                 // D3（2026-12-03）：回滚传 CancellationToken.None（与 DataSession 事务路径的
                 // H1 修复同口径）——调用方取消触发的批失败不得让回滚自身被取消，否则服务端
@@ -1084,7 +1235,7 @@ public sealed class PostgreSqlProvider : IDbProvider
                 $"Type '{entityType.Name}' has no generated CRUD.");
         System.Threading.Interlocked.Increment(ref QuotedTargetBuildCount);
         string quotedTable = QuoteIdentifier(tableName);
-        string quotedColumns = string.Join(", ", crud.InsertColumns.Select(QuoteIdentifier));
+        string quotedColumns = string.Join(", ", crud.Columns.Insert.Select(QuoteIdentifier));
         return (
             quotedTable,
             quotedColumns,

@@ -36,6 +36,12 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
         Microsoft.Extensions.Logging.ILogger logger, Exception exception);
 
     [Microsoft.Extensions.Logging.LoggerMessage(
+        Level = Microsoft.Extensions.Logging.LogLevel.Warning,
+        Message = "PgNotificationListener: Reconnected subscriber threw an exception (swallowed; the listener keeps running).")]
+    private static partial void LogReconnectedSubscriberThrew(
+        Microsoft.Extensions.Logging.ILogger logger, Exception exception);
+
+    [Microsoft.Extensions.Logging.LoggerMessage(
         Level = Microsoft.Extensions.Logging.LogLevel.Debug,
         Message = "PgNotificationListener: run task was canceled while stopping.")]
     private static partial void LogRunTaskCanceled(
@@ -253,8 +259,16 @@ public sealed partial class PgNotificationListener : IAsyncDisposable
                     {
                         // D08（2026-12-09，P2）：重连成功信号——断线窗口内 NOTIFY 可能丢失，
                         // 业务据此做补偿对账（重连期间无其他可观察信号）。
+                        // C12（2026-12-12 缺陷 21）：回调异常不得终止监听，但也不得静默——
+                        // 与 OnError/OnNotification 同族，配置 Logger 时记录。
                         try { Reconnected?.Invoke(this, EventArgs.Empty); }
-                        catch { /* 业务回调异常不得终止监听 */ }
+                        catch (Exception callbackException)
+                        {
+                            if (Logger is { } callbackLogger)
+                            {
+                                LogReconnectedSubscriberThrew(callbackLogger, callbackException);
+                            }
+                        }
                     }
                     // ITM-567：重连成功（Open+LISTEN 全通过）即清零——此前仅收到 NOTIFY 才清零，
                     // 静默通道 + 周期性断连（LB 空闲切断）下每次成功重连仍累加计数，

@@ -8,6 +8,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// （方案 §4.2）。</para>
 /// <para><b>期望值独立性</b>：手写侧走裸 ADO 常量 SQL，不经过 From&lt;T&gt;、RowFactory 或
 /// PalORM_Runtime；PalORM 侧走完整 API 路径（含参数绑定与物化），因此本组同时覆盖 P4 与 P6。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class DualSideComparisonTests
 {
     // 手写 DDL 与被测实体生成的 DDL 同构：列名逐字一致，类型取 SQLite 亲和类型。

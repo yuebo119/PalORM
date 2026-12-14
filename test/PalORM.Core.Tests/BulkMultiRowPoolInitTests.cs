@@ -92,10 +92,10 @@ public sealed class BulkMultiRowPoolInitTests
     {
         // C2（2026-12-03）：复用数组跨批填充时，第 2 批的 null 必须覆写第 1 批残留的非空值。
         CrudMetadata meta = PalORM_Runtime.CrudMetadatas[typeof(C2NullableUnnestEntity)];
-        await Assert.That(meta.CreateUpdateColumnArrays).IsNotNull();
-        await Assert.That(meta.FillUpdateColumnArrays).IsNotNull();
-        await Assert.That(meta.CreateUpsertColumnArrays).IsNotNull();
-        await Assert.That(meta.FillUpsertColumnArrays).IsNotNull();
+        await Assert.That(meta.Bindings.CreateUpdateColumnArrays).IsNotNull();
+        await Assert.That(meta.Bindings.FillUpdateColumnArrays).IsNotNull();
+        await Assert.That(meta.Bindings.CreateUpsertColumnArrays).IsNotNull();
+        await Assert.That(meta.Bindings.FillUpsertColumnArrays).IsNotNull();
 
         var batch1 = new object[]
         {
@@ -133,9 +133,9 @@ public sealed class BulkMultiRowPoolInitTests
         };
 
         // UPDATE 复用数组验证
-        Array[] updateArrays = meta.CreateUpdateColumnArrays!(2);
-        meta.FillUpdateColumnArrays!(batch1, 0, 2, updateArrays, 0);
-        meta.FillUpdateColumnArrays!(batch2, 0, 2, updateArrays, 0);
+        Array[] updateArrays = meta.Bindings.CreateUpdateColumnArrays!(2);
+        meta.Bindings.FillUpdateColumnArrays!(batch1, 0, 2, updateArrays, 0);
+        meta.Bindings.FillUpdateColumnArrays!(batch2, 0, 2, updateArrays, 0);
 
         // UPDATE 列序：opt_int (0), opt_status (1), opt_json (2), id (3)
         int?[] updInts = (int?[])updateArrays[0];
@@ -150,9 +150,9 @@ public sealed class BulkMultiRowPoolInitTests
         await Assert.That(updJsons[1]).IsNotNull();
 
         // UPSERT 复用数组验证
-        Array[] upsertArrays = meta.CreateUpsertColumnArrays!(2);
-        meta.FillUpsertColumnArrays!(batch1, 0, 2, upsertArrays, 0);
-        meta.FillUpsertColumnArrays!(batch2, 0, 2, upsertArrays, 0);
+        Array[] upsertArrays = meta.Bindings.CreateUpsertColumnArrays!(2);
+        meta.Bindings.FillUpsertColumnArrays!(batch1, 0, 2, upsertArrays, 0);
+        meta.Bindings.FillUpsertColumnArrays!(batch2, 0, 2, upsertArrays, 0);
 
         // UPSERT 列序：id (0), opt_int (1), opt_status (2), opt_json (3)
         int?[] upsInts = (int?[])upsertArrays[1];

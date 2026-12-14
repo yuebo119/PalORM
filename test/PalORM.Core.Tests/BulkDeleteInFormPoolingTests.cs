@@ -82,6 +82,27 @@ internal sealed class BulkDeleteInFormPoolingTests
         }
     }
 
+    /// <summary>B02b（2026-12-12 缺陷 S2）：单语句批量删除不开事务——键数不超过一批时只有
+    /// 一条 DML，语句级原子性已足够，往返从 BEGIN+DML+COMMIT 三次降到 1 次。
+    /// 多批形态仍必须开事务（全有或全无），由本文件等长批用例与事务用例覆盖。</summary>
+    [Test]
+    public async Task BulkDelete_SingleBatch_SkipsTransaction()
+    {
+        await using DataSession<InFormSqliteProvider> session = await CreateSessionAsync();
+        await SeedAsync(session, 2);
+        Statements.Clear(); // 播种语句不参与形态断言
+        InFormRecordingConnection.ResetBeginTransactionCount();
+
+        long deleted = await session.BulkDeleteAsync<InFormPoolRow>(Keys(1, 2));
+
+        await Assert.That(deleted).IsEqualTo(2);
+        await Assert.That(Statements.Count).IsEqualTo(1)
+            .Because("单批删除只发一条 DML");
+        await Assert.That(InFormRecordingConnection.BeginTransactionCount).IsEqualTo(0)
+            .Because("单语句本身原子，不应有 BEGIN/COMMIT 往返");
+        await Assert.That((await session.GetAllAsync<InFormPoolRow>()).Count).IsEqualTo(0);
+    }
+
     /// <summary>后续满批零参数创建锁定（C3 延伸，2026-10-11 EPSL 审计 A 批）：
     /// ConvertDeleteKey 非空（单键 + 新生成器）时，第 2 个等长批起键值经委托直写参数
     /// <c>Value</c>，不再经 scratch 载体每键新建参数。判据 = 批 1 与批 2 执行点之间
@@ -248,6 +269,13 @@ internal sealed class InFormRecordingConnection(string connectionString) : DbCon
 {
     private readonly SqliteConnection _inner = new(connectionString);
 
+    /// <summary>B02b：显式事务开启次数（组内串行使用，静态计数与其它采集钩子同形态）。</summary>
+    private static int _beginTransactionCount;
+
+    internal static int BeginTransactionCount => _beginTransactionCount;
+
+    internal static void ResetBeginTransactionCount() => _beginTransactionCount = 0;
+
     [System.Diagnostics.CodeAnalysis.AllowNull]
     public override string ConnectionString
     {
@@ -271,8 +299,13 @@ internal sealed class InFormRecordingConnection(string connectionString) : DbCon
 
     public override void ChangeDatabase(string databaseName) => _inner.ChangeDatabase(databaseName);
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("CodeQuality", "S2696",
+        Justification = "B02b 事务开启计数：测试夹具静态采集，组内串行使用，与既有静态钩子同形态")]
     protected override DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel)
-        => _inner.BeginTransaction(isolationLevel);
+    {
+        _beginTransactionCount++;
+        return _inner.BeginTransaction(isolationLevel);
+    }
 
     protected override DbCommand CreateDbCommand() => new InFormRecordingCommand(_inner.CreateCommand());
 

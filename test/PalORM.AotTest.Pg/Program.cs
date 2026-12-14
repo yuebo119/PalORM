@@ -168,6 +168,7 @@ internal static class Program
             // 原生实跑（生成物新增 AOT 面：泛型 new T[]、委托、类型表）。
             await VerifyUnnestArrayFormsAsync(db).ConfigureAwait(false);
 
+            await VerifySaveGetByKeyManyPipelineRetryAsync(db).ConfigureAwait(false);
             await VerifyPessimisticLocksAsync(db).ConfigureAwait(false);
             }
             finally
@@ -180,6 +181,37 @@ internal static class Program
         }
 
         Console.WriteLine("PalORM AOT PG verification PASSED");
+    }
+
+    /// <summary>T05（2026-12-12 测试盲区 5）：四个此前零调用的 AOT 入口
+    /// （SaveAsync / GetByKeyManyAsync / CreatePipeline / WithTransactionRetry）在原生 PG
+    /// 二进制里各执行一次。</summary>
+    private static async Task VerifySaveGetByKeyManyPipelineRetryAsync(
+        DataSession<PostgreSqlProvider> db)
+    {
+        AotPgBulkEntity saved = await db.SaveAsync(new AotPgBulkEntity
+        {
+            Id = "aot-save", Name = "aot-save"
+        }).ConfigureAwait(false);
+        if (saved.Id != "aot-save")
+            throw new InvalidOperationException("PostgreSQL AOT SaveAsync failed");
+
+        List<AotPgBulkEntity> many = await db.GetByKeyManyAsync<AotPgBulkEntity>(["aot-save"])
+            .ConfigureAwait(false);
+        if (many.Count != 1)
+            throw new InvalidOperationException("PostgreSQL AOT GetByKeyManyAsync failed");
+
+        using QueryPipeline<PostgreSqlProvider> pipeline = db.CreatePipeline();
+        _ = pipeline.Query(db.From<AotPgBulkEntity>());
+        await pipeline.ExecuteAsync().ConfigureAwait(false);
+
+        await db.WithTransactionRetry(async token =>
+        {
+            _ = await db.InsertAsync(new AotPgBulkEntity
+            {
+                Id = "aot-retry", Name = "aot-retry"
+            }, token).ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
     /// <summary>UNNEST 阶段 B（2026-10-02）：批量 UPDATE / Merge 的数组形态在 NativeAOT 下的

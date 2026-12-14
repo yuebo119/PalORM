@@ -117,12 +117,12 @@ public sealed class ResilienceTests
     {
         // 会话级熔断器的失败计数随会话销毁：一请求一会话时阈值 5 几乎不可达，熔断器形同虚设。
         // 进程级按 (Provider, 连接串, 阈值, 冷却) 共享——第二个执行器（等价于新会话）必须看到已开闸。
+        // S10（2026-12-12 缺陷 11）：不设 Scope——**默认即 Process**（原实现需显式设置）。
         var opts = new DbOptions
         {
             ConnectionString = $"scope-process-{Guid.NewGuid():N}",
             MaxRetries = 0,
             CircuitBreakerThreshold = 2,
-            CircuitBreakerScope = CircuitBreakerScope.Process
         };
         var first = new ResilienceExecutor(opts, static _ => true, typeof(ResilienceTests));
         var second = new ResilienceExecutor(opts, static _ => true, typeof(ResilienceTests));
@@ -140,12 +140,13 @@ public sealed class ResilienceTests
     [Test]
     public async Task CircuitBreakerScope_Session_DoesNotShareAcrossExecutors()
     {
-        // 默认作用域保持历史行为：每个执行器独立计数，互不影响
+        // S10 起默认作用域为 Process；会话级保留为**显式选择**——每执行器独立计数。
         var opts = new DbOptions
         {
             ConnectionString = $"scope-session-{Guid.NewGuid():N}",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 2
+            CircuitBreakerThreshold = 2,
+            CircuitBreakerScope = CircuitBreakerScope.Session,
         };
         var first = new ResilienceExecutor(opts, static _ => true, typeof(ResilienceTests));
         var second = new ResilienceExecutor(opts, static _ => true, typeof(ResilienceTests));

@@ -28,11 +28,11 @@ public sealed class InsertNoReturningTests
     public async Task InsertNoReturningFlag_MatchesConservativeConditions()
     {
         // 显式主键 + 纯可插入列 → true（PL-3 形态）
-        await Assert.That(PalORM_Runtime.CrudMetadatas[typeof(ReuseManual)].InsertNoReturning).IsTrue();
+        await Assert.That(PalORM_Runtime.CrudMetadatas[typeof(ReuseManual)].Bindings.InsertNoReturning).IsTrue();
         // 自增主键 → 需回填 ID → false
-        await Assert.That(PalORM_Runtime.CrudMetadatas[typeof(ReuseAuto)].InsertNoReturning).IsFalse();
+        await Assert.That(PalORM_Runtime.CrudMetadatas[typeof(ReuseAuto)].Bindings.InsertNoReturning).IsFalse();
         // [IgnoreOnInsert] DB 默认值列 → 行值由 DB 决定 → false
-        await Assert.That(PalORM_Runtime.CrudMetadatas[typeof(ReuseReturning)].InsertNoReturning).IsFalse();
+        await Assert.That(PalORM_Runtime.CrudMetadatas[typeof(ReuseReturning)].Bindings.InsertNoReturning).IsFalse();
     }
 
     // ─── ② 生成 SQL 形态 ────────────────────────────

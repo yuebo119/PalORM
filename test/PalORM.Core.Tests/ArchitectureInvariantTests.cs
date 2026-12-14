@@ -143,9 +143,13 @@ public sealed class ArchitectureInvariantTests
             ])
             .ToHashSet(StringComparer.Ordinal);
 
+        // Q01c（2026-12-12）：正则限定行首 4 空格——守卫对象是 DataSession 的**顶层**公共入口；
+        // 嵌套私有 struct 的 public static 接口实现（如 IReaderMaterializer.MaterializeAsync）是
+        // static abstract 契约要求，缩进 8 空格且不是对外入口，原无缩进限定的正则会把它误报为
+        // 未登记公共入口。
         var unregistered = Regex.Matches(
                 source,
-                @"public\s+(?:static\s+)?(?:async\s+)?(?:ValueTask|Task|IAsyncEnumerable)[^\n(]*?\s(\w+)(?:<[^>(]+>)?\s*\(",
+                @"^    public\s+(?:static\s+)?(?:async\s+)?(?:ValueTask|Task|IAsyncEnumerable)[^\n(]*?\s(\w+)(?:<[^>(]+>)?\s*\(",
                 RegexOptions.Multiline)
             .Select(static match => match.Groups[1].Value)
             .Distinct(StringComparer.Ordinal)

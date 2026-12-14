@@ -9,6 +9,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// 绕开 PalORM 的默认值填充与计算列排除，因此测的是数据库侧的真实约束。</para>
 /// <para>只在 SQLite 上做：三方言的 DDL 形态已由 <c>TriDialect*</c> 的建表与批量写入覆盖，
 /// 这里补的是"约束语义"这一层。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class DdlSemanticsTests
 {
     private static async ValueTask<(SharedSqliteDb Shared, DataSession<SqliteProvider> Db, DbConnection Raw)>

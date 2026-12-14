@@ -17,7 +17,9 @@ internal sealed record TableModel(
     bool IsTenantAware,
     EquatableArray<ColumnModel> Columns,
     EquatableArray<IndexModel> Indexes,
-    EquatableArray<ForeignKeyModel> ForeignKeys)
+    EquatableArray<ForeignKeyModel> ForeignKeys,
+    string? SoftDeleteColumnName = null,
+    string? TenantColumnName = null)
 {
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -349,7 +351,17 @@ internal sealed record TableModel(
             tableName, isSoftDelete, isTenantAware,
             new EquatableArray<ColumnModel>(columns.ToArray()),
             new EquatableArray<IndexModel>(indexes.ToArray()),
-            new EquatableArray<ForeignKeyModel>(foreignKeys.ToArray())));
+            new EquatableArray<ForeignKeyModel>(foreignKeys.ToArray()),
+            // G04（2026-12-14）：软删/租户列名进入模型——运行时据此构造过滤与软删 SQL，
+            // 不再硬编码 "deleted_at"/"tenant_id"（列名契约仍由 PALORM014/018 保证存在）。
+            SoftDeleteColumnName: isSoftDelete
+                ? columns.FirstOrDefault(static c =>
+                    string.Equals(c.ColumnName, "deleted_at", StringComparison.OrdinalIgnoreCase))?.ColumnName
+                  ?? "deleted_at"
+                : null,
+            TenantColumnName: isTenantAware
+                ? columns.FirstOrDefault(static c => c.IsTenantColumn)?.ColumnName ?? "tenant_id"
+                : null));
     }
 
     /// <summary>H26（2026-12-03）：通过 FindImplementationForInterfaceMember 精确检查转换器是否以

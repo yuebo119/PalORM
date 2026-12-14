@@ -299,7 +299,7 @@ internal sealed class BulkDeleteArrayFormTests
         PalORM_Runtime.RuntimeRegistryState state = PalORM_Runtime.CurrentState;
         CrudMetadata metadata = state._crudMetadatas[typeof(ArrayFormRow)];
         Action<DbCommand, object> bindDelete = state._bindDelete[typeof(ArrayFormRow)];
-        Func<IReadOnlyList<object>, int, int, Array?> builder = metadata.BuildDeleteKeyArray
+        Func<IReadOnlyList<object>, int, int, Array?> builder = metadata.Bindings.BuildDeleteKeyArray
             ?? throw new InvalidOperationException("数组构造器缺失（单列主键应当发射）。");
 
         Array built = builder(keys, 0, keys.Length)

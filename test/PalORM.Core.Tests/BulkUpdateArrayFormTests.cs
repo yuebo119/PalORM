@@ -326,11 +326,11 @@ internal sealed class BulkUpdateArrayFormTests
         foreach (Type entityType in new[] { typeof(UnnestRow), typeof(ConcurrencyRow) })
         {
             CrudMetadata metadata = state._crudMetadatas[entityType];
-            IReadOnlyList<Type> elementTypes = metadata.UpdateColumnArrayElementTypes
+            IReadOnlyList<Type> elementTypes = metadata.Bindings.UpdateColumnArrayElementTypes
                 ?? throw new InvalidOperationException($"'{entityType.Name}' 缺数组元素类型表。");
             await Assert.That(elementTypes.Count)
-                .IsEqualTo(metadata.UpdateColumns.Count + 1)
-                .Because($"{entityType.Name}：数组列序应为 SET 列（{metadata.UpdateColumns.Count}）+ 主键 1");
+                .IsEqualTo(metadata.Columns.Update.Count + 1)
+                .Because($"{entityType.Name}：数组列序应为 SET 列（{metadata.Columns.Update.Count}）+ 主键 1");
         }
     }
 

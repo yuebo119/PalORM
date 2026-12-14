@@ -153,10 +153,10 @@ public sealed class FirstSinglePipelineAndSharedNodeTests
         }
     }
 
-    // ─── G3：共享默认过滤链头的副本隔离 ────────────────────────────────────────
+    // ─── G3/J01：默认过滤构建态字段的副本隔离（2026-12-12 起共享链头改为构建态字段） ───
 
     [Test]
-    public async Task SharedSoftDeleteNode_BuildersFromSameSessionDivergeIndependently()
+    public async Task DefaultFilterState_BuildersFromSameSessionDivergeIndependently()
     {
         (DataSession<SqliteProvider> session, RecordingInterceptor _) = await CreateAsync();
         await using (session)
@@ -166,7 +166,7 @@ public sealed class FirstSinglePipelineAndSharedNodeTests
             await session.ExecuteAsync(
                 $"INSERT INTO fs_probe (id, name, deleted_at) VALUES ({2}, {"dead"}, {"2026-01-01"})");
 
-            // 先建带条件的 builder（共享软删链头 + 用户条件），再建裸 builder——
+            // 先建带条件的 builder（默认过滤构建态字段 + 用户条件），再建裸 builder——
             // 两者先后构建，后建的裸链不得被先建的条件污染，反之亦然
             var conditioned = session.From<FsProbe>().Where($"name = {"live"}");
             var bare = session.From<FsProbe>();

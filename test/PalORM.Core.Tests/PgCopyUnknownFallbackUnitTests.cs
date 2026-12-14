@@ -15,11 +15,11 @@ internal sealed class PgCopyUnknownFallbackUnitTests
     public async Task CharNullable_FirstRowNull_SamplesUnknownNpgsqlDbType()
     {
         CrudMetadata metadata = PalORM_Runtime.CrudMetadatas[typeof(CharNullableCopyProbe)];
-        await Assert.That(metadata.CopyWriteRow).IsNotNull();   // 定型 COPY 行写入器支持 char
-        await Assert.That(metadata.BindInsertValues).IsNotNull();
+        await Assert.That(metadata.Bindings.CopyWriteRow).IsNotNull();   // 定型 COPY 行写入器支持 char
+        await Assert.That(metadata.Bindings.BindInsertValues).IsNotNull();
 
         using var command = new NpgsqlCommand();
-        metadata.BindInsert(command, new CharNullableCopyProbe { Id = 1, N = null }, 0);
+        metadata.Bindings.BindInsert(command, new CharNullableCopyProbe { Id = 1, N = null }, 0);
 
         NpgsqlParameter parameter = command.Parameters[1];
         await Assert.That(parameter.NpgsqlDbType).IsEqualTo(NpgsqlDbType.Unknown);

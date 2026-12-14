@@ -6,6 +6,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <para>状态取可观察事实的组合，事件取公开 API 调用。80 格（10 状态 × 8 事件）每格要么指向一个
 /// 已实现的断言方法，要么写明不适用的理由；<see cref="TransitionTable_IsFullyClassified"/> 用反射
 /// 核对断言方法真实存在，因此"有断言或显式不适用"是机械可查的。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class StateTransitionTests
 {
     internal sealed record Cell(string State, string Event, string? Assertion, string? NotApplicable);

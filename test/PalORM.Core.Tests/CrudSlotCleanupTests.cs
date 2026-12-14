@@ -6,7 +6,10 @@ namespace PalORM.Core.Tests;
 /// Upsert 晋升路径原实现误清 Update 槽、Update 路径误清 Upsert 槽（槽位互换）：
 /// 被误清槽的健康命令被无谓丢弃，而本槽的坏命令反而留在槽位。
 /// 直接触发该 catch 需要"槽内淘汰命令 Dispose 抛异常"的驱动级故障注入；此处用方法体
-/// 文本对账锁定（同 PoolResetCompletenessTests 的源码对账先例）：回归互换即红。</summary>
+/// 文本对账锁定（同 PoolResetCompletenessTests 的源码对账先例）：回归互换即红。
+/// <para>B05（2026-12-12）：六处同构晋升尾部合并为 <c>PromoteReusableCrudCommand</c>，
+/// 公共体只清注入的 <c>context.Slot</c>；本用例改为对账「各入口只传自己的槽 + 公共体
+/// 不含具体槽名」，防止传参互换造成同款回归。</para></summary>
 public sealed class CrudSlotCleanupTests
 {
     [Test]
@@ -18,18 +21,27 @@ public sealed class CrudSlotCleanupTests
         string upsertBody = ExtractMethodBody(source, "TryAcquireUpsertCommand");
         string updateBody = ExtractMethodBody(source, "TryAcquireUpdateCommand");
 
+        string promoteBody = ExtractMethodBody(source, "PromoteReusableCrudCommand");
+
         await Assert.That(upsertBody.Length).IsGreaterThan(0);
         await Assert.That(updateBody.Length).IsGreaterThan(0);
+        await Assert.That(promoteBody.Length).IsGreaterThan(0);
 
-        await Assert.That(upsertBody.Contains("_reusableUpsert.Clear()", StringComparison.Ordinal))
-            .IsTrue().Because("Upsert 晋升路径的淘汰失败只清 Upsert 槽");
-        await Assert.That(upsertBody.Contains("_reusableUpdate.Clear()", StringComparison.Ordinal))
-            .IsFalse().Because("不得误清 Update 槽（槽位互换即 P1-05）");
+        // 公共晋升体只清注入的槽；不得硬编码任何具体槽（槽位互换的防线）
+        await Assert.That(promoteBody.Contains("context.Slot.Clear()", StringComparison.Ordinal))
+            .IsTrue().Because("淘汰失败清的是本入口传入的槽");
+        await Assert.That(promoteBody.Contains("_reusableUpsert", StringComparison.Ordinal)
+                || promoteBody.Contains("_reusableUpdate", StringComparison.Ordinal))
+            .IsFalse().Because("公共晋升体不得硬编码具体槽");
 
-        await Assert.That(updateBody.Contains("_reusableUpdate.Clear()", StringComparison.Ordinal))
-            .IsTrue().Because("Update 晋升路径的淘汰失败只清 Update 槽");
-        await Assert.That(updateBody.Contains("_reusableUpsert.Clear()", StringComparison.Ordinal))
-            .IsFalse().Because("不得误清 Upsert 槽（槽位互换即 P1-05）");
+        // 各入口只把自己的槽传进晋升上下文
+        await Assert.That(upsertBody.Contains("_reusableUpsert", StringComparison.Ordinal)).IsTrue();
+        await Assert.That(upsertBody.Contains("_reusableUpdate", StringComparison.Ordinal))
+            .IsFalse().Because("不得误传 Update 槽（槽位互换即 P1-05）");
+
+        await Assert.That(updateBody.Contains("_reusableUpdate", StringComparison.Ordinal)).IsTrue();
+        await Assert.That(updateBody.Contains("_reusableUpsert", StringComparison.Ordinal))
+            .IsFalse().Because("不得误传 Upsert 槽（槽位互换即 P1-05）");
     }
 
     /// <summary>从源码文本截出方法体（大括号配平；签名匹配"访问修饰符 … 方法名("）。</summary>

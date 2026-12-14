@@ -46,7 +46,9 @@ public sealed class ConnectionStringOverrideTests
         await Assert.That(round.AutoPrepareMinUsages).IsEqualTo(2);
         await Assert.That(round.NoResetOnClose).IsTrue();
         await Assert.That(round.ReadBufferSize).IsEqualTo(16384);
-        await Assert.That(round.Enlist).IsFalse();
+        // S02：Enlist 保持驱动默认而非被 PalORM 改写（Npgsql 默认 true；对驱动基线断言，
+        // 不硬编码 false——CI 连接串不含该键，硬编码值只在本地含 Enlist=false 时成立）
+        await Assert.That(round.Enlist).IsEqualTo(new Npgsql.NpgsqlConnectionStringBuilder().Enlist);
     }
 
     [Test]
@@ -87,7 +89,8 @@ public sealed class MySqlConnectionStringOverrideTests
         await using var conn = MySqlProvider.CreateConnection(BaseCs(), new DbOptions { ConnectionString = BaseCs() });
         var round = new MySqlConnectionStringBuilder(conn.ConnectionString);
 
-        await Assert.That(round.AutoEnlist).IsFalse();
+        // S02：AutoEnlist 保持驱动默认（MySqlConnector 默认 true），断言对驱动基线而非硬编码
+        await Assert.That(round.AutoEnlist).IsEqualTo(new MySqlConnector.MySqlConnectionStringBuilder().AutoEnlist);
         await Assert.That(round.ConnectionReset).IsFalse();
         await Assert.That(round.CancellationTimeout).IsEqualTo(5);
         await Assert.That(round.ServerRedirectionMode).IsEqualTo(MySqlServerRedirectionMode.Preferred);

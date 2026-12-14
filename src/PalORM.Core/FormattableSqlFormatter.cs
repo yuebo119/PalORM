@@ -40,7 +40,27 @@ internal static class FormattableSqlFormatter
     internal const byte ClauseModeHavingAnd = 5;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode), string> ShapeCache = new();
+        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode),
+        FormattableEntry> ShapeCache = new();
+
+    /// <summary>Q05（2026-12-12 全量重读审计缺陷 Q6）：缓存条目携带访问时间戳——近似 LRU
+    /// 淘汰依据（命中路径一次 Volatile 写，无锁无分配）。</summary>
+    private sealed class FormattableEntry(string value)
+    {
+        internal string Value { get; } = value;
+
+        private long _lastAccessTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        internal long LastAccessTicks => System.Threading.Volatile.Read(ref _lastAccessTicks);
+
+        internal void Touch()
+        {
+            // 单调递增（与 SqlShapeCache 同口径）：同一 tick 内的访问必须严格区分先后。
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long previous = System.Threading.Volatile.Read(ref _lastAccessTicks);
+            System.Threading.Volatile.Write(ref _lastAccessTicks, now > previous ? now : previous + 1);
+        }
+    }
 
     /// <summary>PT-4（2026-12-03）：容量近似计数——替代每次未命中调用的 <c>ShapeCache.Count</c>
     /// （ConcurrentDictionary 的全分段锁扫描）。满员拒写替代整体清空：清空会让临界状态下
@@ -78,18 +98,53 @@ internal static class FormattableSqlFormatter
         string format, int baseIndex, int argumentCount, SqlDialect dialect, byte clauseMode)
     {
         var key = (format, baseIndex, argumentCount, dialect, clauseMode);
-        if (ShapeCache.TryGetValue(key, out string? cached)) return cached;
-        string built = BuildClauseValue(key);
-        if (System.Threading.Volatile.Read(ref _shapeCacheCount) >= MaxEntries)
+        if (ShapeCache.TryGetValue(key, out FormattableEntry? cached))
         {
-            // S04（2026-12-10）：满员拒写计数——新形状逐次重建，既有条目继续命中
+            cached.Touch();   // Q05：记录访问时间（LRU 淘汰依据）
+            return cached.Value;
+        }
+        string built = BuildClauseValue(key);
+        // Q05：满员先按近似 LRU 淘汰最久未访问条目；并发窗口下目标可能被同时移除，
+        // 重试一次再决定拒写。
+        if (System.Threading.Volatile.Read(ref _shapeCacheCount) >= MaxEntries
+            && !TryEvictOne() && !TryEvictOne())
+        {
             System.Threading.Interlocked.Increment(ref _rejections);
             _rejectionCounter.Add(1);
             return built;
         }
-        if (ShapeCache.TryAdd(key, built))
+        if (ShapeCache.TryAdd(key, new FormattableEntry(built)))
             System.Threading.Interlocked.Increment(ref _shapeCacheCount);
         return built;
+    }
+
+    /// <summary>Q05：近似 LRU 淘汰——扫描全部条目找访问时间最小者并按 (键, 值) CAS 移除。
+    /// 只在满员且未命中的写入路径调用（≤ MaxEntries 一次扫描），命中路径只有一次 Volatile 写。</summary>
+    private static bool TryEvictOne()
+    {
+        (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode) oldestKey = default;
+        FormattableEntry? oldest = null;
+        long oldestTicks = long.MaxValue;
+        foreach (System.Collections.Generic.KeyValuePair<
+            (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode),
+            FormattableEntry> pair in ShapeCache)
+        {
+            long ticks = pair.Value.LastAccessTicks;
+            if (ticks >= oldestTicks) continue;
+            oldestTicks = ticks;
+            oldest = pair.Value;
+            oldestKey = pair.Key;
+        }
+        if (oldest is null) return false;
+        // (键, 值) 形态的 TryRemove 是 CAS 语义：并发替换为新条目时不移除。
+        if (!ShapeCache.TryRemove(
+            new System.Collections.Generic.KeyValuePair<
+                (string, int, int, SqlDialect, byte), FormattableEntry>(oldestKey, oldest)))
+        {
+            return false;
+        }
+        System.Threading.Interlocked.Decrement(ref _shapeCacheCount);
+        return true;
     }
 
     /// <summary>PT-4：格式化与子句模式包装的纯函数体（缓存未命中与满员拒写路径共用）。</summary>
@@ -139,6 +194,25 @@ internal static class FormattableSqlFormatter
         return ")";
     }
 
+    /// <summary>Q03：SQL 片段控制字符守卫（Raw/UnsafeWindowOver/格式串入口共用的单点实现）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3267:LoopsShouldBeSimplifiedWithLinq",
+        Justification = "格式化入口热路径：LINQ Any 每次分配委托+迭代器；手写循环零分配（同 QueryBuilder.ThrowIfContainsControlChar 口径）。")]
+    private static void ThrowIfForbiddenControlChar(string fragment)
+    {
+        foreach (char ch in fragment)
+        {
+            if (!IdentifierSafety.IsForbiddenSqlFragmentChar(ch))
+            {
+                continue;
+            }
+            throw new ArgumentException(
+                $"SQL fragment contains forbidden control character U+{(int)ch:X4}: NUL, C0 (except tab/line-feed/"
+                + "carriage-return), DEL and C1 can truncate or re-delimit the statement at the driver or server "
+                + "C layer; remove the character (line breaks are allowed).", nameof(fragment));
+        }
+    }
+
     /// <summary>便捷重载——委托给纯字符串签名版本（保持既有调用点与契约测试不变）。</summary>
     internal static string Format(FormattableString sql, int baseIndex = 0, SqlDialect dialect = SqlDialect.Sqlite)
         => Format(sql.Format, baseIndex, sql.ArgumentCount, dialect);
@@ -160,6 +234,12 @@ internal static class FormattableSqlFormatter
         ArgumentNullException.ThrowIfNull(format);
         ArgumentOutOfRangeException.ThrowIfNegative(baseIndex);
         ArgumentOutOfRangeException.ThrowIfNegative(argumentCount);
+
+        // Q03（2026-12-12 缺陷 4）：SQL 片段的控制字符防线统一在格式化入口执行——覆盖
+        // Where/OrWhere/Having/With/AddJoin 的格式串（Raw/UnsafeWindowOver 在各自入口用同一
+        // 谓词）。放行换行/回车/制表（合法 SQL 空白，多行片段）；拒绝 NUL、其余 C0、DEL 与
+        // C1（驱动 C 层截断/定界向量，NUL 截断 ITM-584 已实测）。
+        ThrowIfForbiddenControlChar(format);
 
         // v4.1：删除丢弃的 CompositeFormat.Parse（纯浪费），改用 ValueStringBuilder（栈分配 + ArrayPool 兜底）
         var sb = new ValueStringBuilder(stackalloc char[256]);

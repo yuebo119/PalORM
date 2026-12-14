@@ -54,6 +54,7 @@ public sealed record DbOptions
         UseSynchronousRowRead = original.UseSynchronousRowRead;
         PrepareCacheSize = original.PrepareCacheSize;
         PrepareThreshold = original.PrepareThreshold;
+        ConnectionStringTuning = original.ConnectionStringTuning;
         QueryCache = original.QueryCache;
         SessionSetupSql = original.SessionSetupSql;
         ReadSessionSetupSql = original.ReadSessionSetupSql;
@@ -158,15 +159,17 @@ public sealed record DbOptions
     /// <summary>断路器：熔断后恢复等待时间（默认 30 秒）。</summary>
     public TimeSpan CircuitBreakerResetAfter { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>熔断器作用域（默认 <see cref="CircuitBreakerScope.Session"/>）。
-    /// <para><b>为什么需要选择</b>：会话级熔断器的失败计数随会话销毁——"一个请求一个会话"的
+    /// <summary>熔断器作用域（默认 <see cref="CircuitBreakerScope.Process"/>，S10 起；
+    /// 会话级仍可显式选择）。
+    /// <para><b>为什么默认进程级</b>：会话级熔断器的失败计数随会话销毁——"一个请求一个会话"的
     /// 推荐用法下默认阈值 5 几乎不可能达到，数据库真挂时每个请求各自重试再失败，熔断器形同虚设。
-    /// <see cref="CircuitBreakerScope.Process"/> 让同一 (Provider, 连接串) 的失败跨会话累计。</para>
+    /// <see cref="CircuitBreakerScope.Process"/> 让同一 (Provider, 连接串) 的失败跨会话累计。
+    /// 原实现默认会话级（S10，2026-12-12 全量重读审计缺陷 11 的默认面）。</para>
     /// <para>进程级的键含阈值与冷却时间——不同配置视为不同熔断器，避免 WithCircuitBreaker
     /// 改配置后仍复用旧阈值。代价：同一连接串上的所有会话共享开闸状态，多库/多租户部署请用
-    /// 独立连接串或保持会话级。</para>
+    /// 独立连接串，或显式选择 <see cref="CircuitBreakerScope.Session"/>。</para>
     /// <para>RES-002（2026-09-23）。</para></summary>
-    public CircuitBreakerScope CircuitBreakerScope { get; init; } = CircuitBreakerScope.Session;
+    public CircuitBreakerScope CircuitBreakerScope { get; init; } = CircuitBreakerScope.Process;
 
     /// <summary>查询拦截器列表（7.2.0 起随 <see cref="IQueryInterceptor"/> 标 Obsolete，v9 删除）。
     /// <para>迁移：改用 <see cref="CommandInterceptors"/>（覆盖全部执行路径）。</para></summary>
@@ -260,6 +263,15 @@ public sealed record DbOptions
     /// 映射到 Npgsql 的 <c>Auto Prepare Min Usages</c>；连接串显式给出时不覆盖。
     /// 其余方言忽略本项。</summary>
     public int PrepareThreshold { get; init; } = 2;
+
+    /// <summary>S01（2026-12-12 全量重读审计缺陷 2/17）：连接串调优旋钮的显式清单。
+    /// <para><b>三态语义</b>：属性为 <c>null</c> 时按 PalORM 推荐策略改写（仅当连接串未显式
+    /// 给出该键且驱动仍是默认值）；非 <c>null</c> 时为用户显式值（直接写入改写结果，
+    /// 覆盖连接串内嵌值与推荐策略）。<c>ConnectionStringTuning</c> 本身为 null 时，
+    /// 沿用 <see cref="MaxPoolSize"/> 等既有字段与推荐策略（行为与旧版本逐位一致）。</para>
+    /// <para>实际生效的改写项在首次建连时经 <see cref="LoggerFactory"/> 打印一次
+    /// （Information 级，按连接串指纹去重）。</para></summary>
+    public ConnectionStringTuning? ConnectionStringTuning { get; init; }
 
     /// <summary>查询缓存实现（ADR-C）。未设置时使用进程级共享的有界默认缓存（1024 条）。
     /// 注入独立实例可实现会话/租户级缓存隔离；实现需线程安全。</summary>
@@ -504,4 +516,55 @@ public enum CircuitBreakerScope
     /// <summary>按 (Provider, 连接串, 阈值, 冷却) 进程级共享。适用于短生命周期会话
     /// （每请求一个）——否则熔断器不会触发。</summary>
     Process
+}
+
+/// <summary>S01（2026-12-12 全量重读审计缺陷 2）：连接串调优旋钮的显式清单，覆盖两个 Provider
+/// 改写函数涉及的全部旋钮（池参数 4、预编译 2、缓冲 1、取消 1、环境事务/复位/本地文件 5、
+/// 服务端重定向 1 = 14 项）。
+/// <para><b>三态语义</b>：属性为 <c>null</c> = 按推荐策略改写（连接串未显式给出该键且驱动
+/// 仍为默认值时）；非 <c>null</c> = 用户显式值（写入改写结果，覆盖连接串内嵌值）。
+/// 方言不相干的旋钮在另一方言上被忽略。</para></summary>
+public sealed class ConnectionStringTuning
+{
+    /// <summary>连接池上限（映射 MySQL Maximum Pool Size / PG Maximum Pool Size）。</summary>
+    public int? MaxPoolSize { get; init; }
+
+    /// <summary>连接池空闲保留下限（映射 Minimum Pool Size）。</summary>
+    public int? MinPoolSize { get; init; }
+
+    /// <summary>池空闲超时秒数（映射 MySQL Connection Idle Timeout / PG Connection Idle Lifetime）。</summary>
+    public int? PoolIdleTimeoutSeconds { get; init; }
+
+    /// <summary>池连接寿命（分钟，映射 Connection Lifetime）。</summary>
+    public int? PoolLifetimeMinutes { get; init; }
+
+    /// <summary>PG 自动预编译缓存容量（映射 Max Auto Prepare）。</summary>
+    public int? PrepareCacheSize { get; init; }
+
+    /// <summary>PG 自动预编译使用次数门槛（映射 Auto Prepare Min Usages）。</summary>
+    public int? PrepareThreshold { get; init; }
+
+    /// <summary>PG 读写缓冲字节数（映射 Read Buffer Size / Write Buffer Size，两键同值）。</summary>
+    public int? BufferSize { get; init; }
+
+    /// <summary>MySQL 命令取消超时秒数（映射 Cancellation Timeout）。</summary>
+    public int? CancellationTimeoutSeconds { get; init; }
+
+    /// <summary>MySQL 环境事务是否自动登记（映射 Auto Enlist）。</summary>
+    public bool? AutoEnlist { get; init; }
+
+    /// <summary>MySQL 归池连接是否由驱动复位（映射 Connection Reset；PalORM 另有会话级复位策略）。</summary>
+    public bool? ConnectionReset { get; init; }
+
+    /// <summary>MySQL 是否允许 LOAD DATA LOCAL INFILE（映射 Allow Load Local Infile）。</summary>
+    public bool? AllowLoadLocalInfile { get; init; }
+
+    /// <summary>PG 归池连接是否跳过 DISCARD ALL（映射 No Reset On Close）。</summary>
+    public bool? NoResetOnClose { get; init; }
+
+    /// <summary>PG 环境事务是否自动登记（映射 Enlist）。</summary>
+    public bool? Enlist { get; init; }
+
+    /// <summary>MySQL 服务端重定向是否偏好（映射 Server Redirection Mode）。</summary>
+    public bool? ServerRedirectionPreferred { get; init; }
 }

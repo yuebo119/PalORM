@@ -3,6 +3,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <summary>规范化比较器的反例测试（方案 §4.7）。
 /// <para>每条放宽规则都必须有一个"保持报红"的反例：反例不红说明规则过宽，会把真缺陷洗成相等。
 /// 这是 L0 元判据的一部分，改比较器必须同步改这里。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class ConformanceRowComparerTests
 {
     private static Dictionary<string, object?> Row(params (string Key, object? Value)[] cells)

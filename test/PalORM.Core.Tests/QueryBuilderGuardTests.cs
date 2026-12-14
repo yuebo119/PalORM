@@ -47,11 +47,14 @@ internal sealed class QueryBuilderGuardTests
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
         QueryBuilder<GuardProbeEntity> builder = session.From<GuardProbeEntity>();
 
-        // 修复前：NUL 与换行直接拼进 SQL 文本（三入口防线不一致——Raw 有 Tag 有，本入口没有）
+        // 修复前：NUL 与非空白 C0 直接拼进 SQL 文本（三入口防线不一致——Raw 有 Tag 有，本入口没有）
         await Assert.That(() => builder.UnsafeWindowOver("ROW_NUMBER()", "PARTITION BY \0x ORDER BY id"))
             .Throws<ArgumentException>();
-        await Assert.That(() => builder.UnsafeWindowOver("ROW_NUMBER()\n", "PARTITION BY parent_id"))
+        await Assert.That(() => builder.UnsafeWindowOver("ROW_NUMBER()\x01", "PARTITION BY parent_id"))
             .Throws<ArgumentException>();
+        // Q03（2026-12-12 缺陷 4）：换行/制表是合法 SQL 空白——多行窗口片段放行
+        await Assert.That(() => builder.UnsafeWindowOver("ROW_NUMBER()\n\t", "PARTITION BY parent_id"))
+            .ThrowsNothing();
     }
 
     /// <summary>DIG-E4（2026-11-24）：UPDATE 的 Select/WithCache/AsSplitQuery 修饰符守卫。

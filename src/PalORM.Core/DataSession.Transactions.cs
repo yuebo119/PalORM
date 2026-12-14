@@ -41,7 +41,10 @@ public sealed partial class DataSession<TProvider>
 #pragma warning disable S2077
         cmd.CommandText = $"SAVEPOINT {TProvider.QuoteIdentifier(name)}";
 #pragma warning restore S2077
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        // C09（2026-12-12 缺陷 9）：保存点命令走统一内核（判死标记/拦截器/观测）——
+        // 原直执行在断连时不置位判死标记，会话不会自愈。CommandKind.Ddl 与迁移 DDL 同族：
+        // 内部事务控制默认不进用户拦截器，打开 InterceptInternalCommands 时可见。
+        _ = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.Ddl, ct, isInternal: true).ConfigureAwait(false);
     }
 
     /// <summary>回滚到保存点。</summary>
@@ -65,7 +68,8 @@ public sealed partial class DataSession<TProvider>
 #pragma warning disable S2077
         cmd.CommandText = $"ROLLBACK TO SAVEPOINT {TProvider.QuoteIdentifier(name)}";
 #pragma warning restore S2077
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        // C09：同 SavepointAsync——回滚到保存点同样经内核（断连置位判死）。
+        _ = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.Ddl, ct, isInternal: true).ConfigureAwait(false);
     }
 
     /// <summary>开始事务（使用会话默认隔离级别或显式指定）。</summary>
@@ -130,14 +134,9 @@ public sealed partial class DataSession<TProvider>
         DbTransaction? previousTransaction = null;
         DbTransaction? transaction = null;
         Exception? primaryException = null;
-        // T1（v5.6.0）：置于 CommitAsync 紧前——异常到达 catch 且此标志为 true 即"提交已尝试
-        // 且失败"，与 action 失败可区分（提交成功不会进 catch）
-        bool commitAttempted = false;
-        // ITM-810①（r23）：提交成功标志——回放动作抛异常进 catch 时，回滚裁决对象是回放
-        // 异常而非提交异常（TrySkip 对非服务端错误返回 false → 必走回滚），对已提交事务
-        // 发起回滚只会得到 "transaction already completed" 噪音，且调用方误判执行失败
-        // （数据已提交）后上层重试即重复写。
-        bool commitSucceeded = false;
+        // B02a（2026-12-12 缺陷 S2）：提交尝试/成功与「COMMIT 失败是否跳过回滚」的判定收敛到
+        // TransactionCompletionState（原为五处逐字同构的本地标志组合）。
+        TransactionCleanup.TransactionCompletionState completion = new();
         try
         {
             owner = _operationState.EnterTransactionFlow();
@@ -153,10 +152,8 @@ public sealed partial class DataSession<TProvider>
                     .ConfigureAwait(false);
                 using SessionOperationState.SessionOperationLease operation =
                     _operationState.EnterTransactionOperation();
-                commitAttempted = true;
-                await TransactionCleanup.CommitWithTimeoutAsync(
+                await completion.CommitAsync(
                     transaction, _commandTimeoutSeconds, TProvider.PreferSynchronousIo, ct).ConfigureAwait(false);
-                commitSucceeded = true;
                 ReplayPostCommitActions();
                 return result;
             }
@@ -167,18 +164,15 @@ public sealed partial class DataSession<TProvider>
                     .ConfigureAwait(false);
                 // H2（2026-12-03）：COMMIT 超时时先尝试回滚；若回滚成功说明服务端未提交，丢弃回填
                 //（避免数据库无行但内存实体已被回填无效 ID）；仅回滚失败/跳过且满足重放条件时才重放。
-                bool rollbackAttempted = false;
-                if (!commitAttempted
-                    || (!commitSucceeded
-                        && !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
-                            TProvider.Dialect, exception)))
+                if (completion.ShouldRollback(TProvider.Dialect, exception))
                 {
-                    rollbackAttempted = true;
+                    completion.MarkRollbackAttempted();
                     await RollbackTransactionPreservingAsync(transaction, exception)
                         .ConfigureAwait(false);
                 }
-                bool rollbackSucceeded = DidRollbackSucceed(rollbackAttempted, exception);
-                if (!rollbackSucceeded && ShouldReplayPostCommitActions(commitAttempted, commitSucceeded, exception))
+                if (!completion.RollbackSucceeded(exception)
+                    && ShouldReplayPostCommitActions(
+                        completion.CommitAttempted, completion.CommitSucceeded, exception))
                     ReplayPostCommitActions();
                 else
                     _operationState.DiscardPostCommitBackfills();
@@ -391,18 +385,17 @@ public sealed partial class DataSession<TProvider>
         object? operationOwner,
         Func<DbTransaction, CancellationToken, Task<T>> work,
         CancellationToken ct,
-        bool translateUniqueViolation = true)
+        bool translateUniqueViolation = true,
+        IsolationLevel? level = null)
     {
         DbTransaction? previousTransaction = GetActiveTransaction();
         DbTransaction transaction = previousTransaction
             ?? await BeginTransactionCoreAsync(
-                null, operationOwner, ct).ConfigureAwait(false);
+                level, operationOwner, ct).ConfigureAwait(false);
         bool ownsTransaction = previousTransaction is null;
         Exception? primaryException = null;
-        // T1（v5.6.0）：同 WithTransaction——提交尝试标志区分提交失败与 work 失败
-        bool commitAttempted = false;
-        // ITM-810①（r23）：同 WithTransaction——回放异常不触发对已提交事务的回滚
-        bool commitSucceeded = false;
+        // B02a（2026-12-12 缺陷 S2）：与 WithTransaction 共用事务收尾状态机（原四处本地标志组合）。
+        TransactionCleanup.TransactionCompletionState completion = new();
         // TX-004（2026-09-23）：自开事务时持有提交权——生成 ID 等回填延迟到提交成功后回放。
         if (ownsTransaction)
             _operationState.DefersPostCommitActions = true;
@@ -411,10 +404,8 @@ public sealed partial class DataSession<TProvider>
             T result = await work(transaction, ct).ConfigureAwait(false);
             if (ownsTransaction)
             {
-                commitAttempted = true;
-                await TransactionCleanup.CommitWithTimeoutAsync(
+                await completion.CommitAsync(
                     transaction, _commandTimeoutSeconds, TProvider.PreferSynchronousIo, ct).ConfigureAwait(false);
-                commitSucceeded = true;
                 ReplayPostCommitActions();
             }
             return result;
@@ -425,21 +416,17 @@ public sealed partial class DataSession<TProvider>
             // H1（2026-12-03）：回滚统一传 CancellationToken.None（仅受 RollbackTimeoutSeconds 约束），
             // 与 WithTransaction 保持一致，防止调用方 ct 已取消时跳过回滚导致服务端事务长期占锁。
             // H2：COMMIT 超时先尝试回滚，回滚成功则丢弃回填。
-            bool rollbackAttempted = false;
-            if (ownsTransaction
-                && (!commitAttempted
-                    || (!commitSucceeded
-                        && !TransactionCleanup.TrySkipRollbackAfterCommitFailure(
-                            TProvider.Dialect, exception))))
+            if (ownsTransaction && completion.ShouldRollback(TProvider.Dialect, exception))
             {
-                rollbackAttempted = true;
-                await TransactionCleanup.RollbackPreservingAsync(
+                await completion.RollbackAsync(
                     transaction, exception, RollbackTimeoutSeconds, TProvider.PreferSynchronousIo,
                     CancellationToken.None)
                     .ConfigureAwait(false);
             }
             if (ownsTransaction)
-                FinalizeOwnedPostCommitActions(commitAttempted, commitSucceeded, rollbackAttempted, exception);
+                FinalizeOwnedPostCommitActions(
+                    completion.CommitAttempted, completion.CommitSucceeded,
+                    completion.RollbackAttempted, exception);
             ThrowIfUniqueViolation(exception, translateUniqueViolation);
             throw;
         }

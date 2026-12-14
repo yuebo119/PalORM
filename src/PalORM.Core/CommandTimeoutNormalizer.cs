@@ -19,6 +19,13 @@ internal static class CommandTimeoutNormalizer
     internal static bool RequiresElapsedCheck(SqlDialect dialect, int timeoutSeconds)
         => dialect == SqlDialect.MySql && timeoutSeconds > 0;
 
+    /// <summary>Q04（2026-12-12 全量重读审计缺陷 Q5）：读入口的 D4 解包窗口——PG 驱动把命令
+    /// 超时包在 <c>NpgsqlException</c> 内层，读入口原只在 MySQL 启用窗口，PG 读超时因此以驱动
+    /// 异常类型上抛。SQLite 无网络超时语义保持零开销；MySQL 仍走 <see cref="RequiresElapsedCheck"/>
+    /// 的完整判定窗口（D7 耗时判定是 MySQL 部分结果语义的必要面）。</summary>
+    internal static bool RequiresReadUnwrapCheck(SqlDialect dialect, int timeoutSeconds)
+        => dialect == SqlDialect.PostgreSql && timeoutSeconds > 0;
+
     /// <summary>开始计时；不需要判定时返回 0（表示未启用）。</summary>
     internal static long Begin(bool enabled) => enabled ? Stopwatch.GetTimestamp() : 0L;
 
@@ -85,14 +92,8 @@ internal static class CommandTimeoutNormalizer
         // F05（2026-12-09，P1-03）：解包只针对"驱动异常包裹的内层超时"——用户业务异常
         //（如 InvalidOperationException）内层恰为 TimeoutException 时原样传播，不被改写成
         // 基础设施超时；内层已带 PalORM.InfrastructureTimeout 标记的不重复解包（幂等）。
-        if (ex is System.Data.Common.DbException
-            && ex.InnerException is TimeoutException timeout
-            && !timeout.Data.Contains("PalORM.InfrastructureTimeout"))
-        {
-            var unwrapped = new TimeoutException(timeout.Message, ex);
-            unwrapped.Data["PalORM.InfrastructureTimeout"] = true;
+        if (UnwrapDriverTimeout(ex) is { } unwrapped)
             return unwrapped;
-        }
         if (IsPastDeadline(startTimestamp, timeoutSeconds))
         {
             // 越过截止线后驱动抛出任何类型都视为超时的表现：截止线已过，命令不可能正常完成。
@@ -103,6 +104,23 @@ internal static class CommandTimeoutNormalizer
                 + $"surfaced {ex.GetType().Name} instead of a timeout exception (MySQL semantics).", ex);
             infraTimeout.Data["PalORM.InfrastructureTimeout"] = true;
             return infraTimeout;
+        }
+        return null;
+    }
+
+    /// <summary>D4 解包（单一实现点，Q04 起被 <see cref="NormalizeOnce"/> 与读入口裸解包点共用）：
+    /// 驱动异常包裹的内层超时 → 带 <c>PalORM.InfrastructureTimeout</c> 标记的
+    /// <see cref="TimeoutException"/>。用户业务异常（非 <see cref="System.Data.Common.DbException"/>）
+    /// 与已带标记的内层超时原样放行（F05：不误改写成基础设施超时、幂等）。</summary>
+    internal static TimeoutException? UnwrapDriverTimeout(Exception ex)
+    {
+        if (ex is System.Data.Common.DbException
+            && ex.InnerException is TimeoutException timeout
+            && !timeout.Data.Contains("PalORM.InfrastructureTimeout"))
+        {
+            var unwrapped = new TimeoutException(timeout.Message, ex);
+            unwrapped.Data["PalORM.InfrastructureTimeout"] = true;
+            return unwrapped;
         }
         return null;
     }

@@ -354,45 +354,15 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    private async ValueTask<object?> ExecuteReadScalarCoreAsync(DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
-    {
-        if (activeTransaction is not null || !ResilienceConfigured)
-            return await ExecuteScalarWithPoisonAsync(command, CommandKind.Aggregate, ct).ConfigureAwait(false);
-        if (DirectFirstReadAllowed)
-        {
-            try
-            {
-                return await ExecuteScalarWithPoisonAsync(command, CommandKind.Aggregate, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested && TProvider.IsTransient(ex))
-            {
-                ResilienceExecutor executor = Resilience;
-                if (_options.MaxRetries > 0)
-                {
-                    return await executor.ExecuteAfterFirstFailureAsync(
-                        (cmd, token) => ExecuteScalarWithPoisonAsync(cmd, CommandKind.Aggregate, token).AsTask(),
-                        command,
-                        ct).ConfigureAwait(false);
-                }
-                executor.RecordDirectFailure(ex);
-                throw;
-            }
-            catch (Exception ex) when (ex is not TimeoutException && ex is not OperationCanceledException && ex.InnerException is TimeoutException timeout)
-            {
-                // 直调路径不进执行器时，超时由驱动包在自身异常里；这里做与执行器出口相同的解包，
-                // 使调用方按超时类型捕获能覆盖弹性路径与直通路径两种情形（D4）。
-                throw new TimeoutException(timeout.Message, ex);
-            }
-        }
-        ResilienceExecutor fallback = Resilience;
-        if (fallback.IsPassThrough)
-            return await ExecuteScalarWithPoisonAsync(command, CommandKind.Aggregate, ct).ConfigureAwait(false);
-        // R4-λ:static lambda + 命令状态,闭包归零(原捕获 command 的 display class ~56B/读)
-        return await fallback.ExecuteAsync(
-            (cmd, token) => ExecuteScalarWithPoisonAsync(cmd, CommandKind.Aggregate, token).AsTask(),
-            command,
-            ct).ConfigureAwait(false);
-    }
+    private async ValueTask<object?> ExecuteReadScalarCoreAsync(
+        DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
+        // B05：与 GetByKey / GetAll / GetByKeyMany 共用弹性编排单点；直调路径的驱动超时
+        // 解包（D4/Q04）由 unwrapTimeout 注入，执行器路径仍由执行器出口解包。
+        => await ExecuteReadWithResilienceAsync(
+            static (state, token) => state.Session.ExecuteScalarWithPoisonAsync(
+                state.Command, CommandKind.Aggregate, token).AsTask(),
+            (Session: this, Command: command),
+            activeTransaction, ct, unwrapTimeout: true).ConfigureAwait(false);
 
     /// <summary>标量值到 CLR 类型的归一转换——解包可空泛型后统一走 Convert.ChangeType。
     /// ITM-533：InvariantCulture 避免线程区域性影响数值/日期解析。
@@ -468,7 +438,8 @@ public sealed partial class DataSession<TProvider>
     {
         using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
         // 原生 SQL 可能改写连接态（PRAGMA/会话设置）——通知 Provider 标脏，池化/下一会话复位。
-        MarkConnectionStateUnknownForRawSql();
+        // S04：明确只读的语句不置脏（sql.Format 是模板，首关键字判定不受插值洞影响）。
+        MarkConnectionStateUnknownForRawSql(sql: sql.Format);
         // 刀1：工厂走每类型静态缓存（[Projection] 兼容——同 QueryEntryAsync）；刀2：事务单次取用。
         Func<DbDataReader, T> streamRowFactory = GetRowFactory<T>();
         DbTransaction? streamTransaction = GetActiveTransaction();
@@ -621,6 +592,7 @@ public sealed partial class DataSession<TProvider>
     public ValueTask<List<T>> QueryAsync<T>(FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
         where T : class, new()
     {
+        ArgumentNullException.ThrowIfNull(sql);
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold) _operationState.PrewarmCurrentOperationOwner();
         return QueryEntryAsync<T>(sql, readFromReplica, ct);
     }
@@ -632,7 +604,8 @@ public sealed partial class DataSession<TProvider>
         {
             using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
             // 原生 SQL 可能改写连接态——标脏由 Provider 在下次初始化时复位。
-            MarkConnectionStateUnknownForRawSql();
+            // S04：只读形态不置脏。
+            MarkConnectionStateUnknownForRawSql(sql: sql.Format);
             // 刀1：工厂走每类型静态缓存（直查族允许 [Projection] 类型——走 RowFactories 视图，
             // 不走 EntityRuntimeInfo 实体视图）；刀2：事务单次取用。
             Func<DbDataReader, T> rowFactory = GetRowFactory<T>();
@@ -704,6 +677,7 @@ public sealed partial class DataSession<TProvider>
         FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
         where T : struct
     {
+        ArgumentNullException.ThrowIfNull(sql);
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
         return QueryStructsEntryAsync<T>(sql, readFromReplica, ct);
@@ -716,7 +690,8 @@ public sealed partial class DataSession<TProvider>
         try
         {
             using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
-            MarkConnectionStateUnknownForRawSql();
+            // S04：只读形态不置脏（首关键字按模板判定）。
+            MarkConnectionStateUnknownForRawSql(sql: sql.Format);
             Func<DbDataReader, T> rowFactory = GetRowFactory<T>();
             DbTransaction? activeTransaction = GetActiveTransaction();
             string commandText = FormatSqlWithParameters(sql);
@@ -816,6 +791,7 @@ public sealed partial class DataSession<TProvider>
     /// 抛 InvalidCastException——此类值请以 string 取回后自行 Parse。</para></summary>
     public ValueTask<T?> ScalarAsync<T>(FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(sql);
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold) _operationState.PrewarmCurrentOperationOwner();
         // D4/D7 已内联进 ScalarEntryAsync 的状态机（2026-11-01），这里不再套包装层。
         return ScalarEntryAsync<T>(sql, readFromReplica, ct);
@@ -829,7 +805,8 @@ public sealed partial class DataSession<TProvider>
         try
         {
             using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
-            MarkConnectionStateUnknownForRawSql();
+            // S04：只读形态不置脏（标量读数不改写连接态）。
+            MarkConnectionStateUnknownForRawSql(sql: sql.Format);
             // 刀2：事务单次取用（刀1 不适用：Scalar 的 T 是标量类型而非实体，无注册表查找）。
             DbTransaction? scalarTransaction = GetActiveTransaction();
             // P1-1：直查族命令复用（A9 同型，主连接 + 非读路由形态）——就地写失败回退下方新建路径
@@ -888,7 +865,8 @@ public sealed partial class DataSession<TProvider>
     {
         ArgumentNullException.ThrowIfNull(sql);
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
-        MarkConnectionStateUnknownForRawSql();
+        // S04：原始 SQL 按语句首关键字分类——只读形态不置脏（写入/DDL/无法判定仍置脏）。
+        MarkConnectionStateUnknownForRawSql(sql: sql.Format);
         // P1-1（2026-10-12 全量重读）：直查族命令复用（A9 同型，主连接形态）——重复执行的
         // DDL/DML（建表迁移循环、分批 DELETE 等同文本形态）省命令创建/释放；就地写失败回退
         // 新建路径。复用命令归槽所有（ownsCommand=false，不得释放），事务/超时每次重设。

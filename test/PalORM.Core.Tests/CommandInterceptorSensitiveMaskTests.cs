@@ -125,6 +125,43 @@ public sealed class CommandInterceptorSensitiveMaskTests
         await Assert.That(capture.MaskTables[updateIndex] is null).IsTrue();
     }
 
+    /// <summary>Q02（2026-12-12 全量重读审计缺陷 Q2）：敏感列掩码登记下沉到 CreateBinding——
+    /// 按 <c>[SensitiveData]</c> 列做 IN 过滤时，每个值参数都必须进掩码表（原实现只覆盖 SET）。</summary>
+    [Test]
+    public async Task BuilderRead_WhereInOnSensitiveColumn_RegistersMaskForEveryValue()
+    {
+        var capture = new CapturingCommandInterceptor();
+        await using DataSession<SqliteProvider> session = await CreateAsync(auditLogger: null, capture);
+
+        _ = await session.From<MaskingE2EEntity>()
+            .WhereIn(e => e.SensitiveValue, ["seed-a", "seed-b"])
+            .ToListAsync();
+
+        int selectIndex = capture.Kinds.LastIndexOf(CommandKind.Select);
+        await Assert.That(selectIndex).IsGreaterThanOrEqualTo(0);
+        IReadOnlyDictionary<string, string>? masks = capture.MaskTables[selectIndex];
+        await Assert.That(masks is not null).IsTrue()
+            .Because("按 [SensitiveData] 列做 IN 过滤时参数必须登记掩码（Q02）");
+        await Assert.That(masks!.Count).IsEqualTo(2);
+        await Assert.That(masks.Values.All(static mask => mask == "***MASKED***")).IsTrue();
+    }
+
+    /// <summary>Q02：keyset 续页的 WHERE 比较参数（orderBy 为敏感列时）同样登记掩码。</summary>
+    [Test]
+    public async Task BuilderRead_KeysetPaginationOnSensitiveColumn_RegistersMaskForCursor()
+    {
+        var capture = new CapturingCommandInterceptor();
+        await using DataSession<SqliteProvider> session = await CreateAsync(auditLogger: null, capture);
+
+        _ = await session.From<MaskingE2EEntity>()
+            .ToPageAsync(10, e => e.SensitiveValue, lastValue: "seed-b", descending: false);
+
+        bool anyMasked = capture.MaskTables.Any(static table =>
+            table is not null && table.Values.Any(static mask => mask == "***MASKED***"));
+        await Assert.That(anyMasked).IsTrue()
+            .Because("keyset 续页的 WHERE 比较参数必须登记敏感列掩码（Q02）");
+    }
+
     private sealed class TrackedInterceptor : ICommandInterceptor, IDisposable
     {
         public bool Disposed;

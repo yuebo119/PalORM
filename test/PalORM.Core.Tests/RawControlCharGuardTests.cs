@@ -17,8 +17,7 @@ public sealed class RawControlCharGuardTests
 
     [Test]
     [Arguments('\0')]
-    [Arguments('\n')]
-    [Arguments('\r')]
+    [Arguments('\x01')]  // 非空白 C0（Q03：换行/制表/回车放行，其余 C0 仍拒）
     [Arguments('\x7F')]   // DEL
     [Arguments('\x85')]   // C1 NEL
     public async Task Raw_ControlChar_IsRejected(char poison)
@@ -27,6 +26,40 @@ public sealed class RawControlCharGuardTests
 
         await Assert.That(() => session.From<RawProbeEntity>()
             .Raw($"AND id > 1 {poison} AND tenant = 'x'"))
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task Raw_LineBreaksAndTabs_AreAllowed()
+    {
+        // Q03（2026-12-12 缺陷 4）：多行原始 SQL 是合法用法——换行/回车/制表符作为 SQL 空白放行
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+
+        string sql = session.From<RawProbeEntity>()
+            .Raw("AND id > 1\n\tAND name = 'a'\r\n")
+            .ToSql();
+
+        await Assert.That(sql).Contains("AND id > 1");
+        await Assert.That(sql).Contains("AND name = 'a'");
+    }
+
+    [Test]
+    public async Task FormattableEntries_ControlChar_IsRejected()
+    {
+        // Q03：控制字符检查移入格式化入口后，Where/Having/With/AddJoin 四个格式串入口同样拒绝。
+        // 控制字符必须出现在**格式串文本**里（插值洞的值只进参数，不构成 SQL 文本截断向量）。
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+
+        await Assert.That(() => session.From<RawProbeEntity>().Where($"name = 'a'\0").ToSql())
+            .Throws<ArgumentException>();
+        await Assert.That(() => session.From<RawProbeEntity>()
+            .Where($"name = 'a'").Having($"count(*) > 0\0").ToSql())
+            .Throws<ArgumentException>();
+        await Assert.That(() => session.From<RawProbeEntity>()
+            .With("cte_probe", $"SELECT id FROM raw_guard_probe\0").ToSql())
+            .Throws<ArgumentException>();
+        await Assert.That(() => session.From<RawProbeEntity>()
+            .InnerJoin<RawProbeEntity>($"raw_guard_probe.id = raw_guard_probe.id\0").ToSql())
             .Throws<ArgumentException>();
     }
 

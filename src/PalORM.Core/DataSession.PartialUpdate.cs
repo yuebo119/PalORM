@@ -17,7 +17,7 @@ public sealed partial class DataSession<TProvider>
     /// 成功后回填内存 version；租户会话自动追加 <c>tenant_id = @__tenant0</c>；活动事务照常绑定。
     /// 选择主键、并发令牌、租户列、计算列或非映射属性会在访问数据库前明确失败。</para>
     /// <para><b>性能</b>：新生成器为选中列 + 主键/版本逐列建参，客户端参数分配随子集下降
-    /// （10 列 SQLite 每操作 A/B：4104 → 3216 B/op，约 −22%）；旧生成器程序集回退“整行建参后
+    /// （10 列 SQLite 每操作 A/B：4104 → 3216 B/op，约 −22%）；B06 前的生成器程序集回退“整行建参后
     /// 裁剪”的兼容路径。SQL 文本与服务端 SET 列数同样只含选中列。</para></summary>
     /// <typeparam name="T">实体类型。</typeparam>
     /// <param name="entity">携带新值与主键/版本值的实体。</param>
@@ -38,7 +38,7 @@ public sealed partial class DataSession<TProvider>
         EnsureUpdatablePlan<T>(plan);
         // OPT-11（2026-12-03）：≤64 列实体在同步入口消费 Span 生成 ulong 位掩码，
         // 零 ToArray()、零 SortedSet<int>、零 string.Join 分配。
-        if (plan.UpdateColumns.Count <= 64)
+        if (plan.Columns.Update.Count <= 64)
         {
             ulong mask = ResolveUpdateColumnMask<T>(plan, columns);
             return UpdateColumnsMaskEntryAsync(entity, info, plan, mask, ct);
@@ -63,7 +63,7 @@ public sealed partial class DataSession<TProvider>
         EntityRuntimeInfo info = GetEntityInfo<T>();
         CrudPlan plan = GetCrudPlan<T>(info);
         EnsureUpdatablePlan<T>(plan);
-        if (plan.UpdateColumns.Count <= 64)
+        if (plan.Columns.Update.Count <= 64)
         {
             ulong mask = ResolveUpdateColumnMaskByName<T>(plan, columnOrPropertyNames);
             return UpdateColumnsMaskEntryAsync(entity, info, plan, mask, ct);
@@ -89,10 +89,10 @@ public sealed partial class DataSession<TProvider>
     private static void EnsureUpdatablePlan<T>(CrudPlan plan)
         where T : class, new()
     {
-        if (plan.BindUpdate is null)
+        if (plan.Bindings.BindUpdate is null)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no generated update binder; recompile the model assembly against the current PalORM version.");
-        if (plan.UpdateColumns.Count == 0)
+        if (plan.Columns.Update.Count == 0)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no updatable columns.");
     }
@@ -100,9 +100,9 @@ public sealed partial class DataSession<TProvider>
     private static int FindUpdateColumnIndex<T>(CrudPlan plan, string columnName, string paramName)
         where T : class, new()
     {
-        for (int i = 0; i < plan.UpdateColumns.Count; i++)
+        for (int i = 0; i < plan.Columns.Update.Count; i++)
         {
-            if (string.Equals(plan.UpdateColumns[i], columnName, StringComparison.Ordinal))
+            if (string.Equals(plan.Columns.Update[i], columnName, StringComparison.Ordinal))
                 return i;
         }
         throw new ArgumentException(
@@ -115,9 +115,9 @@ public sealed partial class DataSession<TProvider>
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
         // 先按列名直匹配，再按 C# 属性名映射（支持传 nameof(Entity.Prop) 或 DB 列名）
-        for (int i = 0; i < plan.UpdateColumns.Count; i++)
+        for (int i = 0; i < plan.Columns.Update.Count; i++)
         {
-            if (string.Equals(plan.UpdateColumns[i], name, StringComparison.Ordinal))
+            if (string.Equals(plan.Columns.Update[i], name, StringComparison.Ordinal))
                 return i;
         }
         string mapped = MemberResolver.GetColumnName<T>(name);
@@ -165,7 +165,7 @@ public sealed partial class DataSession<TProvider>
         await using DbCommand cmd = CreateCommand(transaction);
         cmd.CommandText = sql;
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        if (plan.BindUpdateColumn is { } bindColumn && plan.BindUpdateWhere is { } bindWhere)
+        if (plan.Bindings.BindUpdateColumn is { } bindColumn && plan.Bindings.BindUpdateWhere is { } bindWhere)
         {
             int parameterIndex = 0;
             ulong remaining = mask;
@@ -183,9 +183,9 @@ public sealed partial class DataSession<TProvider>
         }
         else
         {
-            plan.BindUpdate(cmd, entity);
+            plan.Bindings.BindUpdate(cmd, entity);
             // PARAM-REUSE-OK[fresh] 本命令每次操作新建，参数集合仅本次绑定后裁剪一次，不跨执行复用
-            for (int index = plan.UpdateColumns.Count - 1; index >= 0; index--)
+            for (int index = plan.Columns.Update.Count - 1; index >= 0; index--)
             {
                 if ((mask & (1UL << index)) == 0)
                     cmd.Parameters.RemoveAt(index);
@@ -219,7 +219,7 @@ public sealed partial class DataSession<TProvider>
             selected.Add(bit);
         }
         string built = TryBuildStructuredPartialUpdate(
-                info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
+                typeof(T), info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
             ? structured
             : BuildLegacyPartialUpdateSql<T>(info, plan, selected, tenantFiltered, softDeleteGuarded);
         DataSessionCache.TryAddPartialUpdateMaskSql(cacheKey, built);
@@ -239,7 +239,7 @@ public sealed partial class DataSession<TProvider>
         await using DbCommand cmd = CreateCommand(transaction);
         cmd.CommandText = sql;
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        if (plan.BindUpdateColumn is { } bindColumn && plan.BindUpdateWhere is { } bindWhere)
+        if (plan.Bindings.BindUpdateColumn is { } bindColumn && plan.Bindings.BindUpdateWhere is { } bindWhere)
         {
             int parameterIndex = 0;
             foreach (int oldIndex in selected)
@@ -254,9 +254,9 @@ public sealed partial class DataSession<TProvider>
         }
         else
         {
-            plan.BindUpdate(cmd, entity);
+            plan.Bindings.BindUpdate(cmd, entity);
             // PARAM-REUSE-OK[fresh] 本命令每次操作新建，参数集合仅本次绑定后裁剪一次，不跨执行复用
-            for (int index = plan.UpdateColumns.Count - 1; index >= 0; index--)
+            for (int index = plan.Columns.Update.Count - 1; index >= 0; index--)
             {
                 if (!selected.Contains(index))
                     cmd.Parameters.RemoveAt(index);
@@ -275,7 +275,7 @@ public sealed partial class DataSession<TProvider>
     [GeneratedRegex(@"@p(\d+)", RegexOptions.None, matchTimeoutMilliseconds: 1000)]
     private static partial Regex PartialUpdateParameterRegex();
 
-    /// <summary>解析列选择：属性表达式 → 列名 → <see cref="CrudPlan.UpdateColumns"/> 索引；
+    /// <summary>解析列选择：属性表达式 → 列名 → <see cref="CrudColumns.Update"/> 索引；
     /// 去重后按原列序返回（参数顺序 = SET 子句顺序）。</summary>
     private static SortedSet<int> ResolveUpdateColumnSelection<T>(
         CrudPlan plan, ReadOnlySpan<Expression<Func<T, object?>>> columns)
@@ -311,7 +311,7 @@ public sealed partial class DataSession<TProvider>
     /// <para><b>M15</b>：软删护栏位与租户位同进缓存键——<see cref="DbOptions.IgnoreSoftDeleteOnUpdate"/>
     /// 或 <c>IgnoreFilters()</c> 的取值变化不会复用另一形状的 SQL。</para>
     /// <para><b>回退面</b>：无单一主键（复合主键）或「有版本绑定但无列名」时退回文本反解
-    /// <see cref="BuildLegacyPartialUpdateSql{T}"/>，覆盖边缘实体形态与旧生成器程序集。</para></summary>
+    /// <see cref="BuildLegacyPartialUpdateSql{T}"/>，覆盖边缘实体形态与B06 前的生成器程序集。</para></summary>
     private static string GetPartialUpdateSql<T>(
         EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected,
         bool tenantFiltered, bool softDeleteGuarded)
@@ -324,7 +324,7 @@ public sealed partial class DataSession<TProvider>
             return cached;
 
         string built = TryBuildStructuredPartialUpdate(
-                info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
+                typeof(T), info, plan, selected, tenantFiltered, softDeleteGuarded, out string structured)
             ? structured
             : BuildLegacyPartialUpdateSql<T>(info, plan, selected, tenantFiltered, softDeleteGuarded);
         DataSessionCache.TryAddPartialUpdateSql(cacheKey, built);
@@ -335,7 +335,7 @@ public sealed partial class DataSession<TProvider>
     /// 「选中 SET 列数」起连续——与 <c>UpdateColumnsEntryAsync</c> 的 <c>bindWhere(entity, cmd, parameterIndex)</c>
     /// 逐位对应。租户/软删护栏都是无参字面量谓词，追加在 WHERE 末尾。</summary>
     private static bool TryBuildStructuredPartialUpdate(
-        EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected,
+        Type entityType, EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected,
         bool tenantFiltered, bool softDeleteGuarded, out string sql)
     {
         sql = "";
@@ -350,7 +350,7 @@ public sealed partial class DataSession<TProvider>
         foreach (int oldIndex in selected)
         {
             setItems[newIndex] =
-                $"{TProvider.QuoteIdentifier(plan.UpdateColumns[oldIndex])} = {ParameterNameCache.GetName(newIndex)}";
+                $"{TProvider.QuoteIdentifier(plan.Columns.Update[oldIndex])} = {ParameterNameCache.GetName(newIndex)}";
             newIndex++;
         }
 
@@ -363,17 +363,17 @@ public sealed partial class DataSession<TProvider>
             versionSet = $", {quotedVersion} = {quotedVersion} + 1";
         }
         string tenantSuffix = tenantFiltered
-            ? $" AND {TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
+            ? $" AND {TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(entityType))} = {_tenantParameterName}"
             : "";
         string softDeleteSuffix = softDeleteGuarded
-            ? $" AND {TProvider.QuoteIdentifier("deleted_at")} IS NULL"
+            ? $" AND {TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(entityType))} IS NULL"
             : "";
         sql = $"UPDATE {TProvider.QuoteIdentifier(info.TableName)} SET {string.Join(", ", setItems)}"
             + $"{versionSet}{where}{tenantSuffix}{softDeleteSuffix}";
         return true;
     }
 
-    /// <summary>旧路径：从生成的全列 UPDATE 文本反解 WHERE 与版本列（复合主键与旧生成器程序集回退）。
+    /// <summary>旧路径：从生成的全列 UPDATE 文本反解 WHERE 与版本列（复合主键与B06 前的生成器程序集回退）。
     /// <para><b>格式依赖</b>：生成器的 UPDATE 恒为 <c>UPDATE … SET … WHERE …</c>，并发令牌
     /// 谓词是 WHERE 的最后一个 <c>AND</c> 分支。列子集不同只改 SET 段，WHERE 文本结构稳定。</para></summary>
     private static string BuildLegacyPartialUpdateSql<T>(
@@ -405,12 +405,12 @@ public sealed partial class DataSession<TProvider>
             versionSet = $", {versionColumn} = {versionColumn} + 1";
         }
 
-        int setColumnCount = plan.UpdateColumns.Count;
+        int setColumnCount = plan.Columns.Update.Count;
         var setItems = new string[selected.Count];
         int newIndex = 0;
         foreach (int oldIndex in selected)
         {
-            setItems[newIndex] = $"{TProvider.QuoteIdentifier(plan.UpdateColumns[oldIndex])} = {ParameterNameCache.GetName(newIndex)}";
+            setItems[newIndex] = $"{TProvider.QuoteIdentifier(plan.Columns.Update[oldIndex])} = {ParameterNameCache.GetName(newIndex)}";
             newIndex++;
         }
 
@@ -426,10 +426,10 @@ public sealed partial class DataSession<TProvider>
                     : match.Value;
             });
         string tenantSuffix = tenantFiltered
-            ? $" AND {TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
+            ? $" AND {TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)))} = {_tenantParameterName}"
             : "";
         string softDeleteSuffix = softDeleteGuarded
-            ? $" AND {TProvider.QuoteIdentifier("deleted_at")} IS NULL"
+            ? $" AND {TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NULL"
             : "";
         return $"UPDATE {TProvider.QuoteIdentifier(info.TableName)} SET {string.Join(", ", setItems)}" +
             $"{versionSet}{rewrittenWhere}{tenantSuffix}{softDeleteSuffix}";

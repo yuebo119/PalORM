@@ -10,6 +10,77 @@ namespace PalORM.SourceGen.Tests;
 /// 见 SqlFile_MissingAdditionalFile_EmitsObsoleteErrorPlaceholder）。</summary>
 public sealed class AnalyzerDiagnosticsTests
 {
+    /// <summary>T08b（2026-12-12 线索 B13）探针：PALORM058 对派生类覆盖基类主键属性的
+    /// 形态——枚举按属性名去重且派生优先，基类 [Key] 属性被派生覆盖后不再枚举，
+    /// MySQL 字符串主键未声明 Length 会漏报。先以正向断言验证，红即证实漏报。</summary>
+    [Test]
+    public async Task OverrideKeyProperty_OnDerivedEntity_ReportsPalorm058()
+    {
+        const string source = """
+            using PalORM;
+            [Table("entities")]
+            public class EntityBase
+            {
+                [Key][Column("id")] public string Id { get; set; } = "";
+                [Column("name")] public string Name { get; set; } = "";
+            }
+            [Table("entities_derived")]
+            public sealed class Entity : EntityBase
+            {
+                public override string Id { get; set; }
+            }
+            """;
+
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM058")).IsTrue()
+            .Because("派生覆盖的基类 [Key] 字符串列未声明 Length 应报 PALORM058");
+    }
+
+    /// <summary>G06（2026-12-14 缺陷 19）：枚举列未声明 [Column(StoreAs)] 报 PALORM066（Info），
+    /// 默认字符串存储行为不变。</summary>
+    [Test]
+    public async Task EnumColumnWithoutStoreAs_ReportsPalorm066()
+    {
+        const string source = """
+            using PalORM;
+            public enum ProbeStatus { A = 0, B = 1 }
+            [Table("entities")]
+            public sealed class Entity
+            {
+                [Key] public long Id { get; set; }
+                [Column("status")] public ProbeStatus Status { get; set; }
+            }
+            """;
+
+        (ImmutableArray<Diagnostic> diagnostics, ImmutableArray<Diagnostic> compileErrors) =
+            await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM066")).IsTrue();
+        await Assert.That(diagnostics.Single(d => d.Id == "PALORM066").Severity)
+            .IsEqualTo(DiagnosticSeverity.Info);
+        await Assert.That(compileErrors).IsEmpty();
+    }
+
+    /// <summary>G06 负向：显式 StoreAs 时不报 PALORM066。</summary>
+    [Test]
+    public async Task EnumColumnWithStoreAs_DoesNotReportPalorm066()
+    {
+        const string source = """
+            using PalORM;
+            public enum ProbeStatus { A = 0, B = 1 }
+            [Table("entities")]
+            public sealed class Entity
+            {
+                [Key] public long Id { get; set; }
+                [Column("status", StoreAs = StoreAs.AsInt32)] public ProbeStatus Status { get; set; }
+            }
+            """;
+
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM066")).IsFalse();
+    }
+
     [Test]
     public async Task PropertyWithoutColumn_ReportsPalorm002_WithoutCascadingErrors()
     {

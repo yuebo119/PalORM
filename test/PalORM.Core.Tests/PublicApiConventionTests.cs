@@ -56,7 +56,7 @@ public sealed class PublicApiConventionTests
         await Assert.That(HasMustUseReturnValue(unannotated)).IsFalse();
     }
 
-    /// <summary>方案 §7.1 的 20 个内部契约类型（已标 6 + 补标 12 + T12 增补 2）。类型必须存在且带
+    /// <summary>方案 §7.1 的 21 个内部契约类型（已标 6 + 补标 12 + T12 增补 2 + G01 增补 1）。类型必须存在且带
     /// <c>[EditorBrowsable(Never)]</c>——清单随 §7.1 演进时在这里同步，缺类型同样判红。</summary>
     private static readonly string[] _internalContractTypeNames =
     [
@@ -67,6 +67,8 @@ public sealed class PublicApiConventionTests
         "CreateTableSqlSet", "CreateIndexSqlSet", "ResilienceExecutor",
         // T12（2026-12-06）：生成代码引用但此前漏名单（P2-3）。
         "ParameterNameCache", "EntityFeatures",
+        // G01（2026-12-14）：CommandSqlSet 的 UPSERT 两个成员改发切段描述，生成代码引用本类型。
+        "UpsertSqlParts",
     ];
 
     [Test]
@@ -145,7 +147,11 @@ public sealed class PublicApiConventionTests
     /// MigrationLockTimeout。既有入口不可替代：前者的语义是「迁移 DDL 期间持库级命名锁」，
     /// 与 CommandTimeout（单命令上限）、ConnectionTimeout（建连上限）不同；后者是锁等待上限，
     /// 零值与无限值有独立语义（立即失败/无限等待），并入 CommandTimeout 会让迁移等待
-    /// 受执行超时配置牵制。</para></summary>
+    /// 受执行超时配置牵制。</para>
+    /// <para>2026-12-13 更新：DbOptions 9/33——S01 新增 ConnectionStringTuning（连接串调优
+    /// 显式清单）。既有入口不可替代：6 个个体字段（MaxPoolSize 等）只覆盖池参数与预编译，
+    /// 无法表达「显式给出布尔旋钮（AutoEnlist/Enlist/AllowLoadLocalInfile 等）」与三态语义；
+    /// 拆成 14 个独立可空属性会把同类入口碎片化到不可维护。</para></summary>
     [Test]
     public async Task EntryCountWithinBaseline()
     {
@@ -153,7 +159,7 @@ public sealed class PublicApiConventionTests
         {
             (typeof(DataSession<>), 68, 3),
             (typeof(QueryBuilder<>), 49, 1),
-            (typeof(DbOptions), 9, 32),
+            (typeof(DbOptions), 9, 33),
         };
         var overflows = new List<string>();
         foreach ((Type type, int maxMethods, int maxProperties) in baseline)

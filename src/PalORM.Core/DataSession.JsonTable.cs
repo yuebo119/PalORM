@@ -41,7 +41,7 @@ public sealed partial class DataSession<TProvider>
         columnType = null;
         if (!IsJsonTableKeyType(sampleKey.GetType()))
             return false;
-        if (crud.ConvertDeleteKey is not { } convert)
+        if (crud.Bindings.ConvertDeleteKey is not { } convert)
             return false;
         object? converted;
         try
@@ -173,64 +173,48 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    /// <summary>JSON_TABLE 引擎能力探测（MySQL 8.0.4+ 才提供表函数）。与 json_each 同族的
-    /// 工程纪律：单飞（并发首次只探一次）、独立临时连接（不占主连接/读租约）、按
-    /// (TProvider, T) 缓存单调终态、失败即回退 <c>IN</c> 形态（5.7 与 MariaDB 走原路径）。</summary>
-    private async ValueTask<bool> EnsureJsonTableEngineSupportedAsync<T>(CancellationToken ct)
+    /// <summary>JSON_TABLE 引擎能力探测（MySQL 8.0.4+ 才提供表函数）。C10（2026-12-12）：
+    /// 能力位按连接串指纹键控（<see cref="CapabilityProbes"/>，同一进程连不同 MySQL 服务器
+    /// 不串结论）；连接级失败进负窗口并计数，TTL 后重试；独立临时连接（不占主连接/读租约）。</summary>
+    private ValueTask<bool> EnsureJsonTableEngineSupportedAsync<T>(CancellationToken ct)
         where T : class, new()
     {
-        if (TProvider.Dialect != SqlDialect.MySql)
-            return false;
-        if (SqlSlots<T>.JsonTableSupported is { } cached)
-            return cached;
-
-        Task<bool> probeTask = StartJsonTableProbe<T>();
-        bool supported;
-        try
+        if (TProvider.Dialect != SqlDialect.MySql || SqlSlots<T>.ForceJsonTableInForm)
         {
-            supported = await probeTask.WaitAsync(ct).ConfigureAwait(false);
+            return ValueTask.FromResult(false);
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException
-            and not OperationCanceledException)
-        {
-            return false;
-        }
-
-        CacheJsonTableSupport<T>(supported);
-        return supported;
+        // 探测委托只捕获值参数，不持有会话实例。
+        string connectionString = _readConnectionString ?? _options.ResolveConnectionString();
+        DbOptions options = _options;
+        int commandTimeoutSeconds = _commandTimeoutSeconds;
+        return CapabilityProbes.ProbeAsync<JsonTableProbeResult>(
+            connectionString,
+            token => ProbeJsonTableEngineAsync(connectionString, options, commandTimeoutSeconds, token),
+            static result => result.Supported,
+            ct);
     }
 
-    /// <summary>C01：JSON_TABLE 能力缓存写入（S2696：静态字段赋值收进静态方法，探测结果单调——
-    /// false 终态（引擎版本进程内恒定），true 后不再翻转）。</summary>
-    private static void CacheJsonTableSupport<T>(bool value) where T : class, new()
-        => SqlSlots<T>.JsonTableSupported = value;
-
-    private Task<bool> StartJsonTableProbe<T>() where T : class, new()
+    /// <summary>C10：独立连接上的 JSON_TABLE 引擎探测（静态函数，参数全传值）。连接级失败
+    /// 抛异常 → 统一入口记负窗口并计数；MySQL &lt; 8.0.4 / MariaDB（DbException）返回
+    /// Supported=false 作为正常结论（正 TTL 缓存）。</summary>
+    private static async ValueTask<JsonTableProbeResult> ProbeJsonTableEngineAsync(
+        string connectionString, DbOptions options, int commandTimeoutSeconds, CancellationToken ct)
     {
-        lock (JsonEachProbeGate.Shared)
-        {
-            return SqlSlots<T>.JsonTableProbeTaskOrStart(ProbeJsonTableEngineAsync);
-        }
-    }
-
-    private async Task<bool> ProbeJsonTableEngineAsync()
-    {
+        await using DbConnection probeConnection = TProvider.CreateConnection(connectionString, options);
+        await probeConnection.OpenAsync(ct).ConfigureAwait(false);
+        await using DbCommand engineProbe = probeConnection.CreateCommand();
+        engineProbe.CommandTimeout = commandTimeoutSeconds;
+        engineProbe.CommandText =
+            "SELECT 1 WHERE 1 IN (SELECT jt.v FROM JSON_TABLE('[1]', '$[*]' COLUMNS(v BIGINT PATH '$')) jt)";
         try
         {
-            await using DbConnection probeConnection = TProvider.CreateConnection(
-                _readConnectionString ?? _options.ResolveConnectionString(), _options);
-            await probeConnection.OpenAsync(CancellationToken.None).ConfigureAwait(false);
-            await using DbCommand engineProbe = probeConnection.CreateCommand();
-            engineProbe.CommandTimeout = _commandTimeoutSeconds;
-            engineProbe.CommandText =
-                "SELECT 1 WHERE 1 IN (SELECT jt.v FROM JSON_TABLE('[1]', '$[*]' COLUMNS(v BIGINT PATH '$')) jt)";
-            await engineProbe.ExecuteScalarAsync(CancellationToken.None).ConfigureAwait(false);
-            return true;
+            await engineProbe.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            return new JsonTableProbeResult(true);
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+        catch (DbException)
         {
-            // MySQL < 8.0.4 / MariaDB 无 JSON_TABLE，与连接级失败同口径：能力位 false 回退 IN。
-            return false;
+            // MySQL < 8.0.4 / MariaDB 无 JSON_TABLE：能力位 false（引擎版本恒定，正 TTL 足够）。
+            return new JsonTableProbeResult(false);
         }
     }
 
@@ -258,7 +242,7 @@ public sealed partial class DataSession<TProvider>
         EntityRuntimeInfo info, IReadOnlyList<object> keys, CancellationToken ct)
         where T : class, new()
     {
-        if (TProvider.Dialect != SqlDialect.MySql || SqlSlots<T>.JsonTableSupported is false)
+        if (TProvider.Dialect != SqlDialect.MySql || SqlSlots<T>.ForceJsonTableInForm)
             return null;
         if (!TryResolveJsonTableColumnType(info.Crud, keys[0], out string? columnType))
             return null;
@@ -274,10 +258,10 @@ public sealed partial class DataSession<TProvider>
         where T : class, new()
         where TKey : notnull
         => TProvider.Dialect == SqlDialect.MySql
-            && SqlSlots<T>.JsonTableSupported is not false
+            && !SqlSlots<T>.ForceJsonTableInForm
             && IsSupportedJsonEachKeyType<TKey>()
             && keys.Count > 0
-            && GetEntityInfoForCrud<T>().Crud is { IsIdentityPrimaryKey: true } crud
+            && GetEntityInfoForCrud<T>().Crud is { Bindings.IsIdentityPrimaryKey: true } crud
             && JsonEachKeyTypeMatches(crud, keys[0]);
 
     // ─── 读：对象路径 ────────────────────────────────────────────────
@@ -419,23 +403,13 @@ public sealed partial class DataSession<TProvider>
         DbTransaction? tran, Func<object, object?>? convertKey, IReadOnlyList<object> keys,
         DeleteIdentifiers identifiers, bool isSoftDelete, string columnType, CancellationToken ct)
         where T : class, new()
-    {
-        await using DbCommand cmd = CreateCommand();
-        cmd.Transaction = tran;
-        cmd.CommandText = BuildBulkDeleteJsonTableSql(identifiers, isSoftDelete, columnType);
-        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
-        cmd.Parameters.Add(idsParameter);
-        BindDefaultFilterParameters<T>(cmd);
-
-        long total = 0;
-        for (int start = 0; start < keys.Count; start += UnnestArraysMaxRowsPerBatch)
-        {
-            int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);
-            idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);
-            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
-        }
-        return total;
-    }
+        => await ExecuteSingleParameterDeleteBatchesAsync<T, object>(
+            tran,
+            BuildBulkDeleteJsonTableSql(identifiers, isSoftDelete, columnType),
+            UnnestArraysMaxRowsPerBatch,
+            keys,
+            (start, length) => BuildJsonKeyArrayText(keys, start, length, convertKey, typeof(T).Name),
+            ct).ConfigureAwait(false);
 
     /// <summary>JSON_TABLE 形态的批量删除/软删执行体（类型化键，零装箱序列化）。</summary>
     private async Task<long> ExecuteTypedJsonTableDeleteCoreAsync<T, TKey>(
@@ -443,29 +417,19 @@ public sealed partial class DataSession<TProvider>
         bool isSoftDelete, string columnType, CancellationToken ct)
         where T : class, new()
         where TKey : notnull
-    {
-        await using DbCommand cmd = CreateCommand();
-        cmd.Transaction = tran;
-        cmd.CommandText = BuildBulkDeleteJsonTableSql(identifiers, isSoftDelete, columnType);
-        DbParameter idsParameter = TProvider.CreateParameter(ArrayParameterName, DBNull.Value);
-        cmd.Parameters.Add(idsParameter);
-        BindDefaultFilterParameters<T>(cmd);
-
-        long total = 0;
-        for (int start = 0; start < keys.Count; start += UnnestArraysMaxRowsPerBatch)
-        {
-            int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);
-            idsParameter.Value = BuildJsonKeyArrayTextTyped(keys, start, batchLen);
-            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);
-        }
-        return total;
-    }
+        => await ExecuteSingleParameterDeleteBatchesAsync<T, TKey>(
+            tran,
+            BuildBulkDeleteJsonTableSql(identifiers, isSoftDelete, columnType),
+            UnnestArraysMaxRowsPerBatch,
+            keys,
+            (start, length) => BuildJsonKeyArrayTextTyped(keys, start, length),
+            ct).ConfigureAwait(false);
 
     /// <summary>C01：测试钩子——强制 (TProvider, T) 的键集合操作回退 IN 形态（JSON_TABLE
     /// 的对照夹具用，先例 <c>ForceInFormDeleteForTests</c>）。internal 不进公共 API 面；
-    /// 生产路径无消费方；缓存进程内单调，测试进程内设置一次即终态。</summary>
+    /// 生产路径无消费方。C10（2026-12-12）：改为设置专用强制位（原实现写能力位本身）。</summary>
     internal static void ForceInFormJsonTableForTests<T>() where T : class, new()
-        => SqlSlots<T>.JsonTableSupported = false;
+        => SqlSlots<T>.ForceJsonTableInForm = true;
 
     /// <summary>类型化键的 JSON_TABLE 批量删除入口（与 SQLite 的
     /// <c>BulkDeleteTypedJsonEachAsync</c> 同构）：入口门控已判键形态，这里只补引擎探测；
@@ -495,10 +459,11 @@ public sealed partial class DataSession<TProvider>
         bool isSoftDelete = (info.Features & EntityFeatures.SoftDelete) != 0;
         DeleteIdentifiers identifiers = new(
             TProvider.QuoteIdentifier(info.TableName), TProvider.QuoteIdentifier(pkCol),
-            TProvider.QuoteIdentifier("deleted_at"), TProvider.CurrentTimestampExpression,
-            HasTenantFilter(info.Features) ? GetTenantAppendFragment() : "");
-        return await RunInTransactionScopeAsync(
+            TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))), TProvider.CurrentTimestampExpression,
+            HasTenantFilter(info.Features) ? GetTenantAppendFragment(typeof(T)) : "");
+        return await ExecuteDeleteBatchesAsync(
             operation.Owner,
+            singleStatement: keys.Count <= UnnestArraysMaxRowsPerBatch,
             (tran, token) => ExecuteTypedJsonTableDeleteCoreAsync<T, TKey>(
                 tran, keys, identifiers, isSoftDelete, columnType, token),
             ct).ConfigureAwait(false);

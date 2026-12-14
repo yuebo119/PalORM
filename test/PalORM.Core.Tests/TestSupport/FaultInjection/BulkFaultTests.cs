@@ -105,4 +105,49 @@ public sealed class BulkFaultTests
         await Assert.That(created.Wrapper.CommandsCreated).IsEqualTo(1)
             .Because("判死标记应触发重建，重建出的新连接不经 wrapper；未置位则第二次写仍走 wrapper 旧连接");
     }
+
+    /// <summary>Q01c（2026-12-12 全量重读审计缺陷 Q1/L4）：回填读循环失败必须触发命令拦截器
+    /// <c>OnFailed</c> 并置判死——原实现只把异常抛给调用方，<c>Completion.Fail</c> 从不调用，
+    /// 审计与观测收尾落空。判死面：下一次写成功的命令仍走同一 wrapper 计数不增，说明连接已重建。</summary>
+    [Test]
+    public async Task BulkInsertReturning_ReaderPhaseFailure_NotifiesFailedAndRebuilds()
+    {
+        // 判死判定依赖驱动形态的异常（SqliteProvider.IsConnectionFailure：InvalidOperationException
+        // 且消息含 "when the connection is open"），注入异常必须同形。
+        var boom = new InvalidOperationException("Read can only be called when the connection is open.");
+        var interceptor = new ReaderPhaseInterceptor();
+        var created = await FaultInjectionFixtures.CreateAsync(
+            keeper => new FaultyConnection(keeper).FailReaderAtRow(commandOrdinal: 1, row: 1, boom),
+            commandInterceptor: interceptor);
+        await using DataSession<SqliteProvider> session = created.Session;
+
+        InvalidOperationException? thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await session.BulkInsertReturningAsync(FaultInjectionFixtures.Rows(10)));
+        await Assert.That(thrown).IsSameReferenceAs(boom);
+
+        await Assert.That(interceptor.Failures.Count).IsEqualTo(1);
+        await Assert.That(interceptor.Failures[0]).IsSameReferenceAs(boom);
+        await Assert.That(interceptor.ExecutedCount).IsEqualTo(0);
+
+        // 读阶段失败置判死：下一次单行写重建连接，wrapper 的命令序号不再增长。
+        int commandsBefore = created.Wrapper.CommandsCreated;
+        FaultRow row = FaultInjectionFixtures.Row("after", 1);
+        await session.InsertAsync(row);
+        await Assert.That(row.Id).IsGreaterThan(0L);
+        await Assert.That(created.Wrapper.CommandsCreated).IsEqualTo(commandsBefore)
+            .Because("判死标记应在读阶段失败时置位；未置位则重建不触发，新写仍走 wrapper 旧连接");
+    }
+
+    /// <summary>Q01c：只记录命令级收尾事件（读阶段失败的断言载体）。</summary>
+    private sealed class ReaderPhaseInterceptor : ICommandInterceptor
+    {
+        public List<Exception> Failures { get; } = [];
+        public int ExecutedCount { get; private set; }
+
+        public void OnExecuting(in CommandContext context) { }
+
+        public void OnExecuted(in CommandContext context, in CommandResult result) => ExecutedCount++;
+
+        public void OnFailed(in CommandContext context, Exception exception) => Failures.Add(exception);
+    }
 }

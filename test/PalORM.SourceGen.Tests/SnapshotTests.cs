@@ -248,22 +248,28 @@ internal sealed class SnapshotTests
     [Test]
     public async Task MySqlUpsert_AutoIncrementPk_IncludesLastInsertId_AndExplicitPkDoesNot()
     {
-        // ITM-608 防回退：自增 PK 实体的 MySQL upsert SQL 必须同时含
-        // ① "pk = LAST_INSERT_ID(pk)" 赋值（更新已有行时 SELECT LAST_INSERT_ID() 返回该行 PK）
-        // ② "; SELECT LAST_INSERT_ID()" 后缀（消费端 ExecuteScalarAsync 回读新行 PK）。
+        // ITM-608 防回退：自增 PK 实体的 MySQL upsert SQL 必须含 "pk = LAST_INSERT_ID(pk)"
+        // 赋值（更新已有行时 SELECT LAST_INSERT_ID() 返回该行 PK）。
+        // B04（2026-12-12）："; SELECT LAST_INSERT_ID()" 后缀已移除——非默认键 UPSERT 的实体键
+        // 由入参确定，消费端不回填（2026-10-22 终审 P0-2），后缀只白付一个空结果集。
         // v4.1 预构建曾因 updateColumns(排除 PK 再 Quote) 与 Quote(pk) 比较恒 false 两者全丢。
         // 评审 2026-09-02：legacy 无方言 const 已删除——直接断言方言 emitter 真源
         // （Registry 快照锁定同源形态，DialectSymmetryTests 锁定方言对称）。
-        string autoUpsert = CommandFactoryEmitter.BuildUpsertMySqlSql(
+        // G01（2026-12-14）：发射物改为切段描述，断言结构位（末项 = LAST_INSERT_ID 形态）
+        // 而非拼接后的整串文本。
+        var autoUpsert = CommandFactoryEmitter.BuildUpsertMySqlParts(
             UpsertModel(pkAutoIncrement: true), SqlGenerationDialect.MySql);
-        await Assert.That(autoUpsert).Contains("`Id` = LAST_INSERT_ID(`Id`)");
-        await Assert.That(autoUpsert).Contains("; SELECT LAST_INSERT_ID()");
+        await Assert.That(autoUpsert.LastAssignmentIsLastInsertId).IsTrue();
+        await Assert.That(autoUpsert.AssignmentColumns[^1]).IsEqualTo("`Id`");
+        await Assert.That(autoUpsert.Head.Contains("; SELECT LAST_INSERT_ID()", StringComparison.Ordinal)).IsFalse()
+            .Because("B04：远端不回填，后缀只为空结果集");
 
         // 非自增 PK（Id 显式插入）的 upsert 不加 LAST_INSERT_ID——消费端走 ExecuteNonQueryAsync，
-        // 多余结果集反而致错。
-        string explicitUpsert = CommandFactoryEmitter.BuildUpsertMySqlSql(
+        // 多余结果集反而致错（末项位为 false，PK 不作为额外赋值项）。
+        var explicitUpsert = CommandFactoryEmitter.BuildUpsertMySqlParts(
             UpsertModel(pkAutoIncrement: false), SqlGenerationDialect.MySql);
-        await Assert.That(explicitUpsert.Contains("LAST_INSERT_ID", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(explicitUpsert.LastAssignmentIsLastInsertId).IsFalse();
+        await Assert.That(explicitUpsert.AssignmentColumns.Contains("`Id`")).IsFalse();
     }
 
     /// <summary>MySQL upsert 契约断言的最小模型——自增/显式 PK 双形态共用。</summary>

@@ -16,7 +16,7 @@ namespace PalORM;
 /// <para>职责与 <see cref="MultiValueBulkInsert"/> 同构：元数据守卫 → binder probe →
 /// 单行 SQL 构建缓存 → 事务生命周期（R1 提交裁决/T3 异常保留清理）→ 逐行执行。
 /// 参数池形态复用 v4.6 契约：<c>InitInsertParameters</c> 一次建立 DbType，
-/// <c>BindInsertValues</c> 每行只写 Value；旧生成器程序集（无值 binder）回退
+/// <c>BindInsertValues</c> 每行只写 Value；B06 前的生成器程序集（无值 binder）回退
 /// 每行 Clear + <c>BindInsert</c> 的整建形态。</para>
 /// <para><b>可见性</b>：Provider 内部 API。当前 public 仅为跨程序集访问；7.0 改 internal，
 /// 消费方不要依赖本类型。</para></summary>
@@ -56,9 +56,9 @@ public static class RowPreparedBulkInsert
         (CrudMetadata metadata, string tableName) = BulkOperationFramework.EnsureInsertMetadata(typeof(T));
         if (entities.Count == 0) return 0;
 
-        Action<DbCommand, object, int> binder = metadata.BindInsert;
-        Action<DbParameter[], object, int>? valuesBinder = metadata.BindInsertValues;
-        int columnCount = metadata.InsertColumns.Count;
+        Action<DbCommand, object, int> binder = metadata.Bindings.BindInsert;
+        Action<DbParameter[], object, int>? valuesBinder = metadata.Bindings.BindInsertValues;
+        int columnCount = metadata.Columns.Insert.Count;
         // ITM-846 同族独立防御位
         if (columnCount == 0)
             throw new NotSupportedException(
@@ -80,7 +80,7 @@ public static class RowPreparedBulkInsert
         }
         else
         {
-            string quotedColumns = string.Join(", ", metadata.InsertColumns.Select(ctx.QuoteIdentifier));
+            string quotedColumns = string.Join(", ", metadata.Columns.Insert.Select(ctx.QuoteIdentifier));
             Span<char> sqlBuffer = stackalloc char[512];
             var sb = new ValueStringBuilder(sqlBuffer);
             try
@@ -104,13 +104,14 @@ public static class RowPreparedBulkInsert
         return await TransactionCleanup.RunInOwnedTransactionAsync(
             conn, transaction, ctx.IsolationLevel, SqlDialect.Sqlite, ctx.CommandTimeoutSeconds,
             tran => ExecuteRowsAsync(conn, tran, entities, sql, binder, valuesBinder,
-                metadata.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct,
+                metadata.Bindings.InitInsertParameters, columnCount, ctx.CommandTimeoutSeconds, ct,
                 ctx.NormalizeParameters),
             ct).ConfigureAwait(false);
     }
 
-    /// <summary>单行语句逐行执行——命令文本恒定，参数池（v4.6 契约）建后只写 Value；
-    /// 旧生成器程序集（<paramref name="valuesBinder"/> 为 null）回退每行 Clear + 整建。</summary>
+    /// <summary>单行语句逐行执行——命令文本恒定，参数池（v4.6 契约）建后只写 Value。
+    /// B06（2026-12-14）：生成器恒发射 binder 与 init 委托，参数非空；B06 前的生成器程序集由
+    /// ApiVersion 握手拒绝。</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S107:MethodsShouldNotHaveTooManyParameters",
         Justification = "与 MultiValueBulkInsert.ExecuteBatchesAsync 同族：批量骨架的必要组件，"
@@ -121,8 +122,8 @@ public static class RowPreparedBulkInsert
         IReadOnlyList<T> entities,
         string sql,
         Action<DbCommand, object, int> binder,
-        Action<DbParameter[], object, int>? valuesBinder,
-        Action<DbParameter[], int>? initInsertParameters,
+        Action<DbParameter[], object, int> valuesBinder,
+        Action<DbParameter[], int> initInsertParameters,
         int columnCount,
         int commandTimeoutSeconds,
         CancellationToken ct,
@@ -142,41 +143,25 @@ public static class RowPreparedBulkInsert
         Exception? commandException = null;
         try
         {
-            if (valuesBinder is not null)
+            // 参数池路径（v4.6 契约）：columnCount 个参数一次建立挂命令，
+            // Init 一次设 DbType，循环只写 Value——命中语句缓存后每行成本即绑定 + 步进
+            DbParameter[] pool = new DbParameter[columnCount];
+            for (int i = 0; i < columnCount; i++)
             {
-                // 参数池路径（v4.6 契约）：columnCount 个参数一次建立挂命令，
-                // Init 一次设 DbType，循环只写 Value——命中语句缓存后每行成本即绑定 + 步进
-                DbParameter[] pool = new DbParameter[columnCount];
-                for (int i = 0; i < columnCount; i++)
-                {
-                    DbParameter p = cmd.CreateParameter();
-                    p.ParameterName = ParameterNameCache.GetName(i);
-                    cmd.Parameters.Add(p);
-                    pool[i] = p;
-                }
-
-                initInsertParameters?.Invoke(pool, 0);
-                // PARAM-REUSE-OK[pool:pool] 池建后只写 Value（valuesBinder 契约），无集合变更
-                foreach (T entity in entities)
-                {
-                    valuesBinder(pool, entity, 0);
-                    // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）
-                    normalizeParameters?.Invoke(cmd);
-                    total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
+                DbParameter p = cmd.CreateParameter();
+                p.ParameterName = ParameterNameCache.GetName(i);
+                cmd.Parameters.Add(p);
+                pool[i] = p;
             }
-            else
+
+            initInsertParameters.Invoke(pool, 0);
+            // PARAM-REUSE-OK[pool:pool] 池建后只写 Value（valuesBinder 契约），无集合变更
+            foreach (T entity in entities)
             {
-                // 旧生成器程序集回退：每行整建参数（multi-exec 形态）——正确性优先，
-                // 该形态仍命中语句缓存（命令文本恒定），只多付每行参数对象分配
-                foreach (T entity in entities)
-                {
-                    // PARAM-REUSE-OK[legacy] 仅旧版生成器模型程序集可达（无 BindInsertValues），命令复用 + 每行整建参数
-                    cmd.Parameters.Clear();
-                    binder(cmd, entity, 0);
-                    normalizeParameters?.Invoke(cmd);
-                    total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
+                valuesBinder(pool, entity, 0);
+                // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）
+                normalizeParameters?.Invoke(cmd);
+                total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
         catch (Exception exception)

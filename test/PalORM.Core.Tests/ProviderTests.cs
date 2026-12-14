@@ -186,11 +186,12 @@ public sealed class ProviderTests
         await Assert.That(mysql.ConnectionString).Contains("Connection Lifetime=300");
     }
 
-    /// <summary>ADR-G 修订（2026-11-24）锁定：显式 AllowLoadLocalInfile=false 不再被改写。
-    /// 未表态时仍提升为 true（BulkCopy 前提）；显式 true 原样保留。
+    /// <summary>S02（2026-12-12）：AllowLoadLocalInfile 默认不翻转——未表态时保留驱动默认 false
+    /// （安全语义：恶意/被攻陷服务端可借 LOAD DATA LOCAL 读取客户端文件）；显式 false 原样保留；
+    /// 显式 true 原样保留。需要 BulkCopy 加速请显式开启（连接串键或 ConnectionStringTuning）。
     /// 键名形态由实测钉住：builder.Keys 返回规范化 "Allow Load Local Infile"（带空格）。</summary>
     [Test]
-    public async Task MySqlProvider_PreservesExplicitAllowLoadLocalInfile()
+    public async Task MySqlProvider_PreservesAllowLoadLocalInfileInsteadOfFlipping()
     {
         var options = new DbOptions { ConnectionString = "x" };
 
@@ -201,8 +202,8 @@ public sealed class ProviderTests
 
         await using var unspecified = PalORM.MySql.MySqlProvider.CreateConnection(
             "Server=localhost;Database=test", options);
-        await Assert.That(unspecified.ConnectionString).Contains("Allow Load Local Infile=True")
-            .Because("未表态时提升以保证 BulkCopy 可用");
+        await Assert.That(unspecified.ConnectionString).DoesNotContain("Allow Load Local Infile=True")
+            .Because("S02：未表态时保留驱动默认 false（键不写入即默认），不再提升为 true");
 
         await using var explicitTrue = PalORM.MySql.MySqlProvider.CreateConnection(
             "Server=localhost;Database=test;AllowLoadLocalInfile=true", options);
@@ -303,7 +304,8 @@ public sealed class ProviderTests
         await Assert.That(cs).Contains("No Reset On Close=True");
         await Assert.That(cs).Contains("Read Buffer Size=16384");
         await Assert.That(cs).Contains("Write Buffer Size=16384");
-        await Assert.That(cs).Contains("Enlist=False");
+        // S02：Enlist 默认不翻转（保留驱动默认 true，键不写入）
+        await Assert.That(cs).DoesNotContain("Enlist=False");
     }
 
     [Test]
@@ -333,14 +335,15 @@ public sealed class ProviderTests
     [Test]
     public async Task MySqlConnectionFactory_AppliesConnectionTuning()
     {
-        // 同上（MySQL 5 项）
+        // 同上（MySQL：S02 后 AutoEnlist/AllowLoadLocalInfile 不再翻转，保留驱动默认；
+        // 改写项只剩复位策略与取消/重定向）
         await using var mysql = PalORM.MySql.MySqlProvider.CreateConnection(
             "Server=localhost;Database=test", new DbOptions { ConnectionString = "Server=localhost;Database=test" });
         string cs = mysql.ConnectionString;
-        await Assert.That(cs).Contains("Auto Enlist=False");
+        await Assert.That(cs).DoesNotContain("Auto Enlist=False");
         await Assert.That(cs).Contains("Connection Reset=False");
         await Assert.That(cs).Contains("Cancellation Timeout=5");
-        await Assert.That(cs).Contains("Allow Load Local Infile=True");
+        await Assert.That(cs).DoesNotContain("Allow Load Local Infile=True");
         await Assert.That(cs).Contains("Server Redirection Mode=Preferred");
     }
 

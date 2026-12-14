@@ -7,6 +7,7 @@ namespace PalORM.Integration.Tests;
 /// <summary>ITM-403 下沉防线：真库触发 UNIQUE/PK/NOT NULL/FK 四类约束异常，
 /// 断言 IsUniqueViolation 仅对前两类为真。前轮用手工构造异常（无扩展码）验证是
 /// 验证方法缺陷——本测试确保扩展码在真驱动路径实际生效。</summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class SqliteErrorCodeMatrixTests
 {
     [Test]

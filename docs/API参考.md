@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.5.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2312 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2413 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -20,7 +20,7 @@
 | M4 | `[Unique]` / `[Index]` | `Annotations.cs` | 三方言索引 DDL（ADR-B） |
 | M5 | `[Index(name,cols,unique)]` | `Annotations.cs` | 复合索引 |
 
-### 编译时验证 — 55 条 PALORM 诊断（50 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
+### 编译时验证 — 57 条 PALORM 诊断（52 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
 > P3-18 边界说明：`PalORM.SourceGen` 的公开 `DiagnosticDescriptor` 构成公开面（规则 ID 与
 > 描述文本供测试、抑制配置与 IDE 引用），但生成器/分析器类型本身不承诺 API 兼容；诊断 ID 永不复用。
 > PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）；
@@ -87,7 +87,7 @@
 | PALORM055 | [Key(PreventIdReuse = true)] 与 AutoIncrement = false 并存 | P1 | 删除 `PreventIdReuse = true`，或把 `AutoIncrement` 改为 true |
 | PALORM057 | [Computed] 与自增 [Key] 同标 | P0 | 删除 `[Computed]`，或把主键改为 `AutoIncrement = false` |
 
-#### 列映射（12 条）
+#### 列映射（13 条）
 
 | 规则 | 说明 | 层级 | 修复 |
 |------|------|------|------|
@@ -103,8 +103,9 @@
 | PALORM053 | [Column(StoreAs)] 适用面非法 | P1 | 只在枚举属性上用 StoreAs；移除与 `[Converter]` 的重复通道；宽枚举改用 AsInt64 |
 | PALORM056 | MySQL 索引键超 3072 字节 | P0 | 降低 `[Column(Length)]` 使 4×Length≤3072，或把列移出索引 |
 | PALORM058 | MySQL 索引字符串列未显式声明 Length（回退 VARCHAR(255)） | P1 | 补 `[Column(Length = n)]` 显式声明，或把列移出索引与主键 |
+| PALORM066 | 枚举列未声明 `[Column(StoreAs = ...)]`（默认按字符串存储，Info 级） | P2 | 按存储意图补 `StoreAs = AsInt32/AsInt64/AsString` 显式声明 |
 
-#### 查询调用（8 条）
+#### 查询调用（9 条）
 
 | 规则 | 说明 | 层级 | 修复 |
 |------|------|------|------|
@@ -116,6 +117,7 @@
 | PALORM059 | QueryBuilder 链式返回值被丢弃（临时接收者上无效果） | P1 | 把结果赋值给变量或继续链式调用，避免丢弃返回值 |
 | PALORM060 | Select 仅影响 ToSql/AsDryRun 预览 | P2 | 预览用 `ToSql`/`AsDryRun`；物化投影改用 `QueryStructsAsync<T>` 配 `[Projection]` |
 | PALORM063 | Compile 字面量 SQL 结构不完整 | P1 | 按诊断给出的 SQL 行列补全注释/引号/括号，或修正 `@` 占位符形态 |
+| PALORM065 | SaveAsync 对带非主键唯一索引的实体：MySQL 按任意唯一键冲突更新（可能更新主键不同的行），PG/SQLite 抛唯一约束异常 | P1 | 按冲突语义改用 `InsertAsync`/`UpdateAsync`，或确认 MySQL 的更新目标符合预期 |
 
 #### SQL 资产（3 条）
 
@@ -147,7 +149,7 @@
 | `.Select(expr[])` | 源生成列映射投影（仅 DryRun/ToSql） |
 | `.Take(n)` / `.Skip(n)` | 分页 |
 | `.GroupBy(expr)` / `.Having(FormattableString)` | 聚合 |
-| `.InnerJoin<T>()` / `.LeftJoin` / `.RightJoin` | JOIN |
+| `.InnerJoin<T>()` / `.LeftJoin` / `.RightJoin` | JOIN。**每个参与实体的默认过滤都生效**（7.6.1）：主实体的软删/租户条件按主表名限定，被连接实体的条件注入 ON（`LEFT JOIN` 保留左行）；`IgnoreFilters()` 对全部参与实体生效。`RIGHT JOIN` 任一侧有默认过滤时抛 `NotSupportedException`（ON 无法过滤保留侧，请改用 `LEFT JOIN`） |
 | `.JoinRelated<TChild>(fk,pk)` / `.ThenJoinRelated<TGC,TP>(gk,pk)` | 多级导航 JOIN（原 `Include` / `ThenInclude`，7.2.0 更名） |
 | `.Set(expr, value)` | UPDATE SET |
 | `.With("cte", subquery)` | CTE |
@@ -205,7 +207,7 @@
 | `DeleteAsync<T>(object key)` | SoftDelete 更新 deleted_at / 物理删除 |
 | `HardDeleteAsync<T>(object key)` | 绕过 `[SoftDelete]` 的物理删除（数据清理与合规删除）；租户条件照常追加；与非软删实体的 `DeleteAsync` 逐指令等价 |
 | `RestoreAsync<T>(object key)` | 软删行恢复：`UPDATE deleted_at = NULL WHERE pk = @p0 AND deleted_at IS NOT NULL`；仅 `[SoftDelete]` 实体（否则抛 `NotSupportedException`）；重复恢复返回 0 |
-| `SaveAsync<T>(T)` | UPSERT（默认键 Insert / 非默认键 Upsert）；冲突更新不改 tenant_id |
+| `SaveAsync<T>(T)` | UPSERT（默认键 Insert / 非默认键 Upsert）；冲突更新不改 tenant_id。**三方言差异（7.6.1）**：实体带非主键唯一索引时，MySQL 的 `ON DUPLICATE KEY UPDATE` 对任意唯一键冲突生效（可能更新主键不同的既有行），PG/SQLite 只处理主键冲突并抛唯一约束异常；分析器报 PALORM065 |
 | `ExecuteAsync(FormattableString)` → `int` | DDL/DML 直执 |
 
 ### 写入 / 批量
@@ -334,7 +336,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `[SoftDelete]` + `deleted_at` | 查询自动过滤 |
 | `[TenantAware]` + `tenant_id` | 查询自动隔离；Update/BulkUpdate/UPSERT 冲突更新不写 tenant_id（Insert 由实体承载） |
 | `[ConcurrencyCheck]` + Version | 乐观锁自动检查 |
-| `IgnoreFilters()` | 显式跳过全局过滤；会话内无复位 API，管理查询后换会话（池化归还重租即可） |
+| `IgnoreFilters()` | 显式跳过全局过滤；作用面含主实体与被连接实体（JOIN 的 ON 条件同样跳过）；会话内无复位 API，管理查询后换会话（池化归还重租即可） |
 | `WithTenant(id)` | 切换租户 |
 | `AddInterceptor(IQueryInterceptor)` | OnBefore/OnAfter/OnError + 优先级（7.2.0 起接口标 `[Obsolete]`、v9 删除）；回调参数 `QueryContext`（`Sql` / `Parameters` / `SensitiveParameterMasks`） |
 | `.AddCommandInterceptor(ICommandInterceptor)` | 命令级拦截：覆盖全部执行路径（S2，2026-12-05；`AuditCommandInterceptor` 为现成实现） |
@@ -363,11 +365,11 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `SessionBatch`（用户语句） | 否 | 是（`CommandKind.Raw`） | 开关开启时 | 无 |
 | `QueryPipeline` | 是（读项） | 是 | builder 或会话开关（合并） | 各入队 builder 掩码取并集 |
 | `CompiledQuery` | 否 | 是 | 开关开启时 | 无 |
-| `GridReader` 流式多结果集 | 否 | 否（无单一物化行数，登记缺口） | 否 | 无 |
+| `GridReader` 流式多结果集 | 否（流式契约不接查询拦截器） | 是（查询时 `OnExecuting`；行数/失败在 `DisposeAsync` 回填，Q12） | 开关开启时 | 无 |
 | 迁移 DDL（建表/索引） | 否 | 仅 `InterceptInternalCommands=true`（`CommandKind.Ddl`） | 仅开关开启时 | 无 |
 | 会话 setup / 健康检查 | 否 | 仅 `InterceptInternalCommands=true`（`Setup`/`HealthCheck`） | 仅开关开启时 | 无 |
 
-数据由 `CommandInterceptorCoverageTests`（8 组入口族）与 `CommandInterceptorCoreTests`（内核语义 6 条）机械锁定；矩阵变更须同步测试。`CommandKind` 分类规则：builder 的 `ExecuteDeleteAsync` 报 `Delete`、聚合报 `Aggregate`、`SessionBatch`/`ExecuteAsync` 报 `Raw`（映射到 `raw` 操作名）——新增枚举值缺映射会抛异常（`CommandKindSingleSourceTests`）。
+数据由 `CommandInterceptorCoverageTests`（8 组入口族）与 `CommandInterceptorCoreTests`（内核语义 6 条）机械锁定；矩阵变更须同步测试。失败路径（读阶段）：列表、首行、流式、编译计划、查询管道、批量回填与 `GridReader` 在物化/逐行读取抛异常时均触发 `OnFailed` 并以 `error` 结束观测，连接类故障同时置判死（Q01a-c、Q12，`ReaderMaterializeCompletionTests`、`BulkFaultTests` 与 `QueryMultipleKernelCompletionTests` 锁定）。`CommandKind` 分类规则：builder 的 `ExecuteDeleteAsync` 报 `Delete`、聚合报 `Aggregate`、`SessionBatch`/`ExecuteAsync` 报 `Raw`（映射到 `raw` 操作名）——新增枚举值缺映射会抛异常（`CommandKindSingleSourceTests`）。
 
 ### 横切注解
 
@@ -621,7 +623,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 注入 `DbOptions.QueryCache` | 全局可变状态（ADR-C）；且静态入口读共享单桶，与 `WithCache` 的连接分桶**不共享存储** |
 | `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
 | `ScopedQueryCache`（public 形态） | 默认实例由 internal `ScopedQueryCache.Default` 持有；外部注入用 `QueryCache` | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
-| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 55 = 50 + 5） |
+| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 57 = 52 + 5） |
 | `PalORM_Runtime.CommandSqls` / `CreateTableSql`（公共只读视图） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` | API-26：运行时内部字段保留，旧生成物注册兼容不受影响 |
 | `CrudMetadata.Sqls` 与 legacy 6 参构造（内部契约） | 方言 SQL（`CommandSqlsByDialect`） | 契约协议版本升至 2；旧模型程序集与新 Core 混用由版本握手拦为可读异常 |
 

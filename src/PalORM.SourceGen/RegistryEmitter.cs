@@ -260,8 +260,11 @@ internal static class RegistryEmitter
             ? $"(entities, start, count, arrays, arrayOffset) => CommandFactory_{m.GeneratedTypeSuffix}"
               + $".FillUpdateColumnArrays(entities, start, count, arrays, arrayOffset)"
             : "null";
+        // G05（2026-12-14）：元素类型数组在发射点包 Array.AsReadOnly——注册期不再做
+        // CrudMetadata.SnapshotElementTypes 的二次快照（生成物传入的静态数组裸引用即被包装），
+        // 新增委托成员因此只需改 CrudBindings 定义与本发射点两处。
         string updateElementTypesArg = dialects.PostgreSql
-            ? $"CommandFactory_{m.GeneratedTypeSuffix}.UpdateColumnArrayElementTypes()"
+            ? $"global::System.Array.AsReadOnly(CommandFactory_{m.GeneratedTypeSuffix}.UpdateColumnArrayElementTypes())"
             : "null";
         string createUpdateArraysArg = dialects.PostgreSql
             ? $"CommandFactory_{m.GeneratedTypeSuffix}.CreateUpdateColumnArrays"
@@ -270,7 +273,7 @@ internal static class RegistryEmitter
             ? $"(entities, start, count, arrays, arrayOffset) => CommandFactory_{m.GeneratedTypeSuffix}.FillUpsertColumnArrays(entities, start, count, arrays, arrayOffset)"
             : "null";
         string upsertElementTypesArg = dialects.PostgreSql
-            ? $"CommandFactory_{m.GeneratedTypeSuffix}.UpsertColumnArrayElementTypes()"
+            ? $"global::System.Array.AsReadOnly(CommandFactory_{m.GeneratedTypeSuffix}.UpsertColumnArrayElementTypes())"
             : "null";
         string createUpsertArraysArg = dialects.PostgreSql
             ? $"CommandFactory_{m.GeneratedTypeSuffix}.CreateUpsertColumnArrays"
@@ -338,6 +341,12 @@ internal static class RegistryEmitter
             ? "global::PalORM.EntityFeatures.None"
             : string.Join(" | ", parts);
         sb.AppendLine($"        draft.EntityFeatures[typeof({m.EntityTypeName})] = {features};");
+        // G04（2026-12-14）：软删/租户列名进入注册表——运行时过滤与软删 SQL 不再硬编码
+        // "deleted_at"/"tenant_id"（列名契约仍由 PALORM014/018 保证存在）。
+        if (m.SoftDeleteColumnName is { Length: > 0 } softDeleteColumn)
+            sb.AppendLine($"        draft.SoftDeleteColumns[typeof({m.EntityTypeName})] = {MigrationEmitter.ToCSharpLiteral(softDeleteColumn)};");
+        if (m.TenantColumnName is { Length: > 0 } tenantColumn)
+            sb.AppendLine($"        draft.TenantColumns[typeof({m.EntityTypeName})] = {MigrationEmitter.ToCSharpLiteral(tenantColumn)};");
 
         // ITM-581: CanGenerateEntity 契约保证恰一个 [Key]——此处缺 PK 是上游破坏，
         // 静默兜底 "id" 会让错误列名进注册表，改为立即失败暴露契约破坏点。
@@ -448,6 +457,8 @@ internal static class RegistryEmitter
         sb.AppendLine("            CreateIndexSqlByDialect = draft.CreateIndexSqlByDialect,");
         sb.AppendLine("            SetIdDelegates = draft.SetIdDelegates,");
         sb.AppendLine("            SensitiveColumnMasks = draft.SensitiveColumnMasks,");
+        sb.AppendLine("            SoftDeleteColumns = draft.SoftDeleteColumns,");
+        sb.AppendLine("            TenantColumns = draft.TenantColumns,");
         sb.AppendLine("            TableMigrationOrder = draft.TableMigrationOrder,");
         sb.AppendLine("        });");
         sb.AppendLine("    }");
@@ -482,6 +493,8 @@ internal static class RegistryEmitter
         sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::System.Action<object, long>> SetIdDelegates = new();");
         sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::System.Collections.Generic.IReadOnlyDictionary<string, string>> SensitiveColumnMasks = new();");
         sb.AppendLine("        internal readonly global::System.Collections.Generic.List<global::System.Type> TableMigrationOrder = new();");
+        sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, string> SoftDeleteColumns = new();");
+        sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, string> TenantColumns = new();");
         sb.AppendLine("    }");
     }
 
@@ -534,8 +547,14 @@ internal static class RegistryEmitter
         string update = CommandFactoryEmitter.BuildUpdateSql(model, dialect);
         string delete = CommandFactoryEmitter.BuildDeleteSql(model, dialect);
         string returning = mySqlFamily ? string.Empty : CommandFactoryEmitter.BuildInsertReturningSql(model, dialect);
-        string upsertReturning = mySqlFamily ? string.Empty : CommandFactoryEmitter.BuildUpsertReturningSql(model, dialect);
-        string upsertMySql = mySqlFamily ? CommandFactoryEmitter.BuildUpsertMySqlSql(model, dialect) : string.Empty;
+        // G01（2026-12-14）：UPSERT 发射切段描述（Head + 赋值列 + Tail + 末项位），
+        // 守卫形态由运行时 UpsertSqlTemplate.Build 拼装；本族之外的成员为 default。
+        var upsertReturning = mySqlFamily
+            ? default
+            : CommandFactoryEmitter.BuildUpsertReturningParts(model, dialect);
+        var upsertMySql = mySqlFamily
+            ? CommandFactoryEmitter.BuildUpsertMySqlParts(model, dialect)
+            : default;
         string insertLastId = mySqlFamily
             ? CommandFactoryEmitter.BuildInsertWithLastInsertIdSql(model, dialect)
             : string.Empty;
@@ -544,9 +563,24 @@ internal static class RegistryEmitter
         builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(update)},");
         builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(delete)},");
         builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(returning)},");
-        builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(upsertReturning)},");
-        builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(upsertMySql)},");
+        builder.AppendLine($"{pad}    {EmitUpsertSqlParts(upsertReturning)},");
+        builder.AppendLine($"{pad}    {EmitUpsertSqlParts(upsertMySql)},");
         builder.AppendLine($"{pad}    {MigrationEmitter.ToCSharpLiteral(insertLastId)}){(isLast ? "" : ",")}");
+    }
+
+    /// <summary>G01：<c>UpsertSqlParts</c> 的 C# 字面量。<paramref name="parts"/> 为 default 时
+    /// 发射空描述（Head/Tail 空串、空数组、末项位 false）——对应「该方言族不发射本族载荷」。</summary>
+    private static string EmitUpsertSqlParts(
+        (string Head, string[] AssignmentColumns, string Tail, bool LastAssignmentIsLastInsertId) parts)
+    {
+        string columns = parts.AssignmentColumns is null or { Length: 0 }
+            ? "global::System.Array.Empty<string>()"
+            : BuildStringArrayLiteral(parts.AssignmentColumns);
+        return "new global::PalORM.UpsertSqlParts("
+            + $"{MigrationEmitter.ToCSharpLiteral(parts.Head ?? string.Empty)}, "
+            + $"{columns}, "
+            + $"{MigrationEmitter.ToCSharpLiteral(parts.Tail ?? string.Empty)}, "
+            + $"{(parts.LastAssignmentIsLastInsertId ? "true" : "false")})";
     }
 
     internal static string BuildStringArrayLiteral(IEnumerable<string> values)

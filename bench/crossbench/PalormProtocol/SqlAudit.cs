@@ -965,9 +965,10 @@ internal static partial class Program
             + "FreeSql 的临时表 + UPDATE）是该组确实在用自身 API 生成 SQL 的直接证据。");
         _ = sb.AppendLine("- **「非 SQL 日志」格**（如 SqlSugar 的 `Begin BulkCopy name:…`）表示该路径不经 SQL 文本通道"
             + "（驱动级批量协议），库只留下自有日志——这本身是该路径不走 SQL 生成的证据。");
-        _ = sb.AppendLine("- **EF Core 的 `UpsertBatch` 只出现 SELECT**：本夹具的种子行值未变，EF 的「查出已存在行 → 改属性 → "
-            + "SaveChanges」路径判定无改动、不发写语句。该格不代表 EF 的写路径成本，横评时需注明——"
-            + "审计只呈现「实际执行了什么」，不为各组补 SQL。");
+        _ = sb.AppendLine("- **EF Core 的 `UpsertBatch` 历史盲区（2026-12-12 已修）**：旧夹具传入与库内完全相同的种子行，"
+            + "EF 的「查出已存在行 → 改属性 → SaveChanges」判定无改动、只发 SELECT（该格不代表写路径成本）。"
+            + "现夹具传入值改写行（`Dataset.UpsertRows`），该格应为 `SELECT+UPDATE`；若再次只出现 SELECT，"
+            + "按测量缺陷处理而不是库行为差异。");
         _ = sb.AppendLine("- 各组的捕获通道（连接包装层 / AOP / 日志事件 / LastQuery）都只旁路读取，不回写 SQL："
             + "捕获到的文本即被测代码实际交给驱动的内容。");
         return sb.ToString();

@@ -1,5 +1,5 @@
 // doc-consistency-check.cs（自 .ai/scripts/doc-consistency-check.sh 迁移，脚本全面 C# 化轮）
-// PalORM 文档一致性机械校验 D4/D10-D20。所有 checks 独立运行，单一事实来源原则。
+// PalORM 文档一致性机械校验 D4/D10-D21。所有 checks 独立运行，单一事实来源原则。
 // （2026-10-18 两轮审计后的有效编号：D4 过期计数、D10 [Test] 计数、D11 版本三方、
 //  D12 文档 API 存在性、D13 G 级级别对账、D14 T 级严重度对账；D1/D2/D5/D6/D7/D9 已删除，
 //  D3/D8 字样检查随 D13 取代。2026-10-26 README 精炼轮新增 D15 站内锚点可达、D16 性能倍数对账；
@@ -989,6 +989,35 @@ else
     Fail($"D20 诊断表可操作性校验失败（{string.Join("；", d20Problems.Take(10))}）");
 }
 
+// ── D21: AGENTS.md 体量预算与可验证事实对账（2026-12-13 智能体文本审计）──
+// 背景：AGENTS.md 曾同时承担项目事实、四系统导航、性能汇报格式与构建策略，
+// 其中大部分已由 .ai/README.md、docs/性能基准规范.md、TableGen.cs 与 pre-commit 承载。
+// 重复文本的固定成本是每次会话的上下文预算，多写入点则必然漂移（本次审计实测
+// D 编号范围在 scripts/README.md、docs/编码规范.md、.ai/README.md 三处各写一个值）。
+// 判据：体量 ≤ 预算；出现的版本/TFM/诊断条数必须等于真源；反引号内相对路径必须存在；
+// D 编号范围声明必须等于本脚本实现的最大编号。自检：四类坏输入必须报红。
+const int d21BudgetBytes = 6144;
+string d21Text = File.Exists("AGENTS.md") ? File.ReadAllText("AGENTS.md") : "";
+int d21MaxD = 0;
+foreach (Match m in Regex.Matches(
+             File.ReadAllText("scripts/doc-consistency-check.cs"), @"// ── D(\d+):"))
+{
+    d21MaxD = Math.Max(d21MaxD, int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture));
+}
+var d21Problems = ValidateAgentsMd(d21Text, d21BudgetBytes, pkgVersion, d21MaxD);
+string d21SelfCheck = D21SelfCheck(pkgVersion);
+if (d21SelfCheck.Length > 0) d21Problems.Add($"D21 判别力自检失败: {d21SelfCheck}");
+
+if (d21Problems.Count == 0)
+{
+    Pass($"D21 AGENTS.md {Encoding.UTF8.GetByteCount(d21Text)} 字节 ≤ {d21BudgetBytes}，"
+        + $"事实与路径对账一致，D 范围声明到 D{d21MaxD}");
+}
+else
+{
+    Fail($"D21 AGENTS.md 预算/事实校验失败（{string.Join("；", d21Problems.Take(10))}）");
+}
+
 Console.WriteLine();
 Console.WriteLine($"通过: {passed}  失败: {failed}  跳过: {skipped}");
 return failed > 0 ? 1 : 0;
@@ -1189,6 +1218,99 @@ static string D20SelfCheck(string[] groupNames)
     string[] single = [.. ExpandDiagnosticRange("PALORM061")];
     if (single.Length != 1 || single[0] != "PALORM061")
         return "单 ID 展开错误";
+    return "";
+}
+
+/// <summary>D21 判据：AGENTS.md 是可执行事实的摘要，不是第二份规范手册。
+/// 返回空列表即通过；每项为一条可定位的问题。</summary>
+static List<string> ValidateAgentsMd(string text, int budgetBytes, string pkgVersion, int maxD)
+{
+    var problems = new List<string>();
+    if (text.Length == 0)
+    {
+        problems.Add("AGENTS.md 缺失或为空");
+        return problems;
+    }
+
+    int bytes = Encoding.UTF8.GetByteCount(text);
+    if (bytes > budgetBytes)
+        problems.Add($"体量 {bytes} > 预算 {budgetBytes} 字节（删重复段落，勿放宽预算）");
+
+    var tfm = Regex.Match(text, @"统一\s*`(net\d+\.\d+)`\s*单目标");
+    if (tfm.Success)
+    {
+        string props = File.Exists("Directory.Build.props")
+            ? File.ReadAllText("Directory.Build.props") : "";
+        var actual = Regex.Match(props, @"<TargetFramework>([^<]+)</TargetFramework>");
+        if (!actual.Success) problems.Add("Directory.Build.props 未找到 TargetFramework");
+        else if (actual.Groups[1].Value != tfm.Groups[1].Value)
+            problems.Add($"AGENTS.md TFM {tfm.Groups[1].Value} ≠ props {actual.Groups[1].Value}");
+    }
+
+    var ver = Regex.Match(text, @"当前\s*(\d+\.\d+\.\d+)");
+    if (ver.Success && pkgVersion.Length > 0 && ver.Groups[1].Value != pkgVersion)
+        problems.Add($"AGENTS.md 版本字面量 {ver.Groups[1].Value} ≠ props {pkgVersion}");
+
+    var errCount = Regex.Match(text, @"error 级[^\n|]*?当前\s*(\d+)\s*条");
+    if (errCount.Success)
+    {
+        int actual = File.Exists(".editorconfig")
+            ? File.ReadLines(".editorconfig").Count(l => Regex.IsMatch(l, @"severity\s*=\s*error"))
+            : -1;
+        if (actual < 0) problems.Add(".editorconfig 缺失，无法核对 error 级条数");
+        else if (actual != int.Parse(errCount.Groups[1].Value, CultureInfo.InvariantCulture))
+            problems.Add($"AGENTS.md error 级 {errCount.Groups[1].Value} 条 ≠ .editorconfig {actual} 条");
+    }
+
+    foreach (Match m in Regex.Matches(text, @"`([^`\n]+)`"))
+    {
+        string token = m.Groups[1].Value.Trim();
+        if (token.Contains(' ') || token.Contains('*') || token.Contains('|')
+            || token.Contains('<') || token.Contains('>') || token.Contains("..", StringComparison.Ordinal))
+        {
+            continue;
+        }
+        if (!token.Contains('/')) continue;
+        if (token.StartsWith("http", StringComparison.OrdinalIgnoreCase)) continue;
+        if (token.StartsWith("~/", StringComparison.Ordinal)) continue;
+        string rel = token.TrimEnd('/');
+        // 本地开发工件（.gitignore 排除，不随主仓 checkout）：.ai 嵌套仓库与 vendored BDN fork。
+        // CI checkout 不含它们；工作树存在时下方存在性检查照常生效，不存在且属本地工件则跳过。
+        bool localOnlyArtifact = rel == ".ai" || rel.StartsWith(".ai/", StringComparison.Ordinal)
+            || rel == "bench/BenchmarkDotNet" || rel.StartsWith("bench/BenchmarkDotNet/", StringComparison.Ordinal);
+        if (!File.Exists(rel) && !Directory.Exists(rel) && !localOnlyArtifact)
+            problems.Add($"AGENTS.md 引用路径不存在: {rel}");
+    }
+
+    // D 编号范围声明：任何活文档写 D4/D10-DNN 或 D10-DNN，NN 必须是脚本实现的最大编号。
+    if (maxD > 0)
+    {
+        foreach (string doc in new[] { "scripts/README.md", "docs/编码规范.md", ".ai/README.md" })
+        {
+            if (!File.Exists(doc)) continue;
+            foreach (Match m in Regex.Matches(File.ReadAllText(doc), @"D4/D10-D(\d+)|D10-D(\d+)"))
+            {
+                string declared = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                if (int.Parse(declared, CultureInfo.InvariantCulture) != maxD)
+                    problems.Add($"{doc} D 范围声明到 D{declared} ≠ 脚本实现 D{maxD}");
+            }
+        }
+    }
+
+    return problems;
+}
+
+/// <summary>D21 判别力自检：正例必须绿，超预算/版本不符/路径不存在/诊断条数不符必须红。</summary>
+static string D21SelfCheck(string pkgVersion)
+{
+    const string good = "# T\n\n统一 `net10.0` 单目标。见 `docs/编码规范.md`。\n";
+    if (ValidateAgentsMd(good, 4096, pkgVersion, 0).Count != 0) return "正例被误报";
+    if (ValidateAgentsMd(good, 10, pkgVersion, 0).Count == 0) return "超预算未报红";
+    if (ValidateAgentsMd("当前 0.0.1\n", 4096, "7.6.0", 0).Count == 0) return "版本不符未报红";
+    if (ValidateAgentsMd("见 `docs/不存在-xyz.md`。\n", 4096, pkgVersion, 0).Count == 0)
+        return "不存在路径未报红";
+    if (ValidateAgentsMd("规范 error 级 当前 999 条。\n", 4096, pkgVersion, 0).Count == 0)
+        return "诊断条数不符未报红";
     return "";
 }
 

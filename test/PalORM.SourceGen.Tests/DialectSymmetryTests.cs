@@ -165,13 +165,14 @@ internal sealed class DialectSymmetryTests
         // ITM-416：归一化把引用符整串删除——某方言漏引用标识符时归一化产物仍一致，
         // 对"引用符存在性"失明。此断言独立验证每个方言产物确实引用了标识符。
         // v4.1：Upsert SQL 也改为源生成器预构建，纳入 Emitter 对称面。
+        // G01（2026-12-14）：UPSERT 改发切段描述，表名与列引用都在 Head 里（表达式模板在运行时）。
         var builds = new (string Name, Func<SqlGenerationDialect, string> Build)[]
         {
             ("Insert", d => CommandFactoryEmitter.BuildInsertSql(_model, d)),
             ("Update", d => CommandFactoryEmitter.BuildUpdateSql(_model, d)),
             ("Delete", d => CommandFactoryEmitter.BuildDeleteSql(_model, d)),
-            ("UpsertReturning", d => CommandFactoryEmitter.BuildUpsertReturningSql(_model, d)),
-            ("UpsertMySql", d => CommandFactoryEmitter.BuildUpsertMySqlSql(_model, d)),
+            ("UpsertReturning", d => CommandFactoryEmitter.BuildUpsertReturningParts(_model, d).Head),
+            ("UpsertMySql", d => CommandFactoryEmitter.BuildUpsertMySqlParts(_model, d).Head),
             ("CreateTable", d => MigrationEmitter.BuildCreateTable(_model, d)),
             ("CreateIndex", d => MigrationEmitter.BuildCreateIndex(_model, _model.Indexes.AsSpan()[0], d)),
         };

@@ -5,6 +5,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <summary>组合查询与剩余单行操作的双侧对照（阶段 0b）。
 /// <para>覆盖 InnerJoin、LeftJoin、CTE、Insert（显式主键）与 ScalarAsync。
 /// GroupBy/Having、窗口函数、ToPageAsync 键集分页尚未落地，见文档阶段 0b 的未完成项。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class QueryShapeDualSideTests
 {
     private const string PlainMirrorDdl = """

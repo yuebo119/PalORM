@@ -12,7 +12,10 @@ namespace PalORM.Core.Tests;
 /// <para><b>为什么必须覆盖</b>：<c>QuerySingleAsync</c> 的 0 行/多行契约是公共 API 承诺；
 /// QueryBuilder 的 UPDATE/DELETE 守卫是「静默扩大影响行数」的唯一防线（Take/OrderBy/CTE 被
 /// 丢弃比报错严重）；PG <c>CreateParameter</c> 的方言 DbType 映射是原始 SQL 与键集参数共用的
-/// 公共面，错映射会静默改变比较语义。</para></summary>
+/// 公共面，错映射会静默改变比较语义。</para>
+/// <para>2026-12-13：sbyte/ushort/uint/ulong 的用例改为断言「值原样进入参数」——原断言
+/// 依赖 Npgsql 的 <c>NpgsqlParameter.NpgsqlDbType</c> 惰性推断（共享进程级映射源），
+/// 实测单跑 Unknown、全量并发下被推成 Smallint（初始化时序依赖）。</para></summary>
 internal sealed class MustCoverClosureTests
 {
     private static FormattableString Sql(string text) => FormattableStringFactory.Create(text);
@@ -144,14 +147,17 @@ internal sealed class MustCoverClosureTests
                 await Assert.That(((NpgsqlParameter)parameter).NpgsqlDbType).IsEqualTo(expectedNpgsql);
         }
 
-        // V03（2026-12-10）：sbyte/ushort/uint/ulong 无 PG 映射——探针实测 Npgsql 11 对这四个
-        // DbType 的 NpgsqlDbType 恒 Unknown（设置只改属性读回值、不产生有效映射）。CreateParameter
-        // 不再设置它们（此前会让调用方误以为映射有效）；实体侧 uint 列由 PALORM016 生成期拒绝。
+        // V03（2026-12-10）：sbyte/ushort/uint/ulong 无 PG 映射——PalORM 不再为这四个类型设置
+        // 任何 DbType/NpgsqlDbType（显式映射面为零）；实体侧 uint 列由 PALORM016 生成期拒绝。
+        // 2026-12-13：不断言驱动的推断结果——Npgsql 的 NpgsqlParameter.NpgsqlDbType 惰性推断
+        // 共享进程级映射源，实测单跑为 Unknown、全量并发下被推成 Smallint（初始化时序依赖）。
+        // 只断言参数值与名称未被 PalORM 改写。
         foreach (object unmapped in new object[] { (sbyte)1, (ushort)1, 1u, 1ul })
         {
             NpgsqlParameter parameter = (NpgsqlParameter)PostgreSqlProvider.CreateParameter("p", unmapped);
-            await Assert.That(parameter.NpgsqlDbType).IsEqualTo(NpgsqlDbType.Unknown)
-                .Because($"value type {unmapped.GetType().Name} 在 Npgsql 上无有效类型映射");
+            await Assert.That(parameter.Value).IsEqualTo(unmapped)
+                .Because($"value type {unmapped.GetType().Name} 应原样进入参数");
+            await Assert.That(parameter.ParameterName).IsEqualTo("p");
         }
 
         // DateTime 走 NpgsqlDbType.TimestampTz（DEC-4：不依赖服务端时区隐式转换）

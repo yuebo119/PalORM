@@ -848,12 +848,20 @@ internal static class CommandFactoryEmitter
     // ── Upsert SQL 预构建（v4.1 性能优化：消除运行时 LINQ + string.Join 拼接）──
     // 运行时 UpsertWithReturningAsync / UpsertWithMySqlAsync 直接取 const，零分配。
 
-    internal static string BuildUpsertReturningSql(
-        TableModel model, SqlGenerationDialect dialect)
+    // ── Upsert SQL 结构描述（G01，2026-12-14）──
+    // 原实现发射整串 SQL，运行时再用正则 / LastIndexOf(" RETURNING") 二次加工成守卫形态。
+    // G01 改为发射拼装原料：Head（到赋值列表前）、AssignmentColumns（每列一份引号引用）、
+    // Tail（RETURNING 子句）、末项位（MySQL 的 LAST_INSERT_ID）。表达式与守卫模板在运行时
+    // UpsertSqlTemplate.Build 单点，列名在生成物中只出现一次（体积不随守卫组合增殖，
+    // 与 2026-12-04 方案 F23 的 4 变体 ×4 体积路线不同）。
+
+    /// <summary>PG/SQLite 的 UPSERT + RETURNING 切段描述。MySQL 返回 default（空 Head）。</summary>
+    internal static (string Head, string[] AssignmentColumns, string Tail, bool LastAssignmentIsLastInsertId)
+        BuildUpsertReturningParts(TableModel model, SqlGenerationDialect dialect)
     {
-        // MySQL 无 RETURNING：空串
+        // MySQL 无 RETURNING：空结构
         if (dialect == SqlGenerationDialect.MySql)
-            return string.Empty;
+            return (string.Empty, [], string.Empty, false);
 
         string Quote(string value) => SqlGeneration.QuoteIdentifier(value, dialect);
 
@@ -861,19 +869,18 @@ internal static class CommandFactoryEmitter
             .Where(static column => column.IsUpsertable).ToArray();
         ColumnModel[] pkCols = upsertColumns.Where(static c => c.IsPrimaryKey).ToArray();
         if (pkCols.Length == 0)
-            return string.Empty;
+            return (string.Empty, [], string.Empty, false);
 
         string pkColumnName = pkCols[0].ColumnName;
-        string[] updateColumns = upsertColumns
+        string[] assignmentColumns = upsertColumns
             .Where(column => !string.Equals(column.ColumnName, pkColumnName, StringComparison.Ordinal)
                 && !column.IsTenantColumn)
             .Select(column => Quote(column.ColumnName))
             .ToArray();
 
-        string conflictAction = updateColumns.Length == 0
+        string conflictAction = assignmentColumns.Length == 0
             ? "DO NOTHING"
-            : "DO UPDATE SET " + string.Join(", ", updateColumns.Select(column =>
-                $"{column} = excluded.{column}"));
+            : "DO UPDATE SET ";
 
         string columnList = string.Join(", ", upsertColumns.Select(c => Quote(c.ColumnName)));
         string valueList = string.Join(", ",
@@ -881,14 +888,14 @@ internal static class CommandFactoryEmitter
         string returningList = string.Join(", ", model.Columns.AsSpan().ToArray()
             .Select(column => Quote(column.ColumnName)));
 
-        return $"INSERT INTO {Quote(model.TableName)} ({columnList}) " +
-            $"VALUES ({valueList}) ON CONFLICT " +
-            $"({Quote(pkColumnName)}) {conflictAction} " +
-            $"RETURNING {returningList}";
+        string head = $"INSERT INTO {Quote(model.TableName)} ({columnList}) " +
+            $"VALUES ({valueList}) ON CONFLICT ({Quote(pkColumnName)}) {conflictAction}";
+        return (head, assignmentColumns, $" RETURNING {returningList}", false);
     }
 
-    internal static string BuildUpsertMySqlSql(
-        TableModel model, SqlGenerationDialect dialect)
+    /// <summary>MySQL 的 UPSERT 切段描述。PG/SQLite 返回 default（空 Head）。</summary>
+    internal static (string Head, string[] AssignmentColumns, string Tail, bool LastAssignmentIsLastInsertId)
+        BuildUpsertMySqlParts(TableModel model, SqlGenerationDialect dialect)
     {
         string Quote(string value) => SqlGeneration.QuoteIdentifier(value, dialect);
 
@@ -896,7 +903,7 @@ internal static class CommandFactoryEmitter
             .Where(static column => column.IsUpsertable).ToArray();
         ColumnModel[] pkCols = upsertColumns.Where(static c => c.IsPrimaryKey).ToArray();
         if (pkCols.Length == 0)
-            return string.Empty;
+            return (string.Empty, [], string.Empty, false);
 
         string pkColumnName = pkCols[0].ColumnName;
         string[] updateColumns = upsertColumns
@@ -912,24 +919,24 @@ internal static class CommandFactoryEmitter
         // ON DUPLICATE KEY UPDATE 赋值项，对齐旧运行时语义（DataSession.BuildMySqlUpsertSetClause）：
         // ITM-608 修复——原 `col == Quote(pk)` 比较在 updateColumns（已排除 PK 再 Quote）上恒 false，
         // LAST_INSERT_ID 赋值与 "; SELECT LAST_INSERT_ID()" 后缀全部丢失 → 自增主键 upsert 后不回填。
-        // ① 非 PK 列 VALUES(col) 回写；② 自增 PK 追加 LAST_INSERT_ID(pk)（更新已有行时
-        // SELECT LAST_INSERT_ID() 返回该行 PK）；③ 空更新列回写 PK 保持 no-op upsert 语义
-        // （MySQL 无 DO NOTHING，等价形态 = pk=VALUES(pk) / pk=LAST_INSERT_ID(pk)）。
+        // ① 非 PK 列按 VALUES(col) 回写；② 自增 PK 追加末项（更新已有行时 LAST_INSERT_ID(expr)
+        // 返回该行 PK）；③ 空更新列只留 PK 一项保持 no-op upsert 语义（MySQL 无 DO NOTHING，
+        // 等价形态 = pk = VALUES(pk) / pk = LAST_INSERT_ID(pk)）。末项位由 LastAssignmentIsLastInsertId
+        // 表达，运行时模板据此选 LAST_INSERT_ID 还是 VALUES。
         bool isAutoIncrement = pkCols[0].IsAutoIncrement;
         string quotedPk = Quote(pkCols[0].ColumnName);
-        List<string> assignments = updateColumns
-            .Select(static col => $"{col} = VALUES({col})")
-            .ToList();
-        if (isAutoIncrement || updateColumns.Length == 0)
-            assignments.Add(isAutoIncrement
-                ? $"{quotedPk} = LAST_INSERT_ID({quotedPk})"
-                : $"{quotedPk} = VALUES({quotedPk})");
+        bool appendPk = isAutoIncrement || updateColumns.Length == 0;
+        string[] assignmentColumns = appendPk
+            ? [.. updateColumns, quotedPk]
+            : updateColumns;
 
-        string sql = $"INSERT INTO {Quote(model.TableName)} ({columnList}) VALUES ({valueList})" +
-            $" ON DUPLICATE KEY UPDATE {string.Join(", ", assignments)}";
-        // 后缀仅为保持 SQL 形态稳定；2026-10-22 终审 P0-2 起消费端不再回填非默认键
+        string head = $"INSERT INTO {Quote(model.TableName)} ({columnList}) VALUES ({valueList})" +
+            " ON DUPLICATE KEY UPDATE ";
+        // B04（2026-12-12 缺陷：每行多一个结果集）：后缀 "; SELECT LAST_INSERT_ID()" 已移除——
+        // 非默认键 UPSERT 的实体键由入参确定，2026-10-22 终审 P0-2 起消费端不再回填
         //（租户护栏 IF 假分支下 LAST_INSERT_ID 是会话上一自增值，不能作为实体键）。
-        return isAutoIncrement ? $"{sql}; SELECT LAST_INSERT_ID()" : sql;
+        // 后缀仅为历史兼容保留过一次结果集，现改由运行时 ExecuteNonQuery 执行（无结果集）。
+        return (head, assignmentColumns, string.Empty, isAutoIncrement);
     }
 
     private static void GenerateBindInsertBody(TableModel model, StringBuilder sb)

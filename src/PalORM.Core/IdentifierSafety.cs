@@ -17,6 +17,18 @@ public static class IdentifierSafety
     public static bool IsControlChar(char ch)
         => ch < ' ' || (ch >= '\x7F' && ch <= '\x9F');
 
+    /// <summary>Q03（2026-12-12 全量重读审计缺陷 4）：SQL **片段**的控制字符谓词——与
+    /// <see cref="IsControlChar"/> 的标识符口径分离：片段的换行、回车与制表符是合法 SQL
+    /// 空白（多行原始片段），不再拒绝；拒绝 NUL、其余 C0（U+0001-U+001F 除 \t\r\n）、
+    /// DEL（U+007F）与 C1（U+0080-U+009F）。
+    /// <para><b>为什么比方案字面「只拒 NUL 与 C1」更严一档</b>：其余 C0 在驱动/服务端 C 层的
+    /// 定界行为同样未证实安全（ITM-584 NUL 截断已实测），安全面不因未验证而放松。</para>
+    /// <para>internal：IdentifierSafety 是 public 守卫类，但本谓词仅库内片段入口使用，不进公共面快照。</para></summary>
+    internal static bool IsForbiddenSqlFragmentChar(char ch)
+        => ch == '\0'
+            || (ch < ' ' && ch is not ('\t' or '\n' or '\r'))
+            || (ch >= '\x7F' && ch <= '\x9F');
+
     /// <summary>拒绝 NUL、C0 控制字符（U+0000-U+001F）、DEL（U+007F）以及 C1 控制字符
     /// （U+0080-U+009F）。引号/反引号转义不覆盖控制字符——它们在驱动 C 层或服务端 SQL 解析器
     /// 可能被解释为语句定界或截断信号（NUL 截断已证，ITM-584；C0 换行/制表符 ITM-593；

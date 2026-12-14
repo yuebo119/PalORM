@@ -12,7 +12,8 @@ internal static class FaultInjectionFixtures
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000",
         Justification = "夹具：FaultyConnection 由返回的会话持有并在其 DisposeAsync 时释放；会话构造是本方法最后一步")]
     internal static async Task<(DataSession<SqliteProvider> Session, FaultyConnection Wrapper, SqliteConnection Keeper)>
-        CreateAsync(Func<SqliteConnection, FaultyConnection>? wrapperFactory = null, string? name = null)
+        CreateAsync(Func<SqliteConnection, FaultyConnection>? wrapperFactory = null, string? name = null,
+            ICommandInterceptor? commandInterceptor = null)
     {
         name ??= $"fault_{Guid.NewGuid():N}";
         string connectionString = $"Data Source={name};Mode=Memory;Cache=Shared";
@@ -28,7 +29,14 @@ internal static class FaultInjectionFixtures
             ? new FaultyConnection(keeper)
             : wrapperFactory(keeper);
         var session = new DataSession<SqliteProvider>(
-            wrapper, new DbOptions { ConnectionString = connectionString }, [], null);
+            wrapper,
+            new DbOptions
+            {
+                ConnectionString = connectionString,
+                CommandInterceptors = commandInterceptor is null ? null : [commandInterceptor],
+            },
+            [],
+            null);
         return (session, wrapper, keeper);
     }
 

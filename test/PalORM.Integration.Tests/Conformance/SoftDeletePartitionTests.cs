@@ -5,6 +5,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <c>IgnoreFilters()</c>；三分支各用独立会话，因为 <c>IgnoreFilters</c> 在当前会话内
 /// 没有公开复位 API（DataSession.cs:497-499）；并且断言"期望已删集非空"，
 /// 否则种子不含已删行时前两条在空集上恒真。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class SoftDeletePartitionTests
 {
     private static async ValueTask<SharedSqliteDb> SeedAsync(CancellationToken ct = default)

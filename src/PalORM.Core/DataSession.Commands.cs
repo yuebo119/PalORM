@@ -94,6 +94,16 @@ public sealed partial class DataSession<TProvider>
         DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
         => ExecuteReaderWithPoisonAsync(command, kind, ct, options);
 
+    ValueTask<TResult> IQuerySessionResilience.ExecuteReaderMaterializeCommandAsync<
+        TMaterializer, TState, TResult>(
+        DbCommand command, CommandKind kind, TState state, CancellationToken ct,
+        QueryExecutionOptions options)
+        => ExecuteReaderMaterializeAsync<TMaterializer, TState, TResult>(
+            command, CreateCommandContext(command, kind, options), state, ct);
+
+    /// <summary>Q11：缓存作用域键——读会话缓存的连接串指纹（连接重建时刷新）。</summary>
+    ulong IQuerySessionResilience.ConnectionScopeKey => Volatile.Read(ref _connectionScopeKey);
+
     ValueTask<object?> IQuerySessionResilience.ExecuteScalarCommandAsync(
         DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
         => ExecuteScalarWithPoisonAsync(command, kind, ct, options);
@@ -105,6 +115,13 @@ public sealed partial class DataSession<TProvider>
     ValueTask<CommandReader> IQuerySessionResilience.ExecuteBatchReaderCommandAsync(
         DbBatch batch, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
         => ExecuteBatchReaderWithPoisonAsync(batch, kind, ct, options);
+
+    ValueTask<TResult> IQuerySessionResilience.ExecuteBatchReaderMaterializeCommandAsync<
+        TMaterializer, TState, TResult>(
+        DbBatch batch, CommandKind kind, TState state, CancellationToken ct,
+        QueryExecutionOptions options)
+        => ExecuteBatchReaderMaterializeAsync<TMaterializer, TState, TResult>(
+            batch, CreateBatchCommandContext(batch, kind, options), state, ct);
 
     /// <summary>探针观测点（测试用）：当前注册的命令拦截器数。</summary>
     internal int CommandInterceptorCountForTests => _commandInterceptors.Count;
@@ -274,6 +291,36 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
+    /// <summary>读内核（物化）：打开 reader → 物化 → 成功回填行数 / 异常回填失败并判死。
+    /// <para><b>Q01a（2026-12-12 全量重读审计缺陷 Q1 / L4）</b>：此前全仓只有存储过程一处调用
+    /// <see cref="CommandCompletion.Fail"/>，列表、首行与流式入口在物化阶段抛异常时 OnFailed
+    /// 不触发、观测 Activity 不收尾、连接判死也不置位（同族漏修的历史反复出现）。本方法是
+    /// 「打开 reader、物化、Complete 或 Fail」的唯一实现点——入口只提供物化策略。</para>
+    /// <para><b>与 OnExecuted 的异常契约</b>：<c>Complete</c> 在 catch 之外——OnExecuted 抛出的
+    /// 异常按契约传播给调用方，不进本方法的失败路径（不触发 OnFailed、不判死；F04 同口径）。</para></summary>
+    internal async ValueTask<TResult> ExecuteReaderMaterializeAsync<TMaterializer, TState, TResult>(
+        DbCommand command, CommandContext context, TState state, CancellationToken ct)
+        where TMaterializer : IReaderMaterializer<TState, TResult>
+    {
+        CommandReader execution = await ExecuteReaderCoreAsync(command, context, ct).ConfigureAwait(false);
+        TResult result;
+        try
+        {
+            await using DbDataReader reader = execution.Reader;
+            result = await TMaterializer.MaterializeAsync(reader, state, ct).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // 读阶段失败与打开失败同口径：连接类故障判死（MarkConnectionPoisoned 内置过滤），
+            // OnFailed 与观测收尾由 Fail 承担（用户取消记 cancelled）。
+            MarkConnectionPoisoned(exception);
+            execution.Completion.Fail(exception, cancelled: CommandOutcome(exception, ct) == "cancelled");
+            throw;
+        }
+        execution.Completion.Complete(TMaterializer.RowCount(result));
+        return result;
+    }
+
     /// <summary>F04（2026-12-09，P1-02）：单命令成功收尾——观测先记 success（Activity/指标
     /// 不悬挂），再通知 OnExecuted。<see cref="ICommandInterceptor.OnExecuted"/> 抛出的异常
     /// 按契约传播给调用方，但不进入执行的异常 catch（命令已成功，不得误报 OnFailed、不得把
@@ -404,9 +451,33 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
+    /// <summary>批读内核（物化，Q01b）：批 reader 打开 → 物化 → 成功回填行数 / 异常 Fail + 判死。
+    /// 多结果集的逐结果集编排由物化策略承担（<see cref="QueryPipeline{TProvider}"/>），内核只
+    /// 负责收尾配对——与单命令 <see cref="ExecuteReaderMaterializeAsync{TMaterializer,TState,TResult}"/>
+    /// 同口径。</summary>
+    internal async ValueTask<TResult> ExecuteBatchReaderMaterializeAsync<TMaterializer, TState, TResult>(
+        DbBatch batch, CommandContext context, TState state, CancellationToken ct)
+        where TMaterializer : IReaderMaterializer<TState, TResult>
+    {
+        CommandReader execution = await ExecuteBatchReaderCoreAsync(batch, context, ct).ConfigureAwait(false);
+        TResult result;
+        try
+        {
+            await using DbDataReader reader = execution.Reader;
+            result = await TMaterializer.MaterializeAsync(reader, state, ct).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            MarkConnectionPoisoned(exception);
+            execution.Completion.Fail(exception, cancelled: CommandOutcome(exception, ct) == "cancelled");
+            throw;
+        }
+        execution.Completion.Complete(TMaterializer.RowCount(result));
+        return result;
+    }
+
     /// <summary>批内单命令的 context 视图：Sql/Parameters 换成该 BatchCommand 的，其余维度沿用外层。</summary>
-    private static CommandContext ForBatchCommand(in CommandContext context, DbBatchCommand command)
-        => new()
+    private static CommandContext ForBatchCommand(in CommandContext context, DbBatchCommand command)        => new()
         {
             Sql = command.CommandText,
             Parameters = command.Parameters,
@@ -471,4 +542,17 @@ public sealed partial class DataSession<TProvider>
         ct.ThrowIfCancellationRequested();
         return batch.ExecuteReader();
     }
+}
+
+/// <summary>读内核物化策略点（Q01a）：static abstract 泛型静态分派，JIT 按策略类型特化，
+/// 无委托与闭包分配。实现类型为各读入口的私有 struct——新增读入口只需实现本接口并把
+/// 物化逻辑放进 <see cref="MaterializeAsync"/>，收尾与判死不再由入口各自实现。</summary>
+internal interface IReaderMaterializer<TState, TResult>
+{
+    /// <summary>物化（逐行读取并构造返回值）。抛出的异常按读阶段失败处理（OnFailed + 判死）。</summary>
+    static abstract ValueTask<TResult> MaterializeAsync(
+        DbDataReader reader, TState state, CancellationToken ct);
+
+    /// <summary>成功通知的行数（列表 = Count、首行 = 已读行数、流式 = 已交付行数）。</summary>
+    static abstract int RowCount(TResult result);
 }

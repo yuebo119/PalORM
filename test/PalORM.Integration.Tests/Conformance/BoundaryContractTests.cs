@@ -6,6 +6,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <para>B8（超长字符串截断）需要真库的列长度强制行为、B9（Include 空子集合）待按文档确认签名、
 /// B12（BulkUpdateBatch 对并发令牌实体）是编译期 PALORM031 拦截、B13（ToPage 默认降序）已由
 /// 能力契约 C-PAGE-01 覆盖，这四条不在本类执行，边界说明见方案 §5.5。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class BoundaryContractTests
 {
     private static async ValueTask<(SharedSqliteDb Shared, DataSession<SqliteProvider> Db)> OpenAsync(

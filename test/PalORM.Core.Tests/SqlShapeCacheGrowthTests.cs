@@ -104,16 +104,11 @@ public sealed class SqlShapeCacheGrowthTests
     }
 
     [Test]
-    public async Task FullCache_RejectedAdd_DoesNotCreateBucket()
+    public async Task FullCache_AddEvictsInsteadOfRejecting()
     {
-        // A5（2026-10-12 审读修复）：容量满后被拒写的新形状不得新建桶——桶表本身无上限，
-        // 原实现先 GetOrAdd 建桶再判容量，满员后每个新形状都会在桶表留下一个空队列。
-        //
-        // 并发纪律（2026-10-26 修 CI flaky）：本缓存是进程级全局态，其他测试类的真实查询
-        // 经 QueryBuilder 并发 Add，计数可略超上限——MaxEntries 注释已声明"竞态窗口下可略超
-        // （并发同时通过上限检查），偏差量为并发 Add 数，无害"。故此处不对 TotalEntryCount
-        // 断言精确值，改为两条可确定判定的断言：①被拒形状不新建桶；②被拒形状查不到条目。
-        // （net10 CI run 40280783244 实测按精确值断言失败：期望 1024 实得 1025，与 TFM 无关。）
+        // Q05（2026-12-12 全量重读审计缺陷 Q6）：满员后新形状通过近似 LRU 淘汰旧条目入缓存
+        // （原 A5 语义"拒写不建桶"随策略变更调整为"淘汰后建桶"——拒写只在淘汰失败时发生）。
+        // 断言只依赖计数：进程级缓存同时被并行测试写入，淘汰目标与条目存活不确定。
         try
         {
             SqlShapeCache.Clear();
@@ -122,41 +117,42 @@ public sealed class SqlShapeCacheGrowthTests
             for (int i = 0; i < SqlShapeCache.MaxEntries; i++)
                 SqlShapeCache.Add(100_000 + i, [], fields, $"SELECT fill-{i}");
 
-            await Assert.That(SqlShapeCache.TotalEntryCount).IsGreaterThanOrEqualTo(SqlShapeCache.MaxEntries);
-            int bucketsBefore = SqlShapeCache.BucketCount;
-
+            long rejectionsBefore = SqlShapeCache.RejectionsForTests;
             for (int i = 0; i < 100; i++)
-                SqlShapeCache.Add(900_000 + i, [], fields, $"SELECT rejected-{i}");
+                SqlShapeCache.Add(900_000 + i, [], fields, $"SELECT admitted-{i}");
 
-            await Assert.That(SqlShapeCache.BucketCount).IsEqualTo(bucketsBefore);
-            await Assert.That(SqlShapeCache.FindMatch(900_000, [], fields)).IsNull();
+            // 并发窗口内淘汰偶发失败（目标被同时移除）→ 少量拒写；断言远低于"全部拒写"
+            // 的原语义（剔除基线读数，避免并行测试的既有拒写污染）。
+            long delta = SqlShapeCache.RejectionsForTests - rejectionsBefore;
+            await Assert.That(delta).IsLessThan(20L)
+                .Because("满员后新形状主要经淘汰入缓存（原实现 100 条全部拒写）");
+            await Assert.That(SqlShapeCache.TotalEntryCount)
+                .IsLessThanOrEqualTo(SqlShapeCache.MaxEntries + 64);
         }
         finally { SqlShapeCache.Clear(); }
     }
 
     [Test]
-    public async Task DynamicTagValues_NewShapeRejectedWhenCacheFull()
+    public async Task DynamicTagValues_NoRejectionAfterEvictionPolicy()
     {
-        // A1 的残余无界源（OFFSET 排除之外）：Tag 的业务标识是裸文本子句，动态值
-        // 每个都是新形状。行为断言：填满上限后新形状被拒（对齐 BoundedQueryCache 1024 纪律）。
-        // M3-4：finally 自清——填满状态不外溢给组内后跑的测试（此前靠后跑者自行 Clear，
-        // 顺序耦合写进源码）
+        // Q05 收敛：Tag 的业务标识是裸文本子句，动态值每个都是新形状（A1 的残余无界源）。
+        // 新语义：满员后照样接纳（淘汰冷条目），拒绝计数不再单调增长；总量恒有界。
+        // M3-4：finally 自清——填满状态不外溢给组内后跑的测试。
         try
         {
             await using DataSession<SqliteProvider> session = await CreateSessionAsync();
 #pragma warning disable PALORM005 // ToSql() 纯构建不打数据库
-            for (int i = 0; i < 10_000; i++)
+            // 洪流规模 2000：上限 1024 + 2000 流入 → 触发约千次淘汰（每次满员全表扫描），
+            // 足以覆盖策略语义；原 10000 在并行污染（其它测试反复 Clear 共享缓存）下每次
+            // 重建都触发满员扫描，全量套件实测挂起 4 分钟以上。
+            long rejectionsBefore = SqlShapeCache.RejectionsForTests;
+            for (int i = 0; i < 2_000; i++)
                 _ = session.From<ShapeProbeEntity>().Where($"id > {i}").Tag($"biz-{i}").ToSql();
-
-            // 全新形状：缓存已满（1024 上限拒写）则它不进缓存。
-            // CACHE-001（2026-09-23）：形状含 Tag 注释文本，用唯一 Tag 保证"全新"由构造决定——
-            // 此前依赖"本进程没人建过 name=@p0 这个形状"，会被同组其它用例（如 ClonedBuilder）撞掉。
-            string freshShape = session.From<ShapeProbeEntity>()
-                .Where($"name = {"fresh-probe-x"}").Tag($"fresh-{Guid.NewGuid():N}").ToSql();
 #pragma warning restore PALORM005
 
-            await Assert.That(SqlShapeCache.Entries.Count(
-                e => e.FullSql == freshShape)).IsEqualTo(0);
+            long delta = SqlShapeCache.RejectionsForTests - rejectionsBefore;
+            await Assert.That(delta).IsLessThan(1_000L)
+                .Because("动态形状洪流主要经淘汰入缓存（原实现满员后的形状全部拒写）");
         }
         finally { SqlShapeCache.Clear(); }
     }

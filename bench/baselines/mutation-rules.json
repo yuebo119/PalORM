@@ -58,8 +58,8 @@
     {
       "id": "R-D2",
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
-      "original": "BackfillGeneratedId(backfill!, entities[start + i], returnedIds[i]);",
-      "mutated": "BackfillGeneratedId(backfill!, entities[start + i], returnedIds[0]);",
+      "original": "state.Session.BackfillGeneratedId(state.Backfill!, state.Entities[state.Start + i], returnedIds[i]);",
+      "mutated": "state.Session.BackfillGeneratedId(state.Backfill!, state.Entities[state.Start + i], returnedIds[0]);",
       "filter": "/*/*/BulkInsertReturningTests/*",
       "note": "D2 批量回填把首值写给所有行；可观测量：实体 Id 与库内 Id 逐行比对失败"
     },
@@ -110,19 +110,19 @@
     {
       "id": "R-C01",
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
-      "original": "            idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);\n            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);\n        }\n\n        return total;",
-      "mutated": "            idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);\n            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);\n        }\n\n        return total - 1;",
+      "original": "            idsParameter.Value = buildBatchValue(start, batchLen);\n            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);\n        }\n        return total;",
+      "mutated": "            idsParameter.Value = buildBatchValue(start, batchLen);\n            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);\n        }\n        return total - 1;",
       "filter": "/*/*/BulkDeleteJsonEachTests/*",
       "testProject": "test/PalORM.Core.Tests",
-      "note": "SQLite 批量删除（json_each 形态）少删一行：返回数恒比实际少 1。2026-12-07 重锚：执行调用加 CommandKind 参数；契约测试实体非 identity 主键走 IN 形态，过滤器改指 json_each 专用测试"
+      "note": "SQLite 批量删除（json_each 形态）少删一行：返回数恒比实际少 1。2026-12-07 重锚：执行调用加 CommandKind 参数；契约测试实体非 identity 主键走 IN 形态，过滤器改指 json_each 专用测试；2026-12-13 B01 重锚：单参数批循环合并到 ExecuteSingleParameterDeleteBatchesAsync"
     },
     {
       "id": "R-C02",
       "file": "src/PalORM.Core/RowPreparedBulkInsert.cs",
-      "original": "                    valuesBinder(pool, entity, 0);\n                    // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）\n                    normalizeParameters?.Invoke(cmd);\n                    total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);",
-      "mutated": "                    if (ReferenceEquals(entity, entities[entities.Count - 1])) break;\n                    valuesBinder(pool, entity, 0);\n                    // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）\n                    normalizeParameters?.Invoke(cmd);\n                    total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);",
+      "original": "                valuesBinder(pool, entity, 0);\n                // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）\n                normalizeParameters?.Invoke(cmd);\n                total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);",
+      "mutated": "                if (ReferenceEquals(entity, entities[entities.Count - 1])) break;\n                valuesBinder(pool, entity, 0);\n                // F20：执行前补齐方言归一（与 MultiValueBulkInsert 同口径）\n                normalizeParameters?.Invoke(cmd);\n                total += await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
-      "note": "SQLite 行预编译批量插入漏掉末行（影响行数一并少 1）。2026-12-07 重锚：执行前新增 normalizeParameters 归一调用",
+      "note": "SQLite 行预编译批量插入漏掉末行（影响行数一并少 1）。2026-12-07 重锚：执行前新增 normalizeParameters 归一调用；2026-12-14 B06 重锚：池路径去掉旧生成器 if/else 包裹后缩进降一级",
       "expectedContracts": [
         "D-BULKIN-01"
       ]
@@ -206,11 +206,11 @@
     },
     {
       "id": "R-C10",
-      "file": "src/PalORM.SourceGen/CommandFactoryEmitter.cs",
-      "original": "                $\"{column} = excluded.{column}\"));",
-      "mutated": "                $\"{column} = {column}\"));",
+      "file": "src/PalORM.Core/SqlSets.cs",
+      "original": "                sql.Append(column).Append(\" = excluded.\").Append(column);",
+      "mutated": "                sql.Append(column).Append(\" = \").Append(column);",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
-      "note": "UPSERT 冲突分支 SET 自赋值（已存在行不更新）",
+      "note": "UPSERT 冲突分支 SET 自赋值（已存在行不更新）；G01 起表达式模板在运行时单点（UpsertSqlTemplate.Build）",
       "expectedContracts": [
         "D-SAVE-02"
       ]
@@ -361,10 +361,10 @@
     {
       "id": "R-C24",
       "file": "src/PalORM.Core/DataSession.cs",
-      "original": "        string softDelete = hasSoftDelete ? $\"{TProvider.QuoteIdentifier(\"deleted_at\")} IS NULL\" : \"\";",
-      "mutated": "        string softDelete = hasSoftDelete ? $\"{TProvider.QuoteIdentifier(\"deleted_at\")} IS NOT NULL\" : \"\";",
+      "original": "        string softDelete = hasSoftDelete\n            ? $\"{TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NULL\"\n            : \"\";",
+      "mutated": "        string softDelete = hasSoftDelete\n            ? $\"{TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NOT NULL\"\n            : \"\";",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
-      "note": "软删默认过滤条件反号（只查出已删行）",
+      "note": "软删默认过滤条件反号（只查出已删行）；2026-12-14 G04 重锚：列名改经注册表",
       "expectedContracts": [
         "D-GETALL-01"
       ]
@@ -620,10 +620,10 @@
     {
       "id": "R-M-B02",
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
-      "original": "            int batchLen = Math.Min(UnnestArraysMaxRowsPerBatch, keys.Count - start);",
-      "mutated": "            int batchLen = Math.Max(UnnestArraysMaxRowsPerBatch, keys.Count - start);",
+      "original": "            int batchLen = Math.Min(batchSize, keys.Count - start);",
+      "mutated": "            int batchLen = Math.Max(batchSize, keys.Count - start);",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
-      "note": "批长度取最大而非最小（越过键区间上界）",
+      "note": "批长度取最大而非最小（越过键区间上界）；2026-12-13 B01 重锚：单参数批循环合并到 ExecuteSingleParameterDeleteBatchesAsync",
       "expectedContracts": [
         "D-BULKDEL-01"
       ]
@@ -631,11 +631,11 @@
     {
       "id": "R-M-B03",
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
-      "original": "            idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);",
-      "mutated": "            idsParameter.Value = BuildJsonKeyArrayText(keys, batchLen, start, convertKey, typeof(T).Name);",
+      "original": "            (start, length) => BuildJsonKeyArrayText(keys, start, length, convertKey, typeof(T).Name),",
+      "mutated": "            (length, start) => BuildJsonKeyArrayText(keys, start, length, convertKey, typeof(T).Name),",
       "filter": "/*/*/BulkDeleteJsonEachTests/*",
       "testProject": "test/PalORM.Core.Tests",
-      "note": "JSON 键数组的起点与长度互换（删错键）"
+      "note": "JSON 键数组的起点与长度互换（删错键）；2026-12-13 B01 重锚：单参数批循环合并到 ExecuteSingleParameterDeleteBatchesAsync；2026-12-13 重锚改用 lambda 参数名交换：直接互换实参触发 Sonar S2234（同名参数顺序不同）编译期阻断，变异必须可构建"
     },
     {
       "id": "R-M-B04",
@@ -662,19 +662,19 @@
     {
       "id": "R-M-B09",
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
-      "original": "        string tenantFilter = hasTenant ? GetTenantAppendFragment() : \"\";",
+      "original": "        string tenantFilter = hasTenant ? GetTenantAppendFragment(typeof(T)) : \"\";",
       "mutated": "        string tenantFilter = \"\";",
       "filter": "/*/*/TenantIsolationTests/*",
-      "note": "批量删除丢弃租户过滤（跨租户键也被删）"
+      "note": "批量删除丢弃租户过滤（跨租户键也被删）；2026-12-14 G04 重锚：GetTenantAppendFragment 带实体类型参数"
     },
     {
       "id": "R-M-B12",
       "file": "src/PalORM.Core/DataSession_Bulk.cs",
-      "original": "            idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);\n            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);\n        }\n\n        return total;",
-      "mutated": "            idsParameter.Value = BuildJsonKeyArrayText(keys, start, batchLen, convertKey, typeof(T).Name);\n            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);\n        }\n\n        return total + 1;",
+      "original": "            idsParameter.Value = buildBatchValue(start, batchLen);\n            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);\n        }\n        return total;",
+      "mutated": "            idsParameter.Value = buildBatchValue(start, batchLen);\n            total += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkDelete, ct).ConfigureAwait(false);\n        }\n        return total + 1;",
       "filter": "/*/*/BulkDeleteJsonEachTests/*",
       "testProject": "test/PalORM.Core.Tests",
-      "note": "json_each 批量删除返回值虚增 1。2026-12-07 重锚：执行调用加 CommandKind 参数；过滤器改指 json_each 专用测试"
+      "note": "json_each 批量删除返回值虚增 1。2026-12-07 重锚：执行调用加 CommandKind 参数；过滤器改指 json_each 专用测试；2026-12-13 B01 重锚：单参数批循环合并到 ExecuteSingleParameterDeleteBatchesAsync"
     },
     {
       "id": "R-M-S01",

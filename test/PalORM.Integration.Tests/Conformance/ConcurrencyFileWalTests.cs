@@ -11,7 +11,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <para><b>判据</b>：4 写者各批量写 50 行后总行数恰为 200；BUSY/LOCKED 计数有界（每 worker
 /// 至多一次，超出即说明 busy_timeout 没生效）；<c>PRAGMA integrity_check == ok</c>（无损坏）；
 /// <c>journal_mode == wal</c>（确实跑在 WAL 上，而不是回退到 delete 模式）。</para></summary>
-[NotInParallel("SqliteFileWal")]
+[NotInParallel(new[] { "SqliteFileWal", "ExtBulkTable" })]
 public sealed class ConcurrencyFileWalTests
 {
     private const int Writers = 4;

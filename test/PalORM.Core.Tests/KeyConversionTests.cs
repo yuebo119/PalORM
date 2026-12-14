@@ -126,7 +126,7 @@ public sealed class KeyConversionTests
         // identity 分支返回原始引用零新分配。
         // 注册表层契约（单列主键元数据必须携带转换委托）由本用例的 IsNotNull 一并锁定
         //（原 ConvertDeleteKey_IsWiredInRegistry 只断言 IsEqualTo(7L)，被本用例严格包含）。
-        Func<object, object?>? convert = PalORM_Runtime.CrudMetadatas[typeof(KeyConversionEntity)].ConvertDeleteKey;
+        Func<object, object?>? convert = PalORM_Runtime.CrudMetadatas[typeof(KeyConversionEntity)].Bindings.ConvertDeleteKey;
         await Assert.That(convert).IsNotNull();
 
         long keyValue = 42L;

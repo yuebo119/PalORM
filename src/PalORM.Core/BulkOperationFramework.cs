@@ -27,7 +27,7 @@ public static class BulkOperationFramework
         PalORM_Runtime.RuntimeRegistryState state = PalORM_Runtime.CurrentState;
         if (!state._crudMetadatas.TryGetValue(entityType, out CrudMetadata metadata)
             || !state._tableNames.TryGetValue(entityType, out string? tableName)
-            || metadata.InsertColumns.Count == 0)
+            || metadata.Columns.Insert.Count == 0)
             throw new InvalidOperationException(
                 $"Type '{entityType.Name}' has no generated insert metadata.");
         return (metadata, tableName);
@@ -38,7 +38,7 @@ public static class BulkOperationFramework
     /// <param name="conn">用于创建 probe 命令的连接。</param>
     /// <param name="binder">源生成器生成的参数绑定委托。</param>
     /// <param name="first">用首行实体调用 binder。</param>
-    /// <param name="columnCount">期望的列数（来自 metadata.InsertColumns.Count）。</param>
+    /// <param name="columnCount">期望的列数（来自 metadata.Columns.Insert.Count）。</param>
     /// <param name="typeName">实体类型名，用于错误消息。</param>
     /// <param name="cleanupDataKey">probe 命令清理失败时挂 Data 的键名（如 PalORM.ProbeCommandCleanupException）。</param>
     /// <param name="ct">取消令牌。ITM-784(r21)：当前无消费点（binder 与 CreateCommand 均同步）——
@@ -165,5 +165,16 @@ public static class BulkOperationFramework
     {
         ArgumentNullException.ThrowIfNull(primaryException);
         return TransactionCleanup.TrySkipRollbackAfterCommitFailure(SqlDialect.PostgreSql, primaryException);
+    }
+
+    /// <summary>B02a（2026-12-12 缺陷 S2）：批量写失败后的回滚裁决——Provider 两处内联表达式
+    /// （PG COPY / MySQL LOAD DATA）收敛到此。语义与 <c>TransactionCompletionState.ShouldRollback</c>
+    /// 同源：未尝试提交 → 必回滚；提交失败且服务端已终止事务 → 跳过（调用方不再回滚）。
+    /// 批量骨架没有「提交成功」态（成功不进 catch），故无需该标志。</summary>
+    public static bool ShouldRollbackAfterFailure(bool commitAttempted, Exception primaryException)
+    {
+        ArgumentNullException.ThrowIfNull(primaryException);
+        return !commitAttempted
+            || !TransactionCleanup.TrySkipRollbackAfterCommitFailure(SqlDialect.PostgreSql, primaryException);
     }
 }

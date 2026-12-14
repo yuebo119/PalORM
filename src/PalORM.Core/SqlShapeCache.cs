@@ -65,6 +65,9 @@ internal static class SqlShapeCache
     // BuildKind：0=SELECT、1=COUNT、2=聚合、3=Any（四种语句共享桶哈希，靠本字段区分，
     //            同 WHERE 的 SELECT 与 COUNT 不得互串）；
     // AggregateSpec：聚合函数与列的复合键（如 "SUM:Amount"），COUNT/Any/Select 为 null。
+    // J01（2026-12-12）：DefaultFilterFlags 为主实体默认过滤位（bit0 软删、bit1 租户）。
+    // 软删/租户条件已从子句链移到构建态字段，子句序列不再区分有无过滤——必须由该字段进
+    // 哈希与全量核对，否则 IgnoreFilters 与过滤查询会互命中错误的 SQL 文本。
     internal readonly record struct ShapeFields(
         SqlDialect Dialect,
         bool SplitQuery,
@@ -76,14 +79,33 @@ internal static class SqlShapeCache
         System.Type EntityType,
         int ParameterCount = 0,
         byte BuildKind = 0,
-        string? AggregateSpec = null);
+        string? AggregateSpec = null,
+        byte DefaultFilterFlags = 0);
 
     internal sealed record SqlShapeEntry(
         string[] SqlSequence,
         QueryClauseKind[] KindSequence,
         ShapeFields Fields,
         string FullSql,
-        bool[] QualifySequence);
+        bool[] QualifySequence)
+    {
+        // Q05（2026-12-12 全量重读审计缺陷 Q6）：近似 LRU 的访问时间戳——命中时由
+        // FindMatch 更新。Volatile 读写（命中路径无锁）；record 的相等性只看主构造参数，
+        // 本字段不参与。
+        private long _lastAccessTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        internal long LastAccessTicks => Volatile.Read(ref _lastAccessTicks);
+
+        internal void Touch()
+        {
+            // 单调递增：Stopwatch 分辨率内同一 tick 的两次访问（或 Touch 与插入同 tick）必须
+            // 严格区分先后，否则 LRU 淘汰在并列值上退化为"按遍历顺序"（测试实测：填满后
+            // Touch 0 号仍被淘汰）。
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long previous = Volatile.Read(ref _lastAccessTicks);
+            Volatile.Write(ref _lastAccessTicks, now > previous ? now : previous + 1);
+        }
+    }
 
     /// <summary>OPT-4（2026-12-03）：直接沿 <see cref="ClauseNode"/> 链表倒序比对，
     /// 缓存命中路径零 <c>MaterializeClauses()</c> 数组分配。</summary>
@@ -100,7 +122,10 @@ internal static class SqlShapeCache
         foreach (SqlShapeEntry entry in bucket)
         {
             if (entry.Matches(clauseChain, fields))
+            {
+                entry.Touch();   // Q05：记录访问时间（LRU 淘汰依据）
                 return entry.FullSql;
+            }
         }
         return null;
     }
@@ -120,7 +145,10 @@ internal static class SqlShapeCache
         foreach (SqlShapeEntry entry in bucket)
         {
             if (entry.Matches(clauses, fields))
+            {
+                entry.Touch();   // Q05：记录访问时间（LRU 淘汰依据）
                 return entry.FullSql;
+            }
         }
         return null;
     }
@@ -134,17 +162,6 @@ internal static class SqlShapeCache
         IReadOnlyList<QueryClause> clauses,
         ShapeFields fields, string fullSql)
     {
-        // 容量纪律（审计 A1）：满则拒写。被拒的形状此后逐次重建——行为等同于缓存不存在，
-        // 正确性不受影响；动态 Tag/Raw 值等残余无界源由此兜底。
-        // A5：先判容量再建桶——满员后不得为被拒的新形状留下空桶（桶表本身无上限）。
-        // S04（2026-12-10）：拒写计数（指标 + 测试读数）——满员后持续拒写是无界形状源的信号。
-        if (Volatile.Read(ref _totalEntries) >= MaxEntries)
-        {
-            System.Threading.Interlocked.Increment(ref _rejections);
-            _rejectionCounter.Add(1);
-            return;
-        }
-
         var sequence = new string[clauses.Count];
         var kindSequence = new QueryClauseKind[clauses.Count];
         var qualifySequence = new bool[clauses.Count];
@@ -160,22 +177,127 @@ internal static class SqlShapeCache
         // 查重吸收并发等价条目（CACHE-001 语义保持：计数只在换新成功后递增）。
         while (true)
         {
-            SqlShapeEntry[] current =
-                Buckets.GetOrAdd(shapeHash, static _ => System.Array.Empty<SqlShapeEntry>());
-            foreach (SqlShapeEntry existing in current)
+            SqlShapeEntry[] current = Buckets.TryGetValue(shapeHash, out SqlShapeEntry[]? existingBucket)
+                ? existingBucket
+                : System.Array.Empty<SqlShapeEntry>();
+            if (IsDuplicate(current, clauses, fields)) return;
+
+            // Q05（2026-12-12 全量重读审计缺陷 Q6）：满员不再永久拒写——先按近似 LRU 淘汰
+            // 最久未访问的条目腾位。原实现一旦满员，此后所有新形状（Tag/Raw 动态值等）逐次
+            // 重建且拒写计数单调增长，缓存退化为「只服务最早插入的一批形状」。
+            // A5 语义保留：淘汰失败（理论上仅并发清空）才拒写，且拒写路径不新建桶。
+            if (!EnsureCapacity())
             {
-                if (existing.Matches(clauses, fields)) return;
+                System.Threading.Interlocked.Increment(ref _rejections);
+                _rejectionCounter.Add(1);
+                return;
             }
 
             var replaced = new SqlShapeEntry[current.Length + 1];
             System.Array.Copy(current, replaced, current.Length);
             replaced[current.Length] = entry;
-            if (Buckets.TryUpdate(shapeHash, replaced, current))
+            bool inserted = current.Length == 0
+                ? Buckets.TryAdd(shapeHash, replaced)
+                : Buckets.TryUpdate(shapeHash, replaced, current);
+            if (inserted)
             {
                 Interlocked.Increment(ref _totalEntries);
                 return;
             }
         }
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3267:LoopsShouldBeSimplifiedWithLinq",
+        Justification = "查重在查询热路径上（每次未命中写入）：LINQ 形式分配委托+迭代器；手写循环零分配。")]
+    private static bool IsDuplicate(
+        SqlShapeEntry[] bucket, IReadOnlyList<QueryClause> clauses, ShapeFields fields)
+    {
+        foreach (SqlShapeEntry existing in bucket)
+        {
+            if (existing.Matches(clauses, fields)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Q05：容量保障——未满直接放行；满员时尝试淘汰一条，返回 false 表示须拒写。
+    /// <para>并发窗口下选中的 victim 可能同时被其他线程移除（<see cref="RemoveEntry"/> 的
+    /// 引用查找失配）——重扫一次再决定拒写，避免把「并发淘汰同一目标」误判成「无法淘汰」。</para></summary>
+    private static bool EnsureCapacity()
+        => Volatile.Read(ref _totalEntries) < MaxEntries || TryEvictOne() || TryEvictOne();
+
+    /// <summary>Q05：近似 LRU 淘汰——扫描全部桶找 <see cref="SqlShapeEntry.LastAccessTicks"/>
+    /// 最小的条目并按引用 CAS 移除。只在「满员且未命中的写入」路径调用（每满员一次扫描
+    /// ≤ MaxEntries 条），命中路径只有一次 Volatile 写（<see cref="SqlShapeEntry.Touch"/>）。
+    /// <para><b>为什么不是双向链表 LRU</b>：命中路径要维护链表指针就需要锁或 CAS 环，
+    /// 与「命中路径零分配、零锁」的既有纪律冲突；扫描淘汰在写入侧承担 O(n)，语义上等价于
+    /// LRU（按访问时间淘汰），只是淘汰精度受并发窗口影响。</para></summary>
+    private static bool TryEvictOne()
+    {
+        if (!FindOldestEntry(out int bucketKey, out SqlShapeEntry? victim))
+            return false;
+        return RemoveEntry(bucketKey, victim!);
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3267:LoopsShouldBeSimplifiedWithLinq",
+        Justification = "淘汰扫描在写入侧低频路径但要求零分配（LINQ 形式分配委托+迭代器）；手写循环更直观。")]
+    private static bool FindOldestEntry(out int bucketKey, out SqlShapeEntry? victim)
+    {
+        bucketKey = 0;
+        victim = null;
+        long oldestTicks = long.MaxValue;
+        foreach (System.Collections.Generic.KeyValuePair<int, SqlShapeEntry[]> pair in Buckets)
+        {
+            SqlShapeEntry[] bucket = pair.Value;
+            for (int i = 0; i < bucket.Length; i++)
+            {
+                long ticks = bucket[i].LastAccessTicks;
+                if (ticks >= oldestTicks) continue;
+                oldestTicks = ticks;
+                victim = bucket[i];
+                bucketKey = pair.Key;
+            }
+        }
+        return victim is not null;
+    }
+
+    private static bool RemoveEntry(int bucketKey, SqlShapeEntry victim)
+    {
+        while (true)
+        {
+            if (!Buckets.TryGetValue(bucketKey, out SqlShapeEntry[]? current))
+                return false;
+            int index = IndexOfReference(current, victim);
+            if (index < 0) return false;   // 已被并发淘汰
+            SqlShapeEntry[] replaced = current.Length == 1
+                ? System.Array.Empty<SqlShapeEntry>()
+                : RemoveAt(current, index);
+            if (Buckets.TryUpdate(bucketKey, replaced, current))
+            {
+                Interlocked.Decrement(ref _totalEntries);
+                return true;
+            }
+        }
+    }
+
+    private static int IndexOfReference(SqlShapeEntry[] entries, SqlShapeEntry target)
+    {
+        for (int i = 0; i < entries.Length; i++)
+        {
+            if (ReferenceEquals(entries[i], target)) return i;
+        }
+        return -1;
+    }
+
+    private static SqlShapeEntry[] RemoveAt(SqlShapeEntry[] entries, int index)
+    {
+        var replaced = new SqlShapeEntry[entries.Length - 1];
+        if (index > 0)
+            System.Array.Copy(entries, 0, replaced, 0, index);
+        if (index < entries.Length - 1)
+            System.Array.Copy(entries, index + 1, replaced, index, entries.Length - index - 1);
+        return replaced;
     }
 
     /// <summary>全缓存条目总数——诊断与测试观测点（O(1) 读计数器）。

@@ -35,6 +35,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private readonly Lock _rebuildLock = new();
     private int _rebuildingAsync;
 
+    /// <summary>Q11（2026-12-12 全量重读审计缺陷 Q12）：缓存作用域键（连接串指纹异或方言）——
+    /// 建会话与重建连接时计算一次，QueryBuilder 构造直接读现值（原每次 From&lt;T&gt;() 都对
+    /// 连接串做一遍 FNV-1a）。</summary>
+    private ulong _connectionScopeKey;
+
+    /// <summary>Q11：重算缓存作用域键（连接建立/替换后调用；重建后连接串可能变化）。</summary>
+    private void RefreshConnectionScopeKey()
+        => Volatile.Write(ref _connectionScopeKey,
+            QueryBuilderShared.ComputeCacheScopeKey(_conn, TProvider.Dialect));
+
     /// <summary>F10（2026-12-04，P1-06）：异步重建的单飞完成信号——并发等待者 await 该 Task
     /// 而非 1ms 轮询（原实现每毫秒唤醒一次，重建慢时白烧 CPU 且延迟不降）。</summary>
     private TaskCompletionSource? _rebuildCompletion;
@@ -136,6 +146,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         ArgumentNullException.ThrowIfNull(options);
         _conn = conn;
         _ownsConnection = ownsConnection;
+        // Q11（2026-12-12 全量重读审计缺陷 Q12）：连接串指纹只在此处与重建连接时计算一次——
+        // QueryBuilder 构造直接读现值，原每次 From<T>() 都对连接串做一遍 FNV-1a。
+        RefreshConnectionScopeKey();
         _options = options;
         _commandTimeoutSeconds = options.CommandTimeoutSeconds;
         // W3（两轴清单轮 2026-10-14）：弹性执行器改惰性（见 _resilience 字段 doc）——
@@ -777,13 +790,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             || _options.CircuitBreakerThreshold > 0
             || _options.OverallDeadline > TimeSpan.Zero;
 
-    /// <summary>S3：首次尝试直接执行的可用条件——尚无执行器（会话级熔断器恒从 Closed 起步，
-    /// 首次失败前无需 Enter 检查）、非进程级熔断（进程级必须先查共享开闸状态）、且未设总预算
-    /// （总预算由执行器统一执法）。满足时成功路径零执行器、零超时 CTS、零重试委托。</summary>
+    /// <summary>S3：首次尝试直接执行的可用条件——熔断器闭合（执行器未创建，或已创建但
+    /// 当前未开闸；B05 修正原「尚无执行器」判定——执行器一旦创建即永久失去直通，首次瞬时
+    /// 失败后读路径再也回不到零开销直路）、非进程级熔断（进程级必须先查共享开闸状态）、
+    /// 且未设总预算（总预算由执行器统一执法）。满足时成功路径零超时 CTS、零重试委托。</summary>
     internal bool DirectFirstReadAllowed
-        => _resilience is null
-            && _options.CircuitBreakerScope != CircuitBreakerScope.Process
-            && _options.OverallDeadline <= TimeSpan.Zero;
+        => _options.CircuitBreakerScope != CircuitBreakerScope.Process
+            && _options.OverallDeadline <= TimeSpan.Zero
+            && (_resilience is null || _resilience.CircuitClosed);
 
     ResilienceExecutor IQuerySessionResilience.GetResilienceExecutor() => Resilience;
     bool IQuerySessionResilience.SessionResilienceConfigured => ResilienceConfigured;
@@ -978,6 +992,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             InvalidateReusableCommands();
             _conn = created;
             _ownsConnection = true;
+            RefreshConnectionScopeKey();
         }
         if (ownedOld)
             await DisposeConnectionSafelyAsync(old).ConfigureAwait(false);
@@ -1266,9 +1281,15 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             // S07（2026-12-10）：释放路径按策略分派——CloseAndReopen/DriverPoolReset 直接清池：
             // MySQL 的 COM_RESET_CONNECTION 释放服务端语句但不清驱动客户端 prepared 映射，
             // 而 MySqlConnector 的连接池复用**连接对象**本身——复位后对象归还池、下一逻辑会话
-            // 复用它，Prepare 命中旧映射发已释放的 statement id（1243，真库实测复现
+            // 复用它，Prepare 命中旧映射仍发已释放的 statement id（1243，真库实测复现
             // "Unknown prepared statement handler"）。清池销毁脏对象（下一次建连付一次重建，
             // 正确性优先）；PG 的 RESET ALL 不销毁语句，原地复位安全；None 无动作。
+            // S06（2026-12-12 缺陷 4）探针结论：驱动没有「丢弃单物理连接」的公开入口——
+            // MySqlConnection 只有 ClearPool（整池）与 Close/Dispose（物理连接归还池且可被
+            // 同池复用）。毒化半径=同连接串的池化连接，且只在**非池化脏会话释放**时发生；
+            // 若把此处改为 Close，脏态（会话变量/sql_mode/临时表）会随物理连接进入驱动池并被
+            // 下一逻辑会话继承（P0-01 的复位路径正是被该冲突否证的）。按方案 §7.6 的前提机制
+            // 降级为保留整池清理 + 文档声明（CHANGELOG S06 条目与 state 未决区）。
             if (TProvider.SessionResetStrategy is SessionResetStrategy.CloseAndReopen
                 or SessionResetStrategy.DriverPoolReset)
             {
@@ -1480,8 +1501,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private bool HasSoftDeleteUpdateGuard<T>() where T : class, new()
         => HasSoftDeleteUpdateGuard(GetEntityFeatures<T>());
 
-    /// <summary>默认过滤条件的参数名——避开生成 SQL 的 @p{N} 命名空间。</summary>
-    private const string _tenantParameterName = "@__tenant0";
+    /// <summary>默认过滤条件的参数名——避开生成 SQL 的 @p{N} 命名空间。
+    /// 单一定义点在 <see cref="QueryBuilderShared.TenantFilterParameterName"/>
+    ///（Join 注入与批量路径共用同一名字，J02 2026-12-12）。</summary>
+    private const string _tenantParameterName = QueryBuilderShared.TenantFilterParameterName;
 
     // v4.1 cache key includes softDelete/tenant flags; _ignoreFilters changes the key (not cached when ignoring)
     // S2743：用非泛型 DataSessionCache 持有，跨 TProvider 共享
@@ -1498,7 +1521,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         (Type, SqlDialect, bool, bool) key = (typeof(T), TProvider.Dialect, hasSoftDelete, hasTenant);
         if (DataSessionCache.FilterFormsCache.TryGetValue(key, out DefaultFilterForms cached))
             return cached;
-        string softDelete = hasSoftDelete ? $"{TProvider.QuoteIdentifier("deleted_at")} IS NULL" : "";
+        string softDelete = hasSoftDelete
+            ? $"{TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NULL"
+            : "";
         string condition;
         if (!hasTenant)
         {
@@ -1506,7 +1531,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
         else
         {
-            string tenant = $"{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}";
+            string tenant = $"{TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)))} = {_tenantParameterName}";
             condition = softDelete.Length == 0 ? tenant : $"{softDelete} AND {tenant}";
         }
         DefaultFilterForms forms = DefaultFilterForms.FromCondition(condition);
@@ -1539,38 +1564,40 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // 物理追加 / BulkDeleteAsync 后缀）。命中走 TryGetValue（v5.6 口径，无闭包分配），
     // 并发下同键可能被构建多次，同输入恒同输出，正确性无影响。
 
-    /// <summary>租户过滤追加片段（per-Dialect 缓存）：" AND {quote(tenant_id)} = @__tenant0"。</summary>
-    private static string GetTenantAppendFragment()
+    /// <summary>租户过滤追加片段（per-(方言, 列名) 缓存）：" AND {quote(租户列)} = @__tenant0"。
+    /// G04（2026-12-14）：列名由模型发射（PalORM_Runtime.TenantColumnOrDefault），不再硬编码。</summary>
+    private static string GetTenantAppendFragment(Type entityType)
     {
-        SqlDialect dialect = TProvider.Dialect;
-        if (DataSessionCache.TenantAppendFragmentCache.TryGetValue(dialect, out string? cached))
+        string column = PalORM_Runtime.TenantColumnOrDefault(entityType);
+        (SqlDialect, string) key = (TProvider.Dialect, column);
+        if (DataSessionCache.TenantAppendFragmentCache.TryGetValue(key, out string? cached))
             return cached;
-        string fragment = $" AND {TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}";
-        DataSessionCache.TenantAppendFragmentCache.TryAdd(dialect, fragment);
+        string fragment = $" AND {TProvider.QuoteIdentifier(column)} = {_tenantParameterName}";
+        DataSessionCache.TenantAppendFragmentCache.TryAdd(key, fragment);
         return fragment;
     }
 
     /// <summary>UPSERT 冲突更新的守卫（租户 + 软删，2026-12-04 软删面并入）：带租户会话的
     /// SaveAsync/BulkMerge 冲突更新只允许改写本租户的行；带软删护栏的会话（M15）只允许改写
     /// <c>deleted_at IS NULL</c> 的活跃行——两条护栏同机制、可选组合。
-    /// <para><b>路由</b>：PG/SQLite 在 RETURNING 子句前插 WHERE（冲突不命中 = 0 行受影响，
-    /// 静默跳过）；MySQL ODKU 无 WHERE，把每个赋值项包 <c>IF(谓词, 原表达式, col)</c>
-    /// （IF 短路求值，谓词不成立时 VALUES/LAST_INSERT_ID 分支不求值，行为 = 静默跳过）。</para>
+    /// <para><b>拼装</b>（G01，2026-12-14）：不再对整串 SQL 做文本手术（原正则包 IF 与
+    /// <c>LastIndexOf(" RETURNING")</c> 插 WHERE）。生成器发射 <see cref="UpsertSqlParts"/>
+    /// 切段描述，本方法拼出守卫谓词后交给 <see cref="UpsertSqlTemplate.Build"/> 的单一模板；
+    /// 4 槽静态缓存按 (T, 方言, bit0=租户, bit1=软删) 分片。槽 0（无守卫）同样进槽缓存——
+    /// 拆段后必须拼装，首次构建一次后零分配。</para>
     /// <para><b>表名限定</b>：PG 的 DO UPDATE 中裸列名对目标表与 excluded 关系歧义（42702 实测）
-    /// ——守卫条件必须以表名限定。槽位键 = (T, 方言, bit0=租户, bit1=软删)，会话态变化不会
-    /// 复用另一种形状的 SQL。</para></summary>
+    /// ——守卫条件必须以表名限定。</para></summary>
     private static string UpsertGuardedSql<T>(
-        string baseSql, bool hasTenantGuard, bool hasSoftDeleteGuard) where T : class, new()
+        UpsertSqlParts parts, bool hasTenantGuard, bool hasSoftDeleteGuard) where T : class, new()
     {
         int slot = (hasTenantGuard ? 1 : 0) | (hasSoftDeleteGuard ? 2 : 0);
-        if (slot == 0)
-            return baseSql;
         SqlSlots<T>.EnsureSqlSlotsGeneration();   // B02：注册表代际切换后清空 SQL 槽
         if (SqlSlots<T>.UpsertGuarded[slot] is { } cached)
             return cached;
-        string sql = TProvider.Dialect == SqlDialect.MySql
-            ? WrapMySqlUpsertAssignments(baseSql, UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard))
-            : InsertUpsertGuardBeforeReturning(baseSql, UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard));
+        string? predicate = slot == 0
+            ? null
+            : UpsertGuardPredicate<T>(hasTenantGuard, hasSoftDeleteGuard);
+        string sql = UpsertSqlTemplate.Build(parts, TProvider.Dialect, predicate);
         SqlSlots<T>.UpsertGuarded[slot] = sql;
         return sql;
     }
@@ -1580,12 +1607,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         where T : class, new()
     {
         string table = QualifiedTableRef<T>();
+        string tenantColumn = TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)));
+        string softDeleteColumn = TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)));
         if (hasTenantGuard && hasSoftDeleteGuard)
-            return $"{table}.{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
-                + $" AND {table}.{TProvider.QuoteIdentifier("deleted_at")} IS NULL";
+            return $"{table}.{tenantColumn} = {_tenantParameterName}"
+                + $" AND {table}.{softDeleteColumn} IS NULL";
         return hasTenantGuard
-            ? $"{table}.{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}"
-            : $"{table}.{TProvider.QuoteIdentifier("deleted_at")} IS NULL";
+            ? $"{table}.{tenantColumn} = {_tenantParameterName}"
+            : $"{table}.{softDeleteColumn} IS NULL";
     }
 
     /// <summary>表名的引号包裹引用（守卫谓词的限定前缀）。</summary>
@@ -1595,55 +1624,24 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             throw new InvalidOperationException($"Type '{typeof(T).Name}' has no [Table] attribute.");
         return TProvider.QuoteIdentifier(tableName);
     }
-    [System.Text.RegularExpressions.GeneratedRegex(
-        @"((?:`(?:[^`]|``)+`|\w+)) = (VALUES|LAST_INSERT_ID)\(\1\)",
-        System.Text.RegularExpressions.RegexOptions.None,
-        matchTimeoutMilliseconds: 2000)]
-    private static partial System.Text.RegularExpressions.Regex MySqlUpsertAssignmentRegex();
-
-    /// <summary>MySQL ODKU 赋值项守卫：`col` = VALUES(`col`) / `pk` = LAST_INSERT_ID(`pk`)
-    /// 逐项包 <c>IF(谓词, 原表达式, col)</c>。M3（2026-12-03）：改用 MatchEvaluator 避免
-    /// 表名含 `$` 时被 Regex.Replace 误展开，且正则支持反引号内 ` `` ` 双反引号转义。
-    /// 2026-12-04：谓词泛化为租户/软删任意组合（原仅租户条件）。</summary>
-    private static string WrapMySqlUpsertAssignments(string sql, string predicate)
-        => MySqlUpsertAssignmentRegex().Replace(
-            sql,
-            match => $"{match.Groups[1].Value} = IF({predicate}, {match.Groups[2].Value}({match.Groups[1].Value}), {match.Groups[1].Value})");
-
-    /// <summary>PG/SQLite：把守卫 WHERE 落到 UPSERT 语句上（谓词已含表名限定列）。
-    /// 两种形态：完整语句（含 <c>RETURNING</c>，插在 RETURNING 前）与批量冲突子句片段
-    /// （不含 RETURNING，追加到末尾）。DO NOTHING 不更新任何行，守卫无作用对象，原样返回。</summary>
-    private static string InsertUpsertGuardBeforeReturning(string sql, string predicate)
-    {
-        // 手术锚点：生成器形态 "… DO UPDATE SET … RETURNING …"（BuildUpsertReturningSql），
-        // RETURNING 关键字恰一次；列名经引号包裹，裸 RETURNING 只能是子句关键字。
-        int returningIndex = sql.LastIndexOf(" RETURNING", StringComparison.Ordinal);
-        string head = returningIndex < 0 ? sql : sql[..returningIndex];
-        // 2026-10-22 终审 P1-1：DO NOTHING 冲突不更新任何行，守卫没有作用对象；
-        // 在 RETURNING 前插 WHERE 会生成 "DO NOTHING WHERE …" 语法错误。
-        if (head.TrimEnd().EndsWith("DO NOTHING", StringComparison.Ordinal))
-            return sql;
-        return returningIndex < 0
-            ? sql + " WHERE " + predicate
-            : sql[..returningIndex] + " WHERE " + predicate + sql[returningIndex..];
-    }
-
     /// <summary>G4：带租户后缀的 DELETE 全句单值静态槽——值 = 生成语句 + 租户追加片段，
     /// 由 (T, 方言) 唯一决定（非租户形态不走本槽）。
     /// UPDATE 侧已由 <see cref="GetUpdateWithFiltersSqlFast{T}"/> 的 4 槽族取代（M15 批量面，
     /// 2026-12-04；原 UpdateWithTenant 单值槽随之删除）。</summary>
     private static string GetDeleteWithTenantSqlFast<T>(string baseSql) where T : class, new()
-        => SqlSlots<T>.DeleteWithTenant ??= baseSql + GetTenantAppendFragment();
+        => SqlSlots<T>.DeleteWithTenant ??= baseSql + GetTenantAppendFragment(typeof(T));
 
     /// <summary>软删更新护栏追加片段（" AND deleted_at IS NULL"）——与租户片段同形，
     /// 值只由方言决定，按 <see cref="SqlDialect"/> 缓存（M15）。</summary>
-    private static string GetSoftDeleteAppendFragment()
+    /// <summary>软删护栏追加片段（per-(方言, 列名) 缓存）。G04：列名来自模型发射。</summary>
+    private static string GetSoftDeleteAppendFragment(Type entityType)
     {
-        SqlDialect dialect = TProvider.Dialect;
-        if (DataSessionCache.SoftDeleteAppendFragmentCache.TryGetValue(dialect, out string? cached))
+        string column = PalORM_Runtime.SoftDeleteColumnOrDefault(entityType);
+        (SqlDialect, string) key = (TProvider.Dialect, column);
+        if (DataSessionCache.SoftDeleteAppendFragmentCache.TryGetValue(key, out string? cached))
             return cached;
-        string fragment = $" AND {TProvider.QuoteIdentifier("deleted_at")} IS NULL";
-        DataSessionCache.SoftDeleteAppendFragmentCache.TryAdd(dialect, fragment);
+        string fragment = $" AND {TProvider.QuoteIdentifier(column)} IS NULL";
+        DataSessionCache.SoftDeleteAppendFragmentCache.TryAdd(key, fragment);
         return fragment;
     }
 
@@ -1657,8 +1655,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         int slot = (hasTenant ? 1 : 0) | (hasSoftDeleteGuard ? 2 : 0);
         if (SqlSlots<T>.UpdateWithFilters[slot] is { } cached)
             return cached;
-        string suffix = (hasTenant ? GetTenantAppendFragment() : "")
-            + (hasSoftDeleteGuard ? GetSoftDeleteAppendFragment() : "");
+        string suffix = (hasTenant ? GetTenantAppendFragment(typeof(T)) : "")
+            + (hasSoftDeleteGuard ? GetSoftDeleteAppendFragment(typeof(T)) : "");
         string built = baseSql + suffix;
         SqlSlots<T>.UpdateWithFilters[slot] = built;
         return built;
@@ -1668,12 +1666,12 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     ///（M1 原注释：原先 DeleteAsync 软删路径每次调用 5 次 QuoteIdentifier + 全句插值）。</summary>
     private static string GetSoftDeleteUpdateSql<T>(string tableName, bool hasTenant) where T : class, new()
     {
-        string tenantFilter = hasTenant ? GetTenantAppendFragment() : "";
+        string tenantFilter = hasTenant ? GetTenantAppendFragment(typeof(T)) : "";
         // S2077 报备（M1-5，与原调用点同）：插值成分全为 QuoteIdentifier 标识符、
         // CurrentTimestampExpression 与 const 参数名——用户值经 @p0 绑定
 #pragma warning disable S2077
         var quotedTable = TProvider.QuoteIdentifier(tableName);
-        var quotedDeletedAt = TProvider.QuoteIdentifier("deleted_at");
+        var quotedDeletedAt = TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)));
         var quotedPk = TProvider.QuoteIdentifier(GetPkColumn<T>());
         return $"UPDATE {quotedTable} SET {quotedDeletedAt} = {TProvider.CurrentTimestampExpression} "
             + $"WHERE {quotedPk} = @p0 AND {quotedDeletedAt} IS NULL{tenantFilter}";
@@ -1697,12 +1695,12 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 重复恢复返回 0 行（幂等，不刷新时间戳）。</summary>
     private static string GetRestoreUpdateSql<T>(string tableName, bool hasTenant) where T : class, new()
     {
-        string tenantFilter = hasTenant ? GetTenantAppendFragment() : "";
+        string tenantFilter = hasTenant ? GetTenantAppendFragment(typeof(T)) : "";
         // S2077 报备（同 GetSoftDeleteUpdateSql）：插值成分全为 QuoteIdentifier 标识符与
         // const 参数名——用户值经 @p0 绑定
 #pragma warning disable S2077
         var quotedTable = TProvider.QuoteIdentifier(tableName);
-        var quotedDeletedAt = TProvider.QuoteIdentifier("deleted_at");
+        var quotedDeletedAt = TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)));
         var quotedPk = TProvider.QuoteIdentifier(GetPkColumn<T>());
         return $"UPDATE {quotedTable} SET {quotedDeletedAt} = NULL "
             + $"WHERE {quotedPk} = @p0 AND {quotedDeletedAt} IS NOT NULL{tenantFilter}";
@@ -1817,6 +1815,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 }
                 InvalidateReusableCommands();
                 _conn = created;
+                RefreshConnectionScopeKey();
                 // C7：新建的物理连接由本会话接管所有权，DisposeAsync 必须释放它（不泄漏）
                 _ownsConnection = true;
                 Volatile.Write(ref _connectionPoisoned, 0);
@@ -1911,6 +1910,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                         InvalidateReusableCommands();
                         _conn = created;
                         _ownsConnection = true;
+                        RefreshConnectionScopeKey();
                         Volatile.Write(ref _connectionPoisoned, 0);
                         committed = true;
                     }
@@ -2018,6 +2018,24 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         bool isInternal = false)
         => ExecuteReaderCoreAsync(command, CreateCommandContext(command, kind, options, isInternal: isInternal), ct);
 
+    /// <summary>Q01a/Q01b：读物化内核适配器（打开 reader → 物化 → Complete/Fail）。与
+    /// <see cref="ExecuteReaderWithPoisonAsync"/> 同构，供不持有 <see cref="CommandContext"/>
+    /// 构造能力的调用点（CompiledQuery / QueryPipeline）使用。</summary>
+    internal ValueTask<TResult> ExecuteReaderMaterializeWithPoisonAsync<TMaterializer, TState, TResult>(
+        DbCommand command, CommandKind kind, TState state, CancellationToken ct,
+        QueryExecutionOptions options = default, bool isInternal = false)
+        where TMaterializer : IReaderMaterializer<TState, TResult>
+        => ExecuteReaderMaterializeAsync<TMaterializer, TState, TResult>(
+            command, CreateCommandContext(command, kind, options, isInternal: isInternal), state, ct);
+
+    /// <summary>Q01b：批读物化内核适配器（多结果集编排由物化策略承担）。</summary>
+    internal ValueTask<TResult> ExecuteBatchReaderMaterializeWithPoisonAsync<TMaterializer, TState, TResult>(
+        DbBatch batch, CommandKind kind, TState state, CancellationToken ct,
+        QueryExecutionOptions options = default, bool isInternal = false)
+        where TMaterializer : IReaderMaterializer<TState, TResult>
+        => ExecuteBatchReaderMaterializeAsync<TMaterializer, TState, TResult>(
+            batch, CreateBatchCommandContext(batch, kind, options, isInternal: isInternal), state, ct);
+
     internal ValueTask<object?> ExecuteScalarWithPoisonAsync(
         DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options = default,
         bool isInternal = false)
@@ -2097,9 +2115,14 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 标记为"下次会话初始化需复位"（SQLite 实现只重设 foreign_keys；网络驱动默认 no-op）。
     /// 2026-10-22 终审 P1-8：会话层同时置脏标记，池化租出时对 PG/MySQL 执行方言复位。
     /// <para><paramref name="connection"/> 为实际执行原始 SQL 的连接（读路由/并行读场景可能不是
-    /// 主连接）；省略时使用主连接。</para></summary>
-    internal void MarkConnectionStateUnknownForRawSql(DbConnection? connection = null)
+    /// 主连接）；省略时使用主连接。</para>
+    /// <para><b>S04（2026-12-12 全量重读审计缺陷 4）</b>：<paramref name="sql"/> 给定时按语句
+    /// 首关键字分类——明确只读的原始 SQL 不置脏（原实现无条件置脏，只读语句也让下一次池化
+    /// 租出多付一次复位往返）；无法判定一律置脏（见 <see cref="RawSqlClassifier"/>）。
+    /// 省略 <paramref name="sql"/> 保留无条件置脏语义（Raw 片段、迁移 DDL 等调用点）。</para></summary>
+    internal void MarkConnectionStateUnknownForRawSql(DbConnection? connection = null, string? sql = null)
     {
+        if (sql is not null && !RawSqlClassifier.MayMutateConnectionState(sql)) return;
         Volatile.Write(ref _connectionStateMayBeDirty, 1);
         TProvider.MarkConnectionStateUnknown(connection ?? _conn);
     }

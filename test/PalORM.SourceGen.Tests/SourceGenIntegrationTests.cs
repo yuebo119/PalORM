@@ -333,12 +333,12 @@ internal sealed class SourceGenIntegrationTests
     public async Task BindUpsert_IsRegisteredAndIncludesPrimaryKey()
     {
         var metadata = PalORM_Runtime.CrudMetadatas[typeof(TestUser)];
-        await Assert.That(metadata.BindUpsert).IsNotNull();
-        await Assert.That(metadata.InsertColumns).DoesNotContain("Id");
-        await Assert.That(metadata.UpsertColumns[0]).IsEqualTo("Id");
+        await Assert.That(metadata.Bindings.BindUpsert).IsNotNull();
+        await Assert.That(metadata.Columns.Insert).DoesNotContain("Id");
+        await Assert.That(metadata.Columns.Upsert[0]).IsEqualTo("Id");
 
         var externalKeyMetadata = PalORM_Runtime.CrudMetadatas[typeof(ExternalUser)];
-        await Assert.That(externalKeyMetadata.InsertColumns[0]).IsEqualTo("Id");
+        await Assert.That(externalKeyMetadata.Columns.Insert[0]).IsEqualTo("Id");
     }
 
     [Test]

@@ -336,7 +336,7 @@ internal static class RandomDdlRunner
 
 /// <summary>SQLite 通道：随机 DDL 不需要真库，跟着 SQLite-only 通道跑。</summary>
 [Property("Category", "RandomDdl")]
-[NotInParallel("RandomDdl")]
+[NotInParallel(new[] { "RandomDdl", "ExtBulkTable" })]
 public sealed class RandomDdlTests
 {
     [Test]

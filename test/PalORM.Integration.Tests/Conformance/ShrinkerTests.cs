@@ -3,6 +3,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <summary>收缩器单元测试（方案 §7.3）。
 /// <para>收缩器不碰数据库：失败谓词由测试注入纯逻辑，验证五步贪心确实把场景压到最小，
 /// 且收缩结果仍满足原失败谓词（否则收缩就等于把缺陷弄丢了）。</para></summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class ShrinkerTests
 {
     private static DScenario Scenario(

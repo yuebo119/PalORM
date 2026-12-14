@@ -28,6 +28,15 @@ internal interface IPerfImplementation
     /// DataSessionPool；ADO/Dapper 无会话税，天然形态即基准（实现与 GetByKeySession 同）。</summary>
     Task<int> PooledGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct);
 
+    /// <summary>M05（2026-12-12 全量重读审计测量 5）：每请求建会话——一次完整生命周期
+    ///（PalORM 侧 <c>CreateAsync</c> → 主键查询 → 一条原始 SQL → <c>DisposeAsync</c>；
+    /// 对照侧 建连 → 打开 → 同两次查询 → 关闭）。与 <see cref="PooledGetByKeyAsync"/>
+    ///（无会话池时每键建连）和 <see cref="GetByKeySessionAsync"/>（长会话循环）构成三档
+    /// 生命周期对照。</summary>
+    Task<int> PerRequestGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
+        => throw new NotSupportedException(
+            "每请求建会话项仅 PerfHub 采集；CrossBench 对照臂不实现。");
+
     // ── 写路径池化租还组（PERF-5.2，2026-11-05）──
     // 现矩阵的写路径只有 per-op 形态（每操作一个会话），而"高吞吐逐行写"的真实形态是
     // 池化租还：一次租期写一行再归还。三项各测一条，三方言都跑。
@@ -353,9 +362,75 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
         return found;
     }
 
-    /// <summary>池化臂的基准：ADO 无会话税，天然形态即行业最优（与 GetByKeySession 同体）。</summary>
-    public Task<int> PooledGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
-        => GetByKeySessionAsync(conn, ids, ct);
+    /// <summary>池化臂的基准：ADO 无会话池，每键一次完整「建连 → 打开 → 查询 → 关闭」。
+    /// <para>M05（2026-12-12 测量 6）：原实现与长会话项复用同一份循环（两列数据恒同），
+    /// 池化项没有测到每请求连接建立成本；改为独立实现后两列分别回答「建连成本」与
+    /// 「长会话最优形态」。</para></summary>
+    public async Task<int> PooledGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
+    {
+        int found = 0;
+        string cs = NewConnectionString();
+        foreach (long id in ids)
+        {
+            await using DbConnection c = dialect.OpenConnection(cs);
+            await c.OpenAsync(ct).ConfigureAwait(false);
+            await using DbCommand cmd = c.CreateCommand();
+            cmd.CommandText = $"SELECT {Cols} FROM {T} WHERE {Q("Id")} = {Dataset.P(0)}";
+            AddP(cmd, 0, id);
+            await using DbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            if (await r.ReadAsync(ct).ConfigureAwait(false))
+            {
+                _ = Map(r);
+                found++;
+            }
+        }
+        return found;
+    }
+
+    /// <summary>M05（2026-12-12）：每请求建会话——建连 → 打开 → 主键查询 → 一条原始 SQL →
+    /// 关闭。与 <see cref="PooledGetByKeyAsync"/> 的差异是请求内多一次原始 SQL 查询，
+    /// 覆盖「一请求一会话 + 会话内多查询」的真实形状。</summary>
+    public async Task<int> PerRequestGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
+    {
+        int found = 0;
+        string cs = NewConnectionString();
+        foreach (long id in ids)
+        {
+            await using DbConnection c = dialect.OpenConnection(cs);
+            await c.OpenAsync(ct).ConfigureAwait(false);
+            await using (DbCommand cmd = c.CreateCommand())
+            {
+                cmd.CommandText = $"SELECT {Cols} FROM {T} WHERE {Q("Id")} = {Dataset.P(0)}";
+                AddP(cmd, 0, id);
+                await using DbDataReader r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                if (await r.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    _ = Map(r);
+                    found++;
+                }
+            }
+            await using (DbCommand raw = c.CreateCommand())
+            {
+                raw.CommandText = $"SELECT {Cols} FROM {T} WHERE {Q("Id")} = {Dataset.P(0)}";
+                AddP(raw, 0, id);
+                await using DbDataReader r = await raw.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await r.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    _ = Map(r);
+                }
+            }
+        }
+        return found;
+    }
+
+    /// <summary>新建连接用的完整凭据串——已打开连接的 <c>ConnectionString</c> getter 被驱动
+    /// 脱敏（MySqlConnector/Npgsql 隐藏密码），每请求建连会用脱敏串被拒。与
+    /// <c>PalormImpl.PoolOptions</c> 同源同 MySQL 变换。</summary>
+    private string NewConnectionString()
+    {
+        string cs = Connections.Resolve(dialect);
+        return D == Dialect.MySql ? MySqlConnString.WithLocalInfile(cs) : cs;
+    }
 
     // 写路径池化组：无会话可池化，天然形态即 per-op 实体（与 PooledGetByKey 同口径）。
     public Task PooledInsertAsync(DbConnection conn, S1Row row, CancellationToken ct)
@@ -1753,9 +1828,52 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
         return found;
     }
 
-    /// <summary>池化臂的 Dapper 侧：无会话税，天然形态即行业最优（与 GetByKeySession 同体）。</summary>
-    public Task<int> PooledGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
-        => GetByKeySessionAsync(conn, ids, ct);
+    /// <summary>池化臂的 Dapper 侧：无会话池，每键一次完整「建连 → 打开 → 查询 → 关闭」。
+    /// <para>M05（2026-12-12 测量 6）：原实现与长会话项复用同一份循环（两列数据恒同），
+    /// 池化项没有测到每请求连接建立成本；改为独立实现后两列分别回答「建连成本」与
+    /// 「长会话最优形态」。</para></summary>
+    public async Task<int> PooledGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
+    {
+        int found = 0;
+        string cs = NewConnectionString();
+        foreach (long id in ids)
+        {
+            await using DbConnection c = dialect.OpenConnection(cs);
+            await c.OpenAsync(ct).ConfigureAwait(false);
+            if (await c.QueryFirstOrDefaultAsync<S1Row>(
+                    $"SELECT {Cols} FROM {T} WHERE {C("Id")} = @id", new { id }).ConfigureAwait(false)
+                is not null)
+                found++;
+        }
+        return found;
+    }
+
+    /// <summary>M05（2026-12-12）：每请求建会话——建连 → 打开 → 主键查询 → 一条原始 SQL →
+    /// 关闭（与 ADO 臂同形，Dapper 在新建连接上执行两次查询）。</summary>
+    public async Task<int> PerRequestGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
+    {
+        int found = 0;
+        string cs = NewConnectionString();
+        foreach (long id in ids)
+        {
+            await using DbConnection c = dialect.OpenConnection(cs);
+            await c.OpenAsync(ct).ConfigureAwait(false);
+            if (await c.QueryFirstOrDefaultAsync<S1Row>(
+                    $"SELECT {Cols} FROM {T} WHERE {C("Id")} = @id", new { id }).ConfigureAwait(false)
+                is not null)
+                found++;
+            _ = await c.QueryAsync<S1Row>(
+                $"SELECT {Cols} FROM {T} WHERE {C("Id")} = @id", new { id }).ConfigureAwait(false);
+        }
+        return found;
+    }
+
+    /// <summary>新建连接用的完整凭据串（已打开连接的 ConnectionString 被驱动脱敏）。</summary>
+    private string NewConnectionString()
+    {
+        string cs = Connections.Resolve(dialect);
+        return dialect.Dialect == Dialect.MySql ? MySqlConnString.WithLocalInfile(cs) : cs;
+    }
 
     // 写路径池化组：无会话可池化，天然形态即 per-op 实体（与 PooledGetByKey 同口径）。
     public Task PooledInsertAsync(DbConnection conn, S1Row row, CancellationToken ct)
@@ -2509,6 +2627,43 @@ internal sealed class PalormImpl(DialectInfo dialect) : IPerfImplementation
         }
         return found;
     }
+
+    /// <summary>M05（2026-12-12 全量重读审计测量 5）：每请求建会话——<c>CreateAsync</c>
+    ///（真实产品入口，取代内部构造函数包已打开连接的形态）→ 主键查询 → 一条原始 SQL →
+    /// <c>DisposeAsync</c>。选项经 <see cref="PoolOptions"/> 按方言缓存一次，SQLite 建目录等
+    /// 一次性开销不进测量段；本项是「一请求一会话 + 请求内两次查询」的真实请求形状。</summary>
+    private async Task<int> PerRequestLoopAsync<TProvider>(IReadOnlyList<long> ids, CancellationToken ct)
+        where TProvider : IDbProvider, new()
+    {
+        int found = 0;
+        DbOptions options = PoolOptions();
+        // 原始 SQL 用 PerfHub 方言枚举构造（Dataset 的列名/表名/引用规则），参数经
+        // FormattableStringFactory 以 {0} 洞绑定——与 PalORM 的 FormattableString 参数面同源。
+        string rawFormat = "SELECT " + Dataset.SelectColumns(D)
+            + " FROM " + Dataset.Table(D)
+            + " WHERE " + Dataset.Q(D, "Id") + " = {0}";
+        foreach (long id in ids)
+        {
+            await using DataSession<TProvider> session =
+                await DataSession<TProvider>.CreateAsync(options, ct).ConfigureAwait(false);
+            if (await session.GetAsync<S1Row>(id, ct).ConfigureAwait(false) is not null)
+            {
+                found++;
+            }
+            _ = await session.QueryAsync<S1Row>(
+                FormattableStringFactory.Create(rawFormat, id), ct: ct).ConfigureAwait(false);
+        }
+        return found;
+    }
+
+    public Task<int> PerRequestGetByKeyAsync(DbConnection conn, IReadOnlyList<long> ids, CancellationToken ct)
+        => D switch
+        {
+            Dialect.Sqlite => PerRequestLoopAsync<SqliteProvider>(ids, ct),
+            Dialect.MySql => PerRequestLoopAsync<MySqlProvider>(ids, ct),
+            Dialect.PostgreSql => PerRequestLoopAsync<PostgreSqlProvider>(ids, ct),
+            _ => throw UnsupportedDialect(D)
+        };
 
     /// <summary>批量插入的批行数——PG Binary COPY 与 MySQL LOAD DATA 都无参数上限，
     /// 整段单批 = 单次协议往返，才是三臂契约的「行业最优调用」（PG 于 2026-09-25、MySQL 于

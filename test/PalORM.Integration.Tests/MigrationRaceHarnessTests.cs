@@ -12,6 +12,7 @@ namespace PalORM.Integration.Tests;
 /// 原匹配器盲区——CI PG 17 实测穿透）；修复后两形态均被 IsDuplicateSchemaObject
 /// 识别并走逐条幂等兜底。
 /// </summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class MigrationRaceHarnessTests
 {
     [Test]
