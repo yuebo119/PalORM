@@ -2,7 +2,7 @@
 # 这些类型位于 public 面（SourceGen 生成的用户程序集代码必须引用），但不是用户 API。
 # public-api-snapshot --split 按本名单把快照行分流到 <assembly>.surface.txt / .internal.txt；
 # semver-bump-check 对 surface 分片判 MINOR（新增）、对 internal 分片判 MAJOR（删除/改形）。
-# 新增/移除条目时同步 PublicApiConventionTests 的 21 类型反射名单，并重录分片（--split）。
+# 新增/移除条目时同步 PublicApiConventionTests 的 23 类型反射名单，并重录分片（--split）。
 PalORM.BulkOperationFramework
 PalORM.CrudMetadata
 PalORM.IdentifierSafety
@@ -27,3 +27,6 @@ PalORM.ParameterNameCache
 PalORM.EntityFeatures
 # G01（2026-12-14）：CommandSqlSet 的 UPSERT 两个成员改发切段描述，生成代码直接引用本类型。
 PalORM.UpsertSqlParts
+# M1（2026-12-15）：生成器发射的成员型查询转换元数据，生成代码直接引用但非用户 API。
+PalORM.ColumnValueConversionKind
+PalORM.ColumnValueConverter

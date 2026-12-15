@@ -883,6 +883,11 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     ///（驻留 + 瞬态复位 + 入队），不关闭连接、不释放复用槽（PL-2/A9/P1-1 槽跨租用存活
     /// 是池化的核心收益）。由 <see cref="DataSessionPool{TProvider}"/> 在创建后立即注入。</summary>
     internal DataSessionPool<TProvider>? _pool;
+    /// <summary>Q4（2026-12-15）：租期代际——池化会话每次租出递增（PrepareForRentAsync），
+    /// 流水线入队据 builder 捕获的代际拒绝跨租期构建器。</summary>
+    private long _rentEpoch;
+    internal long RentEpoch => Volatile.Read(ref _rentEpoch);
+    long IQuerySessionResilience.SessionRentEpoch => RentEpoch;
     internal DbOptions? _poolBaseOptions;
     internal IQueryInterceptor[]? _poolBaseInterceptors;
     internal ResilienceExecutor? _poolBaseResilience;
@@ -913,6 +918,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// Provider 初始化同步完成）零状态机同步返回，使高频租还达到 0 堆分配。</summary>
     internal ValueTask PrepareForRentAsync(CancellationToken ct)
     {
+        Interlocked.Increment(ref _rentEpoch);
         _operationState.Unpark();
         bool connectionStateMayBeDirty = Volatile.Read(ref _connectionStateMayBeDirty) != 0;
         TimeSpan validationInterval = _options.PoolConnectionValidationInterval;
@@ -1116,8 +1122,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         _lastMigrationSkippedIndexes = [];
         // F07：晋升计数是"本租期"的诊断量——归还复位，避免跨租期累积掩盖抖动。
         _reusableCommandPromotions = 0;
-        _operationState.DiscardPostCommitBackfills();
-        _operationState.DefersPostCommitActions = false;
 
         if ((dirty & (DirtyInterceptors | DirtyCommandInterceptors)) != 0)
             return ReturnToPoolWithAddedInterceptorsAsync(dirty);

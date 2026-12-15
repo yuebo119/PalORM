@@ -193,6 +193,15 @@ internal static class CommandFactory_global__FkParentEntity_9c81ae12
     {
     }
 
+    internal static long ReadVersion(global::FkParentEntity entity)
+    {
+        return 0;
+    }
+
+    internal static void WriteVersion(global::FkParentEntity entity, long version)
+    {
+    }
+
     internal static bool HasDefaultKey(global::FkParentEntity entity)
     {
         return entity.Id == 0 || entity.Id == long.MinValue;

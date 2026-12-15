@@ -26,6 +26,7 @@ public sealed class ExecutionEntrypointRegistryTests
         ("QueryBuilderExtensions.cs", "ExecuteAggregateScalarAsync", "EnterReadOnly", "ExecutionTemplate.ExecuteEntryAsync"),
         ("QueryBuilderExtensions.cs", "ExecuteWriteCoreAsync", ".Enter()", "ExecutionTemplate.ExecuteEntryAsync"),
         ("QueryBuilderExtensions.cs", "ToPageEntryAsync", "EnterReadOnly", null),
+        ("QueryBuilderExtensions.cs", "ToKeysetPageEntryAsync", "EnterReadOnly", null),
         ("ExecutionTemplate.cs", "ExecuteEntryAsync", "using SessionOperationState.SessionOperationLease lease", null),
     ];
 
@@ -33,7 +34,7 @@ public sealed class ExecutionEntrypointRegistryTests
     private static readonly string[] RegisteredPublicTerminals =
     [
         "ToListAsync", "ForEachAsync", "FirstAsync", "FirstOrDefaultAsync",
-        "SingleAsync", "SingleOrDefaultAsync", "ToPageAsync",
+        "SingleAsync", "SingleOrDefaultAsync", "ToPageAsync", "ToKeysetPageAsync",
         "ExecuteUpdateAsync", "ExecuteDeleteAsync",
         "CountAsync", "AnyAsync", "SumAsync", "MaxAsync", "MinAsync", "AvgAsync",
     ];

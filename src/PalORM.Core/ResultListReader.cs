@@ -26,24 +26,28 @@ internal static class ResultListReader
     /// <see cref="DbOptions.UseSynchronousRowRead"/> + Provider 能力同时成立时启用。实测 MySQL
     /// 全表物化同步读约 998 ns/行 vs 异步 1846~2043 ns/行（5 轮 × 20 次中位），代价是流式行
     /// 未缓冲时会阻塞线程；PostgreSQL 两者持平，不启用。</param>
+    /// <param name="lazyEmptyAllocation">P4（2026-12-15）：空结果不预分配背衬数组（返回 Capacity=0
+    /// 的空列表）——多键读等稀疏场景先确认首行再分配。默认 false 保持既有容量契约。</param>
     internal static ValueTask<List<T>> ReadAllAsync<T>(
         DbDataReader reader, Func<DbDataReader, T> factory, int initialCapacity,
-        CancellationToken ct, Action<DbDataReader>? onFirstRow = null, bool syncRead = false)
+        CancellationToken ct, Action<DbDataReader>? onFirstRow = null, bool syncRead = false,
+        bool lazyEmptyAllocation = false)
         => syncRead
-            ? new ValueTask<List<T>>(ReadAllSync(reader, factory, initialCapacity, onFirstRow, ct))
-            : ReadAllAsyncCore(reader, factory, initialCapacity, onFirstRow, ct);
+            ? new ValueTask<List<T>>(ReadAllSync(reader, factory, initialCapacity, onFirstRow, ct, lazyEmptyAllocation))
+            : ReadAllAsyncCore(reader, factory, initialCapacity, onFirstRow, ct, lazyEmptyAllocation);
 
     /// <summary>OPT-4（2026-12-03）：纯同步读取内核——syncRead == true 时直接返回结果，
     /// 彻底消除异步状态机与每行局部函数 ValueTask&lt;bool&gt; 包装开销。</summary>
     private static List<T> ReadAllSync<T>(
         DbDataReader reader, Func<DbDataReader, T> factory, int initialCapacity,
-        Action<DbDataReader>? onFirstRow, CancellationToken ct)
+        Action<DbDataReader>? onFirstRow, CancellationToken ct, bool lazyEmptyAllocation = false)
     {
         initialCapacity = Math.Max(1, initialCapacity);
-        var list = new List<T>(initialCapacity);
         ct.ThrowIfCancellationRequested();
+        // P4：先确认首行存在再分配背衬数组；空结果按开关返回零容量空列表。
         if (!reader.Read())
-            return list;
+            return lazyEmptyAllocation ? new List<T>() : new List<T>(initialCapacity);
+        var list = new List<T>(initialCapacity);
         onFirstRow?.Invoke(reader);
         list.Add(factory(reader));
         while (list.Count < initialCapacity)
@@ -86,12 +90,12 @@ internal static class ResultListReader
 
     private static async ValueTask<List<T>> ReadAllAsyncCore<T>(
         DbDataReader reader, Func<DbDataReader, T> factory, int initialCapacity,
-        Action<DbDataReader>? onFirstRow, CancellationToken ct)
+        Action<DbDataReader>? onFirstRow, CancellationToken ct, bool lazyEmptyAllocation = false)
     {
         initialCapacity = Math.Max(1, initialCapacity);
-        var list = new List<T>(initialCapacity);
         if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-            return list;
+            return lazyEmptyAllocation ? new List<T>() : new List<T>(initialCapacity);
+        var list = new List<T>(initialCapacity);
         onFirstRow?.Invoke(reader);
         list.Add(factory(reader));
         while (list.Count < initialCapacity)

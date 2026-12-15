@@ -42,6 +42,10 @@ internal interface IQuerySessionResilience
     bool SessionDirectFirstAllowed { get; }
     int ResilienceGeneration { get; }
 
+    /// <summary>Q4（2026-12-15）：会话当前租期代际——池化会话每次租出递增，builder 捕获该值
+    /// 用于流水线入队时判定「是否属于当前租期」（同对象引用跨租期不算同一会话）。</summary>
+    long SessionRentEpoch { get; }
+
     /// <summary>P0-2（2026-12-14）：会话当前过滤开关——终结符前置检查用它比对 builder 创建时的
     /// 快照（<c>_sessionIgnoreFilters</c>），漂移即显式失败，避免静默带回软删/跨租户行。</summary>
     bool SessionIgnoreFilters { get; }
@@ -172,6 +176,9 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>S3b：创建本 builder 的会话引用（仅供执行期懒取弹性执行器；测试手工构造的
     /// builder 可为 null，此时必须自带非空 _resilience）。</summary>
     internal readonly IQuerySessionResilience? _session;
+
+    /// <summary>Q4（2026-12-15）：创建本 builder 时会话的租期代际（池化会话跨租期防误绑）。</summary>
+    internal readonly long _sessionRentEpoch;
     /// <summary>S3b：创建时捕获的弹性配置代际与 options 快照——配置在 From 之后被 With*
     /// 重建时，builder 仍按旧配置自建执行器（原有快照语义）。</summary>
     internal readonly int _resilienceGeneration;
@@ -289,6 +296,7 @@ public struct QueryBuilder<T> where T : class, new()
         _operationState = ctx.Services.OperationState;
         _resilience = ctx.Services.Resilience;
         _session = ctx.Services.Session as IQuerySessionResilience;
+        _sessionRentEpoch = _session?.SessionRentEpoch ?? 0;
         _resilienceGeneration = ctx.Services.ResilienceGeneration;
         _optionsSnapshot = ctx.Services.OptionsSnapshot;
         _isTransient = ctx.Services.IsTransient;
@@ -664,10 +672,9 @@ public struct QueryBuilder<T> where T : class, new()
                 $"the total exceeds the {dialectLimit} bind-parameter limit for {_dialect.GetName()}. " +
                 "Use a temp table join or split the query into batches.", nameof(items));
 
-        var values = new TValue[items.Count];
-        for (int i = 0; i < items.Count; i++)
-            values[i] = items[i];
-        DbParameter? parameter = createArray(GetParameterName(_parameterCount), values);
+        if (!TryBuildProviderArray(items, sensitiveColumn, out Array providerValues))
+            return false;
+        DbParameter? parameter = createArray(GetParameterName(_parameterCount), providerValues);
         if (parameter is null)
             return false;   // Provider 不接受该元素类型：调用方回退占位符形态
         // Q02：数组参数同样按敏感列登记（占位符形态经 CreateBinding，两形态同一登记点语义）。
@@ -688,14 +695,42 @@ public struct QueryBuilder<T> where T : class, new()
         finally { sb.Dispose(); }
     }
 
+    /// <summary>M1：按列名取生成的双向转换器（普通同型列不存在 → null，走直接传值）。</summary>
+    private static ColumnValueConverter? GetColumnValueConverter(string columnName)
+        => PalORM_Runtime.TryGetColumnConverter(typeof(T), columnName, out ColumnValueConverter converter)
+            ? converter
+            : null;
+
+    /// <summary>M1：PG 数组形态的元素数组构造——普通同型列直接复制，特殊列（枚举/转换器）
+    /// 按生成转换器构造 Provider 侧类型化数组（元素的 CLR 类型不可直接作数组元素）。</summary>
+    private static bool TryBuildProviderArray<TValue>(
+        IReadOnlyList<TValue> items, string sensitiveColumn, out Array providerValues)
+    {
+        var values = new TValue[items.Count];
+        for (int i = 0; i < items.Count; i++)
+            values[i] = items[i];
+        providerValues = values;
+        if (GetColumnValueConverter(sensitiveColumn) is not { } converter)
+            return true;
+        var boxed = new object?[items.Count];
+        for (int i = 0; i < boxed.Length; i++)
+            boxed[i] = items[i];
+        Array? convertedValues = converter.ToProviderArray(boxed);
+        if (convertedValues is null)
+            return false;
+        providerValues = convertedValues;
+        return true;
+    }
+
     /// <summary>把 items 按 500 一批写成 <c>col IN (@p…)</c> 片段，批间以 <paramref name="batchSeparator"/>
     /// 连接。参数按写入顺序创建并追加到 <paramref name="parameters"/>，参数名序号与旧实现逐位一致。
     /// <para>Q02：<paramref name="sensitiveColumn"/> 下沉到 <see cref="CreateBinding"/>——IN 的值
-    /// 按该列掩码登记（此前 WHERE IN 参数不脱敏）。</para></summary>
+    /// 按该列掩码登记（此前 WHERE IN 参数不脱敏）。M1：按列转换器转为存储值。</para></summary>
     private void AppendInBatches<TValue>(ref ValueStringBuilder sb, IReadOnlyList<TValue> items,
         List<ParameterBinding> parameters, string column, string sensitiveColumn,
         string operatorName, string batchSeparator)
     {
+        ColumnValueConverter? converter = GetColumnValueConverter(sensitiveColumn);
         const int maxBatch = SqlLimits.InClauseBatchSize;
         for (int start = 0; start < items.Count; start += maxBatch)
         {
@@ -706,7 +741,10 @@ public struct QueryBuilder<T> where T : class, new()
             for (int index = start; index < end; index++)
             {
                 if (index > start) sb.Append(", ");
-                ParameterBinding parameter = CreateBinding(items[index], parameters.Count, sensitiveColumn);
+                object? value = converter is { } columnConverter
+                    ? columnConverter.ToProvider(items[index])
+                    : items[index];
+                ParameterBinding parameter = CreateBinding(value, parameters.Count, sensitiveColumn);
                 parameters.Add(parameter);
                 sb.Append(parameter.Name);
             }
@@ -803,7 +841,10 @@ public struct QueryBuilder<T> where T : class, new()
         // 每次 QueryBuilder 写之后的下一次租出多付一次 RESET ALL / COM_RESET_CONNECTION 往返。
         // 真正可能改写连接态的片段入口（Raw）在各自方法内标脏。
         string columnName = MemberResolver.GetColumnName<T>(propertyName);
-        ParameterBinding parameter = CreateBinding(value, sensitiveColumn: columnName);
+        object? providerValue = value;
+        if (GetColumnValueConverter(columnName) is { } converter)
+            providerValue = converter.ToProvider(value);
+        ParameterBinding parameter = CreateBinding(providerValue, sensitiveColumn: columnName);
         string prefix = HasClause(QueryClauseKind.Set) ? ", " : "SET ";
         AddClause(QueryClauseKind.Set,
             $"{prefix}{_quoteIdentifier(columnName)} = {parameter.Name}", [parameter]);
@@ -1354,19 +1395,53 @@ public struct QueryBuilder<T> where T : class, new()
     /// 按该列的敏感掩码登记（WHERE 比较此前不脱敏）。</para></summary>
     internal void AddWhereComparison<TKey>(string qualifiedColumn, string operation, TKey value,
         string? sensitiveColumn = null)
-    {
         // ITM-555：键集续页条件走 DefaultFilter 类别而非 Where——AppendWhereSection 对
         // DefaultFilter 恒以 AND 拼在用户子句组括号之外（WHERE keyset AND ((A) OR (B))）。
         // 若并入 Where 组，用户 OrWhere 的 OR 优先级会使续页条件仅约束末分支，
         // 页间重复、分页不推进（ITM-401 括组根因的新入口，真库探针实测）。
-        ParameterBinding parameter = CreateBinding(value, sensitiveColumn: sensitiveColumn);
-        AddClause(QueryClauseKind.DefaultFilter,
-            $"{qualifiedColumn} {operation} {parameter.Name}", [parameter], qualifyColumn: true);
-    }
+        => AddKeysetComparison(qualifiedColumn, operation, value, null, null, sensitiveColumn, null);
 
     /// <summary>成员表达式 → 限定列名（C16：暴露给 ToPageAsync 单次解析复用）。</summary>
     internal string ResolveColumn<TKey>(Expression<Func<T, TKey>> member)
         => GetQualifiedColumnName(member);
+
+    /// <summary>列名 → 限定列名（已解析列名的复用形态，避免 ToPageAsync 对表达式二次解析）。</summary>
+    internal string ResolveQualifiedColumn(string columnName)
+        => $"{_quoteIdentifier(_cteName ?? _tableName)}.{_quoteIdentifier(columnName)}";
+
+    /// <summary>Q1（2026-12-15）：键集续页谓词——单排序键与完整双键（排序键 + 主键）共用。
+    /// 双键形如 <c>(grp &gt; @a OR (grp = @a AND id &gt; @b))</c>（降序同步翻转两列方向），
+    /// 整体括组后经 DefaultFilter 与其他条件取交（AND），同值组中间切开不再漏行。</summary>
+    internal void AddKeysetComparison(
+        string qualifiedOrderColumn, string operation, object? orderValue,
+        string? qualifiedTieColumn, object? tieValue,
+        string? sensitiveOrderColumn, string? sensitiveTieColumn)
+    {
+        if (sensitiveOrderColumn is not null
+            && GetColumnValueConverter(sensitiveOrderColumn) is { } orderConverter)
+        {
+            orderValue = orderConverter.ToProvider(orderValue);
+        }
+        if (qualifiedTieColumn is null)
+        {
+            ParameterBinding parameter = CreateBinding(orderValue, sensitiveColumn: sensitiveOrderColumn);
+            AddClause(QueryClauseKind.DefaultFilter,
+                $"{qualifiedOrderColumn} {operation} {parameter.Name}", [parameter], qualifyColumn: true);
+            return;
+        }
+        if (sensitiveTieColumn is not null
+            && GetColumnValueConverter(sensitiveTieColumn) is { } tieConverter)
+        {
+            tieValue = tieConverter.ToProvider(tieValue);
+        }
+        ParameterBinding orderParameter = CreateBinding(orderValue, 0, sensitiveOrderColumn);
+        ParameterBinding tieParameter = CreateBinding(tieValue, 1, sensitiveTieColumn);
+        AddClause(QueryClauseKind.DefaultFilter,
+            $"({qualifiedOrderColumn} {operation} {orderParameter.Name} OR "
+            + $"({qualifiedOrderColumn} = {orderParameter.Name} AND "
+            + $"{qualifiedTieColumn} {operation} {tieParameter.Name}))",
+            [orderParameter, tieParameter], qualifyColumn: true);
+    }
 
     internal void AddOrderBy<TKey>(Expression<Func<T, TKey>> member, bool descending)
         => AddOrderByProperty(MemberResolver.GetMemberName(member), descending);

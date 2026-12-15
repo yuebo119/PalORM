@@ -311,9 +311,12 @@ M:PalORM.QueryBuilderExtensions|MinAsync<2>(QueryBuilder`1, Expression`1, System
 M:PalORM.QueryBuilderExtensions|SingleAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|SingleOrDefaultAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|SumAsync<1>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Decimal, System.Private.CoreLib]]|static
+M:PalORM.QueryBuilderExtensions|ToKeysetPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, TKey, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
+M:PalORM.QueryBuilderExtensions|ToKeysetPageAsync<3>(QueryBuilder`1, System.Int32, Expression`1, Expression`1, Nullable`1, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToListAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, Nullable`1, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, TKey, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
+M:PalORM.QueryBuilderExtensions|ToPageAsync<3>(QueryBuilder`1, System.Int32, Expression`1, Expression`1, Nullable`1, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilder`1|AsDryRun()|PalORM.DryRunResult|instance
 M:PalORM.QueryBuilder`1|AsPrepared()|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ForRead()|PalORM.QueryBuilder`1|instance

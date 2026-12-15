@@ -162,8 +162,10 @@ internal static class FormattableSqlFormatter
             ClauseModeParen => string.Concat("(", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
             ClauseModeAndParen => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
             ClauseModeOrParen => string.Concat("OR (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
-            ClauseModeHaving => "HAVING " + formatted,
-            ClauseModeHavingAnd => "AND " + formatted,
+            // Q2（2026-12-15）：单次 Having 谓词为一个整体——与 Where 同款加括号，
+            // 多次 Having 的 AND 组合才符合 "(A OR B) AND C" 的布尔优先级。
+            ClauseModeHaving => string.Concat("HAVING (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeHavingAnd => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
             _ => formatted,
         };
     }

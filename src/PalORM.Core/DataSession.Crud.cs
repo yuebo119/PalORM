@@ -658,8 +658,9 @@ public sealed partial class DataSession<TProvider>
     }
 
     /// <summary>单行 UPDATE 的结果校验与乐观锁 version 回填（复用与非复用路径共用，PL-2 抽出）。
-    /// 语义与抽出前 UpdateCoreAsync 内联实现逐位一致。</summary>
-    private static int ApplyUpdateOutcome<T>(
+    /// 语义与抽出前 UpdateCoreAsync 内联实现逐位一致；T3（2026-12-15）：自有事务内递增走
+    /// 事务上下文的版本日志，确认回滚时还原（同对象连续更新仍拿新版本）。</summary>
+    private int ApplyUpdateOutcome<T>(
         CrudPlan plan, T entity, int affectedRows, List<DeferredVersionIncrement>? deferredVersionIncrements)
         where T : class, new()
     {
@@ -674,11 +675,17 @@ public sealed partial class DataSession<TProvider>
                 $"Concurrency update for '{typeof(T).Name}' affected {affectedRows} rows.");
         // ITM-556：批量路径下语句成功 ≠ 事务提交——立即抬内存 version 会在整批回滚后
         // 与 DB 失同步（重试假 ConcurrencyConflictException）。批量调用方传入暂存清单，
-        // 提交成功后统一回放；单条 UpdateAsync 保持原语义（语句成功即回填）。
+        // 提交成功后统一回放；单条/部分更新保持语句成功即回填，回滚由版本日志还原。
         if (deferredVersionIncrements is null)
-            plan.IncrementVersion(entity);
+        {
+            if (!_operationState.TryIncrementVersionTracked(
+                    entity, plan.ReadVersion, plan.WriteVersion, plan.IncrementVersion))
+                plan.IncrementVersion(entity);
+        }
         else
+        {
             DeferVersionIncrement(plan.IncrementVersion, entity, deferredVersionIncrements);
+        }
         return affectedRows;
     }
 
@@ -706,7 +713,13 @@ public sealed partial class DataSession<TProvider>
             _entity = entity;
         }
 
-        internal void Apply() => _increment(_entity);
+        /// <summary>T3：外层事务仍在进行时登记回滚日志（提交后由事务上下文丢弃）。</summary>
+        internal void Apply(CrudMetadata metadata, SessionOperationState operationState)
+        {
+            if (!operationState.TryIncrementVersionTracked(
+                    _entity, metadata.ReadVersion, metadata.WriteVersion, _increment))
+                _increment(_entity);
+        }
     }
 
     private async ValueTask<T> InsertCoreAsync<T>(
@@ -836,34 +849,58 @@ public sealed partial class DataSession<TProvider>
         if (!await ReadAsync(reader, ct).ConfigureAwait(false))
             throw new InvalidOperationException($"INSERT failed for '{typeof(T).Name}'.");
 
+        // M2（2026-12-15）：先读原始主键并做 CLR 范围校验，再物化/回填——越界 int 在
+        // RowFactory/SetId 的窄化赋值会静默回绕成负数，必须在任何窄化之前拒绝。
+        long? generatedId = null;
+        if (info.SetId is not null && info.PkColumn is { } pkColumn)
+        {
+            int pkOrdinal = plan.PkOrdinal >= 0 ? plan.PkOrdinal : reader.GetOrdinal(pkColumn);
+            if (!await reader.IsDBNullAsync(pkOrdinal, ct).ConfigureAwait(false)
+                && NormalizeGeneratedId(reader.GetValue(pkOrdinal)) is { } rawId)
+            {
+                EnsureGeneratedIdInRange(typeof(T), rawId);
+                generatedId = rawId;
+            }
+        }
         T materialized = ((Func<DbDataReader, T>)plan.Bindings.RowFactory)(reader);
         execution.Completion.Complete(1);
         // 回填对齐 MySQL 路径（ITM-325）；S1：回填委托与主键列名来自同一注册期静态视图；
         // 2026-10-20：ordinal 也在注册期算好（RowFactory 与 RETURNING 同列序），命中路径免名称查找。
-        if (info.SetId is { } backfill && info.PkColumn is { } pkColumn)
-        {
-            int pkOrdinal = plan.PkOrdinal >= 0 ? plan.PkOrdinal : reader.GetOrdinal(pkColumn);
-            if (!await reader.IsDBNullAsync(pkOrdinal, ct).ConfigureAwait(false)
-                && NormalizeGeneratedId(reader.GetValue(pkOrdinal)) is { } generatedId)
-                BackfillGeneratedId(backfill, entity, generatedId);
-        }
+        if (info.SetId is { } backfill && generatedId is { } id)
+            BackfillGeneratedId(backfill, entity, id);
         return materialized;
     }
 
-    /// <summary>生成 ID 回填（TX-004，2026-09-23）：会话处于<b>自开事务</b>（提交权在 PalORM）时
+    /// <summary>生成 ID 回填（TX-004，2026-09-23；T1 修订 2026-12-15：延迟队列挂在当前事务
+    /// 上下文，嵌套事务被拒时不影响外层）：会话处于<b>自开事务</b>（提交权在 PalORM）时
     /// 延迟到提交成功后回放——中途回滚会让实体持有已不存在行的 ID，再 SaveAsync 因
     /// HasDefaultKey=false 改走 UPSERT/UPDATE 打向不存在主键（静默数据损坏）。
     /// 外部事务（提交权在调用方）与无事务路径保持立即回填：提交时点不可知，延迟会让回填永不发生。
-    /// <para><b>version 不延迟</b>：单条 UpdateAsync 的内存 version 仍立即抬升。同一事务内对同一实体
-    /// 连续两次 Update 时，延迟会让第二次用旧 version 匹配已抬升的行（0 行 → 假冲突）；
-    /// 而回滚后 version 领先只是响亮且可恢复的假冲突，不是静默损坏（与批量路径 ITM-556 的取舍不同）。</para></summary>
+    /// <para><b>version 不延迟</b>：单条 UpdateAsync 的内存 version 仍立即抬升，由 T3 的回滚
+    /// 日志在确认回滚时还原（见 <see cref="ApplyUpdateOutcome{T}"/>）。</para></summary>
     private void BackfillGeneratedId<TEntity>(Action<object, long> backfill, TEntity entity, long id)
         where TEntity : class
     {
-        if (_operationState.DefersPostCommitActions)
-            _operationState.AddPostCommitBackfill(backfill, entity, id);
-        else
+        // M2（2026-12-15）：范围校验先于排入延迟回填队列/立即赋值——自管事务下抛异常会回滚，
+        // 自动提交已写入时报告数据库实际 ID 与处理指引（不自动重插）。
+        EnsureGeneratedIdInRange(typeof(TEntity), id);
+        if (!_operationState.TryAddPostCommitBackfill(backfill, entity, id))
             backfill(entity, id);
+    }
+
+    /// <summary>M2：生成主键 CLR 范围校验——上界来自生成元数据（int.MaxValue / long.MaxValue），
+    /// 旧生成器未显式发射该键时按 long.MaxValue 放行（兼容）。</summary>
+    private static void EnsureGeneratedIdInRange(Type entityType, long id)
+    {
+        if (!PalORM_Runtime.TryGetMaxGeneratedId(entityType, out long max))
+            return;
+        if (id <= max)
+            return;
+        throw new OverflowException(
+            $"Generated key {id} for '{entityType.Name}' exceeds the CLR primary key range (maximum {max}). "
+            + "The database assigned an out-of-range id; the row may have been written with that id. "
+            + "Use a wider CLR key type (long) for long-lived tables, and re-query the actual row instead of "
+            + "retrying the insert.");
     }
 
     /// <summary>MySQL 路径——INSERT + SELECT LAST_INSERT_ID() 合并为单次 ExecuteScalarAsync。
@@ -1897,7 +1934,9 @@ public sealed partial class DataSession<TProvider>
             BindDefaultFilterParameters(cmd, info.Features);
             return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
         }
-        var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+        var combined = new List<T>();
+        // K1（2026-12-15）：多批按数据库返回的实际主键去重——集合语义不随批宽变化。
+        var seen = new HashSet<object>();
         for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
         {
             int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -1909,8 +1948,7 @@ public sealed partial class DataSession<TProvider>
             cmd.Parameters.Add(TProvider.CreateParameter(
                 ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, offset, count)));
             BindDefaultFilterParameters(cmd, info.Features);
-            List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
-            combined.AddRange(chunk);
+            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, lease, ct).ConfigureAwait(false);
         }
         return combined;
     }
@@ -1975,7 +2013,8 @@ public sealed partial class DataSession<TProvider>
             BindDefaultFilterParameters(cmd, info.Features);
             return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
         }
-        var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+        var combined = new List<T>();
+        var seen = new HashSet<object>();
         for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
         {
             int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -1991,8 +2030,7 @@ public sealed partial class DataSession<TProvider>
                     $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
             cmd.Parameters.Add(idsParameter);
             BindDefaultFilterParameters(cmd, info.Features);
-            List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
-            combined.AddRange(chunk);
+            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, lease, ct).ConfigureAwait(false);
         }
         return combined;
     }
@@ -2108,7 +2146,8 @@ public sealed partial class DataSession<TProvider>
                     List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
                     return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
                 }
-                var combinedJson = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+                var combinedJson = new List<T>();
+                var seenJson = new HashSet<object>();
                 for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
                 {
                     int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -2120,8 +2159,7 @@ public sealed partial class DataSession<TProvider>
                     cmd.Parameters.Add(TProvider.CreateParameter(
                         ArrayParameterName, BuildJsonKeyArrayText(keys, offset, count, convertKey, typeof(T).Name)));
                     BindDefaultFilterParameters(cmd, info.Features);
-                    List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, token).ConfigureAwait(false);
-                    combinedJson.AddRange(chunk);
+                    _ = await AppendRowsAsync<T>(info, cmd, combinedJson, seenJson, lease, token).ConfigureAwait(false);
                 }
                 return CommandTimeoutNormalizer.Complete(combinedJson, startTimestamp, _commandTimeoutSeconds);
             }
@@ -2158,7 +2196,8 @@ public sealed partial class DataSession<TProvider>
                     List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
                     return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
                 }
-                var combinedPg = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+                var combinedPg = new List<T>();
+                var seenPg = new HashSet<object>();
                 for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
                 {
                     int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -2175,8 +2214,7 @@ public sealed partial class DataSession<TProvider>
                             $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
                     cmd.Parameters.Add(idsParameter);
                     BindDefaultFilterParameters(cmd, info.Features);
-                    List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, token).ConfigureAwait(false);
-                    combinedPg.AddRange(chunk);
+                    _ = await AppendRowsAsync<T>(info, cmd, combinedPg, seenPg, lease, token).ConfigureAwait(false);
                 }
                 return CommandTimeoutNormalizer.Complete(combinedPg, startTimestamp, _commandTimeoutSeconds);
             }
@@ -2194,7 +2232,13 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    /// <summary>读取并物化为列表（复用 ResultListReader 的池化内核；容量启发取键数上界）。</summary>
+    /// <summary>P4（2026-12-15）：多键读的单批物化初始容量预算——稀疏结果不按全部输入键数
+    /// 预留背衬数组；配合 ResultListReader 的池化溢出策略，高命中时仍只分配一次精确容量。</summary>
+    private const int MultiKeyReadInitialCapacity = 16;
+
+    /// <summary>读取并物化为列表（复用 ResultListReader 的池化内核）。
+    /// P4（2026-12-15）：初始容量限制在统一预算内且空结果不分配背衬数组——结果容量随命中
+    /// 规模增长；高命中由池化溢出路径最终精确分配。</summary>
     private async ValueTask<List<T>> ReadManyRowsAsync<T>(
         EntityRuntimeInfo info, DbCommand cmd, int capacityHint, ReadCommandLease lease, CancellationToken token)
         where T : class, new()
@@ -2203,15 +2247,70 @@ public sealed partial class DataSession<TProvider>
         List<T> rows;
         await using (DbDataReader reader = execution.Reader)
         {
+            int cap = Math.Clamp(capacityHint, 1, MultiKeyReadInitialCapacity);
             rows = await ResultListReader.ReadAllAsync(
-                reader, (Func<DbDataReader, T>)info.RowFactory,
-                Math.Min(Math.Max(1, capacityHint), SqlLimits.MaxMaterializedCapacityHint), token,
-                syncRead: PreferSynchronousRowRead).ConfigureAwait(false);
+                reader, (Func<DbDataReader, T>)info.RowFactory, cap, token,
+                syncRead: PreferSynchronousRowRead, lazyEmptyAllocation: true).ConfigureAwait(false);
         }
         execution.Completion.Complete(rows.Count);
         lease.MarkHealthy();
         return rows;
     }
+
+    /// <summary>P4/K1（2026-12-15）：多批场景的单一结果收集器——直接向同一个 List 追加本批
+    /// 物化行（不再为每批建子列表再 AddRange）；<paramref name="seen"/> 非空时按数据库返回的
+    /// 实际主键跨批去重（集合语义与批宽无关）。空结果不分配背衬数组。</summary>
+    private async ValueTask<int> AppendRowsAsync<T>(
+        EntityRuntimeInfo info, DbCommand cmd, List<T> target, HashSet<object>? seen,
+        ReadCommandLease lease, CancellationToken token)
+        where T : class, new()
+    {
+        CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, token).ConfigureAwait(false);
+        Func<DbDataReader, T> factory = (Func<DbDataReader, T>)info.RowFactory;
+        int pkOrdinal = seen is null ? -1 : ResolveManyReadPkOrdinal(info);
+        int added = 0;
+        await using (DbDataReader reader = execution.Reader)
+        {
+            while (await reader.ReadAsync(token).ConfigureAwait(false))
+            {
+                if (seen is not null)
+                {
+                    object pkKey = DBNull.Value;
+                    if (pkOrdinal >= 0 && !await reader.IsDBNullAsync(pkOrdinal, token).ConfigureAwait(false))
+                        pkKey = NormalizeDedupKey(reader.GetValue(pkOrdinal));
+                    if (!seen.Add(pkKey))
+                        continue;
+                }
+                target.Add(factory(reader));
+                added++;
+            }
+        }
+        execution.Completion.Complete(added);
+        lease.MarkHealthy();
+        return added;
+    }
+
+    private static int ResolveManyReadPkOrdinal(EntityRuntimeInfo info)
+    {
+        if (info.Plan is { PkOrdinal: >= 0 } plan)
+            return plan.PkOrdinal;
+        if (info.PkColumn is { } pkColumn)
+        {
+            for (int i = 0; i < info.ColumnNames.Count; i++)
+            {
+                if (string.Equals(info.ColumnNames[i], pkColumn, StringComparison.Ordinal))
+                    return i;
+            }
+        }
+        return -1;
+    }
+
+    private static object NormalizeDedupKey(object value)
+        => value switch
+        {
+            byte[] bytes => Convert.ToHexString(bytes),
+            _ => value,
+        };
 
     /// <summary>分批 IN 形态的多键读（MySQL 与能力不足回退）。每批一条命令、独立参数集合
     /// ——牺牲少量命令创建，换取 PG auto-prepare 参数对象缓存窗口在源头不存在（R-UNNESTB 教训）。</summary>
@@ -2237,7 +2336,8 @@ public sealed partial class DataSession<TProvider>
             return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
         }
 
-        var results = new List<T>(keys.Count);
+        var results = new List<T>();
+        var seen = new HashSet<object>();
         for (int start = 0; start < keys.Count; start += batchSize)
         {
             int batchLen = Math.Min(batchSize, keys.Count - start);
@@ -2248,8 +2348,7 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandTimeout = _commandTimeoutSeconds;
             BindInFormReadKeys(cmd, keys, start, batchLen, convertKey);
             BindDefaultFilterParameters(cmd, info.Features);
-            List<T> batch = await ReadManyRowsAsync<T>(info, cmd, batchLen, lease, token).ConfigureAwait(false);
-            results.AddRange(batch);
+            _ = await AppendRowsAsync<T>(info, cmd, results, seen, lease, token).ConfigureAwait(false);
         }
         return results;
     }

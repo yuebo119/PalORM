@@ -2069,16 +2069,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         // E9-01（2026-11-24）：enum 列的 provider 类型由 [Column(StoreAs)] 覆写（AsString→string /
         // AsInt32→int / AsInt64→long，默认 AsString），解析入口与 TableModel 同源。
         ITypeSymbol providerType = ResolveProviderType(member, columnAttr, ctx.Compilation);
-        // C05（2026-12-12 全量重读审计缺陷 13）：DDL 的 decimal 默认精度是 18
-        // （MigrationEmitter：DECIMAL(precision ?? 18, scale ?? 6)）。只给 Scale 时也必须与
-        // 默认精度比较——原实现仅在两者都显式给出时比较，Scale=20 会生成 DECIMAL(18,20)
-        // 的非法组合。
-        int? effectivePrecision = precision ?? (scale is not null ? 18 : null);
+        // C05（2026-12-12）+ M3（2026-12-15）：DDL 的 decimal 默认精度/小数位是 18/6——
+        // 只给 Precision（如 4）时实际小数位取默认 6 同样越界（DECIMAL(4,6) 非法），
+        // 判据与 MigrationEmitter 共用 ColumnSchemaDefaults 纯函数（单一真源）。
         bool invalid =
             (length is not null && length < 0)
             || (precision is not null && precision < 0)
             || (scale is not null && scale < 0)
-            || (scale is not null && effectivePrecision is not null && scale > effectivePrecision)
+            || ColumnSchemaDefaults.ScaleExceedsPrecision(precision, scale)
             || (typeName is not null && SourceGenerationValidation.HasUnsafeSqlIdentifier(typeName))
             // 适用面：Length 仅 string/char（VARCHAR(n)），Precision/Scale 仅 decimal——
             // 其他列类型标注静默无效（如 byte[] + Length），一并拦截

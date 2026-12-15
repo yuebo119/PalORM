@@ -227,6 +227,15 @@ internal static class CommandFactory_global__InheritedEntity_3f5411cb
     {
     }
 
+    internal static long ReadVersion(global::InheritedEntity entity)
+    {
+        return 0;
+    }
+
+    internal static void WriteVersion(global::InheritedEntity entity, long version)
+    {
+    }
+
     internal static bool HasDefaultKey(global::InheritedEntity entity)
     {
         return entity.Id == 0 || entity.Id == long.MinValue;

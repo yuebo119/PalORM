@@ -485,15 +485,43 @@ else
 // ── D16b: README 胜场数与 crossbench 批次实测对账（2026-11-09 新增）──
 // 动因：README.en 的「胜场 51/87」与中文「22/87」同批 87 格必有一错（实测 22），
 // 且 RepoDb/Dapper/FreeSql/linq2db/SqlSugar 各行与离群值整体漂移——手写数字无机械校验。
-// 判据：取 bench/crossbench/results/ 下最新批次 JSON，按 (方言, 操作, 档) 聚合两遍反序平均，
-// 每格取 MedianNs 最低者为胜者，统计各组胜场，与两份 README 的「胜场 /87」行逐组对账。
+// 判据：取 bench/crossbench/results/ 下最新已纳管批次 JSON（git ls-files；未跟踪的本地跑测
+// 不参与 README 对账，避免本地污染批或临时批改变提交门禁），按 (方言, 操作, 档) 聚合两遍
+// 反序平均，每格取 MedianNs 最低者为胜者，统计各组胜场，与两份 README 的「胜场 /87」行逐组对账。
 // 未跑横评（无批次文件）时跳过，不判红。
 var crossbenchDir = "bench/crossbench/results";
 var winBad = new List<string>();
 var winChecked = 0;
-var latestBatch = Directory.Exists(crossbenchDir)
-    ? Directory.GetFiles(crossbenchDir, "crossbench-*.json").OrderByDescending(f => f, StringComparer.Ordinal).FirstOrDefault()
-    : null;
+string? latestBatch = null;
+if (Directory.Exists(crossbenchDir))
+{
+    var gitPsi = new System.Diagnostics.ProcessStartInfo("git")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+    };
+    gitPsi.ArgumentList.Add("ls-files");
+    gitPsi.ArgumentList.Add("--");
+    gitPsi.ArgumentList.Add($"{crossbenchDir}/crossbench-*.json");
+    using var gitProc = System.Diagnostics.Process.Start(gitPsi);
+    if (gitProc is not null)
+    {
+        string gitOut = gitProc.StandardOutput.ReadToEnd();
+        gitProc.WaitForExit();
+        if (gitProc.ExitCode == 0)
+        {
+            latestBatch = gitOut.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(f => f.Replace('/', Path.DirectorySeparatorChar))
+                .Where(File.Exists)
+                .OrderByDescending(f => f, StringComparer.Ordinal)
+                .FirstOrDefault();
+        }
+    }
+    latestBatch ??= Directory.GetFiles(crossbenchDir, "crossbench-*.json")
+        .OrderByDescending(f => f, StringComparer.Ordinal)
+        .FirstOrDefault();
+}
 if (latestBatch is null)
 {
     Console.WriteLine($"  D16b 跳过：未找到 {crossbenchDir}/crossbench-*.json");

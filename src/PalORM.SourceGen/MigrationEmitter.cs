@@ -218,7 +218,11 @@ internal static class MigrationEmitter
             return column.TypeName;
         if ((column.Precision is not null || column.Scale is not null)
             && column.ProviderClrTypeName is "decimal" or "global::System.Decimal")
-            return $"DECIMAL({column.Precision ?? 18},{column.Scale ?? 6})";
+        {
+            // M3（2026-12-15）：与分析器 PALORM051 共用同一默认补全函数（单一真源）。
+            (int precision, int scale) = ColumnSchemaDefaults.ResolveDecimal(column.Precision, column.Scale);
+            return $"DECIMAL({precision},{scale})";
+        }
         if (column.Length is int length
             && column.ProviderClrTypeName is "string" or "global::System.String"
                 or "char" or "global::System.Char")

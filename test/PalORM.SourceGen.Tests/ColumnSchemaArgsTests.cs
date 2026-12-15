@@ -102,6 +102,45 @@ public sealed class ColumnSchemaArgsTests
     }
 
     [Test]
+    [Arguments(4, true)]
+    [Arguments(6, false)]
+    [Arguments(18, false)]
+    public async Task PALORM051_PrecisionOnly_UsesDefaultScale(int precision, bool expectError)
+    {
+        // M3（2026-12-15）：只给 Precision 时发射侧会补默认 Scale=6——Precision=4 实际生成
+        // DECIMAL(4,6) 非法组合，必须在分析器阶段按同一共享纯函数拦截。
+        string source = $$"""
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("amount", Precision = {{precision}})]
+                public decimal Amount { get; set; }
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzerDiagnosticsTests.AnalyzeAsync(source);
+        await Assert.That(diagnostics.Any(static d => d.Id == "PALORM051")).IsEqualTo(expectError);
+    }
+
+    [Test]
+    public async Task PALORM051_Precision4Scale2_DoesNotReport()
+    {
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public long Id { get; set; }
+                [Column("amount", Precision = 4, Scale = 2)]
+                public decimal Amount { get; set; }
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzerDiagnosticsTests.AnalyzeAsync(source);
+        await Assert.That(diagnostics.Any(static d => d.Id == "PALORM051")).IsFalse();
+    }
+
+    [Test]
     public async Task PALORM051_ValidArgs_DoNotReport()
     {
         const string source = """

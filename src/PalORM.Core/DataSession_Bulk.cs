@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Globalization;
 using System.Text;
 
 namespace PalORM;
@@ -1355,9 +1356,10 @@ public sealed partial class DataSession<TProvider>
 
         // ITM-556：内存 version 回填在提交成功后统一执行——中途冲突整批回滚时，
         // 已成功条目的内存状态与 DB 保持一致，重试不产生假冲突。置于内核之外：
-        // 仅成功提交路径可达此处（复用外部事务时回填发生在本方法返回前，
-        // 调用方随后回滚该外部事务的既有语义不变）。
-        foreach (DeferredVersionIncrement increment in deferredVersionIncrements) increment.Apply();
+        // 仅成功提交路径可达此处（复用外部事务时回填发生在本方法返回前；
+        // T3：外层事务若由 PalORM 拥有，Apply 会登记版本日志，回滚时还原）。
+        foreach (DeferredVersionIncrement increment in deferredVersionIncrements)
+            increment.Apply(metadata, _operationState);
         return total;
     }
 
@@ -2083,14 +2085,19 @@ public sealed partial class DataSession<TProvider>
     }
 
     /// <summary>事务成功后统一回填内存 version。单语句路径全部批都成功才到达此处，故可整列表
-    /// 递增；逐条路径的 per-batch 暂存语义不变（中途冲突时递增列表随异常丢弃）。</summary>
-    private static void ApplyVersionIncrements<T>(CrudMetadata metadata, IReadOnlyList<T> entities)
+    /// 递增；逐条路径的 per-batch 暂存语义不变（中途冲突时递增列表随异常丢弃）。
+    /// T3：若外层存在库拥有的 WithTransaction 流，递增登记版本日志以便回滚还原。</summary>
+    private void ApplyVersionIncrements<T>(CrudMetadata metadata, IReadOnlyList<T> entities)
         where T : class, new()
     {
         if (metadata.IncrementVersion is not { } increment)
             return;
         for (int i = 0; i < entities.Count; i++)
-            increment(entities[i]);
+        {
+            if (!_operationState.TryIncrementVersionTracked(
+                    entities[i], metadata.ReadVersion, metadata.WriteVersion, increment))
+                increment(entities[i]);
+        }
     }
 
     /// <summary>版本化数组形态的适配器（2026-11-23，D3 内核合一）：内核已并入
@@ -2394,8 +2401,12 @@ public sealed partial class DataSession<TProvider>
                 // B03（2026-12-12）：MySQL 自增主键的默认键段也走集合插入（多值 INSERT +
                 // LAST_INSERT_ID 推算），原实现因无 RETURNING 逐行 SaveCoreAsync——
                 // 往返次数随行数线性增长。
+                // D1（2026-12-15）：MySQL 多行默认键集合插入仅限「确实是自增主键」——非自增
+                // 主键（如 [Key(AutoIncrement=false)]）没有数据库生成值，不能走 LAST_INSERT_ID 推算。
                 bool batchDefaultKeyInserts = (TProvider.SupportsReturningClause
-                        || (TProvider.Dialect == SqlDialect.MySql && mergeMetadata.Bindings.IsIdentityPrimaryKey))
+                        || (TProvider.Dialect == SqlDialect.MySql
+                            && mergeMetadata.Bindings.IsIdentityPrimaryKey
+                            && PalORM_Runtime.TryGetMaxGeneratedId(typeof(T), out _)))
                     && mergeMetadata.Columns.Insert.Count > 0;
                 int defaultKeyCount = 0;
                 for (int i = 0; i < entities.Count; i++)
@@ -2413,7 +2424,8 @@ public sealed partial class DataSession<TProvider>
                 if (defaultKeyCount == entities.Count && batchDefaultKeyInserts)
                 {
                     affected += await BatchInsertDefaultKeyAsync(
-                        transaction, entities, mergeMetadata, CommandKind.BulkMerge, token, batchSize).ConfigureAwait(false);
+                        transaction, entities, mergeMetadata, CommandKind.BulkMerge,
+                        operation.Owner, token, batchSize).ConfigureAwait(false);
                     return affected;
                 }
 
@@ -2443,12 +2455,15 @@ public sealed partial class DataSession<TProvider>
                     }
                     else
                     {
-                        var segment = new List<T>(segmentEnd - segmentStart);
-                        for (int i = segmentStart; i < segmentEnd; i++)
-                            segment.Add(entities[i]);
+                        // P3（2026-12-15）：段视图零复制——内部批执行以 (源集合, 起点, 长度) 同一
+                        // 坐标处理参数、数组与 ID 回填，不再为每段新建 List 并复制元素引用
+                        //（输入交错时旧实现在每段重复 O(段长) 复制；命令数与分段语义不变）。
+                        IReadOnlyList<T> segment = new ListSegment<T>(
+                            entities, segmentStart, segmentEnd - segmentStart);
                         affected += isDefaultKeySegment
                             ? await BatchInsertDefaultKeyAsync(
-                                transaction, segment, mergeMetadata, CommandKind.BulkMerge, token, batchSize).ConfigureAwait(false)
+                                transaction, segment, mergeMetadata, CommandKind.BulkMerge,
+                                operation.Owner, token, batchSize).ConfigureAwait(false)
                             : await BatchUpsertAsync(
                                 transaction, segment, mergeMetadata, token, batchSize).ConfigureAwait(false);
                     }
@@ -2606,24 +2621,44 @@ public sealed partial class DataSession<TProvider>
         return processed;
     }
 
-    /// <summary>B03（2026-12-12 缺陷：MySQL 默认键段逐行 SaveCoreAsync）：一条多值 INSERT
-    /// 插入整批默认键行，`SELECT LAST_INSERT_ID()` 取本批首个自增值并按行序推算回填。
-    /// <para>前提：单列无转换器主键（<see cref="CrudBindings.IsIdentityPrimaryKey"/>）且行为
-    /// 默认键段。MySQL 对行数已知的 simple insert（多值 INSERT 属此类）保证块内连续分配，
-    /// 含 <c>innodb_autoinc_lock_mode=2</c>（interleaved）——官方文档：simple inserts 的
-    /// 分配在语句开始时已知行数，故 first+i 推算成立。</para>
+    /// <summary>B03：MySQL 默认键段的集合化插入——多值 INSERT 后取 LAST_INSERT_ID() 为批首值，
+    /// 按行序推算回填；D1（2026-12-15）起推算仅在可证明时启用，否则逐行插入取真实 ID。
+    /// <para><b>证明条件</b>（<see cref="MySqlAutoIncrementBackfillProvableAsync{T}"/> 逐项探测）：
+    /// ① 主键确为数据库自增（注册表发射了 MaxGeneratedIds）；② 会话
+    /// <c>@@session.auto_increment_increment == 1</c>（步长 2/3 会让实际分配为 1,3,5…，
+    /// first+i 公式只产生 1,2,3…）；③ 表上没有触发器（BEFORE INSERT 可显式改写 NEW.id）。
+    /// 任一条件不能证明时逐行经 <c>SaveCoreWithCountAsync</c> 插入并各自取真实值——
+    /// 不改写用户数据库配置来满足算法前提。</para>
+    /// <para><b>非自增主键</b>：<see cref="CrudBindings.IsIdentityPrimaryKey"/> 仅表达"单列无转换器"，
+    /// 不表达自增；分派层另行要求 MaxGeneratedIds 存在，否则走逐行路径。</para>
     /// <para>回填经 <see cref="BackfillGeneratedId"/>（自开事务延迟到提交后回放，TX-004 同语义）。
-    /// 每批两次往返（INSERT + LAST_INSERT_ID），与原逐行 N 次相比与行数无关。</para></summary>
+    /// 可证明路径每批两次往返（INSERT + LAST_INSERT_ID）。</para></summary>
     private async Task<long> BatchInsertMySqlAutoIncrementAsync<T>(
         DbTransaction? transaction,
         IReadOnlyList<T> entities,
         CrudMetadata metadata,
         CommandKind commandKind,
+        object? operationOwner,
         CancellationToken ct,
         int requestedBatchSize = 0) where T : class, new()
     {
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
         Action<object, long>? backfill = info.SetId;
+        // D1（2026-12-15）：firstId+i 推算仅在某证明条件下成立——
+        // ① 主键确为数据库自增（注册表有 MaxGeneratedIds）；② 会话 auto_increment_increment=1；
+        // ③ 表上没有触发器（BEFORE INSERT 可改写 NEW.id）。任一不能证明则逐行插入取真实 ID，
+        // 不改写用户数据库配置去迎合算法前提。
+        if (backfill is not null
+            && !await MySqlAutoIncrementBackfillProvableAsync<T>(info.TableName, transaction, ct).ConfigureAwait(false))
+        {
+            long affected = 0;
+            foreach (T entity in entities)
+            {
+                affected += (await SaveCoreWithCountAsync(entity, operationOwner, ct)
+                    .ConfigureAwait(false)).Rows;
+            }
+            return affected;
+        }
         int columnCount = metadata.Columns.Insert.Count;
         int batchSize = BatchPlan.Clamp(
             BatchPlan.RowsPerStatement(TProvider.Dialect, tenantParams: 0, columnCount, SqlLimits.MaxRowsPerBatch),
@@ -2664,20 +2699,50 @@ public sealed partial class DataSession<TProvider>
         return processed;
     }
 
+    /// <summary>D1（2026-12-15）：MySQL 多行自增回填的证明条件探测——自增主键元数据、
+    /// <c>@@session.auto_increment_increment == 1</c>、表无触发器三者全真才允许 firstId+i 推算。</summary>
+    private async ValueTask<bool> MySqlAutoIncrementBackfillProvableAsync<T>(
+        string tableName, DbTransaction? transaction, CancellationToken ct) where T : class, new()
+    {
+        if (!PalORM_Runtime.TryGetMaxGeneratedId(typeof(T), out _))
+            return false;
+        await using DbCommand probe = CreateCommand(transaction);
+        probe.CommandTimeout = _commandTimeoutSeconds;
+        probe.CommandText = "SELECT @@session.auto_increment_increment";
+        object? incrementValue = await ExecuteScalarWithPoisonAsync(
+            probe, CommandKind.Setup, ct, isInternal: true).ConfigureAwait(false);
+        if (incrementValue is null or DBNull
+            || Convert.ToInt64(incrementValue, CultureInfo.InvariantCulture) != 1)
+        {
+            return false;
+        }
+        await using DbCommand triggerProbe = CreateCommand(transaction);
+        triggerProbe.CommandTimeout = _commandTimeoutSeconds;
+        triggerProbe.CommandText = "SELECT COUNT(*) FROM information_schema.TRIGGERS "
+            + "WHERE EVENT_OBJECT_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = @table";
+        triggerProbe.Parameters.Add(TProvider.CreateParameter("@table", tableName));
+        object? triggerCount = await ExecuteScalarWithPoisonAsync(
+            triggerProbe, CommandKind.Setup, ct, isInternal: true).ConfigureAwait(false);
+        return triggerCount is not (null or DBNull)
+            && Convert.ToInt64(triggerCount, CultureInfo.InvariantCulture) == 0;
+    }
+
     /// <summary>B03：默认键段的批量插入分派——RETURNING 方言走 INSERT…RETURNING，MySQL
-    /// 走多值 INSERT + LAST_INSERT_ID 推算（两者回填语义由 TX-004 延迟回放统一）。</summary>
+    /// 走多值 INSERT + LAST_INSERT_ID 推算（证明条件不成立时逐行取真实值，D1）；
+    /// 两者回填语义由 TX-004 延迟回放统一。</summary>
     private async Task<long> BatchInsertDefaultKeyAsync<T>(
         DbTransaction? transaction,
         IReadOnlyList<T> entities,
         CrudMetadata metadata,
         CommandKind commandKind,
+        object? operationOwner,
         CancellationToken ct,
         int requestedBatchSize = 0) where T : class, new()
         => TProvider.SupportsReturningClause
             ? await BatchInsertReturningAsync(
                 transaction, entities, metadata, commandKind, ct, requestedBatchSize).ConfigureAwait(false)
             : await BatchInsertMySqlAutoIncrementAsync(
-                transaction, entities, metadata, commandKind, ct, requestedBatchSize).ConfigureAwait(false);
+                transaction, entities, metadata, commandKind, operationOwner, ct, requestedBatchSize).ConfigureAwait(false);
 
     /// <summary>Q01c：回填读循环物化策略状态——批次实体的回填所需上下文（会话用于
     /// 延迟回填判定、backfill 动作、实体切片与批内行数）。</summary>
@@ -2775,6 +2840,35 @@ public sealed partial class DataSession<TProvider>
                     state.Session.BackfillGeneratedId(state.Backfill!, state.Entities[state.Start + i], returnedIds[i]);
     }
 
+    /// <summary>P3（2026-12-15）：批量合并混合批的零复制输入段视图——以同一
+    /// (源集合, 起点, 长度) 坐标向内部批执行方法暴露区间，消除按段 new List + 元素复制；
+    /// 全默认/全既有分支仍整段直通原集合。</summary>
+    private sealed class ListSegment<T> : IReadOnlyList<T>
+    {
+        private readonly IReadOnlyList<T> _source;
+        private readonly int _start;
+        private readonly int _count;
+
+        internal ListSegment(IReadOnlyList<T> source, int start, int count)
+        {
+            _source = source;
+            _start = start;
+            _count = count;
+        }
+
+        public T this[int index] => _source[_start + index];
+
+        public int Count => _count;
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            for (int i = 0; i < _count; i++)
+                yield return _source[_start + i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     /// <summary>B03：多值 INSERT 语句构建（无 RETURNING，MySQL 批量默认键段用）。</summary>
     private static string BuildInsertBatchSql(
         string quotedTable, string quotedColumns, int rowCount, int columnCount)
@@ -2840,11 +2934,18 @@ public sealed partial class DataSession<TProvider>
     /// 经同轮 A/B 实测为负优化，见 <see cref="SqlLimits.MaxBindParametersFor"/>；PG/MySQL 65535），
     /// 再与"单批行数上限 × 列数"取较小者约束语句文本规模
     /// （2026-09-25 前为硬编码 900，BULK-001 修正为方言感知）。</para>
-    /// <para><b>批内重复主键的语义边界（如实登记）</b>：单行逐条形态下后行静默覆盖前行
-    /// （last-wins）。集合化后 MySQL 保持 last-wins（ON DUPLICATE KEY 天然如此）；
-    /// PG/SQLite 对同一语句内影响同一行会报错（PG: "cannot affect row a second time"）。
-    /// 旧行为的 last-wins 依赖执行顺序，属于未定义边界的巧合而非契约——集合化把它
-    /// 变成明确失败。需要确定性 last-wins 时请先按主键去重再调用。</para>
+    /// <para><b>重复主键契约（D2，2026-12-15 定稿——按方言与语句边界分别定义）</b>：</para>
+    /// <list type="bullet">
+    /// <item><description><b>SQLite</b>：行预编译逐行执行（<see cref="ExecuteRowPreparedUpsertAsync{T}"/>），
+    /// 同批内重复与跨批重复均按输入顺序后写覆盖（last-wins），每行计入驱动受影响行数。</description></item>
+    /// <item><description><b>MySQL</b>：多值 <c>ON DUPLICATE KEY UPDATE</c> 在单语句内按输入顺序
+    /// 处理，同批内重复与跨批重复均 last-wins（影响行数按驱动计数语义）。</description></item>
+    /// <item><description><b>PostgreSQL</b>：同一语句内影响同一行两次是服务端错误
+    /// （"ON CONFLICT DO UPDATE command cannot affect row a second time"），因此
+    /// <b>同批内重复键报错</b>；<b>跨语句/跨批重复</b>按输入顺序 last-wins。是否同语句取决于
+    /// 批宽，调用方不应依赖批边界——存在重复主键时请先去重再调用。</description></item>
+    /// </list>
+    /// <para>不得为追求更少命令重排或删除输入；批间顺序严格保持调用方输入顺序。</para>
     /// <para><b>返回值</b>：与原实现一致，返回处理的行数（不依赖驱动的 affectedRows——
     /// MySQL ON DUPLICATE KEY 的 affectedRows 对 insert/update 取值不同，不可比）。</para></summary>
     private async Task<long> BatchUpsertAsync<T>(

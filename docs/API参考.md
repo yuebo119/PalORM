@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.5.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2423 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2453 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -157,7 +157,7 @@
 | `.SplitJoinQuery()` | 根查询模式（不执行导航装配） |
 | `BulkInsertAsync(rows)` | 批量插入，走各方言最快形态（PG Binary COPY / MySQL LOAD DATA 或多值 INSERT / SQLite 行预编译）；**不回填自增主键** |
 | `BulkInsertReturningAsync(rows)` | 批量插入并**回填自增主键**：PG/SQLite 走多行 `INSERT ... RETURNING`；MySQL 不支持，调用即抛 `NotSupportedException`。返回值为输入行数（7.5.0 只修正文档措辞，实际语义未变） |
-| 批量原子性 | `BulkInsertAsync` 与 `BulkMergeAsync` 都包整段事务：任一批失败时已成功的批次同样回滚，**不留下已提交前缀**（2026-10-31 三方言实测，见 `BulkAtomicityTests`）。`BulkMergeAsync` 的重复主键是 UPSERT 合并语义（有则更新），不会报错；唯一约束冲突才会失败并整段回滚 |
+| 批量原子性 | `BulkInsertAsync` 与 `BulkMergeAsync` 都包整段事务：任一批失败时已成功的批次同样回滚，**不留下已提交前缀**（2026-10-31 三方言实测，见 `BulkAtomicityTests`）。`BulkMergeAsync` 的重复主键按方言与语句边界分别定义：SQLite/MySQL 同批与跨批重复均为后写覆盖（last-wins）；PostgreSQL 同一语句内重复键报服务端错误（`ON CONFLICT DO UPDATE` 不能二次影响同一行），跨批重复按输入顺序覆盖；存在重复主键时请先去重。输入顺序与批间顺序保持，不重排或删除输入；唯一约束冲突才会失败并整段回滚 |
 | `.ForUpdate()` / `.ForShare()` | 悲观锁（PostgreSQL / MySQL；SQLite 无行级锁，构建期抛 `NotSupportedException`） |
 | `.Raw(string)` | 原始 SQL 逃生舱 |
 | `.Tag("name")` / `.TagWithCaller()` | SQL 注释标签 |
@@ -579,7 +579,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | 读入口 | `.From(` `.GetAsync(` `.GetAllAsync(` `.GetByKeyManyAsync(` `.QueryAsync(` `.QueryFirstAsync(` `.QuerySingleAsync(` `.ScalarAsync(` `.QueryStructsAsync(` `.QueryAsyncEnumerable(` `.QueryMultipleAsync(` `.ExecuteAsync(` |
 | 聚合 | `.CountAsync(` `.AnyAsync(` `.SumAsync(` `.MaxAsync(` `.MinAsync(` `.AvgAsync(` |
 | 链式子句 | `.Where(` `.OrWhere(` `.OrderBy(` `.OrderByDescending(` `.ThenBy(` `.ThenByDescending(` `.Take(` `.Skip(` `.Select(` `.WhereIn(` `.WhereNotIn(` `.GroupBy(` `.Having(` `.Set(` `.InnerJoin(` `.LeftJoin(` `.RightJoin(` `.JoinRelated(` `.ThenJoinRelated(` `.SplitJoinQuery(` `.With(` `.Raw(` `.Tag(` `.WithCache(` `.AsPrepared(` `.ForUpdate(` `.ForShare(` `.WithTracing(` `.WithMetrics(` `.WithCommandTimeout(` `.UnsafeWindowOver(` `.ForRead(` `.ForWrite(` `.ToSql(` `.AsDryRun(` |
-| 结果读取 | `.ToListAsync(` `.FirstAsync(` `.FirstOrDefaultAsync(` `.SingleAsync(` `.SingleOrDefaultAsync(` `.ToPageAsync(` `.ForEachAsync(` `.ReadAsync(` `.ReadFirstAsync(` |
+| 结果读取 | `.ToListAsync(` `.FirstAsync(` `.FirstOrDefaultAsync(` `.SingleAsync(` `.SingleOrDefaultAsync(` `.ToPageAsync(` `.ToKeysetPageAsync(` `.ForEachAsync(` `.ReadAsync(` `.ReadFirstAsync(` |
 
 ### 写入、批量与执行
 

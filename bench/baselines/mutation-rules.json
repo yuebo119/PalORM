@@ -185,8 +185,8 @@
     {
       "id": "R-C08",
       "file": "src/PalORM.Core/QueryBuilderExtensions.cs",
-      "original": "                string operation = descending ? \"<\" : \">\";",
-      "mutated": "                string operation = descending ? \"<\" : \">=\";",
+      "original": "                string operation = order.Descending ? \"<\" : \">\";\n                // C16：orderBy 列解析一次复用（原 AddWhereComparison + AddOrderBy 各解析一次）",
+      "mutated": "                string operation = order.Descending ? \"<\" : \">=\";\n                // C16：orderBy 列解析一次复用（原 AddWhereComparison + AddOrderBy 各解析一次）",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
       "note": "keyset 续页锚点由「严格大于」改为「大于等于」（升序页间重复一行）",
       "expectedContracts": [
@@ -546,8 +546,8 @@
     {
       "id": "R-M-Q07",
       "file": "src/PalORM.Core/QueryBuilderExtensions.cs",
-      "original": "                paged.AddOrderBy(orderByColumn, descending);",
-      "mutated": "                paged.AddOrderBy(orderByColumn, !descending);",
+      "original": "                // review R3：如果 builder 已有 OrderBy，AddOrderBy 追加为次级排序键。\n                // keyset 续页条件始终锚定 orderBy 参数列——用户预设排序不影响续页正确性。\n                paged.AddOrderBy(orderByColumn, order.Descending);",
+      "mutated": "                // review R3：如果 builder 已有 OrderBy，AddOrderBy 追加为次级排序键。\n                // keyset 续页条件始终锚定 orderBy 参数列——用户预设排序不影响续页正确性。\n                paged.AddOrderBy(orderByColumn, !order.Descending);",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
       "note": "分页排序方向反号（页内顺序与 keyset 锚点不一致）",
       "expectedContracts": [
@@ -557,8 +557,8 @@
     {
       "id": "R-M-Q09",
       "file": "src/PalORM.Core/QueryBuilderExtensions.cs",
-      "original": "                string operation = descending ? \"<\" : \">\";",
-      "mutated": "                string operation = descending ? \">\" : \"<\";",
+      "original": "                string operation = order.Descending ? \"<\" : \">\";\n                // C16：orderBy 列解析一次复用（原 AddWhereComparison + AddOrderBy 各解析一次）",
+      "mutated": "                string operation = order.Descending ? \">\" : \"<\";\n                // C16：orderBy 列解析一次复用（原 AddWhereComparison + AddOrderBy 各解析一次）",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
       "note": "keyset 续页比较方向反号（升序页取到反边）",
       "expectedContracts": [

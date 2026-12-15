@@ -197,6 +197,15 @@ internal static class CommandFactory_global__ReservedWordEntity_c143a9c9
     {
     }
 
+    internal static long ReadVersion(global::ReservedWordEntity entity)
+    {
+        return 0;
+    }
+
+    internal static void WriteVersion(global::ReservedWordEntity entity, long version)
+    {
+    }
+
     internal static bool HasDefaultKey(global::ReservedWordEntity entity)
     {
         return string.IsNullOrEmpty(entity.Id);

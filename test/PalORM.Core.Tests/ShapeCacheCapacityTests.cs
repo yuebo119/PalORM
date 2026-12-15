@@ -45,6 +45,35 @@ public sealed class ShapeCacheCapacityTests
     }
 
     [Test]
+    public async Task SqlShapeCache_EvictionRemovesEmptyBuckets_AndEvictedKeyCanBeReadded()
+    {
+        SqlShapeCache.Clear();
+        try
+        {
+            // C1（2026-12-15）：互异哈希逐个入桶 2048 次——超过上限 1024 后淘汰最后一个元素的
+            // 桶必须整个移除（旧实现保留空数组：BucketCount 随历史哈希数涨到 2048 且重访可能卡住）。
+            for (int i = 1; i <= SqlShapeCache.MaxEntries * 2; i++)
+                SqlShapeCache.Add(i, [], Fields, $"SELECT {i}");
+
+            await Assert.That(SqlShapeCache.TotalEntryCount)
+                .IsLessThanOrEqualTo(SqlShapeCache.MaxEntries + 64);
+            await Assert.That(SqlShapeCache.BucketCount)
+                .IsLessThanOrEqualTo(SqlShapeCache.TotalEntryCount)
+                .Because("桶的合法状态只有缺失或非空快照——空桶必须在最后元素移除时按键条件删除");
+
+            SqlShapeCache.Add(1, [], Fields, "SELECT 1 re-added");
+            string? match = SqlShapeCache.FindMatch(1, [], Fields);
+            await Assert.That(match).IsEqualTo("SELECT 1 re-added");
+            await Assert.That(SqlShapeCache.BucketCount)
+                .IsLessThanOrEqualTo(SqlShapeCache.TotalEntryCount);
+        }
+        finally
+        {
+            SqlShapeCache.Clear();
+        }
+    }
+
+    [Test]
     public async Task FormattableCache_Full_EvictsInsteadOfRejecting_AndServesNewShape()
     {
         FormattableSqlFormatter.ClearForTests();

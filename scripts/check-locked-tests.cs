@@ -84,8 +84,11 @@ static (int exitCode, string output) RunCapture(string fileName, string argument
         StandardErrorEncoding = Encoding.UTF8,
     };
     using var p = Process.Start(psi)!;
-    var output = p.StandardOutput.ReadToEnd();
-    p.StandardError.ReadToEnd();
+    // 2026-12-15：先异步排空 stderr——git 对每个改动文件都写 LF→CRLF 警告，同步先读 stdout
+    // 会在 stderr 管道写满时互等死锁（改动 20+ 快照文件时必现）。stderr 内容不参与判定。
+    Task<string> stderrDrain = p.StandardError.ReadToEndAsync();
+    string output = p.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
     p.WaitForExit();
     return (p.ExitCode, output);
 }

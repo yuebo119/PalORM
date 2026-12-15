@@ -407,6 +407,16 @@ internal static class CommandFactory_global__FullFeatureEntity_4964faa8
         entity.Version++;
     }
 
+    internal static long ReadVersion(global::FullFeatureEntity entity)
+    {
+        return entity.Version;
+    }
+
+    internal static void WriteVersion(global::FullFeatureEntity entity, long version)
+    {
+        entity.Version = (int)version;
+    }
+
     /// <summary>只写版本参数 Value（版本化批量 UPDATE 参数池路径）。</summary>
     internal static void BindVersionValue(
         global::System.Data.Common.DbParameter[] parameters, object entity, int index)
@@ -418,4 +428,27 @@ internal static class CommandFactory_global__FullFeatureEntity_4964faa8
     {
         return entity.Id == 0 || entity.Id == long.MinValue;
     }
+    internal static object? ToProvider_ExternalId(object? value)
+    {
+        if (value is null) return null;
+        return _conv_ExternalId.ToProvider((global::Ulid)value);
+    }
+
+    internal static object? FromProvider_ExternalId(object? value)
+    {
+        if (value is null) return null;
+        return _conv_ExternalId.FromProvider(value as string ?? global::System.Convert.ToString(value, global::System.Globalization.CultureInfo.InvariantCulture)!);
+    }
+
+    internal static global::System.Array CreateProviderArray_ExternalId(global::System.Collections.Generic.IReadOnlyList<object?> values)
+    {
+        var array = new string?[values.Count];
+        for (int i = 0; i < array.Length; i++)
+        {
+            object? converted = ToProvider_ExternalId(values[i]);
+            array[i] = converted is null ? null : (string)converted;
+        }
+        return array;
+    }
+
 }

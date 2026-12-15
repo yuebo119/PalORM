@@ -260,6 +260,15 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
     {
     }
 
+    internal static long ReadVersion(global::EnumStorageEntity entity)
+    {
+        return 0;
+    }
+
+    internal static void WriteVersion(global::EnumStorageEntity entity, long version)
+    {
+    }
+
     internal static bool HasDefaultKey(global::EnumStorageEntity entity)
     {
         return entity.Id == 0 || entity.Id == long.MinValue;
@@ -284,4 +293,106 @@ internal static class CommandFactory_global__EnumStorageEntity_425d6d2b
                 "Enum value '" + value + "' of global::SnapshotOrderStatus has no defined member; " + "string-stored enums require each written value to be a defined member. " + "Use [Column(StoreAs = AsInt32/AsInt64)] for numeric or [Flags] combination values.")
         };
     }
+    internal static object? ToProvider_Status(object? value)
+    {
+        if (value is null) return null;
+        return EnumStr_Status((global::SnapshotOrderStatus)value);
+    }
+
+    internal static object? FromProvider_Status(object? value)
+    {
+        if (value is null) return null;
+        string text = value as string ?? global::System.Convert.ToString(value, global::System.Globalization.CultureInfo.InvariantCulture)!;
+        return text switch
+        {
+            "Pending" => global::SnapshotOrderStatus.Pending, "Paid" => global::SnapshotOrderStatus.Paid, "Cancelled" => global::SnapshotOrderStatus.Cancelled, 
+            _ => throw new global::System.InvalidOperationException("Value '" + text + "' does not match a defined member of global::SnapshotOrderStatus.")
+        };
+    }
+
+    internal static global::System.Array CreateProviderArray_Status(global::System.Collections.Generic.IReadOnlyList<object?> values)
+    {
+        var array = new string?[values.Count];
+        for (int i = 0; i < array.Length; i++)
+        {
+            object? converted = ToProvider_Status(values[i]);
+            array[i] = converted is null ? null : (string)converted;
+        }
+        return array;
+    }
+
+    internal static object? ToProvider_Level(object? value)
+    {
+        if (value is null) return null;
+        return (int)(global::SnapshotLevel)value;
+    }
+
+    internal static object? FromProvider_Level(object? value)
+    {
+        if (value is null) return null;
+        return (global::SnapshotLevel)global::System.Convert.ToInt32(value, global::System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    internal static global::System.Array CreateProviderArray_Level(global::System.Collections.Generic.IReadOnlyList<object?> values)
+    {
+        var array = new int?[values.Count];
+        for (int i = 0; i < array.Length; i++)
+        {
+            object? converted = ToProvider_Level(values[i]);
+            array[i] = converted is null ? null : (int)converted;
+        }
+        return array;
+    }
+
+    internal static object? ToProvider_WideFlag(object? value)
+    {
+        if (value is null) return null;
+        return (long)(global::SnapshotWideFlag)value;
+    }
+
+    internal static object? FromProvider_WideFlag(object? value)
+    {
+        if (value is null) return null;
+        return (global::SnapshotWideFlag)global::System.Convert.ToInt64(value, global::System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    internal static global::System.Array CreateProviderArray_WideFlag(global::System.Collections.Generic.IReadOnlyList<object?> values)
+    {
+        var array = new long?[values.Count];
+        for (int i = 0; i < array.Length; i++)
+        {
+            object? converted = ToProvider_WideFlag(values[i]);
+            array[i] = converted is null ? null : (long)converted;
+        }
+        return array;
+    }
+
+    internal static object? ToProvider_FallbackStatus(object? value)
+    {
+        if (value is null) return null;
+        return EnumStr_FallbackStatus((global::SnapshotOrderStatus)value);
+    }
+
+    internal static object? FromProvider_FallbackStatus(object? value)
+    {
+        if (value is null) return null;
+        string text = value as string ?? global::System.Convert.ToString(value, global::System.Globalization.CultureInfo.InvariantCulture)!;
+        return text switch
+        {
+            "Pending" => global::SnapshotOrderStatus.Pending, "Paid" => global::SnapshotOrderStatus.Paid, "Cancelled" => global::SnapshotOrderStatus.Cancelled, 
+            _ => throw new global::System.InvalidOperationException("Value '" + text + "' does not match a defined member of global::SnapshotOrderStatus.")
+        };
+    }
+
+    internal static global::System.Array CreateProviderArray_FallbackStatus(global::System.Collections.Generic.IReadOnlyList<object?> values)
+    {
+        var array = new string?[values.Count];
+        for (int i = 0; i < array.Length; i++)
+        {
+            object? converted = ToProvider_FallbackStatus(values[i]);
+            array[i] = converted is null ? null : (string)converted;
+        }
+        return array;
+    }
+
 }

@@ -68,8 +68,8 @@ internal sealed class SmallFileCoverageTests
         await Assert.That(paren).StartsWith("(a = @p0)");
         await Assert.That(andParen).StartsWith("AND (a = @p0)");
         await Assert.That(orParen).StartsWith("OR (a = @p0)");
-        await Assert.That(having).StartsWith("HAVING a = @p0");
-        await Assert.That(havingAnd).StartsWith("AND a = @p0");
+        await Assert.That(having).StartsWith("HAVING (a = @p0)");
+        await Assert.That(havingAnd).StartsWith("AND (a = @p0)");
         await Assert.That(blank).IsEqualTo(string.Empty);
     }
 

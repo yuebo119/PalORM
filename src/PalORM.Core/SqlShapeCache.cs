@@ -175,11 +175,23 @@ internal static class SqlShapeCache
 
         // R3（2026-10-12）：不可变数组快照 + CAS 换新——败者（并发同桶写入）重读快照重试，
         // 查重吸收并发等价条目（CACHE-001 语义保持：计数只在换新成功后递增）。
-        while (true)
+        // C1（2026-12-15 全量代码复核）：桶的合法状态只有「缺失」或「非空快照」——空桶在
+        // RemoveEntry 中按键+旧数组引用条件删除（不再保留空数组），桶数不超过活条目数，
+        // 淘汰扫描成本不再随历史不同哈希数增长。查找命中即键已存在（非空），走 TryUpdate；
+        // 未命中走 TryAdd。并发冲突时重读；给可选缓存写入有限重试预算，耗尽直接放弃本次
+        // 缓存写入（调用方仍持有本次已构建的 SQL），避免无进展自旋。
+        for (int attempt = 0; attempt < MaxWriteAttempts; attempt++)
         {
-            SqlShapeEntry[] current = Buckets.TryGetValue(shapeHash, out SqlShapeEntry[]? existingBucket)
-                ? existingBucket
-                : System.Array.Empty<SqlShapeEntry>();
+            bool exists = Buckets.TryGetValue(shapeHash, out SqlShapeEntry[]? existingBucket);
+            SqlShapeEntry[] current = exists ? existingBucket! : System.Array.Empty<SqlShapeEntry>();
+            if (current.Length == 0 && exists)
+            {
+                // 兼容旧状态/异常残留：空桶不应存在，条件移除后重试，恢复不变量。
+                Buckets.TryRemove(
+                    new System.Collections.Generic.KeyValuePair<int, SqlShapeEntry[]>(
+                        shapeHash, existingBucket!));
+                continue;
+            }
             if (IsDuplicate(current, clauses, fields)) return;
 
             // Q05（2026-12-12 全量重读审计缺陷 Q6）：满员不再永久拒写——先按近似 LRU 淘汰
@@ -196,9 +208,9 @@ internal static class SqlShapeCache
             var replaced = new SqlShapeEntry[current.Length + 1];
             System.Array.Copy(current, replaced, current.Length);
             replaced[current.Length] = entry;
-            bool inserted = current.Length == 0
-                ? Buckets.TryAdd(shapeHash, replaced)
-                : Buckets.TryUpdate(shapeHash, replaced, current);
+            bool inserted = exists
+                ? Buckets.TryUpdate(shapeHash, replaced, current)
+                : Buckets.TryAdd(shapeHash, replaced);
             if (inserted)
             {
                 Interlocked.Increment(ref _totalEntries);
@@ -206,6 +218,10 @@ internal static class SqlShapeCache
             }
         }
     }
+
+    /// <summary>C1：写入侧并发冲突重试预算——耗尽时本次形状不入缓存（返回给调用方本次构建的
+    /// SQL 仍可用）。正常竞争下 1~2 次即可提交，8 次覆盖同桶高并发写入。</summary>
+    private const int MaxWriteAttempts = 8;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3267:LoopsShouldBeSimplifiedWithLinq",
@@ -220,11 +236,23 @@ internal static class SqlShapeCache
         return false;
     }
 
-    /// <summary>Q05：容量保障——未满直接放行；满员时尝试淘汰一条，返回 false 表示须拒写。
+    /// <summary>Q05/C1：容量保障——未满直接放行；满员时有限次尝试淘汰一条，返回 false 表示须拒写。
     /// <para>并发窗口下选中的 victim 可能同时被其他线程移除（<see cref="RemoveEntry"/> 的
-    /// 引用查找失配）——重扫一次再决定拒写，避免把「并发淘汰同一目标」误判成「无法淘汰」。</para></summary>
+    /// 引用查找失配）——C1（2026-12-15）按有限重试预算重扫，避免把「并发淘汰同一目标」误判成
+    /// 「无法淘汰」；耗尽后直接使用本次已构建 SQL。</para></summary>
     private static bool EnsureCapacity()
-        => Volatile.Read(ref _totalEntries) < MaxEntries || TryEvictOne() || TryEvictOne();
+    {
+        if (Volatile.Read(ref _totalEntries) < MaxEntries)
+            return true;
+        for (int attempt = 0; attempt < MaxWriteAttempts; attempt++)
+        {
+            if (Volatile.Read(ref _totalEntries) < MaxEntries)
+                return true;
+            if (TryEvictOne())
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>Q05：近似 LRU 淘汰——扫描全部桶找 <see cref="SqlShapeEntry.LastAccessTicks"/>
     /// 最小的条目并按引用 CAS 移除。只在「满员且未命中的写入」路径调用（每满员一次扫描
@@ -270,13 +298,25 @@ internal static class SqlShapeCache
                 return false;
             int index = IndexOfReference(current, victim);
             if (index < 0) return false;   // 已被并发淘汰
-            SqlShapeEntry[] replaced = current.Length == 1
-                ? System.Array.Empty<SqlShapeEntry>()
-                : RemoveAt(current, index);
-            if (Buckets.TryUpdate(bucketKey, replaced, current))
+            if (current.Length == 1)
             {
-                Interlocked.Decrement(ref _totalEntries);
-                return true;
+                // C1：最后一个元素移除时按键与旧数组引用条件删除整个桶——不保留空桶。
+                // 条件删除失败（桶已被并发替换/删除）则重读重试。
+                if (Buckets.TryRemove(
+                        new System.Collections.Generic.KeyValuePair<int, SqlShapeEntry[]>(bucketKey, current)))
+                {
+                    Interlocked.Decrement(ref _totalEntries);
+                    return true;
+                }
+            }
+            else
+            {
+                SqlShapeEntry[] replaced = RemoveAt(current, index);
+                if (Buckets.TryUpdate(bucketKey, replaced, current))
+                {
+                    Interlocked.Decrement(ref _totalEntries);
+                    return true;
+                }
             }
         }
     }

@@ -4,6 +4,10 @@ F:PalORM.BulkUpdateConflictKind|value__|System.Int32
 F:PalORM.CircuitBreakerScope|Process|PalORM.CircuitBreakerScope
 F:PalORM.CircuitBreakerScope|Session|PalORM.CircuitBreakerScope
 F:PalORM.CircuitBreakerScope|value__|System.Int32
+F:PalORM.ColumnValueConversionKind|CustomConverter|PalORM.ColumnValueConversionKind
+F:PalORM.ColumnValueConversionKind|EnumNumeric|PalORM.ColumnValueConversionKind
+F:PalORM.ColumnValueConversionKind|EnumString|PalORM.ColumnValueConversionKind
+F:PalORM.ColumnValueConversionKind|value__|System.Byte
 F:PalORM.CommandKind|Aggregate|PalORM.CommandKind
 F:PalORM.CommandKind|BulkDelete|PalORM.CommandKind
 F:PalORM.CommandKind|BulkInsert|PalORM.CommandKind
@@ -53,6 +57,8 @@ F:PalORM.CrudMetadata|Columns|PalORM.CrudColumns
 F:PalORM.CrudMetadata|HasDefaultKey|System.Func`2[[System.Object, System.Private.CoreLib],[System.Boolean, System.Private.CoreLib]]
 F:PalORM.CrudMetadata|IncrementVersion|System.Action`1[[System.Object, System.Private.CoreLib]]
 F:PalORM.CrudMetadata|InsertBinderValidated|System.Boolean
+F:PalORM.CrudMetadata|ReadVersion|System.Func`2[[System.Object, System.Private.CoreLib],[System.Int64, System.Private.CoreLib]]
+F:PalORM.CrudMetadata|WriteVersion|System.Action`2[[System.Object, System.Private.CoreLib],[System.Int64, System.Private.CoreLib]]
 F:PalORM.DbOptions|DefaultCommandTimeout|System.TimeSpan
 F:PalORM.DeleteAction|Cascade|PalORM.DeleteAction
 F:PalORM.DeleteAction|NoAction|PalORM.DeleteAction
@@ -99,6 +105,10 @@ I:PalORM.CircuitBreakerScope|System.IComparable
 I:PalORM.CircuitBreakerScope|System.IConvertible
 I:PalORM.CircuitBreakerScope|System.IFormattable
 I:PalORM.CircuitBreakerScope|System.ISpanFormattable
+I:PalORM.ColumnValueConversionKind|System.IComparable
+I:PalORM.ColumnValueConversionKind|System.IConvertible
+I:PalORM.ColumnValueConversionKind|System.IFormattable
+I:PalORM.ColumnValueConversionKind|System.ISpanFormattable
 I:PalORM.CommandKind|System.IComparable
 I:PalORM.CommandKind|System.IConvertible
 I:PalORM.CommandKind|System.IFormattable
@@ -184,6 +194,10 @@ M:PalORM.BulkUpdateConflict`1|GetHashCode()|System.Int32|instance
 M:PalORM.BulkUpdateConflict`1|ToString()|System.String|instance
 M:PalORM.CircuitBreakerOpenException|.ctor(System.String)
 M:PalORM.ColumnAttribute|.ctor(System.String)
+M:PalORM.ColumnValueConverter|.ctor(PalORM.ColumnValueConversionKind, System.Func`2[[System.Object, System.Private.CoreLib],[System.Object, System.Private.CoreLib]], System.Func`2[[System.Object, System.Private.CoreLib],[System.Object, System.Private.CoreLib]], System.Func`2[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Array, System.Private.CoreLib]])
+M:PalORM.ColumnValueConverter|FromProvider(System.Object)|System.Object|instance
+M:PalORM.ColumnValueConverter|ToProvider(System.Object)|System.Object|instance
+M:PalORM.ColumnValueConverter|ToProviderArray(System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]])|System.Array|instance
 M:PalORM.CommandSqlByDialect|.ctor(PalORM.CommandSqlSet, PalORM.CommandSqlSet, PalORM.CommandSqlSet)
 M:PalORM.CommandSqlByDialect|Deconstruct(PalORM.CommandSqlSet&, PalORM.CommandSqlSet&, PalORM.CommandSqlSet&)|System.Void|instance
 M:PalORM.CommandSqlByDialect|Equals(PalORM.CommandSqlByDialect)|System.Boolean|instance
@@ -226,6 +240,7 @@ M:PalORM.CreateTableSqlSet|ToString()|System.String|instance
 M:PalORM.CrudBindings|.ctor(System.Action`3[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Object, System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Boolean, System.Boolean, System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Action`2[[PalORM.IBinaryRowSink, PalORM.Core],[System.Object, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Func`4[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array, System.Private.CoreLib]], System.Action`5[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]], System.Func`2[[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib]], System.Action`5[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.Type, System.Private.CoreLib]], System.Func`2[[System.Int32, System.Private.CoreLib],[System.Array[], System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Action`2[[System.Data.Common.DbParameter[], System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Func`2[[System.Object, System.Private.CoreLib],[System.Object, System.Private.CoreLib]], System.Action`3[[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Action`3[[System.Object, System.Private.CoreLib],[System.Data.Common.DbCommand, System.Data.Common],[System.Int32, System.Private.CoreLib]], System.Boolean, System.Boolean)
 M:PalORM.CrudColumns|.ctor(System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]], System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]])
 M:PalORM.CrudMetadata|.ctor(PalORM.CrudBindings, PalORM.CrudColumns, System.Action`1[[System.Object, System.Private.CoreLib]], System.Func`2[[System.Object, System.Private.CoreLib],[System.Boolean, System.Private.CoreLib]], System.Boolean)
+M:PalORM.CrudMetadata|.ctor(PalORM.CrudBindings, PalORM.CrudColumns, System.Action`1[[System.Object, System.Private.CoreLib]], System.Func`2[[System.Object, System.Private.CoreLib],[System.Int64, System.Private.CoreLib]], System.Action`2[[System.Object, System.Private.CoreLib],[System.Int64, System.Private.CoreLib]], System.Func`2[[System.Object, System.Private.CoreLib],[System.Boolean, System.Private.CoreLib]], System.Boolean)
 M:PalORM.DataSessionPool`1|Create(PalORM.DbOptions, System.Int32)|PalORM.DataSessionPool`1|static
 M:PalORM.DataSessionPool`1|DisposeAsync()|System.Threading.Tasks.ValueTask|instance
 M:PalORM.DataSessionPool`1|RentAsync(System.Threading.CancellationToken)|ValueTask`1|instance
@@ -435,9 +450,12 @@ M:PalORM.QueryBuilderExtensions|MinAsync<2>(QueryBuilder`1, Expression`1, System
 M:PalORM.QueryBuilderExtensions|SingleAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|SingleOrDefaultAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|SumAsync<1>(QueryBuilder`1, Expression`1, System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Decimal, System.Private.CoreLib]]|static
+M:PalORM.QueryBuilderExtensions|ToKeysetPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, TKey, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
+M:PalORM.QueryBuilderExtensions|ToKeysetPageAsync<3>(QueryBuilder`1, System.Int32, Expression`1, Expression`1, Nullable`1, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToListAsync<1>(QueryBuilder`1, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, Nullable`1, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilderExtensions|ToPageAsync<2>(QueryBuilder`1, System.Int32, Expression`1, TKey, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
+M:PalORM.QueryBuilderExtensions|ToPageAsync<3>(QueryBuilder`1, System.Int32, Expression`1, Expression`1, Nullable`1, System.Boolean, System.Threading.CancellationToken)|ValueTask`1|static
 M:PalORM.QueryBuilder`1|AsDryRun()|PalORM.DryRunResult|instance
 M:PalORM.QueryBuilder`1|AsPrepared()|PalORM.QueryBuilder`1|instance
 M:PalORM.QueryBuilder`1|ForRead()|PalORM.QueryBuilder`1|instance
@@ -547,6 +565,7 @@ P:PalORM.ColumnAttribute|Precision|System.Int32
 P:PalORM.ColumnAttribute|Scale|System.Int32
 P:PalORM.ColumnAttribute|StoreAs|PalORM.StoreAs
 P:PalORM.ColumnAttribute|TypeName|System.String
+P:PalORM.ColumnValueConverter|Kind|PalORM.ColumnValueConversionKind
 P:PalORM.CommandContext|Dialect|PalORM.SqlDialect
 P:PalORM.CommandContext|InTransaction|System.Boolean
 P:PalORM.CommandContext|IsReadRoute|System.Boolean
@@ -637,6 +656,7 @@ P:PalORM.EntityRuntimeInfo|CreateVersionArray|System.Func`2[[System.Int32, Syste
 P:PalORM.EntityRuntimeInfo|Crud|PalORM.CrudMetadata
 P:PalORM.EntityRuntimeInfo|Features|PalORM.EntityFeatures
 P:PalORM.EntityRuntimeInfo|FillVersionArray|System.Action`4[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array, System.Private.CoreLib]]
+P:PalORM.EntityRuntimeInfo|MaxGeneratedId|System.Int64
 P:PalORM.EntityRuntimeInfo|PkColumn|System.String
 P:PalORM.EntityRuntimeInfo|RowFactory|System.Object
 P:PalORM.EntityRuntimeInfo|SetId|System.Action`2[[System.Object, System.Private.CoreLib],[System.Int64, System.Private.CoreLib]]
@@ -711,6 +731,7 @@ P:PalORM.RegistryFragment|BindDelete|System.Collections.Generic.IReadOnlyDiction
 P:PalORM.RegistryFragment|BindInsert|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`3[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|BindUpdate|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`2[[System.Data.Common.DbCommand, System.Data.Common],[System.Object, System.Private.CoreLib]], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|BindVersionValues|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`3[[System.Data.Common.DbParameter[], System.Data.Common],[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]], System.Private.CoreLib]]
+P:PalORM.RegistryFragment|ColumnConverters|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib],[PalORM.ColumnValueConverter, PalORM.Core]], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|ColumnNames|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String[], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|CommandSqlsByDialect|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.CommandSqlByDialect, PalORM.Core]]
 P:PalORM.RegistryFragment|CommandSqls|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.CommandSqlSet, PalORM.Core]]
@@ -722,6 +743,8 @@ P:PalORM.RegistryFragment|CreateVersionArrays|System.Collections.Generic.IReadOn
 P:PalORM.RegistryFragment|CrudMetadatas|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.CrudMetadata, PalORM.Core]]
 P:PalORM.RegistryFragment|EntityFeatures|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.EntityFeatures, PalORM.Core]]
 P:PalORM.RegistryFragment|FillVersionArrays|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`4[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array, System.Private.CoreLib]], System.Private.CoreLib]]
+P:PalORM.RegistryFragment|MaxGeneratedIds|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Int64, System.Private.CoreLib]]
+P:PalORM.RegistryFragment|NullableColumns|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String[], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|PkColumns|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|ProjectionColumnNames|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String[], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|PropertyToColumn|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]], System.Private.CoreLib]]
@@ -752,6 +775,8 @@ T:PalORM.BulkUpdateConflict`1|base=System.Object
 T:PalORM.CircuitBreakerOpenException|base=PalORM.PalORMException
 T:PalORM.CircuitBreakerScope|base=System.Enum
 T:PalORM.ColumnAttribute|base=System.Attribute
+T:PalORM.ColumnValueConversionKind|base=System.Enum
+T:PalORM.ColumnValueConverter|base=System.ValueType
 T:PalORM.CommandContext|base=System.ValueType
 T:PalORM.CommandKind|base=System.Enum
 T:PalORM.CommandResult|base=System.ValueType
