@@ -190,8 +190,9 @@ static string Git(string workingDir, string arguments)
     psi.ArgumentList.Add(arguments.Split(' ')[0]);
     foreach (var a in arguments.Split(' ').Skip(1)) psi.ArgumentList.Add(a);
     using var p = Process.Start(psi)!;
+    Task<string> stderrDrain = p.StandardError.ReadToEndAsync();
     var output = p.StandardOutput.ReadToEnd().Trim();
-    p.StandardError.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
     p.WaitForExit();
     return output;
 }

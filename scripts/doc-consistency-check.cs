@@ -507,7 +507,9 @@ if (Directory.Exists(crossbenchDir))
     using var gitProc = System.Diagnostics.Process.Start(gitPsi);
     if (gitProc is not null)
     {
+        Task<string> gitErrDrain = gitProc.StandardError.ReadToEndAsync();
         string gitOut = gitProc.StandardOutput.ReadToEnd();
+        _ = gitErrDrain.GetAwaiter().GetResult();
         gitProc.WaitForExit();
         if (gitProc.ExitCode == 0)
         {

@@ -50,7 +50,9 @@
 
 ## 性能跑测
 
-汇报结构与表格格式由 `PerfCli report` 与 `TableGen.cs` 生成，测量口径、判读纪律与两数据源不可混比见 `docs/性能基准规范.md` §6-§8。每批结果先过 measurement-audit 四查（口径分离 / 夹具自检 / 判别力 / 跨批三查）。跑测前先提交，跑测期间不编辑源码（会触发自动提交与全量构建，污染被测机，B92）；批次脚本退出码用 `bash s.sh > log 2>&1; echo exit=$?` 采集（B104）。
+汇报结构与表格格式由 `PerfCli report` 与 `TableGen.cs` 生成，测量口径、判读纪律与两数据源不可混比见 `docs/性能基准规范.md` §6-§8。每批结果先过 measurement-audit 六查（口径分离 / 夹具自检 / 判别力 / 跨批三查 / 完整键覆盖 / 零值状态与指标窗口）。跑测前先提交，跑测期间不编辑源码（会触发自动提交与全量构建，污染被测机，B92）；批次脚本退出码用 `bash s.sh > log 2>&1; echo exit=$?` 采集（B104）。
+
+EPSL 接入：项目遵循 EPSL v1.11。`perf-onboarding: waived（PalORM 已接入 perf-budgets.md 与 .ai/perf-ledger.md 三表，分项阈值与死路查询以这两份为单一事实源，不另建 perf-thresholds / microform-checklist / perf-falsified-index 副本）`。
 
 ## 详见
 

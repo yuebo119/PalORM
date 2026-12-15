@@ -328,7 +328,9 @@ static string LatestTagVersion(string exclude)
         UseShellExecute = false,
     };
     using var p = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = p.StandardError.ReadToEndAsync();
     var stdout = p.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
     p.WaitForExit();
     foreach (var raw in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
     {

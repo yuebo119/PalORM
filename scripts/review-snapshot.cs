@@ -81,8 +81,10 @@ else
         StandardErrorEncoding = Encoding.UTF8,
     };
     using var p = Process.Start(psi)!;
-    var log = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+    Task<string> outTask = p.StandardOutput.ReadToEndAsync();
+    Task<string> errTask = p.StandardError.ReadToEndAsync();
     p.WaitForExit();
+    var log = outTask.GetAwaiter().GetResult() + errTask.GetAwaiter().GetResult();
     if (p.ExitCode == 0)
     {
         var summary = string.Join('\n', log.Split('\n', StringSplitOptions.RemoveEmptyEntries)

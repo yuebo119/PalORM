@@ -1186,8 +1186,10 @@ static (int Code, string Output) RunCaptureWithCode(string fileName, string argu
         foreach (var gitEnv in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES" })
             psi.Environment.Remove(gitEnv);
     using var p = Process.Start(psi)!;
-    var output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+    Task<string> stdoutTask = p.StandardOutput.ReadToEndAsync();
+    Task<string> stderrTask = p.StandardError.ReadToEndAsync();
     p.WaitForExit();
+    var output = stdoutTask.GetAwaiter().GetResult() + stderrTask.GetAwaiter().GetResult();
     return (p.ExitCode, output);
 }
 

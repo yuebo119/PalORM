@@ -402,11 +402,14 @@ static string RunGit(string repoRoot, string arguments)
         UseShellExecute = false,
     };
     using var process = Process.Start(psi)!;
-    string output = process.StandardOutput.ReadToEnd();
+    Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+    Task<string> stderrTask = process.StandardError.ReadToEndAsync();
     process.WaitForExit(30_000);
+    string output = stdoutTask.GetAwaiter().GetResult();
+    string stderr = stderrTask.GetAwaiter().GetResult();
     if (process.ExitCode != 0)
     {
-        Console.Error.WriteLine($"::error::git {arguments} 失败（exit {process.ExitCode}）：{process.StandardError.ReadToEnd()}");
+        Console.Error.WriteLine($"::error::git {arguments} 失败（exit {process.ExitCode}）：{stderr}");
         Environment.Exit(2);
     }
     return output;

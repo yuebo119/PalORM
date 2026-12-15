@@ -53,9 +53,11 @@ void RunProject(string project, int runs)
         psi.ArgumentList.Add("--no-build");
 
         using var process = Process.Start(psi)!;
-        string stdout = process.StandardOutput.ReadToEnd();
-        string stderr = process.StandardError.ReadToEnd();
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
+        string stdout = stdoutTask.GetAwaiter().GetResult();
+        string stderr = stderrTask.GetAwaiter().GetResult();
         int exit = process.ExitCode;
 
         (int passed, int failed, int skipped)? counts = ReadLatestReport(project);
