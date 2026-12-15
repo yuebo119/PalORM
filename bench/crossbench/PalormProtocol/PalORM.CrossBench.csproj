@@ -69,7 +69,7 @@
          NU1605 包降级（2026-11-22 与 2026-12-10 两轮各漏一次，均由 bench 构建现形）。
          net10 分支：11.0.x 的 nuget 依赖组声明 net10.0，net10.0 目标直接消费。 -->
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.1" />
-    <PackageReference Include="SQLite3MC.PCLRaw.bundle" Version="2.7.1" />
+    <PackageReference Include="SQLite3MC.PCLRaw.bundle" Version="2.8.0" />
     <PackageReference Include="Dapper" Version="2.1.100" />
     <PackageReference Include="Dapper.AOT" Version="1.1.0" />
     <PackageReference Include="Npgsql" Version="11.0.0" />
