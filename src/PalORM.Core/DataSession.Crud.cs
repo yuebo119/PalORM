@@ -1252,20 +1252,16 @@ public sealed partial class DataSession<TProvider>
         /// 写入口唯一：<see cref="EnsureSqlSlotsGeneration"/>（S2696）。</summary>
         public static int SqlSlotGeneration = -1;
 
-        /// <summary>B02：代际校验与失效（单点入口，见 <see cref="SqlSlotGeneration"/>）。</summary>
+        /// <summary>B02：代际校验与失效（单点入口，见 <see cref="SqlSlotGeneration"/>）。
+        /// P1-1（2026-12-14）：清理范围扩到全部 22 个 SQL 文本槽，清单唯一定义在
+        /// <see cref="SlotClearers"/>；新增槽族必须登记，否则 SqlSlotsGenerationTests 红。</summary>
         public static void EnsureSqlSlotsGeneration()
         {
             int current = Volatile.Read(ref QueryBuilderShared.QualifiedColumnVersion);
             if (SqlSlotGeneration == current)
                 return;
-            GetByKeyManyJsonEach[0] = GetByKeyManyJsonEach[1] = GetByKeyManyJsonEach[2] = GetByKeyManyJsonEach[3] = null;
-            GetByKeyManyArray[0] = GetByKeyManyArray[1] = GetByKeyManyArray[2] = GetByKeyManyArray[3] = null;
-            for (int slot = 0; slot < GetByKeyManyJsonTable.Length; slot++)
-                GetByKeyManyJsonTable[slot] = null;
-            UpsertGuarded[0] = UpsertGuarded[1] = UpsertGuarded[2] = UpsertGuarded[3] = null;
-            UpsertGuardedShape[0] = UpsertGuardedShape[1] = UpsertGuardedShape[2] = UpsertGuardedShape[3] = null;
-            QuotedTableName = null;
-            InsertReturningQuotedColumns = null;
+            for (int i = 0; i < SlotClearers.Length; i++)
+                SlotClearers[i]();
             SqlSlotGeneration = current;
         }
 
@@ -1300,6 +1296,34 @@ public sealed partial class DataSession<TProvider>
         /// 实参仍先求值，Provider 实现每次返回新串（SQLite 无内嵌引号时走 string.Concat）。
         /// 表名在类型级恒定，缓存后命中路径零分配；标识符校验在首次构建时执行一次。</summary>
         public static string? QuotedTableName;
+
+        /// <summary>槽清单单一真源：每项清一个 SQL 文本槽（共 22 个）。声明必须在全部槽字段
+        /// 之后（静态初始化顺序：前置声明会让 nullable 分析判字段尚未赋值）。</summary>
+        private static readonly Action[] SlotClearers =
+        [
+            static () => Array.Clear(GetAll),
+            static () => Array.Clear(SoftDeleteUpdate),
+            static () => Array.Clear(RestoreUpdate),
+            static () => AnyBase = null,
+            static () => AnyBareLimit = null,
+            static () => Array.Clear(AnyComposed),
+            static () => Array.Clear(UpdateWithFilters),
+            static () => DeleteWithTenant = null,
+            static () => SoftDeleteFilter = null,
+            static () => TenantFilter = null,
+            static () => CountBase = null,
+            static () => Array.Clear(CountComposed),
+            static () => AggregateSuffix = null,
+            static () => Array.Clear(AggregateFilteredSuffix),
+            static () => CommandSqls = null,
+            static () => Array.Clear(GetByKeyManyJsonEach),
+            static () => Array.Clear(GetByKeyManyArray),
+            static () => Array.Clear(GetByKeyManyJsonTable),
+            static () => InsertReturningQuotedColumns = null,
+            static () => Array.Clear(UpsertGuarded),
+            static () => Array.Clear(UpsertGuardedShape),
+            static () => QuotedTableName = null,
+        ];
 
         /// <summary>引用表名的静态取用器（首次构建后命中零分配）。</summary>
         public static string QuotedTableNameOrBuilt(string tableName)

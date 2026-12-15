@@ -42,6 +42,10 @@ internal interface IQuerySessionResilience
     bool SessionDirectFirstAllowed { get; }
     int ResilienceGeneration { get; }
 
+    /// <summary>P0-2（2026-12-14）：会话当前过滤开关——终结符前置检查用它比对 builder 创建时的
+    /// 快照（<c>_sessionIgnoreFilters</c>），漂移即显式失败，避免静默带回软删/跨租户行。</summary>
+    bool SessionIgnoreFilters { get; }
+
     /// <summary>原始 SQL 入口的连接态标脏：同时设置会话级脏标记与 Provider 钩子。
     /// <para>PG/MySQL 的 <see cref="IDbProvider.MarkConnectionStateUnknown"/> 默认是空操作，
     /// 只有会话级标记才能让池化租出路径执行 <c>RESET ALL</c>/<c>COM_RESET_CONNECTION</c>。</para></summary>
@@ -363,8 +367,10 @@ public struct QueryBuilder<T> where T : class, new()
             _isTransient,
             _providerType);
 
-    /// <summary>链式追加 WHERE/AND 条件。用户条件整体括号包裹并与默认过滤（软删/租户）
-    /// 分组组合：WHERE defaults AND ((A) OR (B))——用户 OR 无法绕过默认过滤（ITM-401 根治）。</summary>
+    /// <summary>链式追加条件表达式。条件本体直接传入，不需要写 <c>AND</c>/<c>OR</c> 前缀：
+    /// 链式调用自动在相邻条件间补 AND，OR 组合用 <see cref="OrWhere"/>（带前缀会抛 ArgumentException）。
+    /// 用户条件整体括号包裹并与默认过滤（软删/租户）分组组合：
+    /// WHERE defaults AND ((A) OR (B))，用户 OR 无法绕过默认过滤（ITM-401 根治）。</summary>
     [MustUseReturnValue]
     public QueryBuilder<T> Where(FormattableString clause)
     {
@@ -768,7 +774,8 @@ public struct QueryBuilder<T> where T : class, new()
         AddClause(QueryClauseKind.GroupBy, cached, qualifyColumn: true);
     }
 
-    /// <summary>追加 HAVING 条件（作用于分组后），参数化绑定；重复调用以 AND 组合。</summary>
+    /// <summary>追加 HAVING 条件（作用于分组后），参数化绑定；重复调用以 AND 组合。
+    /// 条件本体直接传入，不需要写 <c>HAVING</c>/<c>AND</c> 前缀（带前缀会抛 ArgumentException）。</summary>
     [MustUseReturnValue]
     public QueryBuilder<T> Having(FormattableString clause)
     {
@@ -1189,13 +1196,21 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>API-25（2026-12-05）：未初始化守卫——<c>default(QueryBuilder&lt;T&gt;)</c> 没有连接、
-    /// 方言与元数据，终结符执行会在深处 NRE；读/写/聚合/多结果集内核入口统一给出明确异常。</summary>
+    /// 方言与元数据，终结符执行会在深处 NRE；读/写/聚合/多结果集内核入口统一给出明确异常。
+    /// <para>P0-2（2026-12-14）：同一前置检查比对会话当前过滤开关与 builder 快照
+    /// （<c>From&lt;T&gt;()</c> 时定格）——<c>IgnoreFilters()</c> 只影响之后创建的 builder，
+    /// 已创建的 builder 若会话过滤状态已变则显式失败，防止静默带回软删/跨租户行。</para></summary>
     internal void ThrowIfUninitialized()
     {
         if (_conn is null && _readConnProvider is null)
             throw new InvalidOperationException(
                 "This QueryBuilder is uninitialized (default(QueryBuilder<T>)); it has no connection or dialect. "
                 + "Create it with session.From<T>() before executing.");
+        if (_session is { } session && session.SessionIgnoreFilters != _sessionIgnoreFilters)
+            throw new InvalidOperationException(
+                "The session's filter state changed after this QueryBuilder was created: the builder keeps the "
+                + "filter snapshot captured at From<T>() (IgnoreFilters() applies only to builders created after it). "
+                + "Call IgnoreFilters() before From<T>() or rebuild the builder.");
     }
 
     /// <summary>A9（2026-10-01 全 API 逐项轮）：读查询命令的惰性晋升复用（PL-2 泛化）——

@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.5.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2413 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2423 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -143,13 +143,13 @@
 | API | 说明 |
 |------|------|
 | `From<T>()` | 返回 struct（值类型，copy-on-write） |
-| `.Where(FormattableString)` / `.OrWhere(...)` | 编译时参数化；混合链按调用顺序左结合（`Where(A).Where(B).OrWhere(C)` = `(A AND B) OR C`） |
+| `.Where(FormattableString)` / `.OrWhere(...)` | 编译时参数化；传条件本体，勿带 `AND`/`OR` 前缀（链式调用自动补 `AND`，OR 组合用 `.OrWhere(...)`，带前缀抛 `ArgumentException`）；混合链按调用顺序左结合（`Where(A).Where(B).OrWhere(C)` = `(A AND B) OR C`） |
 | `.WhereIn(expr, values)` / `.WhereNotIn(...)` | 自动分批（参数上限钳制） |
 | `.OrderBy(expr)` / `.OrderByDescending` / `.ThenBy` / `.ThenByDescending` | 表达式排序 |
 | `.Select(expr[])` | 源生成列映射投影（仅 DryRun/ToSql） |
 | `.Take(n)` / `.Skip(n)` | 分页 |
 | `.GroupBy(expr)` / `.Having(FormattableString)` | 聚合 |
-| `.InnerJoin<T>()` / `.LeftJoin` / `.RightJoin` | JOIN。**每个参与实体的默认过滤都生效**（7.6.1）：主实体的软删/租户条件按主表名限定，被连接实体的条件注入 ON（`LEFT JOIN` 保留左行）；`IgnoreFilters()` 对全部参与实体生效。`RIGHT JOIN` 任一侧有默认过滤时抛 `NotSupportedException`（ON 无法过滤保留侧，请改用 `LEFT JOIN`） |
+| `.InnerJoin<T>()` / `.LeftJoin` / `.RightJoin` | JOIN。**每个参与实体的默认过滤都生效**（7.6.1）：主实体的软删/租户条件按主表名限定，被连接实体的条件注入 ON（`LEFT JOIN` 保留左行）；`IgnoreFilters()` 对全部参与实体生效。`RIGHT JOIN` 任一侧有默认过滤时抛 `NotSupportedException`（ON 无法过滤保留侧，请改用 `LEFT JOIN`）；`IgnoreFilters()` 下 RIGHT JOIN 不注入保留侧过滤，结果可能包含软删或跨租户行 |
 | `.JoinRelated<TChild>(fk,pk)` / `.ThenJoinRelated<TGC,TP>(gk,pk)` | 多级导航 JOIN（原 `Include` / `ThenInclude`，7.2.0 更名） |
 | `.Set(expr, value)` | UPDATE SET |
 | `.With("cte", subquery)` | CTE |
@@ -336,7 +336,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `[SoftDelete]` + `deleted_at` | 查询自动过滤 |
 | `[TenantAware]` + `tenant_id` | 查询自动隔离；Update/BulkUpdate/UPSERT 冲突更新不写 tenant_id（Insert 由实体承载） |
 | `[ConcurrencyCheck]` + Version | 乐观锁自动检查 |
-| `IgnoreFilters()` | 显式跳过全局过滤；作用面含主实体与被连接实体（JOIN 的 ON 条件同样跳过）；会话内无复位 API，管理查询后换会话（池化归还重租即可） |
+| `IgnoreFilters()` | 显式跳过全局过滤；对本会话之后创建的查询构建器生效（已创建的 builder 保持 `From<T>()` 时的过滤快照，之后调用不改变它，执行时检测到状态漂移抛 `InvalidOperationException`）；作用面含主实体与被连接实体（JOIN 的 ON 条件同样跳过）；会话内无复位 API，管理查询后换会话（池化归还重租即可） |
 | `WithTenant(id)` | 切换租户 |
 | `AddInterceptor(IQueryInterceptor)` | OnBefore/OnAfter/OnError + 优先级（7.2.0 起接口标 `[Obsolete]`、v9 删除）；回调参数 `QueryContext`（`Sql` / `Parameters` / `SensitiveParameterMasks`） |
 | `.AddCommandInterceptor(ICommandInterceptor)` | 命令级拦截：覆盖全部执行路径（S2，2026-12-05；`AuditCommandInterceptor` 为现成实现） |

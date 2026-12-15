@@ -104,6 +104,9 @@ public sealed partial class DataSession<TProvider>
     /// <summary>Q11：缓存作用域键——读会话缓存的连接串指纹（连接重建时刷新）。</summary>
     ulong IQuerySessionResilience.ConnectionScopeKey => Volatile.Read(ref _connectionScopeKey);
 
+    /// <summary>P0-2（2026-12-14）：builder 终结符前置检查读取的会话当前过滤开关。</summary>
+    bool IQuerySessionResilience.SessionIgnoreFilters => _ignoreFilters;
+
     ValueTask<object?> IQuerySessionResilience.ExecuteScalarCommandAsync(
         DbCommand command, CommandKind kind, CancellationToken ct, QueryExecutionOptions options)
         => ExecuteScalarWithPoisonAsync(command, kind, ct, options);

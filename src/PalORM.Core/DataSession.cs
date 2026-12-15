@@ -577,7 +577,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
     }
 
-    /// <summary>忽略全局过滤器（[SoftDelete]/[TenantAware]）。设置后本次会话所有查询跳过自动过滤。
+    /// <summary>忽略全局过滤器（[SoftDelete]/[TenantAware]）。设置后<b>本会话之后创建</b>的查询构建器
+    /// 跳过自动过滤；已创建的 builder 保持 <c>From&lt;T&gt;()</c> 时的过滤快照，在它之后调用本方法
+    /// 不会改变该 builder（终结符执行时检测到过滤状态漂移会抛 <see cref="InvalidOperationException"/>，
+    /// 请先调用 IgnoreFilters 再 From，或重建 builder）。
     /// <para><b>写路径同样生效</b>（DEC-1/ADR-X 裁决 A）：Update/Delete/HardDelete/Restore 与
     /// 四个批量写入口在租户会话下不再追加 tenant_id 条件。锁定用例：
     /// LifecycleAndExistenceApiTests.IgnoreFilters_WritePath_AlsoSkipsTenantFilter。</para>
@@ -2082,7 +2085,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         {
             Sql = commands.Count > 0 ? commands[0].CommandText : string.Empty,
             // 外层 DbBatch 无参数集合；内核的 ForBatchCommand 会按批内命令替换，外层值不外露。
-            Parameters = commands.Count > 0 ? commands[0].Parameters : null!,
+            Parameters = commands.Count > 0
+                ? commands[0].Parameters
+                : throw new InvalidOperationException("Batch command context requires at least one command."),
             Kind = kind,
             Dialect = TProvider.Dialect,
             InTransaction = IsInTransaction,
