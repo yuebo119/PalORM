@@ -1942,6 +1942,13 @@ internal static class Program
             // 直接 return 插值字面量，不构造任何 SQL；拿它当分母量的是"生成一条 SQL 文本"
             // 这件事本身，而那是产品相对裸 ADO.NET 的价值而不是税。绝对值与分配仍照登。
             bool comparable = !NonComparableOperations.Contains(m.Operation);
+            int allocStatus;
+            if (m.ConcurrencyThreads > 0)
+                allocStatus = AllocMeasurementStatus.Unmeasured;
+            else if (m.AllocatedBytesPerOp == 0)
+                allocStatus = AllocMeasurementStatus.ConfirmedZero;
+            else
+                allocStatus = AllocMeasurementStatus.Measured;
             envelope.Items.Add(new PerfResultItem
             {
                 // 并发行的唯一标识必须含线程档：同一 (operation, 方言, 档位) 下有 1/4/8 三行，
@@ -1955,6 +1962,8 @@ internal static class Program
                 MedianUs = m.MedianNs / 1000.0,
                 MeanUs = m.MeanNs / 1000.0,
                 AllocBytes = (long)m.AllocatedBytesPerOp,
+                // G2（2026-12-15）：并发项不测分配（Unmeasured）；其余按实测值区分正值/确为零。
+                AllocStatus = allocStatus,
                 RoundTripsPerOp = m.RoundTripsPerOp,
                 PreparedReuse = m.PreparedReuse,
                 Note = comparable ? m.Group : m.Group + "｜地板返回字面量，比值不计比（PL-4）",

@@ -240,13 +240,26 @@ internal static class IndexGate
                 Ratio = entry.Value.Item.Ratio,
                 MedianUs = entry.Value.Item.MedianUs,
                 MeanUs = entry.Value.Item.MeanUs,
-                AllocBytes = entry.Value.Item.AllocBytes
+                AllocBytes = entry.Value.Item.AllocBytes,
+                AllocStatus = entry.Value.Item.AllocStatus
             })];
         if (items.Count == 0)
         {
             Console.Error.WriteLine($"FATAL: 最近 {batchWindow} 个 L0 批次里没有覆盖项（检查 --ops 与档位）");
             return 1;
         }
+        // G1（2026-12-15）：录制与判定复用同一完整性校验——窗口内每批必须 18 键齐全、
+        // 无重复、数值有效；缺项逐组合列出并标记「数据不完整」，不写入残缺基线。
+        List<string> recordErrors = ValidateAndReportL0Batches(
+            [.. batches.Take(batchWindow)], "录制");
+        if (recordErrors.Count == 0)
+        {
+            var recordBaselineShape = new IndexBaseline { Items = items };
+            recordErrors = ValidateL0Baseline(recordBaselineShape);
+            ReportL0Errors(recordErrors, "录制基线");
+        }
+        if (recordErrors.Count > 0)
+            return 1;
 
         var baseline = new IndexBaseline
         {
@@ -263,6 +276,8 @@ internal static class IndexGate
         Console.WriteLine($"[PerfGate] L0 基线已写入 {outputPath}（{items.Count} 项，"
             + $"阈值 比值 +{baseline.Thresholds.RatioDelta:P0} / 分配 +{baseline.Thresholds.AllocDelta:P0}，"
             + $"窗口 {batchWindow} 个 L0 批次）");
+        Console.WriteLine("[PerfGate] L0 录制口径：比值/耗时取窗口 N 批中位数；分配取最新批"
+            + "（AllocStatus 区分 有效正值/确为零/未采集）");
         return 0;
     }
 
@@ -304,19 +319,13 @@ internal static class IndexGate
         }
 
         PerfResultEnvelope batch = l0Batches[0];
-        string[] required = ["SQLite", "MySQL", "PostgreSQL"];
+        if (!ValidateL0Inputs(baseline, l0Batches))
+            return 1;
         List<string> present = [.. batch.Items
             .Where(static i => i.Arm.Equals("PalORM", StringComparison.OrdinalIgnoreCase)
                 && PerfL0.Contains(i.Name) && i.Tier == PerfL0.Tier && i.Ratio > 0)
             .Select(static i => i.Dialect)
             .Distinct(StringComparer.Ordinal)];
-        List<string> missingDialects = [.. required.Where(d => !present.Contains(d, StringComparer.Ordinal))];
-        if (missingDialects.Count > 0)
-        {
-            Console.Error.WriteLine($"[PerfGate] FAIL L0 覆盖不完整：缺方言 {string.Join('/', missingDialects)}"
-                + $"（本批 {string.Join('/', present)}）——L0 必须三方言齐跑");
-            return 1;
-        }
 
         var l0Baseline = new IndexBaseline
         {
@@ -329,13 +338,159 @@ internal static class IndexGate
         // 判定与全量门禁同源：取最近 3 个 L0 批次的窗口中位数（单批离群被吸收，持续回归需
         // 连续 2 批才越线，B203）。单批尖峰不判失败是有意的——L0 的目标是持续回归，不是抖动。
         var current = LoadWindowItems(l0Batches, IndexGate.DefaultRecordWindow, includeSubsets: true);
+        // G1：最新批覆盖数是硬前提（上一段按 18 键校验），报告实际可比对数而非基线数。
+        int latestCovered = L0ExpectedCombinations.Length == 0 ? 0 : L0ExpectedCombinations.Count(combo =>
+            current.ContainsKey(Key("perfhub", combo.Operation, combo.Dialect, PerfL0.Tier)));
         // L0 严格口径：不做"噪声带内不判失败"降级（B202 的降级是为全量批避免单批假 FAIL；
         // L0 已是 3 批窗口，剩下的超限按失败处理；分母漂移保护仍保留）。
         Dictionary<string, double> noise = [];
 
         Console.WriteLine($"[PerfGate] L0 判定：窗口 {l0Batches.Count} 批"
-            + $"（最新 {batch.Timestamp} label={batch.Label}），方言 {string.Join('/', present)}，覆盖 {l0Items.Count} 键");
+            + $"（最新 {batch.Timestamp} label={batch.Label}），方言 {string.Join('/', present)}，"
+            + $"覆盖 {latestCovered}/{L0ExpectedCombinations.Length} 键");
+        Console.WriteLine("[PerfGate] L0 判定口径：比值/耗时取窗口 3 批中位数；分配取最新完整批"
+            + "（有效正值/确为零/未采集三态；正基线变 0 须有确零采集状态）");
         return JudgeBaseline(l0Baseline, l0Batches, current, checkAllocation: true, noiseOverride: noise);
+    }
+
+    /// <summary>G1：L0 期望组合全集（6 操作 × 三方言 × 20000 档 = 18 键）。</summary>
+    private static readonly (string Operation, string Dialect)[] L0ExpectedCombinations = BuildL0Combinations();
+
+    private static (string Operation, string Dialect)[] BuildL0Combinations()
+    {
+        string[] dialects = ["SQLite", "MySQL", "PostgreSQL"];
+        var combos = new List<(string, string)>(PerfL0.Operations.Length * dialects.Length);
+        foreach (string op in PerfL0.Operations)
+            foreach (string dialect in dialects)
+                combos.Add((op, dialect));
+        return [.. combos];
+    }
+
+    private static bool IsValidPositive(double value) => double.IsFinite(value) && value > 0;
+
+    /// <summary>G1：判定前统一校验（基线完整 + 窗口内每批完整），失败时已打印逐组合明细。</summary>
+    private static bool ValidateL0Inputs(IndexBaseline baseline, List<PerfResultEnvelope> l0Batches)
+    {
+        List<string> baselineErrors = ValidateL0Baseline(baseline);
+        if (baselineErrors.Count > 0)
+        {
+            ReportL0Errors(baselineErrors, "基线");
+            return false;
+        }
+        return ValidateAndReportL0Batches(l0Batches, "结果库").Count == 0;
+    }
+
+    private static string? ValidateL0BaselineItem(IndexBaselineItem item)
+    {
+        if (!string.Equals(item.Harness, "perfhub", StringComparison.Ordinal)
+            || !L0HasDialect(item.Dialect))
+            return $"基线非法维度 {item.Harness}/{item.Name}/{item.Dialect}/{item.Tier}";
+        if (!IsValidPositive(item.Ratio) || !IsValidPositive(item.MedianUs)
+            || !double.IsFinite(item.MeanUs) || item.MeanUs < 0 || item.AllocBytes < 0)
+        {
+            return $"基线无效数值 {item.Name}/{item.Dialect}/{item.Tier}"
+                + $"（ratio={item.Ratio}, median={item.MedianUs}, mean={item.MeanUs}, alloc={item.AllocBytes}）";
+        }
+        if (item.AllocBytes == 0 && item.AllocStatus != AllocMeasurementStatus.ConfirmedZero)
+            return $"基线分配未采集 {item.Name}/{item.Dialect}/{item.Tier}";
+        return null;
+    }
+
+    /// <summary>G1：基线覆盖校验——18 组合齐全、无重复、PalORM 臂数值有效、分配可核实。</summary>
+    private static List<string> ValidateL0Baseline(IndexBaseline baseline)
+    {
+        var errors = new List<string>();
+        var byKey = new Dictionary<string, IndexBaselineItem>(StringComparer.Ordinal);
+        foreach (IndexBaselineItem item in baseline.Items)
+        {
+            if (!PerfL0.Contains(item.Name) || item.Tier != PerfL0.Tier) continue;
+            string key = Key(item.Harness, item.Name, item.Dialect, item.Tier);
+            if (!byKey.TryAdd(key, item))
+            {
+                errors.Add($"基线重复 {item.Name}/{item.Dialect}/{item.Tier}");
+                continue;
+            }
+            if (ValidateL0BaselineItem(item) is { } itemError)
+                errors.Add(itemError);
+        }
+        foreach ((string op, string dialect) in L0ExpectedCombinations)
+        {
+            string key = Key("perfhub", op, dialect, PerfL0.Tier);
+            if (!byKey.ContainsKey(key))
+                errors.Add($"基线缺少 {op}/{dialect}/{PerfL0.Tier}");
+        }
+        return errors;
+    }
+
+    private static bool L0HasDialect(string dialect)
+    {
+        foreach ((_, string expected) in L0ExpectedCombinations)
+        {
+            if (string.Equals(expected, dialect, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>G1：单批 L0 有效样本校验——18 组合全在、PalORM 臂无重复、数值有限有效。</summary>
+    private static List<string> ValidateL0Batch(PerfResultEnvelope batch)
+    {
+        var errors = new List<string>();
+        var seen = new Dictionary<string, PerfResultItem>(StringComparer.Ordinal);
+        foreach (PerfResultItem item in batch.Items)
+        {
+            if (!PerfL0.Contains(item.Name) || item.Tier != PerfL0.Tier) continue;
+            if (!item.Arm.Equals("PalORM", StringComparison.OrdinalIgnoreCase)) continue;
+            string key = Key(batch.Harness, item.Name, item.Dialect, item.Tier);
+            if (seen.ContainsKey(key))
+            {
+                errors.Add($"重复样本 {item.Name}/{item.Dialect}/{item.Tier}");
+                continue;
+            }
+            seen[key] = item;
+            if (!L0HasDialect(item.Dialect))
+            {
+                errors.Add($"非法方言 {item.Name}/{item.Dialect}/{item.Tier}");
+                continue;
+            }
+            if (!IsValidPositive(item.Ratio) || !IsValidPositive(item.MedianUs)
+                || !double.IsFinite(item.MeanUs) || item.MeanUs < 0 || item.AllocBytes < 0)
+            {
+                errors.Add($"无效数值 {item.Name}/{item.Dialect}/{item.Tier}"
+                    + $"（ratio={item.Ratio}, median={item.MedianUs}, mean={item.MeanUs}, alloc={item.AllocBytes}）");
+            }
+        }
+        foreach ((string op, string dialect) in L0ExpectedCombinations)
+        {
+            string key = Key(batch.Harness, op, dialect, PerfL0.Tier);
+            if (!seen.ContainsKey(key))
+                errors.Add($"缺少 {op}/{dialect}/{PerfL0.Tier}");
+        }
+        return errors;
+    }
+
+    private static List<string> ValidateAndReportL0Batches(
+        List<PerfResultEnvelope> batches, string scope)
+    {
+        var errors = new List<string>();
+        foreach (PerfResultEnvelope batch in batches)
+        {
+            List<string> batchErrors = ValidateL0Batch(batch);
+            if (batchErrors.Count == 0) continue;
+            errors.Add($"批次 {batch.Timestamp}（label={batch.Label}）：数据不完整——{string.Join("；", batchErrors)}");
+        }
+        ReportL0Errors(errors, scope);
+        return errors;
+    }
+
+    private static void ReportL0Errors(List<string> errors, string scope)
+    {
+        if (errors.Count == 0) return;
+        Console.WriteLine($"[PerfGate] FAIL L0 {scope}数据不完整/无效（{errors.Count} 处）：");
+        foreach (string error in errors.Take(40))
+            Console.WriteLine("  FAIL " + error);
+        if (errors.Count > 40)
+            Console.WriteLine($"  FAIL …另有 {errors.Count - 40} 处");
     }
 
     /// <summary>比值超限的三分类判定与文案（从判定主循环抽出，控制主循环复杂度）。
@@ -374,13 +529,43 @@ internal static class IndexGate
         }
     }
 
+    /// <summary>G2（2026-12-15）：分配三态解析——有效正值 / 确为零（采集状态=2）/ 未采集。
+    /// 旧文件缺状态字段且值为正时按有效处理；0 且无确零状态视为未采集。</summary>
+    private static int ResolveAllocState(long bytes, int status)
+    {
+        if (bytes > 0) return AllocMeasurementStatus.Measured;
+        if (bytes < 0) return AllocMeasurementStatus.Unmeasured;
+        return status == AllocMeasurementStatus.ConfirmedZero
+            ? AllocMeasurementStatus.ConfirmedZero
+            : AllocMeasurementStatus.Unmeasured;
+    }
+
     /// <summary>L0 分配判定：PalORM 每操作分配超基线 <see cref="IndexThresholds.AllocDelta"/> 记 FAIL。
-    /// 单项缺失（旧基线 AllocBytes=0）跳过，保证向后兼容。</summary>
+    /// <para>G2：明确采用「确定性分配按最新完整批次」（窗口聚合时 AllocBytes/AllocStatus 取最新批）。
+    /// 三态语义：基线未采集（旧基线 0 且无状态）跳过向后兼容；当批未采集而基线为正 → FAIL
+    ///（正基线变成 0 需要可核实的采集状态）；当批确为零（AllocStatus=2）→ 视为有效零值；
+    /// 基线确为零而当批为正值 → FAIL（分配回归）。</para></summary>
     private static void JudgeAllocation(
         IndexBaseline baseline, IndexBaselineItem expected, PerfResultItem actual, List<string> failures)
     {
-        if (expected.AllocBytes <= 0 || actual.AllocBytes <= 0)
+        int expectedState = ResolveAllocState(expected.AllocBytes, expected.AllocStatus);
+        if (expectedState == AllocMeasurementStatus.Unmeasured)
+            return;
+        int actualState = ResolveAllocState(actual.AllocBytes, actual.AllocStatus);
+        if (actualState == AllocMeasurementStatus.Unmeasured)
         {
+            failures.Add($"分配未采集 {expected.Name}/{expected.Dialect}/{expected.Tier}: "
+                + $"基线 {(expectedState == AllocMeasurementStatus.ConfirmedZero ? "0 B（确为零）" : expected.AllocBytes + " B")}，"
+                + "当批无分配读数（0 且无确零采集状态）——正基线变成 0 需要可核实的采集状态");
+            return;
+        }
+        if (actualState == AllocMeasurementStatus.ConfirmedZero)
+            return;   // 基线正→确为零属改善方向（或双方均为零），不判失败
+        if (expectedState == AllocMeasurementStatus.ConfirmedZero)
+        {
+            failures.Add(string.Create(CultureInfo.InvariantCulture,
+                $"分配 {expected.Name}/{expected.Dialect}/{expected.Tier}: "
+                + $"{actual.AllocBytes} B vs 基线 0 B（确为零）——分配回归"));
             return;
         }
         double limit = expected.AllocBytes * (1 + baseline.Thresholds.AllocDelta);
@@ -942,13 +1127,14 @@ internal static class IndexGate
                 continue;
             }
 
-            var merged = new PerfResultItem
+        var merged = new PerfResultItem
             {
                 Name = newest.Name,
                 Dialect = newest.Dialect,
                 Arm = newest.Arm,
                 Tier = newest.Tier,
                 AllocBytes = newest.AllocBytes,
+                AllocStatus = newest.AllocStatus,
                 RoundTripsPerOp = newest.RoundTripsPerOp,
                 PreparedReuse = newest.PreparedReuse,
                 Ratio = Median([.. list.Select(static s => s.Item.Ratio)]),
@@ -1377,6 +1563,9 @@ internal sealed class IndexBaselineItem
     /// 而原基线只记比值与中位，分配只在 BDN 门禁里卡。full 判定不启用分配检查，
     /// 只有 L0 用它；旧基线文件缺该字段时按 0 跳过，向后兼容。</para></summary>
     public long AllocBytes { get; set; }
+
+    /// <summary>G2（2026-12-15）：分配采集状态（0=未采集/旧基线、1=有效正值、2=确为零）。</summary>
+    public int AllocStatus { get; set; }
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true)]
