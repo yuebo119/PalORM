@@ -822,14 +822,14 @@ else Fail($"D18 文档含控制字符（{string.Join("；", d18Bad.Take(5))}）"
 // ── D19: README 版本声明 = 包版本真源（2026-12-07：人工核对变机械）──
 // 两处声明：版本行（PalORM / Dapper / Dapper.AOT / EF Core / RepoDb）与 AOT 选型表行
 // （PalORM / Dapper.AOT / RepoDb / EF Core / FreeSql）。期望值来源：Directory.Build.props
-// <Version> 与 bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj 的 PackageReference。
+// <Version> 与 bench/thirdparty-packages.props 的对比库清单（构建时动态注入的同一真源）。
 // 任一处漂移即红——升级依赖时 README 必须在同一提交内同步（与横评批次 meta.packages 同源）。
-static string? D19CrossBenchVersion(string packageId)
+static string? D19ComparePackageVersion(string packageId)
 {
-    const string csproj = "bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj";
-    if (!File.Exists(csproj)) return null;
-    string text = File.ReadAllText(csproj);
-    var m = Regex.Match(text, $@"<PackageReference\s+Include=""{Regex.Escape(packageId)}""\s+Version=""([^""]+)""");
+    const string manifest = "bench/thirdparty-packages.props";
+    if (!File.Exists(manifest)) return null;
+    string text = File.ReadAllText(manifest);
+    var m = Regex.Match(text, $@"<PalORMThirdPartyPackage\s+Include=""{Regex.Escape(packageId)}""\s+Version=""([^""]+)""");
     return m.Success ? m.Groups[1].Value : null;
 }
 
@@ -852,14 +852,14 @@ else
         (string Name, string Declared, string? Actual)[] d19Expectations =
         [
             ("PalORM", d19Declared.Groups[1].Value, pkgVersion),
-            ("Dapper", d19Declared.Groups[2].Value, D19CrossBenchVersion("Dapper")),
-            ("Dapper.AOT", d19Declared.Groups[3].Value, D19CrossBenchVersion("Dapper.AOT")),
-            ("EF Core", d19Declared.Groups[4].Value, D19CrossBenchVersion("Microsoft.EntityFrameworkCore.Sqlite")),
-            ("RepoDb", d19Declared.Groups[5].Value, D19CrossBenchVersion("RepoDb")),
+            ("Dapper", d19Declared.Groups[2].Value, D19ComparePackageVersion("Dapper")),
+            ("Dapper.AOT", d19Declared.Groups[3].Value, D19ComparePackageVersion("Dapper.AOT")),
+            ("EF Core", d19Declared.Groups[4].Value, D19ComparePackageVersion("Microsoft.EntityFrameworkCore.Sqlite")),
+            ("RepoDb", d19Declared.Groups[5].Value, D19ComparePackageVersion("RepoDb")),
         ];
         foreach ((string name, string declaredVersion, string? actual) in d19Expectations)
         {
-            if (actual is null) d19Bad.Add($"{name} 未在 crossbench csproj 找到 PackageReference（README 声明 {declaredVersion}）");
+            if (actual is null) d19Bad.Add($"{name} 未在对比库清单找到条目（README 声明 {declaredVersion}）");
             else if (actual != declaredVersion) d19Bad.Add($"{name} README {declaredVersion} ≠ 实际 {actual}");
         }
     }
@@ -875,10 +875,10 @@ else
         (string Name, string Declared, string? Actual)[] d19AotExpectations =
         [
             ("PalORM", d19AotRow.Groups[1].Value, pkgVersion),
-            ("Dapper.AOT", d19AotRow.Groups[2].Value, D19CrossBenchVersion("Dapper.AOT")),
-            ("RepoDb", d19AotRow.Groups[3].Value, D19CrossBenchVersion("RepoDb")),
-            ("EF Core", d19AotRow.Groups[4].Value, D19CrossBenchVersion("Microsoft.EntityFrameworkCore.Sqlite")),
-            ("FreeSql", d19AotRow.Groups[5].Value, D19CrossBenchVersion("FreeSql")),
+            ("Dapper.AOT", d19AotRow.Groups[2].Value, D19ComparePackageVersion("Dapper.AOT")),
+            ("RepoDb", d19AotRow.Groups[3].Value, D19ComparePackageVersion("RepoDb")),
+            ("EF Core", d19AotRow.Groups[4].Value, D19ComparePackageVersion("Microsoft.EntityFrameworkCore.Sqlite")),
+            ("FreeSql", d19AotRow.Groups[5].Value, D19ComparePackageVersion("FreeSql")),
         ];
         foreach ((string name, string declaredVersion, string? actual) in d19AotExpectations)
         {
@@ -1304,10 +1304,9 @@ static List<string> ValidateAgentsMd(string text, int budgetBytes, string pkgVer
         if (token.StartsWith("http", StringComparison.OrdinalIgnoreCase)) continue;
         if (token.StartsWith("~/", StringComparison.Ordinal)) continue;
         string rel = token.TrimEnd('/');
-        // 本地开发工件（.gitignore 排除，不随主仓 checkout）：.ai 嵌套仓库与 vendored BDN fork。
-        // CI checkout 不含它们；工作树存在时下方存在性检查照常生效，不存在且属本地工件则跳过。
-        bool localOnlyArtifact = rel == ".ai" || rel.StartsWith(".ai/", StringComparison.Ordinal)
-            || rel == "bench/BenchmarkDotNet" || rel.StartsWith("bench/BenchmarkDotNet/", StringComparison.Ordinal);
+        // 本地开发工件（.gitignore 排除，不随主仓 checkout）：.ai 嵌套仓库。
+        // CI checkout 不含它；工作树存在时下方存在性检查照常生效，不存在且属本地工件则跳过。
+        bool localOnlyArtifact = rel == ".ai" || rel.StartsWith(".ai/", StringComparison.Ordinal);
         if (!File.Exists(rel) && !Directory.Exists(rel) && !localOnlyArtifact)
             problems.Add($"AGENTS.md 引用路径不存在: {rel}");
     }

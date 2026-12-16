@@ -1,0 +1,21 @@
+<Project>
+  <!-- 继承仓库根 Directory.Build.targets（版本常量生成等） -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!-- 对比/基准测试第三方库动态注入（清单见 thirdparty-packages.props）。
+       在 NuGet restore 收集 PackageReference 之前注入，包由 NuGet 在 restore 阶段从配置源
+       临时下载到全局包缓存，不随源码提交；CPM 项目用 VersionOverride（无中央 PackageVersion），
+       非 CPM 项目用显式 Version。 -->
+  <Import Project="$(MSBuildThisFileDirectory)thirdparty-packages.props" />
+
+  <Target Name="PalORMInjectThirdPartyPackages" BeforeTargets="CollectPackageReferences">
+    <ItemGroup Condition="'$(ManagePackageVersionsCentrally)' == 'true'">
+      <PackageReference Include="@(PalORMThirdPartyPackage)"
+                        VersionOverride="%(PalORMThirdPartyPackage.Version)" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(ManagePackageVersionsCentrally)' != 'true'">
+      <PackageReference Include="@(PalORMThirdPartyPackage)"
+                        Version="%(PalORMThirdPartyPackage.Version)" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -13,19 +13,13 @@
 git clone <repo-url>
 cd Pal.ORM
 
-# 可选但推荐：BenchmarkDotNet 本地 fork（仅基准项目需要）。
-# bench/PalORM.Benchmarks 以 ProjectReference 引用 bench/BenchmarkDotNet（gitignore 排除，
-# 不入仓库——上游 master 已含 net11 支持）。不跑基准/性能门禁可跳过本步，
-# 但跳过时请用下方 PalORM.dev.slnf 构建（见"构建"两路径说明）。
-git clone --depth 1 https://github.com/dotnet/BenchmarkDotNet.git bench/BenchmarkDotNet
-
 # 安装本地提交防线（敏感信息拦截 + stub 门禁）——一次性，必须执行
 git config core.hooksPath .githooks
 
 # 构建——两条路径任选其一：
-# ① 全量（含基准项目，需先克隆 BDN fork，见上）：
+# ① 全量（含基准项目；对比库与 BenchmarkDotNet 由 NuGet 还原临时下载，不随源码提交）：
 dotnet build PalORM.slnx -c Debug
-# ② 核心开发（CI 同款，不含 bench，全新克隆零额外依赖即可成功）：
+# ② 核心开发（CI 同款，不含 bench）：
 dotnet build PalORM.ci.slnf -c Debug
 
 # 运行 SQLite 测试（无需外部数据库）

@@ -19,7 +19,7 @@
 | `.ai/` 是独立嵌套 git 仓库 | 主仓 `git status` 看不到它的改动；改 `.ai/` 须在其内单独提交 |
 | dev push 不触发 CI（`ci.yml` 的 push 只监听 main） | 验证 dev 用 `gh workflow run Verify --ref dev` |
 | 隔离任务用 `git worktree` 原生 | `add` / `remove` / `prune`，不用目录副本或工具封装 |
-| `PalORM.ci.slnf` 含 `bench/PalORM.PerfHub`，不含 vendored `bench/BenchmarkDotNet` | 构建口径 = src + test + PerfHub + tools；vendored BDN 单独构建 |
+| `PalORM.ci.slnf` 含 `bench/PalORM.PerfHub`，不含 BDN 基准项目 | 构建口径 = src + test + PerfHub + tools；`PalORM.Benchmarks` / `PalORM.DapperSuite` 经 NuGet 还原依赖后走 `PalORM.slnx` 构建 |
 
 ## 规范真源（按优先级）
 

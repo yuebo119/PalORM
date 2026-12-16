@@ -215,10 +215,12 @@ MySQL 批量插入 **70.1 B/行 vs 上轮 105.9（−34%，超规范 1% 红线�
 
 ## 📋 基准方法论
 
-### BenchmarkDotNet fork 说明
+### BenchmarkDotNet 说明
 
-v5.0 使用 BenchmarkDotNet fork（本地 ProjectReference，位于 `bench/BenchmarkDotNet/`），非 NuGet 0.15.8。
-NuGet 0.15.8 在 .NET 11 preview SDK 下抛 `NotRecognized` 异常；fork 已支持 `Core11_0` / `RuntimeMoniker.Net11_0`。
+基准项目通过 `bench/thirdparty-packages.props` 登记 `BenchmarkDotNet 0.16.0-preview.2`
+（含 `net10.0` 目标组），由 `bench/Directory.Build.targets` 在 restore 阶段动态注入为
+`PackageReference`，NuGet 临时下载到全局包缓存，不随源码提交。v5.0 时期曾在
+`.NET 11 preview` 下使用本地 fork，现已回到 NuGet 引用；Dapper/RepoDb 等对比库走同一机制。
 
 ### 统一配置（BenchmarkConfig.cs）
 
@@ -476,8 +478,8 @@ Ryzen 9 8945HX · .NET 11.0.0-preview.7 · BDN v0.16.0-develop · StandardJob 3/
 
 ### 前置条件
 
-1. **BenchmarkDotNet fork**：clone 支持 net11 的 BDN fork 到 `bench/BenchmarkDotNet/`
-   （`bench/BenchmarkDotNet/Directory.Build.props` + `Directory.Packages.props` 已配置禁用 CPM）
+1. **NuGet 还原**：基准项目引用的第三方对照库（BenchmarkDotNet / Dapper / RepoDB）由
+   NuGet 在还原时临时下载到全局包缓存，不随源码提交（首次构建/运行需要网络或本地缓存）。
 2. **远程 DB（PG/MySQL 可选）**：
    ```bash
    export PALORM_BENCH_PG="Host=...;Port=5432;Username=...;Password=...;Database=palorm_bench"

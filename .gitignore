@@ -12,9 +12,6 @@ obj/
 ## NuGet
 *.nupkg
 **/packages/*
-## 例外：本地 Weaver feed（B191/B204：vendored BDN fork 与 NuGet.Config 的 benchmarkdotnet.weaver
-## 源依赖这里的本地 pack 产物，公共源上没有）
-!bench/bdn-overlay/src/BenchmarkDotNet.Weaver/packages/*.nupkg
 
 ## Test results
 TestResults/
@@ -33,10 +30,6 @@ nupkgs/
 
 ## 基准跑测日志（dappersuite-run.sh 输出，本地产物）
 bench/PalORM.DapperSuite/results/
-
-## BenchmarkDotNet fork（v5.0 阶段 3.4：本地引用，独立 git 仓库，不入 PalORM 仓库）
-## 其他开发者需自行 clone BDN fork 到此目录（支持 net11 的版本）
-bench/BenchmarkDotNet/
 
 ## Source generator output
 **/Generated/
@@ -103,9 +96,6 @@ id_ecdsa*
 nuget.config
 NuGet.Config.user
 *.nuget.credentials
-## 例外：CI overlay 的 BDN 配置（只含公共 feed 与仓内相对路径的本地 Weaver feed，
-## 无任何凭据；G9 的凭据扫描照常覆盖它）
-!bench/bdn-overlay/NuGet.Config
 
 # 云平台凭据
 .aws/credentials

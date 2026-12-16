@@ -46,55 +46,17 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- RepoDB 1.17.1（2026-12-06 升级轮主包；三方言 provider 与 BulkOperations 官方稳定版仍
-         1.17.0，无 1.17.1——提供者下界 >= 1.17.0，主包 1.17.1 满足）。官方包组合：Core + 三方言
-         provider + MySQL/PG 的 BulkOperations 扩展（SQLite 无 BulkOperations 包，批量走 Core 的
-         InsertAll/MergeAll；见 RepoDbArm.cs） -->
-    <PackageReference Include="RepoDb" Version="1.17.1" />
-    <PackageReference Include="RepoDb.Sqlite.Microsoft" Version="1.17.0" />
-    <PackageReference Include="RepoDb.MySqlConnector" Version="1.17.0" />
-    <PackageReference Include="RepoDb.PostgreSql" Version="1.17.0" />
-    <PackageReference Include="RepoDb.MySqlConnector.BulkOperations" Version="1.17.0" />
-    <PackageReference Include="RepoDb.PostgreSql.BulkOperations" Version="1.17.0" />
+    <!-- 对比库（RepoDb / FreeSql / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar）由
+         bench/thirdparty-packages.props 登记、bench/Directory.Build.targets 在 restore 阶段
+         动态注入（NuGet 临时下载），本文件不再声明其包引用。
 
-    <!-- FreeSql（2026-12-06 升级轮：3.5.311→3.5.312，四包同轨） -->
-    <PackageReference Include="FreeSql" Version="3.5.312" />
-    <PackageReference Include="FreeSql.Provider.SqliteCore" Version="3.5.312" />
-    <PackageReference Include="FreeSql.Provider.MySqlConnector" Version="3.5.312" />
-    <PackageReference Include="FreeSql.Provider.PostgreSQL" Version="3.5.312" />
-
-    <!-- 基础数据访问库。本工程与 crossbench 六个 probe 退出 CPM 后独立管理版本
-         （ManagePackageVersionsCentrally=false），每次根 Directory.Packages.props 升级
-         ADO.NET 包都必须同步这 7 个文件，否则 PalORM.* 传新下界、本工程钉旧版本触发
-         NU1605 包降级（2026-11-22 与 2026-12-10 两轮各漏一次，均由 bench 构建现形）。
+         基础数据访问库（三方言驱动）：保留普通包引用，版本与根 CPM 同步（本工程退出 CPM
+         后须显式；每次根 Directory.Packages.props 升级 ADO.NET 包都必须同步本工程与
+         crossbench 六个 probe，否则 NU1605 包降级，2026-11-22 与 2026-12-10 两轮实测）。
          net10 分支：11.0.x 的 nuget 依赖组声明 net10.0，net10.0 目标直接消费。 -->
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="11.0.1" />
     <PackageReference Include="SQLite3MC.PCLRaw.bundle" Version="2.8.0" />
-    <PackageReference Include="Dapper" Version="2.1.100" />
-    <PackageReference Include="Dapper.AOT" Version="1.1.0" />
     <PackageReference Include="Npgsql" Version="11.0.0" />
     <PackageReference Include="MySqlConnector" Version="3.0.0" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- 跨库横评扩展（2026-10-30 立项；2026-11-01 按用户指令移除 Insight.Database 与 SmartSql，
-         两者长期构造失败只产出 N/A 行；palorm/repodb/freesql/dapper-aot 已在上面引用组） -->
-    <!-- linq2db 6.6.0（2026-12-06 升级轮：6.5.1→6.6.0）——SQLite/PG 走原生 provider；
-         MySQL 走 linq2db.Mysql（MySql.Data 驱动）——nuget.org 对本区域 302 到 azure.cn 半量镜像，
-         linq2db.MySqlConnector 在镜像 BlobNotFound（2026-10-30 实测），驱动差异在报告注记 -->
-    <PackageReference Include="linq2db" Version="6.6.0" />
-    <PackageReference Include="linq2db.SQLite" Version="6.6.0" />
-    <PackageReference Include="linq2db.Mysql" Version="6.6.0" />
-    <PackageReference Include="linq2db.PostgreSQL" Version="6.6.0" />
-
-    <!-- EF Core 线（NET10 分支）：11.0.0 只支持 net11.0（nuget 解析 NU1202），降 net10 线——
-         Sqlite 10.0.15 / Npgsql provider 10.0.4 / MySQL 走 Oracle 官方稳定版 10.0.12
-         （主线用 EF 11 + MySql.EntityFrameworkCore 11.0.0-preview，net11.0 专属）。 -->
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
-    <PackageReference Include="MySql.EntityFrameworkCore" Version="10.0.12" />
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
-
-    <PackageReference Include="SqlSugarCore" Version="5.1.4.222" />
-
   </ItemGroup>
 </Project>
