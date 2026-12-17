@@ -19,7 +19,7 @@
 
 </div>
 
-Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象映射与迁移 DDL，运行时零反射、零 IL Emit；链式查询的 SQL 在运行期按形状构建（仍参数化，仍零反射）。支持 PostgreSQL / MySQL / SQLite 三方言，多租户、乐观锁、软删除、审计、咨询锁等企业级特性开箱即用。
+Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象映射与迁移 DDL，运行时零反射、零 IL Emit；链式查询的 SQL 在运行期按形状构建（仍参数化，仍零反射）。支持 PostgreSQL / MySQL / SQLite 三方言，多租户、乐观锁、软删除、审计、咨询锁、版本化迁移工具链与事务结果分类等企业级特性开箱即用。
 
 ---
 
@@ -33,11 +33,13 @@ Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象
 - **编译期安全网**：57 条 Roslyn 诊断覆盖缺主键、租户列可空绕过隔离、乐观锁基线为 0、循环内 N+1 等形态。缺主键与租户列两项为 Error 级默认阻断，N+1 与乐观锁基线为 Warning 级（本项目开启 `TreatWarningsAsErrors`，构建期同样拦截）；除生成器跳过实体（无位置）与大文件降级提示（只到文件级）2 条外均可定位到声明或 `.sql` 出错行列（PALORM061/062）。
 - **全链路 Native AOT**：SQLite / PostgreSQL / MySQL 三方言 AOT 发布与原生运行全部通过，消费方不需要 TrimmerRootAssembly。
 - **基准级性能**：单行 CRUD 与 ADO.NET 手写基准同量级，批量写按方言自动选择 PG Binary COPY、MySQL LOAD DATA、SQLite 行预编译与 json_each 批删，Web 一请求一会话形态内置会话池。
-- **企业级横切**：多租户列隔离、乐观锁、软删除、审计拦截器、读写分离、咨询锁、弹性重试开箱即用。
+- **企业级横切**：多租户列隔离、乐观锁、软删除、审计拦截器、读写分离、咨询锁、弹性重试（重试/退避/超时/总预算）开箱即用。
 - **SQL 资产编译期管理**：`[SqlFile]` 嵌入并校验 .sql，`[SqlTemplate]` 把插值 SQL 常量化，AutoTagging（`PalORMAutoTagging=true` opt-in）自动注入“文件:行号 成员”定位注释。
 - **运维与可观测**：健康检查、跨方言统一异常族、OpenTelemetry tracing 与 metrics 内置。
 - **方言专属能力**：PG 的 UNNEST、咨询锁、LISTEN/NOTIFY、pgvector 文本边界（`VectorText` + `::vector` cast）与 JSONB 路径查询，MySQL 的 local_infile 降级与 UPDATE JOIN，SQLite 的驱动层 AES-256 静态加密与 PRAGMA 自动调优。
-- **Schema 与种子**：`MigrateAsync` 按外键拓扑序执行三方言 DDL，DDL 与漂移检测期间默认持库级命名锁（PG advisory lock / MySQL `GET_LOCK`，SQLite 自动跳过；并发迁移串行化），`SeedAsync` 事务内幂等种子，`ValidateSchemaAsync` 对照实体返回缺失列。
+- **Schema 与种子**：`MigrateAsync` 按外键拓扑序执行三方言幂等 DDL，DDL 与漂移检测期间默认持库级命名锁（PG advisory lock / MySQL `GET_LOCK`，SQLite 自动跳过；并发迁移串行化）；检测到 `__PalORM_Migrations` 版本表时拒绝执行（改用 `MigrationRunner`）；`SeedAsync` 事务内幂等种子，`ValidateSchemaAsync` 对照实体返回缺失列。
+- **版本化迁移工具链**：`MigrationRunner<TProvider>` 读取 `[SqlFile("Migrations/…")]` 编译期嵌入脚本（版本名取文件名，down 脚本为 `{version}.down.sql`），维护 `__PalORM_Migrations` 版本表（version/name/checksum/applied_at）：up 按版本升序、down 按版本倒序，全程复用迁移锁；checksum 在 emit 阶段固化并在运行期比对，篡改或缺失 down 脚本即拒绝并报版本号；`SchemaScriptGenerator<TProvider>` 对照实体与库内结构产出建表/加列/加索引/加唯一约束的三方言 DDL 文本（只产出不执行）；`MigrateAsync` 检测到版本表时与 `MigrationRunner` 互斥。
+- **事务结果双分支**：`WithTransactionResult<T>` 返回 `TransactionResult<T>`（`Value`/`Outcome`/`Error`），`TransactionOutcome` 四态 `Committed` / `CallbackFailed` / `CommitFailed` / `RolledBack` 区分回调失败、提交失败与回滚失败（回调或提交失败后回滚也失败归 `RolledBack`，服务端状态未知）；既有 `WithTransaction` 行为不变。
 - **零依赖核心**：PalORM.Core 无第三方运行时依赖，代码只用 BCL、ADO.NET 抽象与共享框架内的日志抽象；构建期仅 SonarAnalyzer（`PrivateAssets=all`，不进消费方依赖；SourceLink 由 .NET 10 SDK 内置，无显式包引用）。
 
 ## 🆚 与主流 ORM 对比
@@ -56,7 +58,7 @@ Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象
 | **乐观锁**              | ✓ `[ConcurrencyCheck]`；批量走版本化单语句                      | ❌ 手写                                                               | ✓ `RowVersion` 自动                                             | ❌ 手写                                       |
 | **软删除**              | ✓ `[SoftDelete]` 自动过滤（批量删转 UPDATE）                    | ❌                                                                    | ✓ 全局过滤器                                                    | ❌                                            |
 | **多租户隔离**          | ✓ `[TenantAware]` 编译期列隔离 + 跨租户写入护栏                 | ❌                                                                    | △ 需手动实现                                                    | ❌                                            |
-| **Schema 迁移**         | ✓ `MigrateAsync`（外键拓扑序 + 竞态容错）                       | ❌ 无迁移系统                                                         | ✓ Migrations（最全）                                            | ❌                                            |
+| **Schema 迁移**         | ✓ `MigrateAsync`（外键拓扑序 + 迁移锁）+ `MigrationRunner`（版本化 up/down、checksum） | ❌ 无迁移系统                                                         | ✓ Migrations（最全）                                            | ❌                                            |
 | **JSON 列**             | ✓ `[OwnedJson]` 源生成；PG `WhereJson` 路径查询                 | △ PropertyHandler（AOT 需 `JsonTypeInfo`）                           | ✓ EF7+ 映射 + 路径查询                                          | △ PropertyHandler，无路径查询                |
 | **导航装配**            | △ `JoinRelated` 出 JOIN 不装配（按父分组自行配对）              | △ multi-mapping 手写                                                 | ✓ 完整装配 + 变更追踪                                           | ❌                                            |
 | **变更追踪 / 工作单元** | ❌ 无状态设计（零追踪开销）                                      | ❌                                                                    | ✓ ChangeTracker                                                 | ❌                                            |
@@ -286,7 +288,7 @@ dotnet run --project tools/PalORM.PerfCli -c Release -- crossbench
 <PackageReference Include="PalORM.SourceGen" Version="7.8.0" PrivateAssets="all" />
 ```
 
-Provider 包自动带入 `PalORM.Core` 与驱动；源生成器须另行引用 `PalORM.SourceGen`（`PrivateAssets="all"` 使它不流向下游）。六步跑通，完整写法与决策项见[最佳实践](docs/最佳实践.md)。
+Provider 包自动带入 `PalORM.Core` 与驱动；源生成器须另行引用 `PalORM.SourceGen`（`PrivateAssets="all"` 使它不流向下游）。以下步骤跑通核心路径，完整写法与决策项见[最佳实践](docs/最佳实践.md)。
 
 ### 定义实体
 
@@ -325,13 +327,34 @@ var pool = DataSessionPool<PostgreSqlProvider>.Create(options, maxIdleSize: 16);
 await using var db = await pool.RentAsync();   // DisposeAsync 即归还；池满或池已释放时降级为真实释放并关闭物理连接
 ```
 
-### 建表与种子
+### 建表、版本化迁移与种子
 
 ```csharp
 await db.MigrateAsync();                                                                    // 三方言 DDL，幂等；FK 按依赖拓扑序
 await db.SeedAsync([new User { Id = 1, Email = "admin@example.com", CreatedAt = DateTime.UtcNow }]);   // 事务内幂等 Upsert
 List<string> missing = await db.ValidateSchemaAsync<User>();                                // 对照实体查缺列
 ```
+
+`MigrateAsync` 是实体全量幂等建表路径；需要可逆版本历史时改用 `MigrationRunner<TProvider>`，两者在同一数据库上互斥（检测到 `__PalORM_Migrations` 时 `MigrateAsync` 抛出明确异常）。把脚本放在 `Migrations/` 前缀下，源生成器会自动收集迁移清单并在 emit 阶段固化 SHA-256 checksum：
+
+```csharp
+public static partial class DbMigrations
+{
+    [SqlFile("Migrations/0001_init.sql")]
+    public static partial string Up0001();
+
+    [SqlFile("Migrations/0001_init.down.sql")]
+    public static partial string Down0001();
+}
+
+var runner = new MigrationRunner<PostgreSqlProvider>(db);
+IReadOnlyList<string> applied = await runner.MigrateUpAsync();          // 升序应用全部待执行版本
+applied = await runner.MigrateDownAsync("0001_init");                   // 倒序回退到目标版本（"" 或无参表示全部）
+IReadOnlyList<string> alter = await new SchemaScriptGenerator<PostgreSqlProvider>(db)
+    .GenerateAsync<User>();                                             // 只产出建表/加列/加索引/唯一约束文本，不执行
+```
+
+脚本文件名即版本号（`0001_init.sql` → `0001_init`，down 为 `0001_init.down.sql`）；重复执行无副作用，已执行版本 checksum 被篡改或缺失 down 脚本时拒绝并报出版本号；down 只保证结构回退，不保证数据回退。
 
 ### CRUD
 
@@ -347,6 +370,32 @@ await db.DeleteAsync<User>(alice.Id);   // 软删实体自动转 UPDATE
 ```
 
 **单键直查用 `GetAsync`**：同口径比 `From<T>().Where(Id==x).FirstOrDefaultAsync()` 省约 880 B/操作、快 25~30%。
+
+### 事务结果
+
+`WithTransactionResult<T>` 把回调失败、提交失败与回滚失败分成四态，不再靠异常类型猜提交阶段结果：
+
+```csharp
+TransactionResult<long> result = await db.WithTransactionResult(async ct =>
+{
+    User saved = await db.InsertAsync(new User { Email = "bob@example.com", CreatedAt = DateTime.UtcNow }, ct);
+    return saved.Id;
+});
+
+switch (result.Outcome)
+{
+    case TransactionOutcome.Committed:       // result.Value 为回调返回值，Error 为 null
+        break;
+    case TransactionOutcome.CallbackFailed:  // 回调抛出且已回滚；Error 为回调异常
+        break;
+    case TransactionOutcome.CommitFailed:    // 提交阶段失败；回滚成功或服务端事务已终结
+        break;
+    case TransactionOutcome.RolledBack:      // 回调或提交失败后回滚也失败，服务端状态未知，需人工核对
+        break;
+}
+```
+
+调用方取消仍抛出 `OperationCanceledException`；提交成功后本地回填失败保留 `PalORM.CommittedWithPostCommitFailure` 标记并抛出，不折进四态。
 
 ### 编译查询（重复形状）
 
@@ -372,7 +421,7 @@ await db.BulkMergeAsync(users);                  // 多行 UPSERT
 
 ## 🔧 配置
 
-> 三预设起步（Development / Production / Testing），33 项配置按需覆盖；连接串自动调优只补默认。全量项见 [docs/配置参考.md](docs/配置参考.md)。
+> 三预设起步（Development / Production / Testing），29 项配置按需覆盖；连接串自动调优只补默认。全量项见 [docs/配置参考.md](docs/配置参考.md)。
 
 ```csharp
 var dev  = DbOptions.Development(connectionString);            // 开发环境
@@ -389,7 +438,7 @@ var env  = DbOptions.FromEnvironment("PALORM_CONNECTION");    // 环境变量（
 | ---------- | ----------------------------- | -------------------------------------- | -------------------------------------------------------------------------- |
 | PostgreSQL | **18.6**（CI `postgres:18`）  | Npgsql 11.0.0                          | 未设；源码不做版本探测，实际下限由所用语法决定（Binary COPY、JSONB `->>`、`pg_advisory_xact_lock`） |
 | MySQL      | **8.4.11**（CI `mysql:8.4`）  | MySqlConnector 3.0.0                   | **8.0.19**（`UPDATE JOIN VALUES ROW`）；更低版本回退 `CASE WHEN`，代码兼容 5.7 版本串 |
-| SQLite     | **3.54.1**（SQLite3MC 2.7.1） | Microsoft.Data.Sqlite.Core 11.0.1      | **3.35+**（`INSERT ... RETURNING`，代码无条件声明支持）；批删 `json_each` 走运行时探针，不可用即回退 `IN` |
+| SQLite     | **3.54.1**（SQLite3MC 2.8.0） | Microsoft.Data.Sqlite.Core 11.0.1      | **3.35+**（`INSERT ... RETURNING`，代码无条件声明支持）；批删 `json_each` 走运行时探针，不可用即回退 `IN` |
 
 > 已验证版本为 CI 实测。MySQL 8.0.19 与 SQLite 3.35 是源码可查的语法分支；SQLite `json_each` 与 MySQL `JSON_TABLE`（8.0.4+）走运行时引擎能力探测，不可用即回退；PostgreSQL 不做版本校验。
 
@@ -403,7 +452,7 @@ Pal.ORM/
 │   ├── PalORM.Sqlite/                    # 三方言驱动适配
 │   ├── PalORM.PostgreSql/
 │   ├── PalORM.MySql/
-│   ├── PalORM.Testing/                   # 测试辅助包（故障注入连接/命令）
+│   ├── PalORM.Testing/                   # 内部测试工程（故障注入连接/命令；IsPackable=false 不打包）
 │   └── Shared/                           # 多项目共享源
 ├── test/                                 # 测试按执行环境分层
 │   ├── PalORM.SourceGen.Tests/           # Roslyn 宿主：词法矩阵、fuzz、诊断覆盖、对抗

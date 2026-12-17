@@ -76,9 +76,8 @@ internal static class WorkloadHarness
         var sessionOptions = new DbOptions
         {
             ConnectionString = connectionString,
-            // 远程负载档不叠加重试/熔断——测的是稳态吞吐与分位数，弹性退避会污染 p99
-            MaxRetries = 0,
-            CircuitBreakerThreshold = 0
+            // 远程负载档不叠加重试——测的是稳态吞吐与分位数，弹性退避会污染 p99
+            MaxRetries = 0
         };
         var allTiers = new List<WorkloadTierResult>(options.ThreadTiers.Length);
         try

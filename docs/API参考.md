@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.8.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2410 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2411 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -194,7 +194,8 @@
 | `.ToListAsync(ct)` | 全量物化 |
 | `.FirstAsync(ct)` / `.FirstOrDefaultAsync(ct)` | LIMIT 1 |
 | `.SingleAsync(ct)` / `.SingleOrDefaultAsync(ct)` | LIMIT 2 + 行数断言 |
-| `.ToPageAsync(size, orderBy, lastValue?, descending?)` | Keyset 游标分页 → `(rows, total)` |
+| `.ToPageAsync(size, orderBy, lastValue?, descending?)` / `.ToPageAsync(size, orderBy, tieBreaker, cursor?, descending?)` | Keyset 游标分页 → `(rows, total)`；单键重载要求排序列唯一非空，双键重载以主键 tie-breaker 构成稳定全序（防同值组切开漏行，拒绝可空排序列与非主键 tie-breaker） |
+| `.ToKeysetPageAsync(size, orderBy, lastValue?, descending?)` / `.ToKeysetPageAsync(size, orderBy, tieBreaker, cursor?, descending?)` | 仅续页 keyset 分页 → `(rows, hasMore)`：取 `pageSize+1` 行判 `HasMore`，不查询总数；排序键约束同 `ToPageAsync` 双键重载 |
 | `.ExecuteUpdateAsync(ct)` | UPDATE 执行（要求 `Set` 子句） |
 | `.ExecuteDeleteAsync(ct)` | DELETE 执行（要求至少一个用户 `Where`；`[SoftDelete]` 实体改写成 `UPDATE deleted_at`；`Set`/`Take`/`Skip`/`Join`/`OrderBy`/`GroupBy`/`Having`/`Lock`/`Window`/CTE 构建期拒绝） |
 | `.QueryMultipleAsync(sql)` → `GridReader` | 多结果集（单活动读取）；builder 旧宿主已于 7.2.0 删除，唯一入口是 `session.QueryMultipleAsync<T>(sql, readFromReplica, ct)` |
@@ -252,7 +253,7 @@
 | `UseTransaction(tran)` | 绑定外部事务 |
 | `IsInTransaction` | 当前是否有活动事务（含自开与外部设入）。事务级语义 API 的前置自查点 |
 | `WithTransaction(action)` / `WithTransaction<T>(func)` | 自动 Commit/Rollback + 异常保留 |
-| `WithTransactionResult<T>(func, ct?)` → `TransactionResult<T>` | 事务结果双分支（7.8.0，M2）：四态 `TransactionOutcome`——`Committed`（`Value` 非空、`Error` null）/ `CallbackFailed`（回调抛出已回滚）/ `CommitFailed`（提交阶段失败，回滚裁决成功或已终结；超时保留 `Data["PalORM.InfrastructureTimeout"]` 标记）/ `RolledBack`（提交失败后回滚也失败；`Error` 为回滚失败 `PalORMException`，原提交异常在 `InnerException`，回滚异常本体在 `Error.Data["PalORM.RollbackException"]`）。调用方取消仍抛 `OperationCanceledException`；提交成功后的本地回填失败保留 `PalORM.CommittedWithPostCommitFailure` 标记并抛出。无返回值场景用 `ValueTask<TransactionResult<bool>>` 表达，不新增无返回值重载 |
+| `WithTransactionResult<T>(func, ct?)` → `TransactionResult<T>` | 事务结果双分支（7.8.0，M2）：四态 `TransactionOutcome`——`Committed`（`Value` 非空、`Error` null）/ `CallbackFailed`（回调抛出且事务已回滚）/ `CommitFailed`（提交阶段失败，回滚裁决成功或已终结；超时保留 `Data["PalORM.InfrastructureTimeout"]` 标记）/ `RolledBack`（回调失败或提交失败后回滚也失败，服务端事务状态未知；`Error` 为回滚失败 `PalORMException`，原失败异常在 `InnerException`，回滚异常本体在 `Error.Data["PalORM.RollbackException"]`）。调用方取消仍抛 `OperationCanceledException`；提交成功后的本地回填失败保留 `PalORM.CommittedWithPostCommitFailure` 标记并抛出。无返回值场景用 `ValueTask<TransactionResult<bool>>` 表达，不新增无返回值重载 |
 | `SavepointAsync(tran, name)` / `RollbackToAsync(tran, name)` | 保存点 |
 | `WithIsolationLevel(level)` | 隔离级别 |
 
@@ -457,7 +458,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 
 | 场景 | 行为 | 建议 |
 |---|---|---|
-| `ToPageAsync` 的默认排序 | `descending` 默认 **`true`**（从最大值续页，适合"最新在前"） | 需要升序时显式传 `descending: false`。builder 上带 `Skip()` 会抛 `InvalidOperationException`（键集分页以 `lastValue` 续页，OFFSET 会被丢弃）；`Take()` 被 `pageSize` 覆写 |
+| `ToPageAsync` / `ToKeysetPageAsync` 的默认排序 | `descending` 默认 **`true`**（从最大值续页，适合"最新在前"） | 需要升序时显式传 `descending: false`。builder 上带 `Skip()` 会抛 `InvalidOperationException`（键集分页以 `lastValue` 续页，OFFSET 会被丢弃）；`Take()` 被 `pageSize` 覆写。单键重载要求排序列唯一非空；非唯一列改用带主键 `tieBreaker` 的双键重载（可空排序列与非主键 tie-breaker 构建期拒绝，游标 `null` 表示首页） |
 | `Take(0)` | 抛 `ArgumentOutOfRangeException`（要求正数） | 需要空集时不要追加 `Take`，或写 `Where("1 = 0")` |
 | `FormattableString` 用于表名或列名 | 插值会被参数化，SQL 结构位置（表名、列名、DDL 片段）不能接受 | 结构片段用 `FormattableStringFactory.Create` 传纯文本，或走 `Raw()` 与原生 DDL 入口 |
 | `DateTime` 在 PostgreSQL | 列型 `timestamptz`，表示 UTC 时刻；写入非 `Utc` 抛 `ArgumentException`；读回 Kind=`Utc` | 用 `DateTime.UtcNow`；需要墙钟语义请用 `string` 或 `DateTimeOffset` |

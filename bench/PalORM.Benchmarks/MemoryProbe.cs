@@ -38,8 +38,7 @@ internal static class MemoryProbe
         var sessionOptions = new DbOptions
         {
             ConnectionString = $"Data Source={dbPath}",
-            MaxRetries = 0,
-            CircuitBreakerThreshold = 0
+            MaxRetries = 0
         };
 
         var build = new BuildAllocs();

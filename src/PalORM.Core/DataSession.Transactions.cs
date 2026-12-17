@@ -225,15 +225,15 @@ public sealed partial class DataSession<TProvider>
     /// <para><b>四态语义表</b>：</para>
     /// <list type="table">
     /// <item><term>Committed</term><description>提交成功；<c>Value</c> 非空，<c>Error</c> 为 null。</description></item>
-    /// <item><term>CallbackFailed</term><description>回调抛出，事务已回滚；<c>Value</c> 为 default，
-    /// <c>Error</c> 为回调异常。</description></item>
+    /// <item><term>CallbackFailed</term><description>回调抛出且事务已回滚；<c>Value</c> 为 default，
+    /// <c>Error</c> 为回调异常。若回调失败后回滚也失败，则归为 <c>RolledBack</c>（服务端状态未知）。</description></item>
     /// <item><term>CommitFailed</term><description>提交阶段失败（超时或服务端拒绝），回滚裁决成功或已终结
     ///（服务端已终止事务而跳过回滚）；<c>Value</c> 为 default，<c>Error</c> 为提交异常
     ///（超时形态保留 <c>Data["PalORM.InfrastructureTimeout"]</c> 标记）。</description></item>
-    /// <item><term>RolledBack</term><description>提交失败后回滚也失败；<c>Value</c> 为 default，
-    /// <c>Error</c> 为表示回滚失败的 <see cref="PalORMException"/>，原提交异常在
-    /// <see cref="Exception.InnerException"/>，回滚异常本体在
-    /// <c>Error.Data["PalORM.RollbackException"]</c>。</description></item>
+    /// <item><term>RolledBack</term><description>事务失败（回调失败或提交失败）后回滚也失败：服务端事务最终
+    ///状态未知；<c>Value</c> 为 default，<c>Error</c> 为表示回滚失败的 <see cref="PalORMException"/>，
+    ///原失败异常（回调异常或提交异常）在 <see cref="Exception.InnerException"/>，回滚异常本体在
+    ///<c>Error.Data["PalORM.RollbackException"]</c>。</description></item>
     /// </list>
     /// <para>调用方取消（<paramref name="ct"/> 取消）仍按原语义抛出 <see cref="OperationCanceledException"/>，
     /// 不折进四态；提交成功后的本地回填失败属已提交状态，保留既有
@@ -342,31 +342,34 @@ public sealed partial class DataSession<TProvider>
         // 调用方取消：保持既有取消语义（OCE 原样传播），不折进业务/提交失败分类。
         if (exception is OperationCanceledException && ct.IsCancellationRequested)
             throw exception;
-        if (!completion.CommitAttempted)
-            return new TransactionResult<T>(default, TransactionOutcome.CallbackFailed, exception);
+        // 回滚失败优先于回调/提交分类：回调抛出后回滚也可能失败，此时服务端状态未知，
+        // 必须归 RolledBack（Error 以回滚失败为主异常），不能报成「事务已回滚」的 CallbackFailed。
         if (completion.RollbackAttempted && !completion.RollbackSucceeded(exception))
             return new TransactionResult<T>(
                 default, TransactionOutcome.RolledBack, BuildRollbackFailureError(exception));
+        if (!completion.CommitAttempted)
+            return new TransactionResult<T>(default, TransactionOutcome.CallbackFailed, exception);
         return new TransactionResult<T>(default, TransactionOutcome.CommitFailed, exception);
     }
 
-    /// <summary>提交失败且回滚也失败时的结果 Error：以回滚失败为主异常、原提交异常为 InnerException
-    ///（回滚异常本体挂 <c>Data["PalORM.RollbackException"]</c>，与清理链既有约定一致）。</summary>
-    private static PalORMException BuildRollbackFailureError(Exception commitException)
+    /// <summary>事务失败（回调失败或提交失败）且回滚也失败时的结果 Error：以回滚失败为主异常、
+    /// 原失败异常为 InnerException（回滚异常本体挂 <c>Data["PalORM.RollbackException"]</c>，
+    /// 与清理链既有约定一致）。</summary>
+    private static PalORMException BuildRollbackFailureError(Exception primaryException)
     {
-        string rollbackMessage = "Transaction rollback failed after commit failure; the server-side state is unknown.";
+        string rollbackMessage = "Transaction rollback failed; the server-side transaction state is unknown.";
         Exception? rollbackError = null;
         foreach (string key in (string[])
             ["PalORM.RollbackException", "PalORM.RollbackCancelledException", "PalORM.RollbackTimeoutException"])
         {
-            if (commitException.Data[key] is Exception recorded)
+            if (primaryException.Data[key] is Exception recorded)
             {
                 rollbackError = recorded;
-                rollbackMessage = $"Transaction rollback failed after commit failure: {recorded.Message}";
+                rollbackMessage = $"Transaction rollback failed: {recorded.Message}";
                 break;
             }
         }
-        var error = new PalORMException(rollbackMessage, commitException);
+        var error = new PalORMException(rollbackMessage, primaryException);
         if (rollbackError is not null)
             error.Data["PalORM.RollbackException"] = rollbackError;
         return error;

@@ -202,8 +202,8 @@ PalORM 与 Dapper 同档，不是 PalORM 独有缺陷。
 
 | 形态 | Mean | Allocated |
 |---|---:|---:|
-| `Query<T> (buffered)` 默认（`MaxRetries=3` + 熔断） | 11.207 µs | 3018 B |
-| `Query<T> (buffered)` 直通（`WithRetry(0)` + `WithCircuitBreaker(0)`） | 11.177 µs | 2746 B |
+| `Query<T> (buffered)` 默认（`MaxRetries=3`；7.8.0 前实测） | 11.207 µs | 3018 B |
+| `Query<T> (buffered)` 直通（`MaxRetries=0`；7.8.0 前实测） | 11.177 µs | 2746 B |
 | `FirstOrDefault<T>` 默认 | 20.513 µs | 3506 B |
 | `FirstOrDefault<T>` 直通 | 19.774 µs | 3234 B |
 

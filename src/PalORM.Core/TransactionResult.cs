@@ -9,8 +9,9 @@ public enum TransactionOutcome
     /// <see cref="TransactionResult{T}.Error"/> 为 null。</summary>
     Committed,
 
-    /// <summary>回调抛出（业务错误）：事务已回滚，<see cref="TransactionResult{T}.Value"/> 为 default，
-    /// <see cref="TransactionResult{T}.Error"/> 为回调异常。库内无本回调的写入痕迹。</summary>
+    /// <summary>回调抛出（业务错误）且事务已回滚：<see cref="TransactionResult{T}.Value"/> 为 default，
+    /// <see cref="TransactionResult{T}.Error"/> 为回调异常。库内无本回调的写入痕迹。
+    /// 若回调失败后回滚也失败，则归为 <see cref="RolledBack"/>（服务端事务状态未知）。</summary>
     CallbackFailed,
 
     /// <summary>提交阶段失败（超时或服务端拒绝）：回滚裁决成功或已终结（服务端已终止事务而跳过回滚）。
@@ -21,14 +22,14 @@ public enum TransactionOutcome
     /// 视为基础设施失败上报。</para></summary>
     CommitFailed,
 
-    /// <summary>提交失败后回滚也失败：服务端事务最终状态未知，需人工核对。
+    /// <summary>事务失败（回调失败或提交失败）后回滚也失败：服务端事务最终状态未知，需人工核对。
     /// <see cref="TransactionResult{T}.Value"/> 为 default；<see cref="TransactionResult{T}.Error"/>
-    /// 是表示回滚失败的 <see cref="PalORMException"/>（原提交异常在
+    /// 是表示回滚失败的 <see cref="PalORMException"/>（原失败异常——回调异常或提交异常——在
     /// <see cref="Exception.InnerException"/>，回滚异常本体在
     /// <c>Error.Data["PalORM.RollbackException"]</c>）。
-    /// <para><b>与 <see cref="CommitFailed"/> 的区别</b>：<see cref="CommitFailed"/> 下事务已确认
-    /// 未提交或服务端已终结；<see cref="RolledBack"/> 下客户端无法确认服务端事务是否已回滚，
-    /// 调用方不得静默重试同一笔写入，应核对服务端状态。</para></summary>
+    /// <para><b>与 <see cref="CommitFailed"/> / <see cref="CallbackFailed"/> 的区别</b>：后两者下事务
+    /// 已确认未提交/已回滚或服务端已终结；<see cref="RolledBack"/> 下客户端无法确认服务端事务是否
+    /// 已回滚，调用方不得静默重试同一笔写入，应核对服务端状态。</para></summary>
     RolledBack,
 }
 

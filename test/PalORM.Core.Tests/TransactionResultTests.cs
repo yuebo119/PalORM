@@ -97,4 +97,26 @@ public sealed class TransactionResultTests
         await Assert.That(result.Error!.InnerException).IsSameReferenceAs(commitFailure);
         await Assert.That(result.Error.Data["PalORM.RollbackException"]).IsSameReferenceAs(rollbackFailure);
     }
+
+    [Test]
+    public async Task WithTransactionResult_CallbackFailureAndRollbackFailure_ReturnsRolledBackWithCallbackAsInner()
+    {
+        var callbackFailure = new InvalidOperationException("business rule violated");
+        var rollbackFailure = new InvalidOperationException("rollback failed");
+        var created = await FaultInjectionFixtures.CreateAsync(
+            keeper => new FaultyConnection(keeper).FailRollback(rollbackFailure));
+        await using DataSession<SqliteProvider> session = created.Session;
+
+        TransactionResult<int> result = await session.WithTransactionResult<int>(async ct =>
+        {
+            await session.InsertAsync(FaultInjectionFixtures.Row("callback-rollback-fail", 3), ct);
+            throw callbackFailure;
+        });
+
+        await Assert.That(result.Outcome).IsEqualTo(TransactionOutcome.RolledBack);
+        await Assert.That(result.Value).IsEqualTo(0);
+        await Assert.That(result.Error).IsNotNull();
+        await Assert.That(result.Error!.InnerException).IsSameReferenceAs(callbackFailure);
+        await Assert.That(result.Error.Data["PalORM.RollbackException"]).IsSameReferenceAs(rollbackFailure);
+    }
 }
