@@ -102,7 +102,7 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 
 > **Test environment**: AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 10.0.15 (measured on the `net10.0` single-target build) · SQLite temp-file database (WAL + 2 MB cache + mmap, default since 7.2.0) · PostgreSQL 18.6 / MySQL 8.4.11 local containers.
 >
-> **Data source**: 9 groups measured in the same batch, 2026-12-14, batch `crossbench-20261214-144036.json` (1566 measurements, two reverse-order passes); the PalORM column uses the 7.7.0-dev code baseline. The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Historical full report: [性能全量报告-2026-12-09.md](docs/性能全量报告-2026-12-09.md).
+> **Data source**: 9 groups measured in the same batch, 2026-12-14, batch `crossbench-20261214-144036.json` (1566 measurements, two reverse-order passes); the PalORM column uses the 7.7.0-dev code baseline (the cross-bench batch has not been re-run on 7.8.0). PerfHub self-regression for 7.8.0 is tracked in the latest complete batch `history-20261217-184450.json` (2026-12-17, 560 measurements across three dialects). The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Historical full report: [性能全量报告-2026-12-09.md](docs/性能全量报告-2026-12-09.md).
 
 ### Overview
 

@@ -121,7 +121,7 @@
 | 规则 | 说明 | 层级 | 修复 |
 |------|------|------|------|
 | PALORM005 | N+1 查询检测（循环内 From/Insert/Bulk/Save 等） | P0 | 把查询移出循环；批量场景改用 `WhereIn` 或 `BulkInsertAsync` 等批量 API |
-| PALORM031 | BulkUpdateSetBasedAsync 对 [ConcurrencyCheck] 实体调用 | P1 | 改用 `BulkUpdateBatchAsync` 或逐行 `UpdateAsync` |
+| PALORM031 | BulkUpdateSetBasedAsync 对 [ConcurrencyCheck] 实体调用 | P1 | 改用 `BulkUpdateAsync` 或逐行 `UpdateAsync` |
 | PALORM032 | Join/Include 引用未注册实体 | P0 | 给被引用类型补 `[Table]` 并确保参与生成 |
 | PALORM033 | Select(projection) 后接终端调用必崩 | P0 | 改用 `QueryAsync<T>`/`QueryStructsAsync<T>` 物化投影 |
 | PALORM036 | #nullable disable 下引用类型不生成 IsDBNull 守卫 | P1 | 把文件或项目改为 `#nullable enable`，或显式标注可空性 |

@@ -47,6 +47,8 @@
 - **依赖升级**：`SQLite3MC.PCLRaw.bundle` 2.7.1→2.8.0（SQLite 引擎小版本，原生库更新）、TUnit/TUnit.Assertions 1.91.0→1.94.1（测试框架）、OpenTelemetry.Extensions.Hosting 1.21.0→1.22.0（测试依赖图）。
 - **性能门禁 L0 覆盖校验与分配三态**：〔内部〕`record-index`/`check-index` 增加 18 键完整性逐键校验与缺项/重复/无效值拦截；分配列区分未测/已测/确认零并统一窗口口径（G1/G2）。
 - **对比测试依赖改为构建期注入**：〔内部〕移除本地 BenchmarkDotNet fork，对比库改由 MSBuild 构建期从 NuGet 动态注入，源码不再声明 `PackageReference`/`PackageVersion`。
+- **形状基准采样量提升与基线重录**：〔内部〕`ShapeBenchmarks` 12 项加入 `InvocationCount`（GetByKey 256 / GetAll 16 / Insert 128）消除短测噪声门禁假红，并按新口径重录 `bench/baselines/perf-baseline.json`（40 项，门禁 40/40）。
+- **性能全量批入库**：〔内部〕2026-12-17 7.8.0 开发树 PerfHub 三方言 560 项与 BDN 门禁同参集入库（结果库 213 项比对 0 失败）。
 - **EPSL v1.11 与脚本加固**：〔内部〕性能系统六查接入与 17 个门禁脚本 `stderr` 异步排空。
 
 ## [7.7.0] - 2026-12-14
