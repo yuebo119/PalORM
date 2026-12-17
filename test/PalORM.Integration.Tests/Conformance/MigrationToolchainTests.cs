@@ -7,9 +7,9 @@ using PalORM.Testing;
 namespace PalORM.Integration.Tests.Conformance;
 
 /// <summary>M1-08（7.8.0）：迁移工具链三方言真库验收——链路、checksum 篡改、缺 down、互斥、
-/// 并发两实例。外部库用例标 <c>ExternalDatabase</c>；注册表是进程级静态状态，类级
-/// <c>NotInParallel("M1MigrationRegistry")</c> 串行化（缺 down 用例需临时增删清单条目）。</summary>
-[NotInParallel("M1MigrationRegistry")]
+/// 并发两实例。外部库用例标 <c>ExternalDatabase</c>；注册表是进程级静态状态、外部库 DDL
+/// 与并行 <c>MigrateAsync</c> 用例共享数据库，统一挂 <c>ExtBulkTable</c> 串行组（B63）。</summary>
+[NotInParallel("ExtBulkTable")]
 public sealed class MigrationToolchainTests
 {
     private const string V1 = "0001_init";
@@ -36,16 +36,18 @@ public sealed class MigrationToolchainTests
             var runner = new MigrationRunner<TProvider>(db);
             IReadOnlyList<string> first = await runner.MigrateUpAsync(V1);
             await Assert.That(first).IsEquivalentTo([V1]);
-            await Assert.That(await db.ValidateSchemaAsync<MigItemV1>()).IsEmpty();
-            // v1 阶段 tag 列尚不存在：V2 校验应报缺列（证明 v2 的加列确实由第二段完成）。
-            await Assert.That(await db.ValidateSchemaAsync<MigItemV2>()).IsNotEmpty();
+            // v1 阶段 id/name 已建、tag 列尚不存在：V2 实体校验应只报缺 tag 列。
+            List<string> v1Gaps = await db.ValidateSchemaAsync<MigItemV2>();
+            await Assert.That(v1Gaps.Count).IsEqualTo(1);
+            await Assert.That(v1Gaps[0]).Contains("tag");
             // M1-06：三方言差异脚本生成器只产出文本（这里缺 tag 列），不执行。
             IReadOnlyList<string> generated =
                 await new SchemaScriptGenerator<TProvider>(db).GenerateAsync<MigItemV2>();
             string generatedText = string.Join("\n", generated);
             await Assert.That(generatedText).Contains("ALTER TABLE");
             await Assert.That(generatedText).Contains("ADD COLUMN");
-            await Assert.That(generatedText).Contains("\"tag\"");
+            string quotedTag = TProvider.Dialect == SqlDialect.MySql ? "`tag`" : "\"tag\"";
+            await Assert.That(generatedText).Contains(quotedTag);
 
             IReadOnlyList<string> second = await runner.MigrateUpAsync(V2);
             await Assert.That(second).IsEquivalentTo([V2]);
@@ -59,8 +61,9 @@ public sealed class MigrationToolchainTests
 
             IReadOnlyList<string> reverted = await runner.MigrateDownAsync(V1);
             await Assert.That(reverted).IsEquivalentTo([V2]);
-            await Assert.That(await db.ValidateSchemaAsync<MigItemV1>()).IsEmpty();
-            await Assert.That(await db.ValidateSchemaAsync<MigItemV2>()).IsNotEmpty();
+            List<string> revertedGaps = await db.ValidateSchemaAsync<MigItemV2>();
+            await Assert.That(revertedGaps.Count).IsEqualTo(1);
+            await Assert.That(revertedGaps[0]).Contains("tag");
 
             IReadOnlyList<string> reapplied = await runner.MigrateUpAsync(V2);
             await Assert.That(reapplied).IsEquivalentTo([V2]);
@@ -112,7 +115,7 @@ public sealed class MigrationToolchainTests
             // 空库上 MigrateAsync 正常（版本表已清）。
             await CleanupAsync(db).ConfigureAwait(false);
             await db.MigrateAsync().ConfigureAwait(false);
-            await Assert.That(await db.ValidateSchemaAsync<MigItemV1>()).IsEmpty();
+            await Assert.That(await db.ValidateSchemaAsync<MigItemV2>()).IsEmpty();
         }
         finally
         {
@@ -304,17 +307,6 @@ public sealed class MigrationToolchainTests
     {
         await RunConcurrentAsync<MySqlProvider>(() => TestDb.MySqlAsync(), SqlDialect.MySql);
     }
-}
-
-[Table("mig_items")]
-internal sealed partial class MigItemV1
-{
-    [Key]
-    [Column("id")]
-    public long Id { get; set; }
-
-    [Column("name")]
-    public string Name { get; set; } = string.Empty;
 }
 
 [Table("mig_items")]
