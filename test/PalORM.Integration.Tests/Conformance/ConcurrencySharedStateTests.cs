@@ -91,65 +91,6 @@ public sealed class ConcurrencySharedStateTests
         await Assert.That(pool.IdleCount).IsEqualTo(capacity);
     }
 
-    /// <summary>CS-14：查询缓存写后读陈旧的确定性交错（ADR-O P2 取舍，量化不判失败）。
-    /// <para>走 <c>From&lt;T&gt;().WithCache()</c>（缓存真实挂载点；裸 <c>ScalarAsync</c> 不经缓存）。
-    /// 注入会话级 <c>BoundedQueryCache</c>，状态由用例自己持有（T5/T22）。
-    /// 三次读期望值：写前 <c>before</c>；写后未失效时允许旧值或新值（记录实际值）；
-    /// 调用 <c>EvictQueryCache()</c> 后必须 <c>after</c>。</para></summary>
-    [Test]
-    public async Task CS14_QueryCache_ExplicitInterleave_EvictMakesNewValueVisible()
-    {
-        await using SharedSqliteDb shared = await SharedSqliteDb.CreateAsync("cs14").ConfigureAwait(false);
-        await shared.ExecuteRawAsync(
-            "INSERT INTO cf_tenant (tenant_id, value) VALUES (1, 'before')").ConfigureAwait(false);
-
-        var cache = new BoundedQueryCache();
-        await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
-            shared.CreateOptions(queryCache: cache)).ConfigureAwait(false);
-        const string key = "cs14-key";
-
-        string first = (await session.From<CfTenantEntity>().WithCache(key).ToListAsync()
-            .ConfigureAwait(false)).Single().Value;
-        await Assert.That(first).IsEqualTo("before");
-
-        await session.ExecuteAsync($"UPDATE cf_tenant SET value = 'after' WHERE id = 1")
-            .ConfigureAwait(false);
-        string second = (await session.From<CfTenantEntity>().WithCache(key).ToListAsync()
-            .ConfigureAwait(false)).Single().Value;
-        // ADR-O 裁决 TTL 最终一致：未显式失效时读到旧值。把期望写死成 before 而不是
-        // 「before 或 after」——后者判别力为零（独立验收 P1-7）。若产品改为写后自动失效，
-        // 本断言必须同步改成 after，变化会显式暴露而不是被放行。
-        await Assert.That(second).IsEqualTo("before");
-
-        session.EvictQueryCache();
-        string third = (await session.From<CfTenantEntity>().WithCache(key).ToListAsync()
-            .ConfigureAwait(false)).Single().Value;
-        await Assert.That(third).IsEqualTo("after");
-    }
-
-    /// <summary>CS-14 能失败验证：不调 EvictQueryCache 时缓存仍返回旧值，
-    /// 证明 CS-14 的 third 断言有判别力，不是恒真。</summary>
-    [Test]
-    public async Task CS14_Gate_NoEvict_StaleValueRemains()
-    {
-        await using SharedSqliteDb shared = await SharedSqliteDb.CreateAsync("cs14_gate").ConfigureAwait(false);
-        await shared.ExecuteRawAsync(
-            "INSERT INTO cf_tenant (tenant_id, value) VALUES (1, 'before')").ConfigureAwait(false);
-
-        var cache = new BoundedQueryCache();
-        await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
-            shared.CreateOptions(queryCache: cache)).ConfigureAwait(false);
-        const string key = "cs14-gate-key";
-
-        await session.From<CfTenantEntity>().WithCache(key).ToListAsync().ConfigureAwait(false);
-        await session.ExecuteAsync($"UPDATE cf_tenant SET value = 'after' WHERE id = 1")
-            .ConfigureAwait(false);
-        // 故意不调 EvictQueryCache：缓存仍返回旧值。
-        string stale = (await session.From<CfTenantEntity>().WithCache(key).ToListAsync()
-            .ConfigureAwait(false)).Single().Value;
-        await Assert.That(stale).IsEqualTo("before");
-    }
-
     /// <summary>CS-18：8 租户并发混合写后，各自读回的 TenantId 与行数符合本租户期望。
     /// <para><c>IgnoreFilters()</c> 组按契约记录「返回全量」为基线事实，不判失败。</para></summary>
     [Test]
@@ -201,37 +142,6 @@ public sealed class ConcurrencySharedStateTests
             .ToListAsync().ConfigureAwait(false);
         await Assert.That(filtered.Count).IsEqualTo(1);
         await Assert.That(filtered[0].TenantId).IsEqualTo(1L);
-    }
-
-    /// <summary>CS-15：缓存命中返回的元素是共享实体实例（ITM-308 文档化契约，P3 不判缺陷）。
-    /// <para>WithCache 文档明确「命中返回新 List，但元素是共享实体实例」，本用例锁定该契约：
-    /// 读者 A 改命中实体的字段，读者 B 的命中结果可见同一改动；数据库行不受影响。
-    /// 若产品改为深拷贝，本合同测试须随之改为「互不可见」。</para></summary>
-    [Test]
-    public async Task CS15_CacheHit_ElementsAreSharedInstances_DbRowUnaffected()
-    {
-        await using SharedSqliteDb shared = await SharedSqliteDb.CreateAsync("cs15").ConfigureAwait(false);
-        await shared.ExecuteRawAsync(
-            "INSERT INTO cf_tenant (tenant_id, value) VALUES (1, 'original')").ConfigureAwait(false);
-
-        var cache = new BoundedQueryCache();
-        await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
-            shared.CreateOptions(queryCache: cache)).ConfigureAwait(false);
-        string key = "cs15-" + Guid.NewGuid().ToString("N");
-
-        CfTenantEntity readerA = (await session.From<CfTenantEntity>().WithCache(key).ToListAsync()
-            .ConfigureAwait(false)).Single();
-        readerA.Value = "mutated-by-a";
-
-        CfTenantEntity readerB = (await session.From<CfTenantEntity>().WithCache(key).ToListAsync()
-            .ConfigureAwait(false)).Single();
-        await Assert.That(readerB.Value).IsEqualTo("mutated-by-a");
-
-        IReadOnlyList<IReadOnlyDictionary<string, object?>> dbRows = await shared.QueryRawAsync(
-            "SELECT value FROM cf_tenant").ConfigureAwait(false);
-        await Assert.That(
-            Convert.ToString(dbRows[0]["value"], System.Globalization.CultureInfo.InvariantCulture))
-            .IsEqualTo("original");
     }
 
     /// <summary>CS-19：8 会话并发 BulkInsertReturningAsync，每个实体拿到的 Id 与自己插入的行一一对应。

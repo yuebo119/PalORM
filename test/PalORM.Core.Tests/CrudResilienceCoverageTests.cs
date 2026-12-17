@@ -54,7 +54,6 @@ internal sealed class CrudResilienceCoverageTests
         {
             ConnectionString = "Data Source=:memory:",
             MaxRetries = 2,
-            CircuitBreakerThreshold = 0,
         }, [], null);
 
         List<ResRetryRow> rows = await session.GetByKeyManyAsync<ResRetryRow>(new List<object> { 1L, 2L });
@@ -72,7 +71,6 @@ internal sealed class CrudResilienceCoverageTests
             {
                 ConnectionString = $"Data Source=res_dl_{Guid.NewGuid():N};Mode=Memory;Cache=Shared",
                 MaxRetries = 2,
-                CircuitBreakerThreshold = 0,
                 OverallDeadline = TimeSpan.FromSeconds(30),
             });
         await session.ExecuteAsync(Sql("CREATE TABLE res_deadline_rows (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)"));

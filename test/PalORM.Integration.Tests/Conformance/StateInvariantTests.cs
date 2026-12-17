@@ -135,51 +135,6 @@ public sealed class StateInvariantTests
     }
 
     [Test]
-    public async Task I5_CacheKeyIncludesTenantState()
-    {
-        await using SharedSqliteDb shared = await SeedTenantAsync("invariant_i5");
-        var cache = new CountingQueryCache();
-
-        await using (DataSession<SqliteProvider> tenantOne = await DataSession<SqliteProvider>.CreateAsync(
-            shared.CreateOptions(queryCache: cache)))
-        {
-            tenantOne.WithTenant(1L);
-            List<CfTenantEntity> rows = await tenantOne.From<CfTenantEntity>().WithCache("shared-key").ToListAsync();
-            await Assert.That(rows.Count).IsEqualTo(1);
-            await Assert.That(rows[0].TenantId).IsEqualTo(1L);
-        }
-
-        await using (DataSession<SqliteProvider> tenantTwo = await DataSession<SqliteProvider>.CreateAsync(
-            shared.CreateOptions(queryCache: cache)))
-        {
-            tenantTwo.WithTenant(2L);
-            List<CfTenantEntity> rows = await tenantTwo.From<CfTenantEntity>().WithCache("shared-key").ToListAsync();
-            // 缓存键若漏掉租户态，这里会命中租户 1 的条目并返回 t1 的行
-            await Assert.That(rows.Count).IsEqualTo(1);
-            await Assert.That(rows[0].TenantId).IsEqualTo(2L);
-        }
-    }
-
-    [Test]
-    public async Task I6_AfterEvictQueryCache_NextReadIsMiss()
-    {
-        await using SharedSqliteDb shared = await SeedTenantAsync("invariant_i6");
-        var cache = new CountingQueryCache();
-        await using DataSession<SqliteProvider> db = await DataSession<SqliteProvider>.CreateAsync(
-            shared.CreateOptions(queryCache: cache));
-
-        await db.From<CfTenantEntity>().WithCache("evict-key").ToListAsync();
-        await db.From<CfTenantEntity>().WithCache("evict-key").ToListAsync();
-        int hitsBeforeEvict = cache.Hits;
-        await Assert.That(hitsBeforeEvict).IsGreaterThan(0);
-
-        db.EvictQueryCache();
-        await db.From<CfTenantEntity>().WithCache("evict-key").ToListAsync();
-
-        await Assert.That(cache.Hits).IsEqualTo(hitsBeforeEvict);
-    }
-
-    [Test]
     public async Task I7_InterceptorRunsOnceOnThreeFamiliesAndOnErrorOnFailure()
     {
         await using SharedSqliteDb shared = await SharedSqliteDb.CreateAsync("invariant_i7");
@@ -267,63 +222,6 @@ public sealed class StateInvariantTests
         // 读副本 3 行、主库 2 行；读路由未生效时两侧会相同
         await Assert.That(readRows.Count).IsEqualTo(3);
         await Assert.That(writeRows.Count).IsEqualTo(2);
-    }
-
-    [Test]
-    public async Task I10_CircuitBreaker_NonTransientErrorDoesNotTrip()
-    {
-        // 实测（2026-10-29）：弹性执行器只对"瞬时错误"计数（TProvider.IsTransient），
-        // 表不存在这类 SQL 错误直接抛出，不进熔断计数。方案 §6.3 I10 原设计"指向不存在的表"
-        // 与实现不符，本用例按实测契约断言，三态转移的完整覆盖需瞬时错误注入（见文档 §8.1）。
-        await using SharedSqliteDb shared = await SharedSqliteDb.CreateAsync("invariant_i10");
-        await using DataSession<SqliteProvider> db = await shared.OpenSessionAsync();
-        await db.InsertAsync(new CfBulkPlainEntity { Id = 1, Name = "a" });
-
-        db.WithCircuitBreaker(failureThreshold: 1, resetAfter: TimeSpan.FromMilliseconds(300));
-
-        // 关闭态：正常查询成功
-        await Assert.That((await db.GetAllAsync<CfBulkPlainEntity>()).Count).IsEqualTo(1);
-
-        await shared.ExecuteRawAsync("DROP TABLE cf_bulk_plain");
-
-        // 非瞬时错误：直接抛出驱动异常，不是 CircuitBreakerOpenException
-        await Assert.That(async () => await db.GetAllAsync<CfBulkPlainEntity>())
-            .Throws<Microsoft.Data.Sqlite.SqliteException>();
-
-        // 熔断未被这次失败打开：恢复表后同一会话仍能正常查询
-        await shared.ExecuteRawAsync(
-            """
-            CREATE TABLE IF NOT EXISTS "cf_bulk_plain" (
-                "Id" INTEGER PRIMARY KEY NOT NULL,
-                "name" TEXT NOT NULL,
-                "amount" INTEGER NOT NULL
-            )
-            """);
-        await Assert.That((await db.GetAllAsync<CfBulkPlainEntity>()).Count).IsEqualTo(0);
-    }
-
-    private sealed class CountingQueryCache : IQueryCache
-    {
-        private readonly Dictionary<string, object> _store = new(StringComparer.Ordinal);
-
-        public int Hits { get; private set; }
-
-        public bool TryGet<T>(string key, out T? value) where T : class
-        {
-            if (_store.TryGetValue(key, out object? cached) && cached is T typed)
-            {
-                Hits++;
-                value = typed;
-                return true;
-            }
-            value = null;
-            return false;
-        }
-
-        public void Set<T>(string key, T value, TimeSpan? ttl = null) where T : class
-            => _store[key] = value;
-
-        public void Clear() => _store.Clear();
     }
 
     private sealed class CountingInterceptor : IQueryInterceptor

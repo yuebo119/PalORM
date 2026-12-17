@@ -11,7 +11,7 @@ namespace PalORM;
 /// RewrittenConnectionStringCache 的键控先例同族语义）。</para>
 /// <para><b>键存 64 位指纹而非连接串原文（S-08，2026-12-04）</b>：连接串可含明文密码，
 /// 以原文作静态字典键会让凭据常驻进程堆并可被 dump 读出。入口处即经
-/// <see cref="ConnectionStringFingerprint"/>（与 <see cref="CircuitBreakerRegistry"/> 同一算法）
+/// <see cref="ConnectionStringFingerprint"/>
 /// 收敛为 ulong 键；<see cref="Invalidate"/>、<see cref="MarkNegative"/>、
 /// <see cref="IsNegativeFresh"/> 的 string 参数同样立即转指纹，字典与条目不再持有明文。
 /// 相等语义与原文键等价到 2^-64 碰撞概率（碰撞仅表现为两条连接串共享探测结论）。</para>
@@ -64,7 +64,7 @@ internal static class CapabilityProbeCache<T>
         }
 
         T value = await probe(ct).ConfigureAwait(false);
-        // S02（2026-12-10）：满员纪律与 BoundedQueryCache/SqlShapeCache 对齐——先淘汰过期条目，
+        // S02（2026-12-10）：满员纪律与 SqlShapeCache 对齐（1024 上限）——先淘汰过期条目，
         // 仍满则拒写（本次探测结果不缓存，下一次重新探测，正确性中性）。
         // 原实现整体 Clear：临界状态下全部探测重跑（抖动），且把并行测试的其它 T 条目一并清空。
         if (Cache.Count >= MaxEntries)

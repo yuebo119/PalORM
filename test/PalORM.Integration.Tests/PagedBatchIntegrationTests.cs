@@ -143,7 +143,6 @@ public sealed class PagedBatchIntegrationTests
             {
                 ConnectionString = TestEnvironment.ResolvePostgreSqlConnectionString(),
                 MaxRetries = 0,
-                CircuitBreakerThreshold = 0,
             });
         await db.ExecuteAsync($"DROP TABLE IF EXISTS palorm_page_batch");
         await db.ExecuteAsync($"CREATE TABLE palorm_page_batch (id BIGINT PRIMARY KEY, seq BIGINT NOT NULL)");

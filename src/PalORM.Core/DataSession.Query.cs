@@ -285,7 +285,7 @@ public sealed partial class DataSession<TProvider>
     /// <summary>聚合执行内核（不带操作门禁）——门禁由四个聚合入口持有（ITM-613：
     /// 先入门禁再拼 SQL）。Enter 不可重入，此处再 Enter 会抛
     /// "already has an active database operation"（SoftDelete 聚合测试实证）。
-    /// v5.4 弹性接入：无事务只读标量经会话弹性策略（重试/熔断）。
+    /// v5.4 弹性接入：无事务只读标量经会话弹性策略（重试/超时）。
     /// 刀1：features 经合并视图；刀2：事务传入。</summary>
     private async ValueTask<object?> ExecuteScalarAsync(string sql, FormattableString original,
         EntityRuntimeInfo info, DbTransaction? activeTransaction, CancellationToken ct)
@@ -323,7 +323,7 @@ public sealed partial class DataSession<TProvider>
     /// <summary>A2（2026-10-01 全 API 逐项轮）：只读标量直调重载——省调用点 async lambda
     /// 的闭包与状态机（与 P2-1 <see cref="ExecuteWriteRowsAsync"/> 同型；该注释实测
     /// 包装层约 208B/次）。语义与委托版逐位一致：直通（策略直通或事务内）直接执行并返回；
-    /// 非直通分支才包执行器（重试/熔断与超时包装要求，此时包装成本本就少见且必要）。
+    /// 非直通分支才包执行器（重试与超时包装要求，此时包装成本本就少见且必要）。
     /// <para>Core 内核用 <c>new ValueTask&lt;T&gt;(task)</c> 直包而非 async 方法——连状态机
     /// 一并省去；ConfigureAwait 由消费端 <c>await ... .ConfigureAwait(false)</c> 覆盖
     /// （ValueTask 包装 Task 的 awaiter 即 Task 的 awaiter）。</para></summary>
@@ -597,7 +597,7 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    // ─── 查询缓存 ────────────────────────────────────────
+    // ─── 主键绑定辅助 ────────────────────────────────────
 
     /// <summary>键绑定直达入口——调用方已持有会话级合并视图（<see cref="EntityRuntimeInfo"/>），
     /// 原实现每次操作再走一次 <see cref="GetEntityInfo{T}"/> 静态槽读取；热路径（GetByKey/Delete

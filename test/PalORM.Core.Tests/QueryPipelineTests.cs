@@ -171,12 +171,10 @@ public sealed class QueryPipelineTests
     }
 
     [Test]
-    public async Task Pipeline_RejectsCacheAndTracing()
+    public async Task Pipeline_RejectsSelect_AndAcceptsTracing()
     {
         await using Fixture fixture = await Fixture.CreateAsync("reject");
         var pipeline = fixture.Session.CreatePipeline();
-        Assert.Throws<NotSupportedException>(() =>
-            _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>().WithCache("pipeline-key")));
         // P1-6（2026-12-06）：WithTracing/WithMetrics 不再拒绝——各入队 builder 的开关合并为
         // 批级开关，由统一内核发射一份批级观测（原实现与单查询入口响应相反）。
         _ = pipeline.Query(fixture.Session.From<PipelineProbeRow>().WithTracing().WithMetrics("pipeline"));

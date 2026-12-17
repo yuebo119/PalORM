@@ -91,7 +91,6 @@ internal sealed class SingleRowContractTests
             {
                 ConnectionString = keeper.ConnectionString,
                 MaxRetries = 0,
-                CircuitBreakerThreshold = 0,
             });
         }
         catch

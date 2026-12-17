@@ -169,6 +169,7 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                 // 同一 .sql 可被多个 [SqlFile] 方法引用（同/异 Provider），同一位置的同一条
                 // 诊断只报一次——否则错误列表出现重复条目，构建日志也被放大。
                 var reportedDiagnostics = new HashSet<string>(StringComparer.Ordinal);
+                List<SqlFileEmitter.SqlFileMigrationModel> migrations = [];
                 foreach (SqlFileEmitter.SqlFileMethodModel? model in methods)
                 {
                     if (model is null) continue;
@@ -176,6 +177,8 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                         SqlFileEmitter.Render(model, texts, projectDir, sqlChecksEnabled);
                     if (render.Source is not null)
                         spc.AddSource(model.HintName, render.Source);
+                    if (render.Migration is not null)
+                        migrations.Add(render.Migration);
 
                     // 方案 §4.4：诊断定位到 .sql 文件（IDE 可跳转）；GenerateError 路径无
                     // 文件快照时不带位置。L1-L7 归 061，L8 归 062（L9 走既有 Obsolete 通道，
@@ -201,6 +204,13 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                             CreateSqlIssueLocation(render.SqlFilePath, default),
                             "file is larger than 256 KB, so only block-comment (L1), single-quote (L2) and control-character (L7) checks ran"));
                     }
+                }
+                // M1（2026-12-17）：Migrations/ 前缀脚本自动收集为迁移清单（无迁移脚本时不产生此生成物）。
+                if (migrations.Count > 0)
+                {
+                    spc.AddSource(
+                        "PalORM_MigrationManifest.g.cs",
+                        SqlFileEmitter.GenerateMigrationManifest(migrations));
                 }
             });
 

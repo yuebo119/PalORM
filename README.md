@@ -33,7 +33,7 @@ Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象
 - **编译期安全网**：57 条 Roslyn 诊断覆盖缺主键、租户列可空绕过隔离、乐观锁基线为 0、循环内 N+1 等形态。缺主键与租户列两项为 Error 级默认阻断，N+1 与乐观锁基线为 Warning 级（本项目开启 `TreatWarningsAsErrors`，构建期同样拦截）；除生成器跳过实体（无位置）与大文件降级提示（只到文件级）2 条外均可定位到声明或 `.sql` 出错行列（PALORM061/062）。
 - **全链路 Native AOT**：SQLite / PostgreSQL / MySQL 三方言 AOT 发布与原生运行全部通过，消费方不需要 TrimmerRootAssembly。
 - **基准级性能**：单行 CRUD 与 ADO.NET 手写基准同量级，批量写按方言自动选择 PG Binary COPY、MySQL LOAD DATA、SQLite 行预编译与 json_each 批删，Web 一请求一会话形态内置会话池。
-- **企业级横切**：多租户列隔离、乐观锁、软删除、审计拦截器、读写分离、咨询锁、弹性重试与熔断开箱即用。
+- **企业级横切**：多租户列隔离、乐观锁、软删除、审计拦截器、读写分离、咨询锁、弹性重试开箱即用。
 - **SQL 资产编译期管理**：`[SqlFile]` 嵌入并校验 .sql，`[SqlTemplate]` 把插值 SQL 常量化，AutoTagging（`PalORMAutoTagging=true` opt-in）自动注入“文件:行号 成员”定位注释。
 - **运维与可观测**：健康检查、跨方言统一异常族、OpenTelemetry tracing 与 metrics 内置。
 - **方言专属能力**：PG 的 UNNEST、咨询锁、LISTEN/NOTIFY、pgvector 文本边界（`VectorText` + `::vector` cast）与 JSONB 路径查询，MySQL 的 local_infile 降级与 UPDATE JOIN，SQLite 的驱动层 AES-256 静态加密与 PRAGMA 自动调优。
@@ -42,7 +42,7 @@ Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象
 
 ## 🆚 与主流 ORM 对比
 
-> 版本（2026-12-14 核对）：PalORM 7.7.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1。
+> 版本（2026-12-17 核对）：PalORM 7.8.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1。
 
 | 特性                    | **PalORM**                                                      | Dapper                                                               | EF Core                                                         | RepoDb                                       |
 | ----------------------- |:---------------------------------------------------------------:|:--------------------------------------------------------------------:|:---------------------------------------------------------------:|:--------------------------------------------:|
@@ -82,7 +82,7 @@ Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象
 
 AOT 选型的核心变量是各库对运行时反射的替代策略：**编译期源生成**（PalORM、Dapper.AOT）、**表达式解释 + 裁剪注解**（RepoDb）、**运行时构建 + 可选预生成**（EF Core）、**运行时反射无适配**（FreeSql）。
 
-| 选型维度             | PalORM 7.7.0                                                                    | Dapper.AOT 1.1.0                                                                    | RepoDb 1.17.1                                              | EF Core 10.0.15                                      | FreeSql 3.5.312                                                                  |
+| 选型维度             | PalORM 7.8.0                                                                    | Dapper.AOT 1.1.0                                                                    | RepoDb 1.17.1                                              | EF Core 10.0.15                                      | FreeSql 3.5.312                                                                  |
 | -------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------- |
 | **实现路线**         | 实体 CRUD 编译期源生成，链式查询运行期构建；运行时零反射                          | 源生成 + 拦截器替换调用点                                                           | 运行时表达式树，AOT 下解释执行                             | 运行时表达式树编译 + 模型构建                       | 运行时反射，无 AOT 适配                                                          |
 | **AOT 支持程度**     | ✅ **完全支持**：三方言发布通过，零 IL 告警，5 平台 CI 矩阵                        | 🟦 **高**：核心 API 生成实现，须显式启用                                             | 🟨 **中**：常规实体与 LINQ 可用                             | 🟧 **低**：Compiled Model + 预编译查询，实验性       | 🟥 **不支持**：零注解、无 AOT CI，默认发布 9 项中 7 项失败                        |
@@ -282,8 +282,8 @@ dotnet run --project tools/PalORM.PerfCli -c Release -- crossbench
 > `.NET 10`（全部包单目标 `net10.0`）+ SDK 版本由 `global.json` 精确钉住（当前 `10.0.401`），IDE 需支持 Roslyn 源生成器；Native AOT 发布另需约 4 GB 内存（ILC 编译期，非运行时）。
 
 ```xml
-<PackageReference Include="PalORM.PostgreSql" Version="7.7.0" />   <!-- 或 PalORM.MySql / PalORM.Sqlite -->
-<PackageReference Include="PalORM.SourceGen" Version="7.7.0" PrivateAssets="all" />
+<PackageReference Include="PalORM.PostgreSql" Version="7.8.0" />   <!-- 或 PalORM.MySql / PalORM.Sqlite -->
+<PackageReference Include="PalORM.SourceGen" Version="7.8.0" PrivateAssets="all" />
 ```
 
 Provider 包自动带入 `PalORM.Core` 与驱动；源生成器须另行引用 `PalORM.SourceGen`（`PrivateAssets="all"` 使它不流向下游）。六步跑通，完整写法与决策项见[最佳实践](docs/最佳实践.md)。

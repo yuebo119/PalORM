@@ -55,7 +55,6 @@ internal sealed class TransactionBackfillCoverageTests
         {
             ConnectionString = "Data Source=:memory:",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         }, [], null);
 
         TxDiscard2Row row = new() { Name = "closed-before-commit" };

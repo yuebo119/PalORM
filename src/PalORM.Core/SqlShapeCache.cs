@@ -14,13 +14,13 @@ namespace PalORM;
 /// （记录结构体值相等），碰撞只会落到"未命中重建"，不会产出错误 SQL。
 /// 跨会话共享（形状与具体会话无关）。</para>
 /// <para><b>容量纪律（审计 2026-09-19 A1 整改）</b>：总量上限 <see cref="MaxEntries"/>
-/// 条（对齐 BoundedQueryCache 的 1024 纪律），满则拒写——新形状逐次重建（回到缓存前
+/// 条（1024 条，与同类内部缓存同纪律），满则拒写——新形状逐次重建（回到缓存前
 /// 的行为），既有条目继续命中。LIMIT/OFFSET 参数化（SHAPE-010 根解）落地后，
 /// 动态分页的 OFFSET 值回归有限形态集（HasTake/HasSkip 布尔），残余无界源
 /// （动态 Tag/Raw 值）由上限兜底。</para></summary>
 internal static class SqlShapeCache
 {
-    /// <summary>总量上限——满则拒写（与 BoundedQueryCache 同纪律）。竞态窗口下可略超（并发
+    /// <summary>总量上限——满则拒写（与同类内部缓存同纪律）。竞态窗口下可略超（并发
     /// 同时通过上限检查），偏差量为并发 Add 数，无害。</summary>
     internal const int MaxEntries = 1024;
 

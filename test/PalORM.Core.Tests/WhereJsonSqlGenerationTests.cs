@@ -37,8 +37,7 @@ public sealed class WhereJsonSqlGenerationTests
                 new ResilienceExecutor(new DbOptions
                 {
                     ConnectionString = "dryrun",
-                    MaxRetries = 0,
-                    CircuitBreakerThreshold = 0
+                    MaxRetries = 0
                 }),
                 TimeSpan.FromSeconds(30)),
             tableName, columnNames));

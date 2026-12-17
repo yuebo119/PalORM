@@ -504,29 +504,6 @@ public sealed class SessionConcurrencyTests
     }
 
     [Test]
-    [NotInParallel("CacheStore")]
-    public async Task CachedQuery_AfterSessionDispose_IsRejected()
-    {
-        ScopedQueryCache.Default.Clear();
-        await using var resources = new ConcurrencyResources();
-        QueryBuilder<SessionConcurrencyEntity> query = resources.Session
-            .From<SessionConcurrencyEntity>()
-            .WithCache("disposed-session");
-        ScopedQueryCache.Default.Set("disposed-session", new List<SessionConcurrencyEntity>());
-        await resources.Session.DisposeAsync();
-
-        try
-        {
-            await Assert.That(async () => await query.ToListAsync())
-                .Throws<ObjectDisposedException>();
-        }
-        finally
-        {
-            ScopedQueryCache.Default.Clear();
-        }
-    }
-
-    [Test]
     public async Task DisposeDuringTransactionCallback_AllowsRemainingOperation()
     {
         DataSession<SqliteProvider> session = await CreateSqliteSessionAsync();
@@ -782,8 +759,7 @@ public sealed class SessionConcurrencyTests
                         new ResilienceExecutor(new DbOptions
                         {
                             ConnectionString = "controlled",
-                            MaxRetries = 0,
-                            CircuitBreakerThreshold = 0
+                            MaxRetries = 0
                         }),
                         TimeSpan.FromSeconds(30)),
                     "session_concurrency", ["id", "name"],

@@ -5,15 +5,14 @@ using System.Diagnostics.CodeAnalysis;
 namespace PalORM.Core.Tests;
 
 /// <summary>v5.4 弹性管线接入测试（评审 P1-a）。
-/// 证明 WithRetry/WithCircuitBreaker 在只读内置管线真实生效，并锁定三类边界：
+/// 证明 WithRetry 在只读内置管线真实生效，并锁定三类边界：
 /// 事务内读取不重试、写入路径不重试、零配置直通零重试。</summary>
 public sealed class ResiliencePipelineTests
 {
-    private static DbOptions FlakyOptions(int maxRetries, int circuitBreakerThreshold) => new()
+    private static DbOptions FlakyOptions(int maxRetries) => new()
     {
         ConnectionString = "flaky",
         MaxRetries = maxRetries,
-        CircuitBreakerThreshold = circuitBreakerThreshold,
         // 排除退避等待对测试时长的影响
         RetryBackoff = static _ => TimeSpan.Zero
     };
@@ -29,7 +28,7 @@ public sealed class ResiliencePipelineTests
     [Test]
     public async Task ReadQuery_TransientFailure_RetriedUntilSuccess()
     {
-        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 3, circuitBreakerThreshold: 0));
+        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 3));
         connection.FailFirstNReads = 1;
         await using var _ = session;
 
@@ -43,7 +42,7 @@ public sealed class ResiliencePipelineTests
     [Test]
     public async Task ReadQuery_ExhaustedRetries_ThrowsLastTransient()
     {
-        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 1, circuitBreakerThreshold: 0));
+        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 1));
         connection.FailFirstNReads = int.MaxValue;
         await using var _ = session;
 
@@ -54,26 +53,11 @@ public sealed class ResiliencePipelineTests
     }
 
     [Test]
-    public async Task CircuitBreaker_Opens_AfterConsecutiveReadFailures()
-    {
-        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 0, circuitBreakerThreshold: 1));
-        connection.FailFirstNReads = int.MaxValue;
-        await using var _ = session;
-
-        await Assert.That(async () => await session.From<FlakyEntity>().ToListAsync())
-            .Throws<FlakyTransientException>();
-        // 熔断开启后直接快速失败——不再触达数据库
-        await Assert.That(async () => await session.From<FlakyEntity>().ToListAsync())
-            .Throws<CircuitBreakerOpenException>();
-        await Assert.That(connection.ReaderAttempts).IsEqualTo(1);
-    }
-
-    [Test]
     public async Task InTransaction_Read_IsNotRetried()
     {
         // 边界锁定：事务内语句失败后重试会以次生异常掩盖根因（如 PG aborted transaction），
         // 且跨尝试快照语义不成立——事务内读取保持直连，即使配置了重试
-        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 3, circuitBreakerThreshold: 0));
+        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 3));
         connection.FailFirstNReads = int.MaxValue;
         await using var _ = session;
         await using DbTransaction transaction = await session.BeginTransactionAsync();
@@ -89,7 +73,7 @@ public sealed class ResiliencePipelineTests
     {
         // 边界锁定：非幂等写不自动重试（ResilienceExecutor ITM-310 幂等性契约）——
         // 显式弹性需求用 ExecuteWithResilience 包裹
-        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 3, circuitBreakerThreshold: 0));
+        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 3));
         connection.FailEveryNonQuery = true;
         await using var _ = session;
 
@@ -103,9 +87,9 @@ public sealed class ResiliencePipelineTests
     [Test]
     public async Task ZeroConfig_Read_FailsFastWithoutRetry()
     {
-        // 直通契约：MaxRetries=0 且熔断禁用（Testing 预设形态）时零重试，
+        // 直通契约：MaxRetries=0（Testing 预设形态）时零重试，
         // 瞬时故障立即暴露——测试确定性优先
-        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 0, circuitBreakerThreshold: 0));
+        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 0));
         connection.FailFirstNReads = 1;
         await using var _ = session;
 
@@ -117,7 +101,7 @@ public sealed class ResiliencePipelineTests
     [Test]
     public async Task AggregateCount_TransientFailure_RetriedUntilSuccess()
     {
-        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 3, circuitBreakerThreshold: 0));
+        var (connection, session) = CreateSession(FlakyOptions(maxRetries: 3));
         connection.FailFirstNScalars = 1;
         await using var _ = session;
 

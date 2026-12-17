@@ -17,7 +17,7 @@ namespace PalORM;
 /// SQL 一起进入批命令；⑥ 拦截器按逻辑查询逐个通知（OnBefore 在执行前一次、OnAfter 携带该
 /// 结果集行数、OnError 覆盖整批失败）。</para>
 /// <para><b>能力门禁</b>：Provider 未声明 <see cref="IDbProvider.SupportsQueryPipeline"/> 时回退
-/// 顺序执行（SQLite 当前即此路径，语义一致、无往返收益）。<c>WithCache</c>/<c>AsPrepared</c>/
+/// 顺序执行（SQLite 当前即此路径，语义一致、无往返收益）。<c>AsPrepared</c>/
 /// <c>ForRead</c>/builder 级 <c>WithTransaction</c> 在管道内不受支持——入队时明确拒绝，避免静默丢弃。
 /// <c>WithTracing</c>/<c>WithMetrics</c> 受支持：各入队 builder 的开关合并为批级开关，由统一内核
 /// 发射一份批级观测（P1-6，2026-12-06）。</para>
@@ -226,8 +226,6 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         where T : class, new()
     {
         ValidateAdd();
-        if (builder._cacheKey is not null)
-            throw new NotSupportedException("WithCache is not supported inside a query pipeline.");
         if (builder._prepared)
             throw new NotSupportedException("AsPrepared is not supported inside a query pipeline.");
         // P1-6（2026-12-06）：WithTracing/WithMetrics 不再拒绝——合并为批级开关，执行时交给

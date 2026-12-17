@@ -3,7 +3,6 @@ using System.Diagnostics.CodeAnalysis;
 namespace PalORM.Core.Tests;
 
 /// <summary>会话级弹性配置器（<see cref="DataSession{TProvider}.WithRetry"/> /
-/// <see cref="DataSession{TProvider}.WithCircuitBreaker"/> /
 /// <see cref="DataSession{TProvider}.WithTimeout"/>）与 <see cref="QueryBuilder{T}.TagWithCaller"/> 的覆盖。
 /// <para><b>为什么需要它</b>：这三个会话方法此前**没有任何测试经过**——既有弹性测试全部走
 /// <c>DbOptions</c>（会话构造期配置），而这三个方法是运行期经
@@ -18,7 +17,6 @@ internal sealed class SessionResilienceConfiguratorTests
     {
         ConnectionString = "flaky",
         MaxRetries = 0,
-        CircuitBreakerThreshold = 0,
         // 排除退避等待对测试时长的影响
         RetryBackoff = static _ => TimeSpan.Zero
     };
@@ -45,30 +43,6 @@ internal sealed class SessionResilienceConfiguratorTests
 
         await Assert.That(connection.ReaderAttempts).IsEqualTo(2);
         await Assert.That(rows).IsEmpty();
-    }
-
-    [Test]
-    public async Task WithCircuitBreaker_OnZeroConfigSession_OpensAfterConsecutiveFailures()
-    {
-        var (connection, session) = CreateSession(ZeroResilienceOptions());
-        await using var _ = session;
-        connection.FailFirstNReads = int.MaxValue; // 每次读取都瞬时失败
-
-        // resetAfter 必须大于零：Zero 意味着开闸即半开，第三次请求作为探针放行，
-        // 永远看不到 CircuitBreakerOpenException（本用例第一版就栽在这里）
-        session.WithCircuitBreaker(2, TimeSpan.FromSeconds(30));
-
-        for (int attempt = 0; attempt < 2; attempt++)
-        {
-            await Assert.That(async () => await session.From<FlakyEntity>().ToListAsync())
-                .Throws<FlakyTransientException>();
-        }
-
-        // 两次最终失败后电路打开——后续读取快速失败，不再触达连接
-        int attemptsBeforeOpen = connection.ReaderAttempts;
-        await Assert.That(async () => await session.From<FlakyEntity>().ToListAsync())
-            .Throws<CircuitBreakerOpenException>();
-        await Assert.That(connection.ReaderAttempts).IsEqualTo(attemptsBeforeOpen);
     }
 
     [Test]
@@ -105,16 +79,6 @@ internal sealed class SessionResilienceConfiguratorTests
         // P3-9：With* 链式入口与 DbOptions.Validate 同口径——11 次重试的最坏墙钟
         // 不可推理（ITM-838 上界 10），不允许绕过构造期校验。
         await Assert.That(() => session.WithRetry(11)).Throws<ArgumentOutOfRangeException>();
-    }
-
-    [Test]
-    public async Task WithCircuitBreaker_AboveOptionsUpperBound_Throws()
-    {
-        var (_, session) = CreateSession(ZeroResilienceOptions());
-        await using var _ = session;
-
-        await Assert.That(() => session.WithCircuitBreaker(10_001, TimeSpan.FromSeconds(1)))
-            .Throws<ArgumentOutOfRangeException>();
     }
 
     [Test]

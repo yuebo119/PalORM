@@ -6,13 +6,7 @@ namespace PalORM.Integration.Tests.Conformance;
 /// <para><b>职责边界</b>：只提供编排、种子与进程级状态复位，不写产品断言。硬超时是防挂死兜底，
 /// 不是判据（.ai/test/prompt.md T15 禁止实际耗时类断言）；命中超时只记 violation，
 /// 用例仍须用具体值对账证明数据正确。</para>
-/// <para><b>进程级状态复位与其代价</b>：<c>CacheStore.Clear()</c> 是产品公开入口，清的是
-/// <b>进程级</b>默认查询缓存。产品侧对静态缓存有「非线程安全、仅测试单线程调用」的纪律，
-/// 故<b>凡调用本夹具的测试类必须标 <c>[NotInParallel]</c></b>，否则会与并行用例的缓存命中时序互踩
-/// （独立验收 2026-11-07 指出：本条不能声称「从构造上消除共享」）。
-/// 静态 SQL 槽与注册表代际的清理入口是 internal，Core 的 IVT 只授权 PalORM.Core.Tests，
-/// 不为测试改产品配置；涉缓存的用例改用 <c>DbOptions.QueryCache</c> 注入会话级实例（ADR-C 推荐形态），
-/// 让状态由用例自己持有。</para></summary>
+/// <para>7.8.0 移除查询结果缓存后，进程级默认查询缓存不复存在，夹具不再需要复位进程级缓存状态。</para></summary>
 internal sealed class ConcurrencyHarness : IAsyncDisposable
 {
     private readonly CancellationTokenSource _hardTimeout;
@@ -23,7 +17,6 @@ internal sealed class ConcurrencyHarness : IAsyncDisposable
         Seed = seed;
         HardTimeout = hardTimeout;
         _hardTimeout = timeoutSource;
-        ResetProcessState();
     }
 
     /// <summary>确定性调度种子。环境变量 <c>PALORM_CONCURRENCY_SEED</c> 可覆盖，失败可单种子重放。</summary>
@@ -77,17 +70,8 @@ internal sealed class ConcurrencyHarness : IAsyncDisposable
     internal void Record(int worker, int round, string expected, string actual)
         => _violations.Add(new Violation(worker, round, expected, actual));
 
-    /// <summary>进程级状态复位。调用方在用例起止各调一次，保证默认查询缓存无共享残留（T5/T22）。
-    /// <para>7.2.0 删除 CacheStore 后，默认实例的唯一清理入口是 internal <c>ScopedQueryCache.Default</c>
-    /// （测试程序集经 InternalsVisibleTo 访问）；用户侧按实例注入 QueryCache。</para></summary>
-    internal static void ResetProcessState()
-    {
-        ScopedQueryCache.Default.Clear();
-    }
-
     public ValueTask DisposeAsync()
     {
-        ResetProcessState();
         _hardTimeout.Dispose();
         return ValueTask.CompletedTask;
     }

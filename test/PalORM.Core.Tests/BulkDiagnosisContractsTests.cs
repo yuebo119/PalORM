@@ -12,7 +12,6 @@ public sealed class BulkDiagnosisContractsTests
         {
             ConnectionString = $"Data Source=diag_{Guid.NewGuid():N};Mode=Memory",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 
     [Test]

@@ -7,7 +7,8 @@ namespace PalORM.Core.Tests;
 /// 再次进入"标 Obsolete → 删除"的循环；同时校验 ADR-M 记有执行窗口与 v9 退役计划。</para></summary>
 public sealed class DeprecationContractTests
 {
-    /// <summary>ADR-M v8 删除清单（2026-12-06 在 7.2.0 执行）。类型级条目 MemberName 为空串。</summary>
+    /// <summary>ADR-M v8 删除清单（2026-12-06 在 7.2.0 执行）与 ADR-AA 7.8.0 移除清单
+    /// （熔断与查询结果缓存）。类型级条目 MemberName 为空串。</summary>
     private static readonly (string TypeName, string MemberName)[] Removed =
     [
         ("QueryBuilder`1", "Include"),
@@ -19,6 +20,19 @@ public sealed class DeprecationContractTests
         ("CacheStore", ""),
         ("DataSessionFactory`1", ""),
         ("ScopedQueryCache", ""),
+        // ADR-AA（7.8.0）：熔断与查询结果缓存移除
+        ("QueryBuilder`1", "WithCache"),
+        ("DataSession`1", "WithCircuitBreaker"),
+        ("DataSession`1", "EvictQueryCache"),
+        ("DbOptions", "CircuitBreakerThreshold"),
+        ("DbOptions", "CircuitBreakerResetAfter"),
+        ("DbOptions", "CircuitBreakerScope"),
+        ("DbOptions", "QueryCache"),
+        ("IQueryCache", ""),
+        ("BoundedQueryCache", ""),
+        ("CircuitBreakerOpenException", ""),
+        ("CircuitBreakerScope", ""),
+        ("CircuitBreakerRegistry", ""),
     ];
 
     [Test]

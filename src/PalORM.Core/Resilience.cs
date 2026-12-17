@@ -3,10 +3,10 @@ using System.ComponentModel;
 namespace PalORM;
 
 /// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
-/// <para>弹性执行器——重试+退避+超时+熔断。</para>
+/// <para>弹性执行器——重试+退避+超时+总预算。</para>
 /// <para><b>重试策略</b>: 默认3次，指数退避(100ms→200ms→400ms)。仅重试 Provider 判定的瞬时异常和内部命令超时；调用方取消与确定性异常不重试。</para>
-/// <para><b>熔断器</b>: 连续失败≥阈值→快速失败(抛 CircuitBreakerOpenException)→resetAfter 后恢复。熔断状态机抽到独立的 <see cref="CircuitBreaker"/> 类。</para>
-/// <para><b>为什么不是 Polly</b>: 零外部依赖。核心弹性逻辑~100行, 引入 Polly(500K+)过度。</para></summary>
+/// <para><b>为什么不是 Polly</b>: 零外部依赖。核心弹性逻辑~100行, 引入 Polly(500K+)过度。
+/// 熔断与查询结果缓存不属于核心职责（ADR-AA，7.8.0 移除），需要时在应用层使用 Polly 等策略。</para></summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class ResilienceExecutor
 {
@@ -16,43 +16,32 @@ public sealed class ResilienceExecutor
     /// <summary>整次操作的总预算（RES-003，2026-09-23）；Zero = 不设（既有最坏墙钟语义不变）。</summary>
     private readonly TimeSpan _overallDeadline;
     private readonly Func<Exception, bool> _isTransient;
-    private readonly CircuitBreaker _circuitBreaker;
 
-    /// <summary>策略直通判定——零重试且熔断禁用时，内置只读管线跳过执行器
+    /// <summary>策略直通判定——零重试时，内置只读管线跳过执行器
     /// 以保持热路径零额外开销（链接 CTS 分配/状态机锁）。
     /// <para><b>注意</b>：仅内部管线短路使用；公共 <see cref="ExecuteAsync{T}"/> 不短路——
     /// 显式调用方已声明要弹性语义（含命令超时包装），即使配置为零也保持行为一致。</para></summary>
-    internal bool IsPassThrough => _maxRetries == 0 && !_circuitBreaker.IsEnabled;
-
-    /// <summary>B05（2026-12-12 缺陷 11）：熔断器当前闭合——直通判定在执行器已创建后
-    /// 仍可走首发直路（原判定要求 <c>_resilience is null</c>，执行器一旦创建即永久失去直通）。</summary>
-    internal bool CircuitClosed => _circuitBreaker.IsClosed;
+    internal bool IsPassThrough => _maxRetries == 0;
 
     /// <summary>S3：是否还有重试预算（直发失败后决定续跑还是直接记账）。</summary>
     internal bool CanRetry => _maxRetries > 0;
 
-    /// <summary>按配置创建执行器——重试/超时/熔断参数取自 <paramref name="options"/>，
+    /// <summary>按配置创建执行器——重试/超时/总预算参数取自 <paramref name="options"/>，
     /// 瞬时异常判定默认为 <see cref="System.Data.Common.DbException.IsTransient"/>。</summary>
     public ResilienceExecutor(DbOptions options)
         : this(options, static exception => exception is System.Data.Common.DbException { IsTransient: true })
     {
     }
 
-    internal ResilienceExecutor(DbOptions options, Func<Exception, bool> isTransient, Type? providerType = null)
+    internal ResilienceExecutor(DbOptions options, Func<Exception, bool> isTransient)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(isTransient);
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxRetries);
-        ArgumentOutOfRangeException.ThrowIfNegative(options.CircuitBreakerThreshold);
 
         _maxRetries = options.MaxRetries;
         // RES-003（2026-09-23）：总预算默认 Zero = 不设（保持既有最坏墙钟语义不变）。
         _overallDeadline = options.OverallDeadline;
-        ArgumentOutOfRangeException.ThrowIfNegative(
-            options.CircuitBreakerResetAfter.Ticks, nameof(options.CircuitBreakerResetAfter));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(
-            options.CircuitBreakerResetAfter.TotalMilliseconds, DbOptions.MaxCancelAfterMilliseconds,
-            nameof(options.CircuitBreakerResetAfter));
         // ITM-605: 包装 _backoff 统一覆盖两路径（DataSession.CreateAsync 连接重试 +
         // ResilienceExecutor.ExecuteAsync 命令重试）——此前 ITM-603 只在 CreateAsync 调用点
         // 加守卫，命令路径 Task.Delay(_backoff(attempt)) 抛 AOORE("delay") 不指向 RetryBackoff 配置。
@@ -90,15 +79,9 @@ public sealed class ResilienceExecutor
             ? Timeout.InfiniteTimeSpan
             : options.CommandTimeout;
         _isTransient = isTransient;
-        // RES-002（2026-09-23）：会话级（默认）每个执行器一个熔断器；进程级按
-        // (Provider, 连接串, 阈值, 冷却) 共享——否则"一请求一会话"下阈值永远达不到。
-        // providerType 为 null（如直接构造执行器的测试）时退化为会话级，避免无键可用。
-        _circuitBreaker = options.CircuitBreakerScope == CircuitBreakerScope.Process && providerType is not null
-            ? CircuitBreakerRegistry.GetOrAdd(providerType, options)
-            : new CircuitBreaker(options.CircuitBreakerThreshold, options.CircuitBreakerResetAfter);
     }
 
-    /// <summary>执行带重试和熔断的异步操作。
+    /// <summary>执行带重试的异步操作。
     /// <para><b>幂等性约束（ITM-310）</b>: 命令超时被判为可重试，而超时不代表服务器未执行——
     /// INSERT 可能已提交，重试会重复写入。仅将幂等操作（查询/带唯一键的 upsert/条件更新）
     /// 交给本方法；非幂等写入请自行处理重试或依赖唯一约束去重。</para></summary>
@@ -115,7 +98,7 @@ public sealed class ResilienceExecutor
     /// (state, token) 两参,调用方经 static lambda + 值元组传参,热路径闭包分配归零
     /// (static lambda 不捕获,每个调用点一份由编译器缓存;TState 是值类型按值传递)。
     /// step10 证伪的是手写 struct 内核接口形态(收益 -61B 判"低于当时 200B 线");
-    /// 本形态是同一收益的零架构代价版本:重试/超时/熔断语义逐位复用既有内核。</summary>
+    /// 本形态是同一收益的零架构代价版本:重试/超时语义逐位复用既有内核。</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S4136",
         Justification = "结构体状态重载紧邻经典重载与内核放置(与 void 重载隔开是编排取舍,语义分组优先)。")]
     public async ValueTask<TResult> ExecuteAsync<TState, TResult>(
@@ -134,15 +117,13 @@ public sealed class ResilienceExecutor
         Justification = "同 S2189——for(;;) 退出靠 return/throw，attempt 不进入 stop 条件。")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
-        Justification = "RES-003 起本方法有 6 条异常分支（调用方取消 / 总预算到期 / 超时重试 / "
-            + "瞬时重试 / 超时耗尽包装 / 外层熔断记账），每条过滤条件都必须与异常形态严格对应；"
+        Justification = "RES-003 起本方法有 5 条异常分支（调用方取消 / 总预算到期 / 超时重试 / "
+            + "瞬时重试 / 超时耗尽包装），每条过滤条件都必须与异常形态严格对应；"
             + "拆分会把重试语义打散到多处、降低可审性（与同方法 S2189/S1994 同因）。")]
     private async ValueTask<TResult> ExecuteAsyncCore<TState, TResult>(
         Func<TState, CancellationToken, Task<TResult>> operation, TState state, CancellationToken ct,
         int startAttempt = 0)
     {
-        var (isHalfOpenProbe, generation, probeToken) = _circuitBreaker.Enter();
-
         // RES-003（2026-09-23）：总预算（Zero = 不设）——比单次尝试超时更强的上界，到期即停重试。
         // 默认不设时本块零开销（overall 为 null，attemptScope 就是调用方 ct）。
         using CancellationTokenSource? overall = _overallDeadline > TimeSpan.Zero
@@ -169,7 +150,6 @@ public sealed class ResilienceExecutor
                     if (_timeout == Timeout.InfiniteTimeSpan && !attemptScope.CanBeCanceled)
                     {
                         TResult resultNoTimeout = await operation(state, attemptScope).ConfigureAwait(false);
-                        _circuitBreaker.RecordSuccess(isHalfOpenProbe, generation, probeToken);
                         return resultNoTimeout;
                     }
                     // R3-CTS（2026-10-13 用户点名轮）：非链接形态经进程级租借池复用——
@@ -182,7 +162,6 @@ public sealed class ResilienceExecutor
                     if (_timeout != Timeout.InfiniteTimeSpan)
                         timeout.CancelAfter(_timeout);
                     TResult result = await operation(state, timeout.Token).ConfigureAwait(false);
-                    _circuitBreaker.RecordSuccess(isHalfOpenProbe, generation, probeToken);
                     return result;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -212,7 +191,7 @@ public sealed class ResilienceExecutor
                     // 内部命令超时且重试耗尽：包装为 TimeoutException，调用方可与"我被取消"区分。
                     // ITM-647：attempt 从 0 起，分母 = _maxRetries + 1 = 1 次初始尝试 + _maxRetries 次重试。
                     // ITM-667：Data 标记替代消息前缀识别——用户自抛同前缀 TimeoutException
-                    // 不再被误判为基础设施超时计入熔断。
+                    // 不再被误判为基础设施超时。
                     var wrappedTimeout = new TimeoutException(
                         $"Command timed out after {_timeout} (attempt {attempt + 1} of {_maxRetries + 1}; " +
                         $"1 initial attempt + {_maxRetries} retries).",
@@ -236,16 +215,12 @@ public sealed class ResilienceExecutor
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _circuitBreaker.ReleaseCancelledProbe(isHalfOpenProbe, generation, probeToken);
             throw;
         }
         catch (Exception exception)
         {
-            _circuitBreaker.RecordFinalFailure(
-                isHalfOpenProbe, CountsTowardCircuit(exception), generation, probeToken);
             // 驱动把命令超时包在自身异常里：Npgsql 的 NpgsqlException 内层是超时异常。
             // 在此解包，使调用方按超时类型捕获时能同时覆盖连接超时与命令超时两条路径。
-            // 熔断计数已按原异常算完，解包不影响判定。
             // F05（2026-12-09，P1-03）：只解包驱动异常（DbException）包裹的未标记内层超时——
             // 用户业务异常内层恰为 TimeoutException 时原样传播，不被改写成基础设施超时。
             if (exception is not TimeoutException
@@ -262,26 +237,13 @@ public sealed class ResilienceExecutor
     }
 
     /// <summary>S3：首次尝试已在执行器外直接执行并失败后，从此处继续剩余重试（attempt 从 1 起）。
-    /// 退避序号按"首次失败后的第 N 次重试"计算（attempt - startAttempt），与既有循环逐位一致；
-    /// 首次失败本身不计入熔断，最终结果由本循环的 RecordSuccess/RecordFinalFailure 记账。</summary>
+    /// 退避序号按"首次失败后的第 N 次重试"计算（attempt - startAttempt），与既有循环逐位一致。</summary>
     internal ValueTask<TResult> ExecuteAfterFirstFailureAsync<TState, TResult>(
         Func<TState, CancellationToken, Task<TResult>> operation, TState state, CancellationToken ct = default)
         => ExecuteAsyncCore(operation, state, ct, startAttempt: 1);
 
-    /// <summary>S3：首次直接尝试失败且不再重试（MaxRetries=0）时，把最终失败计入熔断器。
-    /// 与 ExecuteAsyncCore 的尾段同口径：仅瞬时故障与基础设施超时计数。</summary>
-    internal void RecordDirectFailure(Exception exception)
-    {
-        if (!_circuitBreaker.IsEnabled) return;
-        _circuitBreaker.RecordFinalFailure(
-            isHalfOpenProbe: false,
-            CountsTowardCircuit(exception),
-            _circuitBreaker.CurrentGeneration,
-            probeToken: 0);
-    }
-
-    /// <summary>执行带重试和熔断的异步操作（无返回值）。</summary>
-    /// <summary>使用会话级弹性策略执行操作（自动重试+熔断，无返回值重载）。</summary>
+    /// <summary>执行带重试的异步操作（无返回值）。</summary>
+    /// <summary>使用会话级弹性策略执行操作（自动重试，无返回值重载）。</summary>
     public async ValueTask ExecuteAsync(Func<CancellationToken, Task> operation, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(operation);
@@ -331,14 +293,7 @@ public sealed class ResilienceExecutor
     /// 瞬时失败时据此丢弃缓存的读连接（确定性失败不该丢弃健康连接）。</summary>
     internal bool IsTransient(Exception exception) => _isTransient(exception);
 
-    /// <summary>ITM-506/658(r4)：仅瞬时故障与本类型包装的基础设施超时（ITM-667 起用
-    /// Data 标记识别，不再按消息前缀）计入熔断——用户 operation 自抛的 TimeoutException
-    /// 是应用域确定性信号，不熔断；唯一约束冲突/SQL 语法错误等确定性失败同理。</summary>
-    private bool CountsTowardCircuit(Exception exception)
-        => (exception is TimeoutException timeoutException
-                && timeoutException.Data.Contains("PalORM.InfrastructureTimeout"))
-            || _isTransient(exception);
-    /// <summary>仅超时包装（不重试不熔断）——非幂等写路径的超时语义统一入口。
+    /// <summary>仅超时包装（不重试）——非幂等写路径的超时语义统一入口。
     /// <para><b>与 ExecuteAsync 的区别</b>：ExecuteAsync 会重试瞬时故障（幂等性契约，ITM-310）——
     /// 写操作不能重试（INSERT 重试 = 重复写入）。但写路径此前<b>连超时包装都没有</b>：
     /// 命令设置了驱动级 CommandTimeout，但超时抛的是驱动原始异常（如 NpgsqlException 包装的

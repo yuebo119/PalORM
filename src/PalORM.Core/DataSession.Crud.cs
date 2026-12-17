@@ -63,7 +63,6 @@ public sealed partial class DataSession<TProvider>
                 ResilienceGeneration: ResilienceGeneration,
                 OptionsSnapshot: _options,
                 IsTransient: ProviderDelegates.IsTransient,
-                ProviderType: typeof(TProvider),
                 MarkConnectionStateUnknown: ProviderDelegates.MarkStateUnknown,
                 SyncRowRead: PreferSynchronousRowRead,
                 SyncIo: TProvider.PreferSynchronousIo,
@@ -71,13 +70,11 @@ public sealed partial class DataSession<TProvider>
                 // 扩展类型）——默认三件套会把 PG 数组参数退化为 Unknown，COUNT 与页查询过滤不一致。
                 CopyParameter: TProvider.CopyParameterValue),
             tableName, columnNames, _readConnProvider,
-            _options.QueryCache, _options.ValidateQueryColumnOrder, _readConnInvalidator,
+            _options.ValidateQueryColumnOrder, _readConnInvalidator,
             _readConnReturner, _querySlot));
 
-        // ITM-866（r23）：租户值与过滤开关单次快照贯穿——原实现三次读 live 字段
-        //（过滤值捕获 63 行 / 作用域求值 73 行 / TenantScopeCached 91 行），并发
-        // WithTenant 在读间穿插时过滤参数与缓存命名空间可能跨租户（QueryCache 开启时
-        // T1 的过滤结果缓存进 T2 的租户命名空间）。引用读原子，快照后过滤与作用域
+        // ITM-866（r23）：租户值与过滤开关单次快照贯穿——原实现三次读 live 字段，
+        // 并发 WithTenant 在读间穿插时过滤参数可能跨租户。引用读原子，快照后过滤与作用域
         // 由同一定型值构成，builder 局部永不漂移。
         object? tenantId = _tenantId;
         bool ignoreFilters = _ignoreFilters;
@@ -105,23 +102,6 @@ public sealed partial class DataSession<TProvider>
                 $"{TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)))} = {_tenantParameterName}";
             builder._parameterCount += 1;
         }
-        // ADR-L：缓存租户作用域与过滤注入同点冻结——查询的租户可见性在此刻定型
-        //（DefaultFilter 已上链），key 作用域同拍快照则二者永不漂移。租户过滤 → 每租户
-        // 命名空间；IgnoreFilters（无论会话是否有租户）/ 非 TenantAware 实体（全量数据）→
-        // __all__ 独立命名空间（全量与过滤数据互不可见）；未 IgnoreFilters 且无租户的会话
-        // → key 原样。2026-10-22 终审 P1-6：IgnoreFilters 分支必须独立于 tenantId，否则
-        // 非租户会话的普通查询与 IgnoreFilters 查询同键互撞。
-        if (ignoreFilters)
-        {
-            builder._cacheTenantScope = "__all__";
-        }
-        else if (tenantId is not null)
-        {
-            // T6：租户过滤作用域走每会话单条目缓存（零拼接）；"__all__" 是 const 无需缓存。
-            builder._cacheTenantScope = (features & EntityFeatures.TenantAware) != 0
-                ? TenantScopeCached(typeof(T), tenantId)
-                : "__all__";
-        }
         return builder;
     }
 
@@ -140,39 +120,6 @@ public sealed partial class DataSession<TProvider>
                 $"Type '{typeof(T).Name}' has no [Table] attribute.");
         throw new InvalidOperationException(
             $"Type '{typeof(T).Name}' has no generated column metadata.");
-    }
-
-    /// <summary>T6：取（或建）当前实体的租户过滤作用域——同类型命中缓存零分配。
-    /// <paramref name="tenantId"/> 是 From&lt;T&gt; 的单次快照（ITM-866），与过滤参数同源。</summary>
-    private string TenantScopeCached(Type entityType, object tenantId)
-    {
-        TenantScopeEntry? entry = _tenantScopeEntry;
-        // ITM-866：命中判定含 TenantId 值相等——并发 WithTenant 清缓存与本方法写回交错时
-        // 条目可能短暂 stale（Type 相同但租户已变），值校验避免 stale 命中。
-        // N6（2026-10-04 step23 全量复读）：比较改经 TenantValueEquals（装箱原值的 Equals 值比较）
-        // ——原实现 `tenantId as string ?? tenantId.ToString()` 对非 string 租户每次调用
-        // 分配一个 ToString 串（T6 只消了 Scope 拼接，此路径是漏项）。
-        if (entry is not null && entry.Type == entityType
-            && TenantValueEquals(entry.TenantId, tenantId))
-            return entry.Scope;
-        var created = new TenantScopeEntry(entityType, tenantId);
-        _tenantScopeEntry = created;
-        return created.Scope;
-    }
-
-    /// <summary>N6：租户值的命中比较——两侧均非 null（WithTenant 拒绝 null，From&lt;T&gt;
-    /// 在 tenantId 非 null 时才走到本路径）。
-    /// <para><b>语义与旧 ToString 形态的等价性</b>：string 走 Ordinal 值比较（逐位一致）；
-    /// int/long/Guid 等<b>装箱值类型</b>的 <c>Equals(object)</c> 是解箱值比较，与
-    /// ToString 形态比较同判定（这些类型的 ToString 对值单射）且零分配。自定义引用类型
-    /// 从"ToString 相等"变为虚 <c>Equals</c>（默认引用相等）——ITM-866 判别式的文档语义
-    /// 本就是"值相等"，新形态更贴合；租户键的既定用法（数值/Guid/string）不受影响。</para></summary>
-    private static bool TenantValueEquals(object cached, object current)
-    {
-        if (ReferenceEquals(cached, current)) return true;
-        return cached is string cachedString && current is string currentString
-            ? string.Equals(cachedString, currentString, StringComparison.Ordinal)
-            : cached.Equals(current);
     }
 
     // ─── CRUD ────────────────────────────────────────────
@@ -1460,7 +1407,7 @@ public sealed partial class DataSession<TProvider>
     // 实测 20× 塌方（P50 6.6→133.7µs，8.65×于地板），短迭代批项不可见。入口回到 async 形态
     //（写落在 async 体内被包含），G2 的状态机盒收益（~72-96B，[推断]级）不构成重开理由。
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3776",
-        Justification = "超时解包作为独立 catch 分支叠加在既有「直调、重试、熔断」编排上；把异常翻译抽走会把同一段控制流的两个关注点拆到两处，可读性反而下降")]
+        Justification = "超时解包作为独立 catch 分支叠加在既有「直调、重试」编排上；把异常翻译抽走会把同一段控制流的两个关注点拆到两处，可读性反而下降")]
     private async ValueTask<T?> GetByKeyEntryAsync<T>(object key, CancellationToken ct)
         where T : class, new()
     {
@@ -1812,8 +1759,8 @@ public sealed partial class DataSession<TProvider>
             _operationState.PrewarmCurrentOperationOwner();
 
         // P-opt-2（2026-12-04）：弹性配置不再强制回退对象重载——类型化路径自带弹性编排
-        // （Entry 层 ExecuteReadWithResilienceAsync），零装箱与重试/熔断正交。原
-        // `!ResilienceConfigured` 门控使默认配置（MaxRetries=3 + 熔断阈值 5）下 typed
+        // （Entry 层 ExecuteReadWithResilienceAsync），零装箱与重试正交。原
+        // `!ResilienceConfigured` 门控使默认配置（MaxRetries=3）下 typed
         // 快路径整体失效，20K 键多付 640KB 装箱（实测 55% 分配）。
         // RequiresElapsedCheck 判据保留：其只对 MySQL 生效，而 typed 分支仅 SQLite/PG，
         // 恒不触发（防御形态，未来方言接入超时归一时即时生效）。
@@ -2060,7 +2007,6 @@ public sealed partial class DataSession<TProvider>
                 ResilienceExecutor executor = Resilience;
                 if (_options.MaxRetries > 0)
                     return await executor.ExecuteAfterFirstFailureAsync(core, state, ct).ConfigureAwait(false);
-                executor.RecordDirectFailure(ex);
                 throw;
             }
             catch (Exception ex) when (unwrapTimeout

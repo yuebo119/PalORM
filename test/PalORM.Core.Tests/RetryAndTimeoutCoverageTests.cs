@@ -34,7 +34,6 @@ internal sealed class RetryAndTimeoutCoverageTests
         {
             ConnectionString = "Data Source=:memory:",
             MaxRetries = 2,
-            CircuitBreakerThreshold = 0,
         }, [], null);
         return (session, wrapper, keeper);
     }
@@ -110,7 +109,6 @@ internal sealed class RetryAndTimeoutCoverageTests
             ConnectionString = "timeout-cov",
             CommandTimeout = TimeSpan.FromMilliseconds(50),
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 
         Exception? ex = await Assert.ThrowsAsync<TimeoutException>(async () =>
@@ -135,7 +133,6 @@ internal sealed class RetryAndTimeoutCoverageTests
             ConnectionString = "timeout-cov",
             CommandTimeout = TimeSpan.FromSeconds(30),
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 
         Exception? ex = await Assert.ThrowsAsync<TimeoutException>(async () =>
@@ -155,7 +152,6 @@ internal sealed class RetryAndTimeoutCoverageTests
             ConnectionString = "timeout-cov",
             CommandTimeout = TimeSpan.FromSeconds(30),
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
@@ -181,7 +177,6 @@ internal sealed class RetryAndTimeoutCoverageTests
             ConnectionString = "timeout-cov",
             CommandTimeout = TimeSpan.Zero,
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 
         int result = await executor.ExecuteWithTimeoutAsync(_ => Task.FromResult(7));

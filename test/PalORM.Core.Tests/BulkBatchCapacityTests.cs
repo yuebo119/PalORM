@@ -38,7 +38,6 @@ internal sealed class BulkBatchCapacityTests
             {
                 ConnectionString = $"Data Source=tenant_wide_{tag};Mode=Memory;Cache=Shared",
                 MaxRetries = 0,
-                CircuitBreakerThreshold = 0,
             });
         session.WithTenant(7);
 

@@ -21,7 +21,6 @@ internal sealed class GetByKeyManyResilienceTests
             {
                 ConnectionString = "Data Source=:memory:",
                 MaxRetries = 3,               // 弹性配置：改前会强制回退对象路径
-                CircuitBreakerThreshold = 0,
             });
         await session.MigrateAsync();
 

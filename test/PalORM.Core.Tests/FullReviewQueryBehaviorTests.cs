@@ -12,7 +12,6 @@ public sealed class FullReviewQueryBehaviorTests
         {
             ConnectionString = "Data Source=:memory:;Pooling=False",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
             RetryBackoff = _ => TimeSpan.Zero,
             ValidateQueryColumnOrder = validateColumnOrder,
         });
@@ -347,7 +346,6 @@ public sealed class FullReviewQueryBehaviorTests
         {
             ConnectionString = $"Data Source=fr_pool_{Guid.NewGuid():N};Mode=Memory;Cache=Shared",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
         DataSession<SqliteProvider> firstRental = await pool.RentAsync();
         await firstRental.ExecuteAsync(

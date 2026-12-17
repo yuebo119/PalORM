@@ -98,7 +98,7 @@ internal static class CommandTimeoutNormalizer
         {
             // 越过截止线后驱动抛出任何类型都视为超时的表现：截止线已过，命令不可能正常完成。
             // 未越线时原样上抛——真正的 SQL 错误（语法、约束）不会等到超时才返回。
-            // L1：打基础设施超时标记，让调用方按 PalORM.InfrastructureTimeout 归入熔断。
+            // L1：打基础设施超时标记，让调用方按 PalORM.InfrastructureTimeout 识别基础设施超时。
             var infraTimeout = new TimeoutException(
                 $"Command exceeded its {timeoutSeconds}s timeout: the provider interrupted the query and "
                 + $"surfaced {ex.GetType().Name} instead of a timeout exception (MySQL semantics).", ex);
@@ -142,7 +142,7 @@ internal static class CommandTimeoutNormalizer
         if (startTimestamp == 0L || timeoutSeconds <= 0) return;
         if (IsPastDeadline(startTimestamp, timeoutSeconds))
         {
-            // L1：打基础设施超时标记，让调用方按 PalORM.InfrastructureTimeout 归入熔断
+            // L1：打基础设施超时标记，让调用方按 PalORM.InfrastructureTimeout 识别基础设施超时
             var timeout = new TimeoutException(
                 $"Command exceeded its {timeoutSeconds}s timeout: the provider interrupted the query "
                 + "but returned a partial result instead of throwing (MySQL semantics).");

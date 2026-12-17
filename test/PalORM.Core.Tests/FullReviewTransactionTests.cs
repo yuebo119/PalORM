@@ -11,7 +11,6 @@ public sealed class FullReviewTransactionTests
         {
             ConnectionString = "Data Source=:memory:;Pooling=False",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
             RetryBackoff = _ => TimeSpan.Zero,
         });
 

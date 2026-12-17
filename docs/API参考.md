@@ -1,7 +1,7 @@
 # PalORM API 参考
 
-> v7.5.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2453 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> v7.8.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
+> 测试: 全仓库 2410 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -19,6 +19,17 @@
 | M6 | `MigrationResult.SchemaDrift` + `DbOptions.ValidateMigrationDrift` | `DataSession.Schema.cs` / `DbOptions.cs` | 迁移后漂移检测（默认开启，ADR-W）：检出「实体声明了而库内不存在」的列与缺失表，写入结果对象并记 Warning。PostgreSQL/MySQL 一次 `information_schema` 查询取全部表列，SQLite 逐表 `PRAGMA table_xinfo`（含 `[Computed]` 生成列） |
 | M4 | `[Unique]` / `[Index]` | `Annotations.cs` | 三方言索引 DDL（ADR-B） |
 | M5 | `[Index(name,cols,unique)]` | `Annotations.cs` | 复合索引 |
+
+### 版本化迁移工具链（7.8.0，M1；设计见 [M1 设计说明](M1-迁移工具链-设计说明-2026-12-17.md)）
+
+| API | 说明 |
+|------|------|
+| `new MigrationRunner<TProvider>(session)` | 版本化迁移执行器；脚本来自 `[SqlFile("Migrations/…")]` 编译期嵌入清单（版本名取文件名、down 为 `{version}.down.sql`、checksum 编译期 SHA-256 固化） |
+| `runner.MigrateUpAsync(ct?)` / `MigrateUpAsync(targetVersion, ct?)` | 自举 `__PalORM_Migrations` 版本表（version/name/checksum/applied_at），按版本升序执行 up（已执行版本比对 checksum，篡改/变更拒绝并报版本号；重复执行无副作用）；全程复用迁移锁（SQLite/PG 单事务，SQLite Serializable → BEGIN IMMEDIATE） |
+| `runner.MigrateDownAsync(targetVersion, ct?)` / `MigrateDownAsync(ct?)` | 按版本降序回退已执行且 `version > targetVersion` 的版本（空 = 全部）；缺 down 脚本在预检阶段拒绝并列出缺失版本号；down 只保证结构回退、不保证数据回退 |
+| `new SchemaScriptGenerator<TProvider>(session)` | schema 差异脚本生成器（只产出文本、不执行） |
+| `generator.GenerateAsync<T>(ct?)` / `GenerateAsync(ct?)` | 对照实体元数据与库内列/索引，产出建表、`ALTER TABLE … ADD COLUMN …`、`CREATE INDEX`、`CREATE UNIQUE INDEX` 文本；表结构与库内一致时返回空列表 |
+| `MigrateAsync` 互斥 | 检测到 `__PalORM_Migrations` 版本表时 `MigrateAsync` 抛 `InvalidOperationException`（消息含表名与 `MigrationRunner` 替代入口）；空库上两者均可启动，两套机制不混用 |
 
 ### 编译时验证 — 57 条 PALORM 诊断（52 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
 > P3-18 边界说明：`PalORM.SourceGen` 的公开 `DiagnosticDescriptor` 构成公开面（规则 ID 与
@@ -163,12 +174,11 @@
 | `.Tag("name")` / `.TagWithCaller()` | SQL 注释标签 |
 | `.ForRead()` / `.ForWrite()` | 读写路由意图 |
 | `.WithCommandTimeout(TimeSpan)` | 命令超时 |
-| `.WithCache(key, TTL?)` | 有界缓存（超容量先剔过期、仍满则拒绝写入；非 LRU）。7.5.0 起事务内与 `ForRead()` 查询不读写共享缓存（原可读到回滚前脏结果或污染主库缓存） |
 | `.AsPrepared()` | DbCommand.PrepareAsync 预编译 |
 | `.WithTransaction(tran)` | 显式事务绑定 |
 | `.WithTracing()` / `.WithMetrics(name)` | ActivitySource + Meter（P3-22：仅按查询开启；全局开启用拦截器 AddInterceptor 统一埋点，或经 OTel 订阅 `PalORM` ActivitySource/Meter） |
 | `.AsDryRun()` → `DryRunResult` | SQL + 参数预览 |
-| `.ForEachAsync(action, ct?)` | 流式消费——逐行回调不物化列表（大结果集省整表 List 分配；不写 WithCache；语义契约见 XML doc） |
+| `.ForEachAsync(action, ct?)` | 流式消费——逐行回调不物化列表（大结果集省整表 List 分配；语义契约见 XML doc） |
 | `CreateBatch().Append(...)` 后 `.ExecuteNonQueryAsync()` | 显式批量——N 条非查询语句一次往返（PG 实测 3.4×/10 语句；MySQL 驱动批；SQLite 回退顺序执行）；自动绑定活跃事务 |
 
 > **性能提示（表达式类构建器）**：上表中标注 `expr` 的方法接收 `Expression<Func<T, ...>>`。
@@ -242,6 +252,7 @@
 | `UseTransaction(tran)` | 绑定外部事务 |
 | `IsInTransaction` | 当前是否有活动事务（含自开与外部设入）。事务级语义 API 的前置自查点 |
 | `WithTransaction(action)` / `WithTransaction<T>(func)` | 自动 Commit/Rollback + 异常保留 |
+| `WithTransactionResult<T>(func, ct?)` → `TransactionResult<T>` | 事务结果双分支（7.8.0，M2）：四态 `TransactionOutcome`——`Committed`（`Value` 非空、`Error` null）/ `CallbackFailed`（回调抛出已回滚）/ `CommitFailed`（提交阶段失败，回滚裁决成功或已终结；超时保留 `Data["PalORM.InfrastructureTimeout"]` 标记）/ `RolledBack`（提交失败后回滚也失败；`Error` 为回滚失败 `PalORMException`，原提交异常在 `InnerException`，回滚异常本体在 `Error.Data["PalORM.RollbackException"]`）。调用方取消仍抛 `OperationCanceledException`；提交成功后的本地回填失败保留 `PalORM.CommittedWithPostCommitFailure` 标记并抛出。无返回值场景用 `ValueTask<TransactionResult<bool>>` 表达，不新增无返回值重载 |
 | `SavepointAsync(tran, name)` / `RollbackToAsync(tran, name)` | 保存点 |
 | `WithIsolationLevel(level)` | 隔离级别 |
 
@@ -254,7 +265,7 @@
 | `IdleCount` | 空闲会话数（诊断观测） |
 | `IDataSessionFactory<TProvider>` | 池的 DI 友好抽象（`IdleCount` + `RentAsync`）；`DataSessionPool<TProvider>` 自身实现本接口，直接注册单例即可。`DataSessionFactory<TProvider>` 纯转发壳已在 7.2.0 删除 |
 
-归还语义：瞬态状态（`WithTenant`/`IgnoreFilters`/`WithIsolationLevel`/`WithTimeout`/`WithRetry`/`WithCircuitBreaker` 覆写、`AddInterceptor` 加项）全部复位（租期加项释放）；**复用槽（命令/参数池）、读连接、物化容量启发保留**——跨租期存活是池化的核心收益（单行 CRUD/查询命令复用槽在"一请求一会话"形态下不经池化永不激活）。归还门禁：活动事务、未消费的流式枚举器、并行读作用域未收口时 `DisposeAsync` 抛出。空闲上限：满员归还的会话真实释放（不放大物理连接占用）。SQLite 本地实测（探针）：GetByKey per-op 会话 45.5µs → 池化 3.3µs（13.8×），与长会话（2.5µs）只差约 1µs 租还成本。租出时对脏会话按 `IDbProvider.SessionResetStrategy` 分派连接态复位：SQLite 为 `None`（`PRAGMA` 由句柄登记在初始化期重置，脏句柄只重设 `foreign_keys`）；PostgreSQL 为 `ResetCommand`（`RESET ALL; RESET ROLE`）；MySQL 为 `CloseAndReopen`（关闭重开——`COM_RESET_CONNECTION` 释放服务端语句而驱动客户端预编译映射不清，池复用连接会携带过期映射，下一会话 Prepare 撞 1243）。复位后重放池基准 `SessionSetupSql`——修复上一租期原生 SQL 改写的 GUC/角色/会话变量带入下一租期。释放路径对脏会话同样按策略分派（`CloseAndReopen`/`DriverPoolReset` 直接清驱动池，其余走原地复位；复位失败时 `ClearPool` 销毁脏物理连接，防其被下一会话取用）。空闲超过 `PoolConnectionValidationInterval`（默认 30s，0=关闭）的会话租出时先执行 `SELECT 1` 探活（PG/MySQL），失败由池丢弃并换新。
+归还语义：瞬态状态（`WithTenant`/`IgnoreFilters`/`WithIsolationLevel`/`WithTimeout`/`WithRetry` 覆写、`AddInterceptor` 加项）全部复位（租期加项释放）；**复用槽（命令/参数池）、读连接、物化容量启发保留**——跨租期存活是池化的核心收益（单行 CRUD/查询命令复用槽在"一请求一会话"形态下不经池化永不激活）。归还门禁：活动事务、未消费的流式枚举器、并行读作用域未收口时 `DisposeAsync` 抛出。空闲上限：满员归还的会话真实释放（不放大物理连接占用）。SQLite 本地实测（探针）：GetByKey per-op 会话 45.5µs → 池化 3.3µs（13.8×），与长会话（2.5µs）只差约 1µs 租还成本。租出时对脏会话按 `IDbProvider.SessionResetStrategy` 分派连接态复位：SQLite 为 `None`（`PRAGMA` 由句柄登记在初始化期重置，脏句柄只重设 `foreign_keys`）；PostgreSQL 为 `ResetCommand`（`RESET ALL; RESET ROLE`）；MySQL 为 `CloseAndReopen`（关闭重开——`COM_RESET_CONNECTION` 释放服务端语句而驱动客户端预编译映射不清，池复用连接会携带过期映射，下一会话 Prepare 撞 1243）。复位后重放池基准 `SessionSetupSql`——修复上一租期原生 SQL 改写的 GUC/角色/会话变量带入下一租期。释放路径对脏会话同样按策略分派（`CloseAndReopen`/`DriverPoolReset` 直接清驱动池，其余走原地复位；复位失败时 `ClearPool` 销毁脏物理连接，防其被下一会话取用）。空闲超过 `PoolConnectionValidationInterval`（默认 30s，0=关闭）的会话租出时先执行 `SELECT 1` 探活（PG/MySQL），失败由池丢弃并换新。
 
 ### 调用形态选择判据
 
@@ -318,14 +329,13 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `pipeline.ExecuteAsync(ct)` | 执行整批。活动事务自动绑定；各结果按入队顺序存放 |
 | `pipeline.Dispose()` | 释放句柄（结果随之失效） |
 
-契约：builder 入队即视为被消费（参数对象挂到批命令上，不得再次执行）；`WithCache`/`AsPrepared`/`ForRead`/builder 级 `WithTransaction` 入队时明确拒绝；`WithTracing`/`WithMetrics` 受支持——各入队 builder 的开关合并为批级开关，由执行内核发射一份批级观测（7.2.0）；与并行读作用域互斥；拦截器按逻辑查询逐个 OnBefore/OnAfter，整批失败时 OnError 覆盖全部逻辑查询。
+契约：builder 入队即视为被消费（参数对象挂到批命令上，不得再次执行）；`AsPrepared`/`ForRead`/builder 级 `WithTransaction` 入队时明确拒绝；`WithTracing`/`WithMetrics` 受支持——各入队 builder 的开关合并为批级开关，由执行内核发射一份批级观测（7.2.0）；与并行读作用域互斥；拦截器按逻辑查询逐个 OnBefore/OnAfter，整批失败时 OnError 覆盖全部逻辑查询。
 
 ### 弹性配置
 
 | API | 说明 |
 |------|------|
-| `.WithRetry(max, backoff?)` | 指数退避重试瞬时故障。v5.4 起覆盖连接建立与只读查询内置管线（From\<T\>() SELECT 族/GetAsync/GetAllAsync/聚合）；写入与事务内查询不自动重试 |
-| `.WithCircuitBreaker(threshold, resetAfter)` | 熔断器（generation 防陈旧）。作用域同 WithRetry；写入路径不计入熔断；**只对瞬时故障计数**（连接类与超时类），SQL 语法错误、约束冲突等请求错误不计入，也不会触发重试 |
+| `.WithRetry(max, backoff?)` | 指数退避重试瞬时故障。v5.4 起覆盖连接建立与只读查询内置管线（From\<T\>() SELECT 族/GetAsync/GetAllAsync/聚合）；写入与事务内查询不自动重试。7.8.0 起熔断已移除，弹性仅由重试与超时承担 |
 | `.WithTimeout(TimeSpan)` | 命令超时。到期后统一以 `TimeoutException` 呈现（驱动形态各异，见「方言差异与注意事项」）；覆盖 `ScalarAsync` / `GetAsync` / `GetAllAsync` 与查询管线（`ToListAsync` / `FirstOrDefaultAsync` / `ForEachAsync` / `ToPageAsync`） |
 | `ExecuteWithResilience(operation)` | 手动弹性执行入口——任意操作（含非幂等写）的显式弹性通道 |
 
@@ -345,7 +355,6 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `QueryAsyncEnumerable<T>(sql)` → `IAsyncEnumerable<T>` | 流式读取 |
 | `HealthCheckAsync()` → `HealthResult` | SELECT 1 探活 |
 | `GetRawConnection()` → `DbConnection` | 逃生舱 |
-| `EvictQueryCache()` | 清空本会话使用的缓存实例（未注入 `QueryCache` 时为进程级默认实例；ADR-O C3：写后显式失效，口径同查询路径） |
 
 #### 拦截器与观测覆盖矩阵（2026-12-06）
 
@@ -393,8 +402,6 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `CommandTimeout` / `ConnectionTimeout` | TimeSpan。默认值基准见 `DbOptions.DefaultCommandTimeout`（30s 公开静态常量） |
 | `OverallDeadline` | 整次操作总预算（默认 `TimeSpan.Zero` = 不设）。到期停止重试并抛带 `PalORM.InfrastructureTimeout` 标记的 `TimeoutException`（可与取消区分）；应大于 `CommandTimeout`，否则首次尝试即被总预算掐断 |
 | `MaxRetries` / `RetryBackoff` | 重试策略 |
-| `CircuitBreakerThreshold` / `CircuitBreakerResetAfter` | 熔断策略 |
-| `CircuitBreakerScope` | 熔断作用域：`Session`（默认，计数随会话销毁；"一请求一会话"下几乎达不到阈值）/ `Process`（按 Provider + 连接串 + 阈值 + 冷却进程级共享，键含配置避免复用旧阈值） |
 | `MaxPoolSize` / `MinPoolSize` | 连接池上限（默认 100）/ 空闲保留下限（默认 0 = 驱动默认；PG/MySQL 透传） |
 | `PoolIdleTimeoutSeconds` / `PoolLifetimeMinutes` | 空闲回收秒数 / 连接最大存活分钟（默认 60） |
 | `PoolConnectionValidationInterval` | 池空闲会话租出探活间隔（默认 30s，`TimeSpan.Zero` = 关闭）；超过间隔的租出先 `SELECT 1`，失败换新 |
@@ -404,7 +411,6 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `InterceptInternalCommands` | 内部命令（Ddl/Setup/HealthCheck）是否也触发命令拦截器（默认 false） |
 | `EnableCommandTracing` / `EnableCommandMetrics` | 命令级 Activity / Meter 观测（默认 false；builder 的 WithTracing/WithMetrics 是逐查询开关）。订阅源名用 `PalORMMetrics.ActivitySourceName` / `PalORMMetrics.MeterName`（均为 `"PalORM"`） |
 | `LoggerFactory` | `ILoggerFactory?` |
-| `QueryCache` | `IQueryCache?`——未注入时的默认实例由 internal `ScopedQueryCache.Default` 持有（按连接串指纹 + 方言分桶，每桶容量 1024，桶上限 32）。`BoundedQueryCache` 暴露 OTel 指标（对齐 MemoryCache 标准口径）：`palorm.cache.requests{outcome=hit\|miss}`、`palorm.cache.evictions`、`palorm.cache.entries`、`palorm.cache.estimated_size`，经 `PalORM` Meter 上游 OTLP 导出。7.5.0 起形状/格式化/能力探测缓存的满员拒写次数经 `palorm.cache.*.rejections` 可观测（满员先淘汰过期再拒写，原整体清空）。需要跨请求共享/按租户隔离时注入自己的实例（ADR-C / ADR-L）。 |
 | `ValidateQueryColumnOrder` | ADR-A 列序契约 |
 | `ValidateMigrationDrift` | 迁移后 schema 漂移检测（默认 **true**，ADR-W）。`MigrateWithResultAsync` 比对实体声明列与库内实际列，结果写入 `MigrationResult.SchemaDrift` 并记 Warning。PostgreSQL/MySQL 一次 `information_schema` 查询，SQLite 逐表 `PRAGMA table_xinfo`；不需要的部署可显式关闭 |
 | `IgnoreSoftDeleteOnUpdate` | 允许 `UpdateAsync`/`UpdateColumnsAsync`/`SaveAsync`/批量 UPSERT 改写已软删行（默认 **false**）。默认追加 `deleted_at IS NULL`（PG/SQLite UPSERT 冲突更新追加 WHERE，MySQL 逐赋值项 `IF(...)`）；逃生口只放行更新、不恢复行，恢复用 `RestoreAsync`。参与 UPDATE SQL 形状缓存键 |
@@ -439,7 +445,6 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `PalORMException` | 库异常基类 |
 | `ConcurrencyConflictException` | 乐观锁版本冲突（`[ConcurrencyCheck]` 实体更新 0 行，或批量版本化更新检测到冲突） |
 | `UniqueConstraintViolationException` | 唯一约束冲突，驱动错误经 `IsUniqueViolation` 归一；原始驱动异常在 `InnerException` |
-| `CircuitBreakerOpenException` | 熔断器开闸期间的调用（消息含重置窗口） |
 | `MigrationLockTimeoutException` | 迁移锁等待超时（消息含锁键、方言、超时与已等待时长；DDL 未执行，重试安全） |
 
 另有非 `PalORMException` 的两类失败形态：`TimeoutException`（命令超时与 `OverallDeadline`，已归一，不按驱动异常类型分支）与 `InvalidOperationException`（构建期守卫、批量计划层拒绝与事务外咨询锁调用）。
@@ -567,10 +572,12 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | 类别 | 方法 |
 |------|------|
 | 会话创建 | `.CreateAsync(` `.RentAsync(` |
-| 配置 | `.WithTenant(` `.WithIsolationLevel(` `.WithTimeout(` `.WithRetry(` `.WithCircuitBreaker(` `.IgnoreFilters(` `.AddInterceptor(` `.WithPool(` |
-| 事务 | `.BeginTransactionAsync(` `.WithTransaction(` `.WithTransactionRetry(` `.UseTransaction(` `.SavepointAsync(` `.RollbackToAsync(` |
+| 版本化迁移（`MigrationRunner<TProvider>`） | `.MigrateUpAsync(` `.MigrateDownAsync(` |
+| Schema 差异脚本（`SchemaScriptGenerator<TProvider>`） | `.GenerateAsync(` |
+| 配置 | `.WithTenant(` `.WithIsolationLevel(` `.WithTimeout(` `.WithRetry(` `.IgnoreFilters(` `.AddInterceptor(` `.WithPool(` |
+| 事务 | `.BeginTransactionAsync(` `.WithTransaction(` `.WithTransactionRetry(` `.WithTransactionResult(` `.UseTransaction(` `.SavepointAsync(` `.RollbackToAsync(` |
 | 流式/管道/计划 | `.CreateBatch(` `.CreatePipeline(` `.ForParallelReads(` `.Compile(` |
-| Schema/诊断 | `.MigrateAsync(` `.MigrateWithResultAsync(` `.ValidateSchemaAsync(` `.HealthCheckAsync(` `.EvictQueryCache(` `.GetRawConnection(` `.PreWarmAsync(` `.StoredProc(` |
+| Schema/诊断 | `.MigrateAsync(` `.MigrateWithResultAsync(` `.ValidateSchemaAsync(` `.HealthCheckAsync(` `.GetRawConnection(` `.PreWarmAsync(` `.StoredProc(` |
 
 ### 查询与聚合
 
@@ -578,7 +585,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 |------|------|
 | 读入口 | `.From(` `.GetAsync(` `.GetAllAsync(` `.GetByKeyManyAsync(` `.QueryAsync(` `.QueryFirstAsync(` `.QuerySingleAsync(` `.ScalarAsync(` `.QueryStructsAsync(` `.QueryAsyncEnumerable(` `.QueryMultipleAsync(` `.ExecuteAsync(` |
 | 聚合 | `.CountAsync(` `.AnyAsync(` `.SumAsync(` `.MaxAsync(` `.MinAsync(` `.AvgAsync(` |
-| 链式子句 | `.Where(` `.OrWhere(` `.OrderBy(` `.OrderByDescending(` `.ThenBy(` `.ThenByDescending(` `.Take(` `.Skip(` `.Select(` `.WhereIn(` `.WhereNotIn(` `.GroupBy(` `.Having(` `.Set(` `.InnerJoin(` `.LeftJoin(` `.RightJoin(` `.JoinRelated(` `.ThenJoinRelated(` `.SplitJoinQuery(` `.With(` `.Raw(` `.Tag(` `.WithCache(` `.AsPrepared(` `.ForUpdate(` `.ForShare(` `.WithTracing(` `.WithMetrics(` `.WithCommandTimeout(` `.UnsafeWindowOver(` `.ForRead(` `.ForWrite(` `.ToSql(` `.AsDryRun(` |
+| 链式子句 | `.Where(` `.OrWhere(` `.OrderBy(` `.OrderByDescending(` `.ThenBy(` `.ThenByDescending(` `.Take(` `.Skip(` `.Select(` `.WhereIn(` `.WhereNotIn(` `.GroupBy(` `.Having(` `.Set(` `.InnerJoin(` `.LeftJoin(` `.RightJoin(` `.JoinRelated(` `.ThenJoinRelated(` `.SplitJoinQuery(` `.With(` `.Raw(` `.Tag(` `.AsPrepared(` `.ForUpdate(` `.ForShare(` `.WithTracing(` `.WithMetrics(` `.WithCommandTimeout(` `.UnsafeWindowOver(` `.ForRead(` `.ForWrite(` `.ToSql(` `.AsDryRun(` |
 | 结果读取 | `.ToListAsync(` `.FirstAsync(` `.FirstOrDefaultAsync(` `.SingleAsync(` `.SingleOrDefaultAsync(` `.ToPageAsync(` `.ToKeysetPageAsync(` `.ForEachAsync(` `.ReadAsync(` `.ReadFirstAsync(` |
 
 ### 写入、批量与执行
@@ -602,7 +609,6 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | CrudMetadata 聚合 | 单次 TryGetValue 替代四次独立查找 |
 | UPSERT 单次往返 | ON CONFLICT / ON DUPLICATE KEY |
 | BulkOperationFramework | 三 Provider 共享 probe + cleanup 骨架 |
-| CircuitBreaker 独立 | 熔断状态机与重试循环正交组合 |
 | LoggerMessage 源生成 | 零装箱 + 零字符串格式化开销 |
 | FormattableString 参数化 | 编译时提取参数值，杜绝 SQL 注入 |
 
@@ -620,9 +626,9 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | `BulkUpdateBatchAsync<T>` | `BulkUpdateSetBasedAsync<T>` | Batch 指 SQL 形态而非批宽，按名选错入口 |
 | `ExecuteNonQueryAsync`（builder 条件终结符） | `ExecuteUpdateAsync` | 与 ADO.NET 同名异义 |
 | builder 版 `QueryMultipleAsync` | `DataSession.QueryMultipleAsync<T>` | builder 版本拒收任何子句，宿主语义错位 |
-| `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 注入 `DbOptions.QueryCache` | 全局可变状态（ADR-C）；且静态入口读共享单桶，与 `WithCache` 的连接分桶**不共享存储** |
+| `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 无（查询结果缓存已于 7.8.0 整体移除，见 ADR-AA） | 全局可变状态（ADR-C）；且静态入口读共享单桶，与连接分桶**不共享存储** |
 | `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
-| `ScopedQueryCache`（public 形态） | 默认实例由 internal `ScopedQueryCache.Default` 持有；外部注入用 `QueryCache` | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
+| `ScopedQueryCache`（public 形态） | 无（查询结果缓存已于 7.8.0 整体移除，见 ADR-AA） | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
 | `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 57 = 52 + 5） |
 | `PalORM_Runtime.CommandSqls` / `CreateTableSql`（公共只读视图） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` | API-26：运行时内部字段保留，旧生成物注册兼容不受影响 |
 | `CrudMetadata.Sqls` 与 legacy 6 参构造（内部契约） | 方言 SQL（`CommandSqlsByDialect`） | 契约协议版本升至 2；旧模型程序集与新 Core 混用由版本握手拦为可读异常 |
@@ -646,13 +652,21 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 
 7.5.0 新增弃用（窗口独立于上表）：`MySqlProvider.ResetConnectionStateAsync` 标 `[Obsolete]`（8.0.0 删除）——会话复位改走 `SessionResetStrategy.CloseAndReopen`，直接调用仍可用，但原地 `COM_RESET_CONNECTION` 与驱动池复用连接对象的组合会产生过期 prepared 映射（P0-01），不应再依赖它复位。
 
+## 7.8.0 移除清单（ADR-AA）
+
+熔断与查询结果缓存已于 7.8.0 移除（不做 `[Obsolete]` 过渡）；迁移见 [升级指南](升级指南.md) 的 7.8.0 节与 [ADR-AA](adr/ADR-AA-移除熔断与查询结果缓存.md)。
+
+| 已删除 | 替代 |
+|---|---|
+| `DbOptions.CircuitBreakerThreshold` / `CircuitBreakerResetAfter` / `CircuitBreakerScope` | 应用层策略（如 Polly）；`MaxRetries` 重试保留 |
+| `DataSession.WithCircuitBreaker` | 同上；`ExecuteWithResilience` 保留重试与超时语义 |
+| `CircuitBreakerOpenException` | 无（不再有快速失败异常） |
+| `DbOptions.QueryCache` / `IQueryCache` / `BoundedQueryCache` / `DataSession.EvictQueryCache` | 应用层缓存（`IMemoryCache` / Redis），失效点由业务掌握 |
+| `QueryBuilder<T>.WithCache` | 同上 |
+
 ## 前缀语义（P3-1/P3-2）
 
 `As*`/`For*`/`With*` 各自承担多类语义，完整表见 [架构不变量](架构不变量.md)「前缀语义表」。要点：`AsDryRun` 是唯一返回非 builder 的 `As*`（终结符，返回 `DryRunResult`）；`ForRead`/`ForWrite` 是连接路由，`ForUpdate`/`ForShare` 是行锁。本轮不改名——误用会在编译期暴露（`DryRunResult` 没有链式方法）。
-
-## 缓存键构成（P1-4）
-
-`WithCache(key)` 的实际键 = `#c{连接指纹:x8}s{形状哈希:x8}:{租户作用域}:{userKey}`。形状哈希覆盖子句 SQL 文本、表名、实体类型、方言、Take/Skip 形态与参数个数，**不含参数值**——`key` 必须唯一标识本次查询的全部参数值，否则不同参数值会 false hit 返回旧结果。`WithCache(null/空白)` 抛 `ArgumentException`。
 
 legacy 载荷 `RegistryFragment.CommandSqls` / `CreateTableSql` 按 ADR-I/ADR-J 同窗口删除（非公共 API，不列上表）。
 

@@ -35,16 +35,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private readonly Lock _rebuildLock = new();
     private int _rebuildingAsync;
 
-    /// <summary>Q11（2026-12-12 全量重读审计缺陷 Q12）：缓存作用域键（连接串指纹异或方言）——
-    /// 建会话与重建连接时计算一次，QueryBuilder 构造直接读现值（原每次 From&lt;T&gt;() 都对
-    /// 连接串做一遍 FNV-1a）。</summary>
-    private ulong _connectionScopeKey;
-
-    /// <summary>Q11：重算缓存作用域键（连接建立/替换后调用；重建后连接串可能变化）。</summary>
-    private void RefreshConnectionScopeKey()
-        => Volatile.Write(ref _connectionScopeKey,
-            QueryBuilderShared.ComputeCacheScopeKey(_conn, TProvider.Dialect));
-
     /// <summary>F10（2026-12-04，P1-06）：异步重建的单飞完成信号——并发等待者 await 该 Task
     /// 而非 1ms 轮询（原实现每毫秒唤醒一次，重建慢时白烧 CPU 且延迟不降）。</summary>
     private TaskCompletionSource? _rebuildCompletion;
@@ -59,13 +49,13 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 整体重建），故在构造与配置发布点写入，热路径只读 int。</summary>
     private int _commandTimeoutSeconds;
     /// <summary>W3（两轴清单轮 2026-10-14）：弹性执行器<b>惰性创建</b>——原构造器无条件
-    /// new ResilienceExecutor（含熔断器与 Lock 共 ~228B/个，探针实测），而 Insert 家族
+    /// new ResilienceExecutor（约 ~228B/个，探针实测），而 Insert 家族
     /// （InsertCore/FinishInsert 直执）、纯事务会话与批量族从不读弹性（写入路径直连契约，
     /// 事务族经 ExecuteWriteRowsAsync 的事务短路也绕开）——per-op 会话形态每 op 白付。
     /// 首个读/写弹性触点（<see cref="Resilience"/> getter）时 CAS 挂接；
     /// 池化会话在 <see cref="MarkPooled"/> 强制物化，池语义（基准实例跨租期存活）逐位不变。</summary>
     private ResilienceExecutor? _resilience;
-    /// <summary>S3b：弹性配置代际——每次 WithTimeout/WithRetry/WithCircuitBreaker 重建执行器时 +1。
+    /// <summary>S3b：弹性配置代际——每次 WithTimeout/WithRetry 重建执行器时 +1。
     /// QueryBuilder 捕获创建时的代际；执行时若代际未变才懒取会话执行器，变了则用捕获的
     /// DbOptions 快照自建，保留“From 之后改配置不影响既有 builder”的原快照语义。</summary>
     internal int ResilienceGeneration;
@@ -146,9 +136,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         ArgumentNullException.ThrowIfNull(options);
         _conn = conn;
         _ownsConnection = ownsConnection;
-        // Q11（2026-12-12 全量重读审计缺陷 Q12）：连接串指纹只在此处与重建连接时计算一次——
-        // QueryBuilder 构造直接读现值，原每次 From<T>() 都对连接串做一遍 FNV-1a。
-        RefreshConnectionScopeKey();
         _options = options;
         _commandTimeoutSeconds = options.CommandTimeoutSeconds;
         // W3（两轴清单轮 2026-10-14）：弹性执行器改惰性（见 _resilience 字段 doc）——
@@ -592,7 +579,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     {
         using SessionOperationState.SessionOperationLease operation = _operationState.EnterConfigGate();
         _ignoreFilters = true;
-        _tenantScopeEntry = null;  // T6：作用域判别式含 _ignoreFilters，变更即失效单条目缓存
         _rentDirtyMask |= DirtyIgnoreFilters;
         return this;
     }
@@ -669,46 +655,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         //（强类型驱动拒绝，或隐式转换后过滤值不等价）。理由与代价见 ReleaseReusableQuerySlot。
         ReleaseReusableQuerySlot();
         _tenantId = tenantId;
-        _tenantScopeEntry = null;  // T6：作用域判别式含 _tenantId，切换即失效单条目缓存
         _rentDirtyMask |= DirtyTenant;
         return this;
     }
 
-    /// <summary>T6：每会话租户过滤作用域的单条目缓存——命中同实体类型时零拼接
-    /// （消租户命名空间拼接的每查询成本）。
-    /// <para><b>为什么是类不是值元组</b>：(Type, Scope) 两字段的写法在并行读下有撕裂读风险
-    /// （读到旧的 Type 配新的 Scope 即跨租户串数据）；单引用字段的赋值是原子的，
-    /// 条目不可变，撕裂不可能。</para>
-    /// <para><b>失效</b>：<see cref="IgnoreFilters"/> / <see cref="WithTenant"/> 显式清空——
-    /// 两者是判别式（_ignoreFilters / _tenantId）的唯一变更点，且都受操作门禁保护（ITM-568）。</para></summary>
-    private TenantScopeEntry? _tenantScopeEntry;
-
-    private sealed class TenantScopeEntry(Type type, object tenantId)
-    {
-        public Type Type { get; } = type;
-        /// <summary>ITM-866（r23）：判别式含租户值——并发 WithTenant 清缓存与 From&lt;T&gt;
-        /// 写回交错时条目可能短暂 stale（Type 相同但租户已变），按 TenantId 值相等判定
-        /// 避免 stale 命中。
-        /// N6（2026-10-04 step23 全量复读）：存<b>装箱原值</b>而非 ToString 形态——T6 消掉了
-        /// Scope 拼接，但命中比较路径对非 string 租户（int/long/Guid 装箱值）仍每查询
-        /// <c>ToString()</c> 一次（~30B），T6"命中零拼接"的承诺此前只对 string 租户成立。
-        /// 装箱值类型的 <c>Equals(object)</c> 是解箱值比较，零分配；比较语义见
-        /// <see cref="DataSession{TProvider}.TenantValueEquals"/>。</summary>
-        public object TenantId { get; } = tenantId;
-        /// <summary>2026-10-22 终审 P0-1：租户值长度前缀化——原 <c>__t:{tenantId}</c> 与
-        /// 调用方 key 直接以 ':' 拼接，租户 "a" + key "b:c" 与租户 "a:b" + key "c" 同键
-        /// 跨租户命中。长度前缀使 (tenant,key) 到字符串的映射成为单射。</summary>
-        public string Scope { get; } = CreateScope(tenantId);
-
-        private static string CreateScope(object tenantId)
-        {
-            // L-2（2026-12-05）：类型名入键——int 1 与 string "1" 的 ToString 相同，
-            // 同进程内两个租户会共享缓存命名空间（跨租户命中）。类型名使映射回到单射。
-            string typeName = tenantId.GetType().FullName ?? tenantId.GetType().Name;
-            string value = tenantId.ToString() ?? string.Empty;
-            return $"__t:{typeName.Length}:{typeName}:{value.Length}:{value}";
-        }
-    }
     internal object? _tenantId;
 
     // ─── 弹性配置链式 API ────────────────────────────────
@@ -726,8 +676,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
     /// <summary>设置会话默认命令超时，并以**合并后的当前配置**重建弹性执行器。
     /// <para><b>变异语义</b>：就地修改本会话并返回 <c>this</c>（所有操作共享同一实例）；与 <see cref="DbOptions.WithPool"/>（record <c>with</c>，返回新对象）不同——不要依赖链式返回值拿到副本。</para>
-    /// <para>"重建"意味着：此前经 <see cref="WithRetry"/>/<see cref="WithCircuitBreaker"/>
-    /// 做过的会话级配置**保留**（三者都落到同一份 <c>_options</c>，叠加而非互相清空）；
+    /// <para>"重建"意味着：此前经 <see cref="WithRetry"/>
+    /// 做过的会话级配置**保留**（两者都落到同一份 <c>_options</c>，叠加而非互相清空）；
     /// 已通过 <c>From&lt;T&gt;()</c> 创建的 builder 因快照语义不受影响（继续用旧执行器）。</para>
     /// <para><b>ITM-908 口径不对称登记</b>：本入口拒绝 Zero/负值，而
     /// <see cref="DbOptions.CommandTimeout"/> 的 Zero 语义是"无限等待"（ITM-619）——
@@ -757,20 +707,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return this;
     }
 
-    /// <summary>启用熔断器——连续最终失败达到阈值后快速失败，并重置当前弹性策略状态。
-    /// <para><b>变异语义</b>：就地修改本会话并返回 <c>this</c>（所有操作共享同一实例）；与 <see cref="DbOptions.WithPool"/>（record <c>with</c>，返回新对象）不同——不要依赖链式返回值拿到副本。</para>
-    /// <para><b>作用域（v5.4 起）</b>: 与 <see cref="WithRetry"/> 同口径——覆盖连接建立与
-    /// 只读查询内置管线；写入路径与事务内查询不计入熔断也不受开闸影响（直连语义）。</para>
-    /// <para>ITM-582: <paramref name="failureThreshold"/> = 0 表示<b>禁用熔断</b>（非"零容忍
-    /// 立即熔断"）——与 DbOptions.CircuitBreakerThreshold 默认值语义一致。</para></summary>
-    public DataSession<TProvider> WithCircuitBreaker(int failureThreshold, TimeSpan resetAfter)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(failureThreshold);
-        ArgumentOutOfRangeException.ThrowIfNegative(resetAfter.Ticks, nameof(resetAfter));
-        UpdateResilience(_options with { CircuitBreakerThreshold = failureThreshold, CircuitBreakerResetAfter = resetAfter });
-        return this;
-    }
-
     /// <summary>W3：弹性执行器的惰性取用器——首个触点创建（CAS 良性竞态：并发首触只多建
     /// 一个实例，败者被 GC；单活动操作契约下实际不触发，同 _querySlot/_readConnProvider 先例）。
     /// 全部弹性读点经此取器，插入/批量/事务短路路径不再触发创建。</summary>
@@ -781,26 +717,21 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             ResilienceExecutor? executor = Volatile.Read(ref _resilience);
             if (executor is not null)
                 return executor;
-            var created = new ResilienceExecutor(_options, ProviderDelegates.IsTransient, typeof(TProvider));
+            var created = new ResilienceExecutor(_options, ProviderDelegates.IsTransient);
             return Interlocked.CompareExchange(ref _resilience, created, null) ?? created;
         }
     }
 
-    /// <summary>S3：会话是否配置了任何弹性语义。全零（MaxRetries=0 且熔断禁用且无总预算）
+    /// <summary>S3：会话是否配置了任何弹性语义。全零（MaxRetries=0 且无总预算）
     /// 时读路径完全不经执行器，连惰性创建都不发生。</summary>
     internal bool ResilienceConfigured
         => _options.MaxRetries > 0
-            || _options.CircuitBreakerThreshold > 0
             || _options.OverallDeadline > TimeSpan.Zero;
 
-    /// <summary>S3：首次尝试直接执行的可用条件——熔断器闭合（执行器未创建，或已创建但
-    /// 当前未开闸；B05 修正原「尚无执行器」判定——执行器一旦创建即永久失去直通，首次瞬时
-    /// 失败后读路径再也回不到零开销直路）、非进程级熔断（进程级必须先查共享开闸状态）、
-    /// 且未设总预算（总预算由执行器统一执法）。满足时成功路径零超时 CTS、零重试委托。</summary>
+    /// <summary>S3：首次尝试直接执行的可用条件——未设总预算（总预算由执行器统一执法）。
+    /// 满足时成功路径零超时 CTS、零重试委托。</summary>
     internal bool DirectFirstReadAllowed
-        => _options.CircuitBreakerScope != CircuitBreakerScope.Process
-            && _options.OverallDeadline <= TimeSpan.Zero
-            && (_resilience is null || _resilience.CircuitClosed);
+        => _options.OverallDeadline <= TimeSpan.Zero;
 
     ResilienceExecutor IQuerySessionResilience.GetResilienceExecutor() => Resilience;
     bool IQuerySessionResilience.SessionResilienceConfigured => ResilienceConfigured;
@@ -834,15 +765,12 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return _conn;
     }
 
-    /// <summary>使用会话级弹性策略执行操作（自动重试+熔断）。
+    /// <summary>使用会话级弹性策略执行操作（自动重试+超时）。
     /// <para><b>并发契约（OPS-001，2026-09-23）</b>：本入口<b>不占操作门禁</b>——它是给调用方
     /// 自带编排（并行扇出、自定义批处理）的逃生门，可被多线程并发调用，因此：(1) 不要与会话的
     /// 其他操作（<c>From&lt;T&gt;()</c> 管线、Bulk 家族、事务 API）交错使用，那些路径受单活动操作
-    /// 门禁保护，混合使用会让门禁失去意义；(2) 会话级配置变更（<c>WithRetry</c>/<c>WithTimeout</c>/
-    /// <c>WithCircuitBreaker</c>）与飞行中的本入口调用互斥由调用方负责；(3) 熔断器与执行器的
-    /// 状态访问已按并发加固（无锁快路径 + 锁内计数），但<b>熔断作用域为会话级</b>时并发调用的
-    /// 失败计数共享同一实例，若需跨会话共享请设 <see cref="DbOptions.CircuitBreakerScope"/> 为
-    /// <see cref="CircuitBreakerScope.Process"/>。</para></summary>
+    /// 门禁保护，混合使用会让门禁失去意义；(2) 会话级配置变更（<c>WithRetry</c>/<c>WithTimeout</c>）
+    /// 与飞行中的本入口调用互斥由调用方负责。</para></summary>
     public async ValueTask<T> ExecuteWithResilience<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct = default)
         => await Resilience.ExecuteAsync(operation, ct).ConfigureAwait(false);
 
@@ -870,7 +798,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         // P3-9：先构造后发布——ResilienceExecutor 构造期的 RetryBackoff 上界守卫失败时，
         // 旧实现已写入 _options/_commandTimeoutSeconds，留下"新超时+旧执行器"的部分提交。
         // L1（2026-12-03）：复用静态缓存委托 ProviderDelegates.IsTransient，避免每次配置变更分配新委托
-        var executor = new ResilienceExecutor(options, ProviderDelegates.IsTransient, typeof(TProvider));
+        var executor = new ResilienceExecutor(options, ProviderDelegates.IsTransient);
         Volatile.Write(ref _options, options);
         _commandTimeoutSeconds = options.CommandTimeoutSeconds;
         Volatile.Write(ref _resilience, executor);
@@ -1001,7 +929,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
             InvalidateReusableCommands();
             _conn = created;
             _ownsConnection = true;
-            RefreshConnectionScopeKey();
         }
         if (ownedOld)
             await DisposeConnectionSafelyAsync(old).ConfigureAwait(false);
@@ -1102,7 +1029,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         {
             if ((dirty & DirtyIgnoreFilters) != 0) _ignoreFilters = false;
             if ((dirty & DirtyTenant) != 0) _tenantId = null;
-            if ((dirty & (DirtyIgnoreFilters | DirtyTenant)) != 0) _tenantScopeEntry = null;
             if ((dirty & DirtyIsolation) != 0) _isolationLevel = System.Data.IsolationLevel.ReadCommitted;
             if ((dirty & DirtyOptions) != 0)
             {
@@ -1822,7 +1748,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                 }
                 InvalidateReusableCommands();
                 _conn = created;
-                RefreshConnectionScopeKey();
                 // C7：新建的物理连接由本会话接管所有权，DisposeAsync 必须释放它（不泄漏）
                 _ownsConnection = true;
                 Volatile.Write(ref _connectionPoisoned, 0);
@@ -1917,7 +1842,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
                         InvalidateReusableCommands();
                         _conn = created;
                         _ownsConnection = true;
-                        RefreshConnectionScopeKey();
                         Volatile.Write(ref _connectionPoisoned, 0);
                         committed = true;
                     }
@@ -2391,7 +2315,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
     }
 
-    /// <summary>只读查询的弹性执行入口——WithRetry/WithCircuitBreaker 在内置管线的接入点
+    /// <summary>只读查询的弹性执行入口——WithRetry 在内置管线的接入点
     /// （v5.4 行为变更，评审 P1-a：此前弹性配置对内置管线无效）。
     /// <para><b>接入条件</b>: 命令不带事务且策略非直通。事务内重试会以次生异常掩盖根因
     /// （如 PG aborted transaction），且跨重试的一致性快照语义不成立——事务内读取保持直连。</para>
@@ -2416,7 +2340,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         DbCommand command, DbTransaction? activeTransaction, CommandKind kind, CancellationToken ct)
     {
         // A01（2026-12-04，P2-01，§7.3 裁决）：写路径成功路径不租 CTS——原实现（W3 前置判定后
-        // 非直通配置仍走执行器）每写操作租一次 CTS 并包一层状态机。写命令不重试、不触熔断；
+        // 非直通配置仍走执行器）每写操作租一次 CTS 并包一层状态机。写命令不重试；
         // 驱动的 CommandTimeout 已提供超时保证，<paramref name="ct"/> 仍透传给驱动（取消能力保留）。
         // 代价是失去"驱动超时前由 PalORM 主动中断"，需整体截止线时用 ExecuteWithResilience。
         // 超时归一是异常路径行为：D4 解包 + 驱动超时内层 + MySQL 耗时判定统一在 catch。

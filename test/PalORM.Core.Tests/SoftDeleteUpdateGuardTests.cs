@@ -173,7 +173,6 @@ internal sealed class SoftDeleteUpdateGuardTests
         {
             ConnectionString = "Data Source=:memory:",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
             IgnoreSoftDeleteOnUpdate = ignoreSoftDeleteOnUpdate,
         });
 }

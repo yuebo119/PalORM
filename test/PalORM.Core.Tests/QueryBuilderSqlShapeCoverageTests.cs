@@ -37,7 +37,6 @@ internal sealed class QueryBuilderSqlShapeCoverageTests
                 {
                     ConnectionString = "shape-cov",
                     MaxRetries = 0,
-                    CircuitBreakerThreshold = 0,
                 }),
                 TimeSpan.FromSeconds(30)),
             "qb_shape_rows",
@@ -117,23 +116,6 @@ internal sealed class QueryBuilderSqlShapeCoverageTests
         await Assert.That(sqlite).Contains("LIMIT -1 OFFSET @p0");
         await Assert.That(pg).Contains("OFFSET @p0");
         await Assert.That(literal).Contains("LIMIT 7");
-    }
-
-    /// <summary>缓存作用域指纹：空连接串退化为仅方言维度（非 0）；同一连接串跨方言不同。</summary>
-    [Test]
-    public async Task ComputeCacheScopeKey_EmptyAndNonEmpty_BehaveAsDocumented()
-    {
-        using var empty = new SqliteConnection();
-        using var nonEmpty = new SqliteConnection("Data Source=scope.db");
-
-        ulong emptyKey = QueryBuilder<QbShapeRow>.ComputeCacheScopeKey(empty, SqlDialect.Sqlite);
-        ulong nonEmptyKey = QueryBuilder<QbShapeRow>.ComputeCacheScopeKey(nonEmpty, SqlDialect.Sqlite);
-        ulong nonEmptyPgKey = QueryBuilder<QbShapeRow>.ComputeCacheScopeKey(nonEmpty, SqlDialect.PostgreSql);
-
-        await Assert.That(emptyKey).IsNotEqualTo(0UL);
-        await Assert.That(nonEmptyKey).IsNotEqualTo(0UL);
-        await Assert.That(emptyKey).IsNotEqualTo(nonEmptyKey);
-        await Assert.That(nonEmptyKey).IsNotEqualTo(nonEmptyPgKey);
     }
 
     /// <summary>事务归属校验：绑定不属于 builder 主连接的事务抛 ArgumentException。</summary>

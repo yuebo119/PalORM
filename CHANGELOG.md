@@ -3,6 +3,27 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [7.8.0] - 2026-12-17
+
+移除熔断与查询结果缓存（破坏性 API 移除，MINOR→MAJOR 例外登记），新增迁移工具链与事务结果双分支。
+
+### 破坏性/行为变更
+
+- **移除熔断**：删除 `DbOptions.CircuitBreakerThreshold` / `CircuitBreakerResetAfter` / `CircuitBreakerScope`、`DataSession.WithCircuitBreaker`、`CircuitBreakerOpenException`、`PALORM_CIRCUIT_BREAKER_THRESHOLD` 环境变量与三个预设的熔断赋值；`ResilienceExecutor` 保留重试/退避/超时/总预算与瞬时判定，不再有快速失败异常。迁移：删除上述配置与调用；需要熔断时在应用层使用 Polly。ADR-AA。
+- **移除查询结果缓存**：删除 `DbOptions.QueryCache`、`IQueryCache`、`BoundedQueryCache`、`QueryBuilder<T>.WithCache`、`DataSession.EvictQueryCache` 与 4 个 `palorm.cache.*` 指标（requests/evictions/entries/estimated_size）。迁移：在应用层使用 `IMemoryCache` / Redis，由业务掌握写后失效。ADR-AA。
+- **SemVer 例外**：上述 API 移除按 SemVer 属 MAJOR；7.8.0 按 MINOR 发布，在 `bench/baselines/semver-exceptions.json` 登记例外（先例 7.2.0、7.7.0）；`src/PalORM.Core/CompatibilitySuppressions.xml` 为 Package Validation 抑制记录（发版后删除并推进基线）。详见 [升级指南](docs/升级指南.md) 7.8.0 节与 [ADR-AA](docs/adr/ADR-AA-移除熔断与查询结果缓存.md)。
+
+### 新功能
+
+- **迁移工具链（M1）**：`MigrationRunner` 基于 `[SqlFile("Migrations/…")]` 编译期嵌入脚本（`0001_init.sql` / `0001_init.down.sql`）与 `__PalORM_Migrations` 版本表提供可逆版本执行（up 升序、down 倒序、全程迁移锁、checksum 编译期固化并运行期比对）；`SchemaScriptGenerator` 产出加列/加索引/加唯一约束三类 ALTER 文本（只产出不执行）；检测到版本表时 `MigrateAsync` 抛明确异常（两套机制不混用）。
+- **事务结果双分支（M2）**：`WithTransactionResult<T>` 返回 `TransactionResult<T>`（`Value` / `Outcome` / `Error`），`TransactionOutcome` 四态 `Committed` / `CallbackFailed` / `CommitFailed` / `RolledBack`，在调用点区分回调失败、提交失败与回滚失败；既有 `WithTransaction` 与 `WithTransactionRetry` 行为不变。
+
+### 变更要点
+
+- **保留内部缓存**：`SqlShapeCache`、`ParameterNameCache`、`CapabilityProbeCache`、`DataSessionCache`、`EntityInfoCache` 是内部性能机制，不随查询结果缓存移除。
+- **弹性回归锁定**：瞬时错误按 `MaxRetries + 1` 次执行、非瞬时错误直接抛出、`Production()` 预设不再含熔断字段。
+- **文档与门禁**：公共 API 基线与分片重录、`internal-contract-types.txt` 与 `PublicApiConventionTests` 同步、`doc-consistency-check` 全绿；诊断条数不变（57）。
+
 ## [7.7.0] - 2026-12-14
 
 JOIN 过滤修复堵跨租户读，连接与弹性多项行为变更，生成器契约升 4。

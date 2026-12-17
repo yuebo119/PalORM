@@ -65,11 +65,6 @@ internal interface IQuerySessionResilience
     /// <summary>执行前按方言归一已绑定参数（C4，2026-12-03：封堵复用命令绕过 CreateParameter 归一）。</summary>
     void NormalizeCommandParameters(DbCommand command);
 
-    /// <summary>Q11（2026-12-12 全量重读审计缺陷 Q12）：缓存作用域键（连接串指纹异或方言）——
-    /// 会话建立/重建连接时计算一次；builder 构造直接读现值，不再每次 From&lt;T&gt;() 对连接串
-    /// 做 FNV-1a。</summary>
-    ulong ConnectionScopeKey { get; }
-
     /// <summary>取执行用主连接：已判死则<b>先重建再返回会话当前的连接</b>。
     /// <para><b>为什么不能直接用 builder 快照</b>：<see cref="QueryBuilder{T}"/> 在
     /// <c>From&lt;T&gt;()</c> 时缓存连接快照，判死重建会整体替换会话的 <c>_conn</c>——
@@ -170,7 +165,7 @@ public struct QueryBuilder<T> where T : class, new()
     internal readonly IReadOnlyList<string> _columnNames;
     internal readonly SessionOperationState _operationState;
     /// <summary>会话弹性策略快照（From&lt;T&gt;() 时捕获，与 _commandTimeout 同口径）——
-    /// 只读执行管线据此决定是否经重试/熔断。<b>S3b</b>：可为 null（From&lt;T&gt; 不再提前
+    /// 只读执行管线据此决定是否经重试。<b>S3b</b>：可为 null（From&lt;T&gt; 不再提前
     /// 物化执行器），执行时经 <see cref="GetResilience"/> 懒取会话实例。</summary>
     internal readonly ResilienceExecutor? _resilience;
     /// <summary>S3b：创建本 builder 的会话引用（仅供执行期懒取弹性执行器；测试手工构造的
@@ -184,7 +179,6 @@ public struct QueryBuilder<T> where T : class, new()
     internal readonly int _resilienceGeneration;
     internal readonly DbOptions? _optionsSnapshot;
     internal readonly Func<Exception, bool>? _isTransient;
-    internal readonly Type? _providerType;
     internal TimeSpan _commandTimeout;
     // T5b：持久化链表（cons list）替代 List——AddClause 每次只分配一个节点、零复制。
     // 链节点不可变，显式复制出的 struct 副本（var fork = root;）各自换头互不影响；
@@ -205,15 +199,6 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>Take 是否内联为 SQL 字面量而非 @pN 占位——仅 First/Single 族设置
     ///（它们的 take 由 API 固定为 1/2 且不带 Skip），见 <see cref="LiteralTakeValue"/>。</summary>
     internal bool _takeLiteral;
-    internal string? _cacheKey;
-    internal TimeSpan? _cacheTtl;
-    /// <summary>缓存租户作用域（ADR-L 结构性隔离，From&lt;T&gt;() 时与租户过滤注入同点冻结）：
-    /// 租户过滤会话 = <c>__t:{tenantIdLength}:{tenantId}</c>（长度前缀防止租户值含 ':' 时与
-    /// userKey 拼出同键）；IgnoreFilters（无论是否有租户）/ 租户会话的非 TenantAware 实体
-    ///（全量数据）= <c>__all__</c>；未 IgnoreFilters 且无租户的会话 = null（key 原样）。
-    /// 执行管线据此组装实际缓存 key，跨租户/跨过滤模式命中结构性不可能——与 DefaultFilter
-    /// 子句同时点冻结保证 key 作用域与查询过滤永不漂移。</summary>
-    internal string? _cacheTenantScope;
     internal string? _cteName;
     /// <summary>M11（2026-12-03）：多 CTE 链式调用时记录全部曾定义的 CTE 名称，使中间 CTE 别名也能被重限定。</summary>
     internal List<string>? _previousCteNames;
@@ -250,11 +235,6 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>J02：至少一个被连接实体注入了租户过滤。主实体无租户过滤时参数由此字段产生
     ///（Join 租户参数不占 @pN 编号，参数名固定）。</summary>
     internal bool _joinTenantFilter;
-    internal readonly IQueryCache _queryCache;
-    /// <summary>F02（2026-12-04，P0-02）：结果缓存的作用域键 = 连接串指纹异或方言。
-    /// 未注入 QueryCache 时用于解析进程级默认缓存的分桶；默认单实例缓存多库部署下
-    /// 会让不同库的同名表 + 同 key 查询互相命中（串库数据）。</summary>
-    internal readonly ulong _cacheScopeKey;
     /// <summary>A9（2026-10-01）：读查询命令复用槽（会话所有，builder 仅持引用）——
     /// 惰性晋升复用同 SQL 文本的命令，见 TryAcquireReusableCommand。</summary>
     internal readonly ReusableQuerySlot? _querySlot;
@@ -278,12 +258,6 @@ public struct QueryBuilder<T> where T : class, new()
         _readConnProvider = ctx.ReadConnProvider;
         _readConnInvalidator = ctx.ReadConnInvalidator;
         _readConnReturner = ctx.ReadConnReturner;
-        // Q11：有会话时读会话缓存的连接串指纹；无会话（builder 直连）回退现算。
-        IQuerySessionResilience? scopeSession = ctx.Services.Session as IQuerySessionResilience;
-        ulong cacheScopeKey = scopeSession?.ConnectionScopeKey
-            ?? ComputeCacheScopeKey(ctx.Connection, ctx.Services.Dialect);
-        _cacheScopeKey = cacheScopeKey;
-        _queryCache = ctx.QueryCache ?? ScopedQueryCache.ResolveDefaultBucket(cacheScopeKey);
         _dialect = ctx.Services.Dialect;
         _isolationLevel = ctx.Services.IsolationLevel;
         _quoteIdentifier = ctx.Services.QuoteIdentifier;
@@ -300,7 +274,6 @@ public struct QueryBuilder<T> where T : class, new()
         _resilienceGeneration = ctx.Services.ResilienceGeneration;
         _optionsSnapshot = ctx.Services.OptionsSnapshot;
         _isTransient = ctx.Services.IsTransient;
-        _providerType = ctx.Services.ProviderType;
         _commandTimeout = ctx.Services.CommandTimeout;
         // v5.6：初始容量 0——AddClause 的写时复制按 Count+4 预留（见 AddClause 注释），
         // 首次写入即拿到足够余量，故预先分配的空数组只会成为首个子句时被丢弃的垃圾
@@ -311,8 +284,6 @@ public struct QueryBuilder<T> where T : class, new()
         _selectColumns = null;
         _take = null;
         _skip = null;
-        _cacheKey = null;
-        _cacheTtl = null;
         _cteName = null;
         _previousCteNames = null;
         _prepared = false;
@@ -348,19 +319,17 @@ public struct QueryBuilder<T> where T : class, new()
             Session: _session,
             Generation: _resilienceGeneration,
             OptionsSnapshot: _optionsSnapshot,
-            IsTransient: _isTransient,
-            ProviderType: _providerType).Resolve();
+            IsTransient: _isTransient).Resolve();
 
     /// <summary>会话是否配置了任何弹性语义。优先用创建时的 options 快照（保留 From 之后的
     /// With* 不影响既有 builder 的原快照语义）；测试手工构造的 builder 走自带执行器。</summary>
     internal bool SessionResilienceConfigured
         => _optionsSnapshot is { } options
             ? options.MaxRetries > 0
-                || options.CircuitBreakerThreshold > 0
                 || options.OverallDeadline > TimeSpan.Zero
             : _session?.SessionResilienceConfigured ?? true;
 
-    /// <summary>首发直接执行是否可用（会话级熔断且尚未物化执行器）。</summary>
+    /// <summary>首发直接执行是否可用（未设总预算时允许首发直路）。</summary>
     internal bool SessionDirectFirstAllowed => _session?.SessionDirectFirstAllowed ?? false;
 
     /// <summary>S4：把弹性相关字段一次投影为只读上下文，执行管线不再持有 builder。</summary>
@@ -372,8 +341,7 @@ public struct QueryBuilder<T> where T : class, new()
             _session,
             _resilienceGeneration,
             _optionsSnapshot,
-            _isTransient,
-            _providerType);
+            _isTransient);
 
     /// <summary>链式追加条件表达式。条件本体直接传入，不需要写 <c>AND</c>/<c>OR</c> 前缀：
     /// 链式调用自动在相邻条件间补 AND，OR 组合用 <see cref="OrWhere"/>（带前缀会抛 ArgumentException）。
@@ -1082,32 +1050,6 @@ public struct QueryBuilder<T> where T : class, new()
         return this;
     }
 
-    /// <summary>结果缓存。<b>key 必须唯一标识本次查询的全部参数值</b>——框架的键包含连接指纹、
-    /// SQL 形状、租户作用域与调用方字符串，但<b>不含参数值</b>；同一 key 用于不同参数值时
-    /// 第二次调用直接返回第一次的结果（false hit，静默数据错误）。把区分参数的值编入 key
-    ///（如 <c>$"order:{orderId}"</c>），或改用不含参数的查询。
-    /// <para><b>浅拷贝契约</b>：命中返回新 List，但元素为共享实体实例——
-    /// 命中实体应视为只读；需要修改时先自行深拷贝，否则会污染缓存与其他调用方（ITM-308）。</para>
-    /// <para><b>多租户结构性隔离（ADR-L）</b>：多租户会话（<see cref="DataSession{TProvider}.WithTenant"/>）
-    /// 下实际缓存 key 由框架自动前缀化——租户过滤查询用 <c>__t:{tenantIdLength}:{tenantId}:</c> 前缀，
-    /// <c>IgnoreFilters()</c> 的全量查询（无论会话是否有租户）用 <c>__all__:</c> 独立命名空间，
-    /// 跨租户/跨过滤模式命中结构性不可能；
-    /// 调用方仍按传入的 <paramref name="cacheKey"/> 推理缓存（前缀是框架内部命名空间，缓存
-    /// 诊断工具中可见）。单租户会话 key 原样。进程级默认实例（未注入
-    /// <c>DbOptions.QueryCache</c>）仍为全局共享——需要按租户控制容量/TTL 时，为每租户注入
-    /// 独立缓存实例（推荐路径，容量语义按租户独立）。</para></summary>
-    /// <exception cref="ArgumentException"><paramref name="cacheKey"/> 为 null 或空白。</exception>
-    [MustUseReturnValue]
-    public QueryBuilder<T> WithCache(string cacheKey, TimeSpan? ttl = null)
-    {
-        // P1-4（2026-12-06）：空 key 会让所有未命名查询共用一个缓存桶（false hit 的极端形态），
-        // 与 WithMetrics(name) 的校验口径对齐。
-        ArgumentException.ThrowIfNullOrWhiteSpace(cacheKey);
-        _cacheKey = cacheKey;
-        _cacheTtl = ttl;
-        return this;
-    }
-
     /// <summary>在参数绑定完成后调用 Provider 的 <see cref="DbCommand.PrepareAsync(CancellationToken)"/>。</summary>
     [MustUseReturnValue]
     public QueryBuilder<T> AsPrepared()
@@ -1308,21 +1250,17 @@ public struct QueryBuilder<T> where T : class, new()
                 ResilienceGeneration: _resilienceGeneration,
                 OptionsSnapshot: _optionsSnapshot,
                 IsTransient: _isTransient,
-                ProviderType: _providerType,
                 MarkConnectionStateUnknown: _markStateUnknown,
                 SyncRowRead: _syncRowRead,  // S3b：克隆透传会话引用与配置快照
                 SyncIo: _syncIo,
                 CopyParameter: _copyParameter),
-            _tableName, _columnNames, _readConnProvider, _queryCache, _validateColumnOrder,
+            _tableName, _columnNames, _readConnProvider, _validateColumnOrder,
             _readConnInvalidator, _readConnReturner, _querySlot))
         {
             _selectColumns = _selectColumns,
             _take = _take,
             _skip = _skip,
             _takeLiteral = _takeLiteral,   // 克隆漏传会让字面量形态静默退回参数化
-            _cacheKey = _cacheKey,
-            _cacheTenantScope = _cacheTenantScope,  // ADR-L：克隆体执行路径消费同一作用域
-            _cacheTtl = _cacheTtl,
             _cteName = _cteName,
             _previousCteNames = _previousCteNames is null ? null : [.. _previousCteNames],
             _prepared = _prepared,
@@ -1661,7 +1599,7 @@ public struct QueryBuilder<T> where T : class, new()
         }
         if (HasIgnoredExecutionModifiers)
             throw new NotSupportedException(
-                "Builder aggregate terminals do not support Take/Skip/Select/SplitJoinQuery/WithCache modifiers; "
+                "Builder aggregate terminals do not support Take/Skip/Select/SplitJoinQuery modifiers; "
                 + "they would be silently ignored.");
     }
 
@@ -1690,10 +1628,10 @@ public struct QueryBuilder<T> where T : class, new()
                 "UPDATE does not support Take/Skip; the LIMIT would be silently dropped and widen the affected rows. " +
                 "Use Where() to bound the update, or BulkUpdateAsync for row-by-row.");
         // DIG-E4（2026-11-24）：与 DELETE 的 HasIgnoredExecutionModifiers 同口径——Select/
-        // WithCache/AsSplitQuery 在 UPDATE 路径同样静默丢弃，此前只拒 Take/Skip。
-        if (_selectColumns is not null || _cacheKey is not null || _splitQuery)
+        // AsSplitQuery 在 UPDATE 路径同样静默丢弃，此前只拒 Take/Skip。
+        if (_selectColumns is not null || _splitQuery)
             throw new NotSupportedException(
-                "UPDATE does not support Select/WithCache/SplitJoinQuery; they would be silently dropped. " +
+                "UPDATE does not support Select/SplitJoinQuery; they would be silently dropped. " +
                 "Use ExecuteUpdateAsync with the full entity mapping, or remove the modifier.");
         var sb = new ValueStringBuilder(stackalloc char[256]);
         try
@@ -1741,7 +1679,7 @@ public struct QueryBuilder<T> where T : class, new()
                 "Remove them, or express the filter via Where.");
         if (HasIgnoredExecutionModifiers)
             throw new NotSupportedException(
-                "DELETE does not support Take/Skip/Select/WithCache/SplitJoinQuery; they would be silently dropped " +
+                "DELETE does not support Take/Skip/Select/SplitJoinQuery; they would be silently dropped " +
                 "and widen the affected rows. Use Where() to bound the deletion, or BulkDeleteAsync for key lists.");
         // [SoftDelete] 实体与 DataSession.DeleteAsync 同语义：改写成 UPDATE deleted_at。
         // 默认过滤里的 "deleted_at IS NULL" 天然构成幂等条件（重复删除返回 0 行）。
@@ -1810,26 +1748,9 @@ public struct QueryBuilder<T> where T : class, new()
     /// 或直接在测试中反射调用。</summary>
     public string ToSql() => HasClause(QueryClauseKind.Set) ? BuildUpdateSql() : BuildSql();
 
-    /// <summary>F02：连接作用域键——连接串 FNV-1a 指纹异或方言（黄金比例常量分散低位）。
-    /// 指纹不含明文（见 <see cref="ConnectionStringFingerprint"/>）；空连接串退化为
-    /// 仅方言维度（内存库/测试替身），与"同进程同方言同缓存"的既有语义一致。
-    /// <para>F11（2026-12-09）：实现移到非泛型宿主 <see cref="QueryBuilderShared"/>，
-    /// 供会话侧 <c>EvictQueryCache</c> 按同一口径定位连接桶。</para></summary>
-    internal static ulong ComputeCacheScopeKey(DbConnection connection, SqlDialect dialect)
-        => QueryBuilderShared.ComputeCacheScopeKey(connection, dialect);
-
-    /// <summary>SQL 形状哈希——<see cref="BuildSql"/> 的缓存桶选择与
-    /// <see cref="WithCache"/> 结果缓存键的唯一真源（F01，2026-12-04）。
-    /// <para><b>为什么结果缓存键必须含形状</b>：WithCache key 由调用方提供，同一 key
-    /// 用于不同查询串（不同 Where/OrderBy/投影表名）时，原实现按 key 直接命中，
-    /// 返回另一个查询的结果集（P0-01 串数据）。并入形状哈希后，同 key 不同形状结构性不命中；
-    /// 同形状同 key 仍命中（缓存语义不变）。</para>
-    /// <para>哈希只用于分桶/键前缀，碰撞表现为一次<b>误命中旧结果</b>（false hit，返回错误的
-    /// 缓存数据）——概率与 <see cref="SqlShapeCache"/> 一致（同 HashCode 机制），且形状哈希在
-    /// 缓存键中仅作命名空间，不做 SQL 复用核对。原注释把后果描述为"一次缓存 miss"，
-    /// 与实际形态相反：miss 是良性，false hit 是数据错误（P1-4/T18 订正）。真正的常态风险
-    /// 不在哈希碰撞而在调用方把不同参数值复用同一 key——见 <see cref="WithCache"/> 的契约首句。
-    /// 为进一步区分，键前缀同时携带方言与实体类型（均已含在哈希输入内）。</para></summary>
+    /// <summary>SQL 形状哈希——<see cref="BuildSql"/> 的缓存桶选择的唯一真源（F01，2026-12-04）。
+    /// <para>哈希只用于分桶，碰撞表现为一次缓存 miss（良性）——概率与 <see cref="SqlShapeCache"/>
+    /// 一致（同 HashCode 机制），且形状哈希在桶选择中仅作命名空间，不做 SQL 复用核对。</para></summary>
     internal int ComputeShapeHash()
     {
         int literalTake = LiteralTakeValue;
@@ -2244,14 +2165,14 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>ITM-715(r20)：是否存在"非子句形态的执行修饰符"——Take/Skip/Select/
-    /// AsSplitQuery/WithCache 是字段而非子句，<see cref="CountUserSubstantiveClauses"/> 对它们
+    /// AsSplitQuery 是字段而非子句，<see cref="CountUserSubstantiveClauses"/> 对它们
     /// 结构性失明。QueryMultipleAsync 逐字执行提供的 SQL，这些修饰符会被静默忽略；同族守卫
     /// 在 BuildUpdateSql 已单独拒绝 Take/Skip（r8-D1），此处补齐查询入口的一致性。
     /// <para>ITM-757(r21)：Take/Skip 用值判定（与 BuildUpdateSql 的 r8-D1 口径一致）——
     /// Skip(0) 是明确 no-op，存在性判定会误拒合法形态；Take(0) 在入口即抛
     /// （<c>ThrowIfNegativeOrZero</c>），不会以 0 进入本判定。</para></summary>
     internal bool HasIgnoredExecutionModifiers => _take > 0 || _skip > 0
-        || _selectColumns is not null || _splitQuery || _cacheKey is not null;
+        || _selectColumns is not null || _splitQuery;
 
     // v4.1：去 AsReadOnly 包装（省 1 次 ReadOnlyCollection 分配），改用 Array.IndexOf 去 LINQ 迭代器
     private IReadOnlyList<ParameterBinding> GetParametersForKinds(QueryClauseKind[] kinds)
@@ -2676,17 +2597,6 @@ internal static class QueryBuilderShared
     /// Join 的租户过滤注入与批量路径的租户参数共用。固定名不进 @pN 编号空间，
     /// 多处文本引用同一 DbParameter。</summary>
     internal const string TenantFilterParameterName = "@__tenant0";
-    /// <summary>F11（2026-12-09）：连接作用域键——连接串 FNV-1a 指纹异或方言（黄金比例常量
-    /// 分散低位）。指纹不含明文；空连接串退化为仅方言维度（内存库/测试替身）。
-    /// 非泛型宿主：会话侧 EvictQueryCache 与 QueryBuilder 共用同一口径定位连接桶。</summary>
-    internal static ulong ComputeCacheScopeKey(DbConnection connection, SqlDialect dialect)
-    {
-        string? connectionString = connection.ConnectionString;
-        ulong fingerprint = string.IsNullOrEmpty(connectionString)
-            ? 0UL
-            : ConnectionStringFingerprint.Compute(connectionString);
-        return fingerprint ^ ((ulong)((int)dialect + 1) * 0x9E3779B97F4A7C15UL);
-    }
 
     /// <summary>零参数查询的共享空表（R3，2026-10-12）——只读共享；
     /// 不可变约定见 QueryBuilder&lt;T&gt;.GetParametersForKinds。</summary>
@@ -2809,14 +2719,13 @@ internal readonly record struct QueryBuilderServices<T>(
     int ResilienceGeneration = 0,
     DbOptions? OptionsSnapshot = null,
     Func<Exception, bool>? IsTransient = null,
-    Type? ProviderType = null,
     Action<DbConnection>? MarkConnectionStateUnknown = null,
     bool SyncRowRead = false,
     bool SyncIo = false,
     Action<DbParameter, DbParameter>? CopyParameter = null)
     where T : class, new();
 
-/// <summary>QueryBuilder 构造上下文——把 Services + 连接 + 表元数据 + 读路由 + 缓存全部聚合。
+/// <summary>QueryBuilder 构造上下文——把 Services + 连接 + 表元数据 + 读路由全部聚合。
 /// 用 record struct 而非 class：仅用于构造期传参，生命周期不超出 ctor；作为 class 时
 /// 每次 From&lt;T&gt;() 产生一笔堆分配（v5.6 实测与 Services 合计 200B/查询），struct 随
 /// ctor 参数走栈。</summary>
@@ -2826,7 +2735,6 @@ internal readonly record struct QueryBuilderContext<T>(
     string TableName,
     IReadOnlyList<string> ColumnNames,
     Func<CancellationToken, ValueTask<DbConnection>>? ReadConnProvider = null,
-    IQueryCache? QueryCache = null,
     bool ValidateColumnOrder = false,
     Func<ValueTask>? ReadConnInvalidator = null,
     Func<DbConnection, bool, ValueTask>? ReadConnReturner = null,

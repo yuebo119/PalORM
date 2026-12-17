@@ -27,10 +27,9 @@ internal sealed class ReadTimeoutDialectTests
         await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(new DbOptions
         {
             ConnectionString = TestEnvironment.ResolvePostgreSqlConnectionString(),
-            // 直通配置（零重试且熔断禁用）——Q04 的缺口面：默认弹性配置下 ResilienceExecutor
+            // 直通配置（零重试）——Q04 的缺口面：默认弹性配置下 ResilienceExecutor
             // 会顺带解包驱动超时，掩盖读入口自身不归一的缺陷。
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
         await db.ExecuteAsync($"DROP TABLE IF EXISTS q04_timeout_probe");
         await db.ExecuteAsync($"CREATE TABLE q04_timeout_probe (id BIGINT PRIMARY KEY, name TEXT NOT NULL)");

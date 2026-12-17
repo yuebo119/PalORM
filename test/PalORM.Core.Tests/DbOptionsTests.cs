@@ -10,47 +10,40 @@ public sealed class DbOptionsTests
         await Assert.That(opts.CommandTimeout).IsEqualTo(TimeSpan.FromSeconds(30));
         await Assert.That(opts.MaxRetries).IsEqualTo(3);
         await Assert.That(opts.MaxPoolSize).IsEqualTo(100);
-        await Assert.That(opts.CircuitBreakerThreshold).IsEqualTo(5);
-        await Assert.That(opts.CircuitBreakerResetAfter).IsEqualTo(TimeSpan.FromSeconds(30));
-        // S10（2026-12-12 缺陷 11）：裸默认改为 Process——会话级熔断在"一请求一会话"下
-        // 形同虚设；会话级保留为显式选择。
-        await Assert.That(opts.CircuitBreakerScope).IsEqualTo(CircuitBreakerScope.Process);
     }
 
     [Test]
-    public async Task Production_Preset_Scope_IsProcess()
+    public async Task Production_Preset_HighRetriesAndStrictTimeouts()
     {
-        // 锁定 6.4.0 行为变更（RES-002 收口）：短会话形态下 Session 级熔断形同虚设，
-        // 预设必须跨会话累计；漂回 Session 时此测试红（升级指南与 CHANGELOG 同源）
+        // 生产预设的契约（7.8.0 起不再含熔断配置，弹性交由应用层策略）：高重试 + 严格超时 + 池上限。
         var opts = DbOptions.Production("Host=db");
-        await Assert.That(opts.CircuitBreakerScope).IsEqualTo(CircuitBreakerScope.Process);
-        await Assert.That(opts.CircuitBreakerThreshold).IsEqualTo(10);
-        await Assert.That(opts.CircuitBreakerResetAfter).IsEqualTo(TimeSpan.FromSeconds(60));
+        await Assert.That(opts.CommandTimeout).IsEqualTo(TimeSpan.FromSeconds(30));
+        await Assert.That(opts.ConnectionTimeout).IsEqualTo(TimeSpan.FromSeconds(15));
+        await Assert.That(opts.MaxRetries).IsEqualTo(5);
+        await Assert.That(opts.MaxPoolSize).IsEqualTo(100);
     }
 
     [Test]
     public async Task Development_Preset_FailsFastWithLooseTimeouts()
     {
-        // 开发预设的契约：宽松超时 + 单次重试 + 禁用熔断（快速失败而非重试堆积）。
+        // 开发预设的契约：宽松超时 + 单次重试（快速失败而非重试堆积）。
         // 2026-11-03 补：三个预设里只有 Production 有断言，Development/Testing 零覆盖。
         var opts = DbOptions.Development("Host=dev");
         await Assert.That(opts.ConnectionString).IsEqualTo("Host=dev");
         await Assert.That(opts.CommandTimeout).IsEqualTo(TimeSpan.FromSeconds(60));
         await Assert.That(opts.ConnectionTimeout).IsEqualTo(TimeSpan.FromSeconds(30));
         await Assert.That(opts.MaxRetries).IsEqualTo(1);
-        await Assert.That(opts.CircuitBreakerThreshold).IsEqualTo(0);
     }
 
     [Test]
     public async Task Testing_Preset_IsDeterministicAndValidatesColumnOrder()
     {
-        // 测试预设的契约：短超时 + 零重试 + 禁用熔断 + 开启列序校验
+        // 测试预设的契约：短超时 + 零重试 + 开启列序校验
         //（测试确定性优先，瞬时故障应立即暴露而非被重试掩盖）。
         var opts = DbOptions.Testing("Data Source=:memory:");
         await Assert.That(opts.CommandTimeout).IsEqualTo(TimeSpan.FromSeconds(5));
         await Assert.That(opts.ConnectionTimeout).IsEqualTo(TimeSpan.FromSeconds(5));
         await Assert.That(opts.MaxRetries).IsEqualTo(0);
-        await Assert.That(opts.CircuitBreakerThreshold).IsEqualTo(0);
         await Assert.That(opts.ValidateQueryColumnOrder).IsTrue();
     }
 
@@ -69,7 +62,6 @@ public sealed class DbOptionsTests
             Environment.SetEnvironmentVariable("PALORM_COMMAND_TIMEOUT", "7");
             Environment.SetEnvironmentVariable("PALORM_CONNECTION_TIMEOUT", "9");
             Environment.SetEnvironmentVariable("PALORM_MAX_RETRIES", "2");
-            Environment.SetEnvironmentVariable("PALORM_CIRCUIT_BREAKER_THRESHOLD", "11");
             Environment.SetEnvironmentVariable("PALORM_MAX_POOL_SIZE", "13");
 
             DbOptions opts = DbOptions.FromEnvironment(connVar);
@@ -79,7 +71,6 @@ public sealed class DbOptionsTests
             await Assert.That(opts.CommandTimeout).IsEqualTo(TimeSpan.FromSeconds(7));
             await Assert.That(opts.ConnectionTimeout).IsEqualTo(TimeSpan.FromSeconds(9));
             await Assert.That(opts.MaxRetries).IsEqualTo(2);
-            await Assert.That(opts.CircuitBreakerThreshold).IsEqualTo(11);
             await Assert.That(opts.MaxPoolSize).IsEqualTo(13);
         }
         finally
@@ -87,8 +78,7 @@ public sealed class DbOptionsTests
             foreach (string name in (string[])
                 [
                     connVar, "PALORM_READ_CONNECTION", "PALORM_COMMAND_TIMEOUT",
-                    "PALORM_CONNECTION_TIMEOUT", "PALORM_MAX_RETRIES",
-                    "PALORM_CIRCUIT_BREAKER_THRESHOLD", "PALORM_MAX_POOL_SIZE"
+                    "PALORM_CONNECTION_TIMEOUT", "PALORM_MAX_RETRIES", "PALORM_MAX_POOL_SIZE"
                 ])
             {
                 Environment.SetEnvironmentVariable(name, null);
@@ -232,12 +222,6 @@ public sealed class DbOptionsTests
             ConnectionString = "x",
             OverallDeadline = TimeSpan.FromDays(50)
         }).Validate()).Throws<ArgumentOutOfRangeException>();
-
-        await Assert.That(() => (new DbOptions
-        {
-            ConnectionString = "x",
-            CircuitBreakerResetAfter = TimeSpan.FromDays(50)
-        }).Validate()).Throws<ArgumentOutOfRangeException>();
     }
 
     [Test]
@@ -299,9 +283,6 @@ public sealed class DbOptionsTests
             MinPoolSize = 6,
             PoolIdleTimeoutSeconds = 77,
             PoolLifetimeMinutes = 88,
-            CircuitBreakerThreshold = 9,
-            CircuitBreakerResetAfter = TimeSpan.FromSeconds(15),
-            CircuitBreakerScope = CircuitBreakerScope.Process,
             Interceptors = interceptors,
             CommandInterceptors = Array.Empty<ICommandInterceptor>(),
             InterceptInternalCommands = true,
@@ -313,7 +294,6 @@ public sealed class DbOptionsTests
             UseSynchronousRowRead = true,
             PrepareCacheSize = 66,
             PrepareThreshold = 7,
-            QueryCache = null,
             SessionSetupSql = "SET x=1",
             ReadSessionSetupSql = "SET y=2",
             LoggerFactory = null
@@ -326,7 +306,7 @@ public sealed class DbOptionsTests
         await Assert.That(() => (validated with { CommandTimeout = TimeSpan.FromSeconds(-1) }).Validate())
             .Throws<ArgumentOutOfRangeException>();
 
-        // ② with 改一个属性，其余 25 个逐位保留（防 copy ctor 漏复制）
+        // ② with 改一个属性，其余属性逐位保留（防 copy ctor 漏复制）
         var copy = validated with { MaxRetries = 8 };
         await Assert.That(copy.ConnectionString).IsEqualTo("dsn-primary");
         await Assert.That(copy.ReadConnectionString).IsEqualTo("dsn-replica");
@@ -340,9 +320,6 @@ public sealed class DbOptionsTests
         await Assert.That(copy.MinPoolSize).IsEqualTo(6);
         await Assert.That(copy.PoolIdleTimeoutSeconds).IsEqualTo(77);
         await Assert.That(copy.PoolLifetimeMinutes).IsEqualTo(88);
-        await Assert.That(copy.CircuitBreakerThreshold).IsEqualTo(9);
-        await Assert.That(copy.CircuitBreakerResetAfter).IsEqualTo(TimeSpan.FromSeconds(15));
-        await Assert.That(copy.CircuitBreakerScope).IsEqualTo(CircuitBreakerScope.Process);
         await Assert.That(ReferenceEquals(copy.Interceptors, interceptors)).IsTrue();
         await Assert.That(copy.CommandInterceptors).IsNotNull();
         await Assert.That(copy.InterceptInternalCommands).IsTrue();
@@ -354,7 +331,6 @@ public sealed class DbOptionsTests
         await Assert.That(copy.UseSynchronousRowRead).IsTrue();
         await Assert.That(copy.PrepareCacheSize).IsEqualTo(66);
         await Assert.That(copy.PrepareThreshold).IsEqualTo(7);
-        await Assert.That(copy.QueryCache).IsNull();
         await Assert.That(copy.SessionSetupSql).IsEqualTo("SET x=1");
         await Assert.That(copy.ReadSessionSetupSql).IsEqualTo("SET y=2");
         await Assert.That(copy.LoggerFactory).IsNull();

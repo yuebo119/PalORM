@@ -17,7 +17,7 @@ namespace PalORM.Core.Tests;
 /// </summary>
 internal sealed class StatementTypeCoverageTests
 {
-    private const int ExpectedStatementTypeCount = 14;
+    private const int ExpectedStatementTypeCount = 15;
     private const int ExpectedClauseCount = 12;
 
     private sealed record StatementCoordinate(
@@ -41,11 +41,15 @@ internal sealed class StatementTypeCoverageTests
     private static readonly string[] _behaviorEvidenceAllowList =
         ["PG-COPY", "MYSQL-LOAD-DATA", "STORED-PROC", "MULTI-STATEMENT"];
 
-    /// <summary>14 个语句类型（方案 §5.3 手写清单）：CREATE TABLE / CREATE INDEX / DELETE /
+    /// <summary>15 个语句类型（方案 §5.3 手写清单 + M1 ALTER）：CREATE TABLE / CREATE INDEX / DELETE /
     /// INSERT 单行 / INSERT 多值 / UPSERT ON CONFLICT / UPSERT ON DUPLICATE KEY / UPDATE /
-    /// PG COPY / MySQL LOAD DATA / RETURNING / SELECT / 存储过程 / 多语句。</summary>
+    /// PG COPY / MySQL LOAD DATA / RETURNING / SELECT / 存储过程 / 多语句 / ALTER TABLE。</summary>
     private static readonly StatementCoordinate[] _statementTypes =
     [
+        new("ALTER-TABLE", "ALTER TABLE（加列/回滚）", "test/PalORM.Core.Tests/SchemaScriptGeneratorTests.cs",
+            "ADD COLUMN", EvidenceKind.SqlText,
+            "M1-06 差异脚本生成器产出 ALTER TABLE ... ADD COLUMN 的文本断言（只产出不执行）；"
+            + "down 脚本的 ALTER TABLE/DROP INDEX 由 Integration MigrationToolchainTests 锁定"),
         new("CREATE-TABLE", "CREATE TABLE", "test/PalORM.SourceGen.Tests/Snapshots/Migration_global__AllTypesEntity_7f6c8145.g.cs.snap",
             "CREATE TABLE IF NOT EXISTS", EvidenceKind.SqlText,
             "快照逐字比对，SnapshotTests 断言生成物与基线一致；列型/主键/默认值都在快照内"),
@@ -121,7 +125,7 @@ internal sealed class StatementTypeCoverageTests
             "IndexOf(\"FOR UPDATE\"", "Lock 子句位置契约：FOR UPDATE 必须位于 WHERE 之后"),
     ];
 
-    /// <summary>语句动词扫描表（反向守卫）。前八个是已登记族，后六个是"出现即失败"的新族。</summary>
+    /// <summary>语句动词扫描表（反向守卫）。前九个是已登记族（含 M1 的 ALTER），后五个是"出现即失败"的新族。</summary>
     private static readonly string[] _statementVerbs =
     [
         "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "COPY", "LOAD", "CALL",
@@ -129,7 +133,7 @@ internal sealed class StatementTypeCoverageTests
     ];
 
     private static readonly HashSet<string> _registeredVerbs =
-        new(["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "COPY", "LOAD", "CALL"], StringComparer.Ordinal);
+        new(["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "COPY", "LOAD", "CALL", "ALTER"], StringComparer.Ordinal);
 
     /// <summary>扫描器哨兵：这些族必须在产品源码里被认出来，否则"空集也通过"。</summary>
     private static readonly string[] _sentinelVerbs = ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE"];
