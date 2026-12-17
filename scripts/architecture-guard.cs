@@ -138,6 +138,7 @@ partial class Program
     {
         ["DataSession.Commands.cs"] = "统一执行内核（五个内核 + 同步执行原语）——I1 的唯一实现点",
         ["DataSession.Schema.cs"] = "迁移 DDL 与 schema 检查（方案 §4.3 豁免通道：Kind=Ddl，默认不触发用户拦截器）",
+        ["DataSession.Migrations.cs"] = "M1 迁移版本表读取与 schema 差异生成器目录查询（只读信息模式查询：版本表已应用集合/列集/索引名；与 DataSession.Schema.cs 同口径）",
         ["DataSession.Transactions.cs"] = "事务控制语句 BEGIN/COMMIT/ROLLBACK（方案 §4.7 白名单）",
         ["DataSession.cs"] = "会话 setup SQL、连接重建 setup、健康检查探针（Kind=Setup/HealthCheck）",
         ["DataSession_Bulk.cs"] = "引擎能力探测 SQL（本地能力判定，Kind=Setup + isInternal）",

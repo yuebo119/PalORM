@@ -14,7 +14,7 @@
 |---|---|---|---|
 | **用户 API** | 调用方可直接完成业务操作 | `DataSession<T>`、`QueryBuilder<T>`、`DbOptions`、注解 | SemVer 全量约束；XML doc 必须完整（首行说明能力边界） |
 | **Provider 扩展点** | 第三方 Provider 实现方言时需要覆写 | `IDbProvider` 及其 `static virtual` 默认 | 只增不改；默认实现必须可用（漏覆写不等于编译错） |
-| **内部契约** | 生成代码与运行时共享，用户不应调用 | `CrudMetadata`、`RegistryFragment`、`CommandSqlSet` 等 20 类型（名单 `bench/baselines/public-api/internal-contract-types.txt`） | `[EditorBrowsable(Never)]` + doc 首行 `Internal contract: ...`；**加法**（新增可选成员）进 internal 分片、不触发 MINOR；**减法/改形**（删除/改名/改类型/改构造签名/新增 `required`）按 MAJOR 判定，且必须递增 `PalORM_Runtime.ContractApiVersion`（ADR-Y / 不变量 I8） |
+| **内部契约** | 生成代码与运行时共享，用户不应调用 | `CrudMetadata`、`RegistryFragment`、`CommandSqlSet`、`MigrationRegistry` 等 24 类型（名单 `bench/baselines/public-api/internal-contract-types.txt`） | `[EditorBrowsable(Never)]` + doc 首行 `Internal contract: ...`；**加法**（新增可选成员）进 internal 分片、不触发 MINOR；**减法/改形**（删除/改名/改类型/改构造签名/新增 `required`）按 MAJOR 判定，且必须递增 `PalORM_Runtime.ContractApiVersion`（ADR-Y / 不变量 I8） |
 | **非发布 API** | 不随包发布 | `PalORM.Testing`（`IsPackable=false`） | 不纳入快照与 SemVer；变更不通知 |
 
 为什么内部契约不迁 `internal`：SourceGen 生成的注册代码在**用户程序集**编译，必须引用这些类型；`InternalsVisibleTo` 无法对"所有用户程序集"开口子。分层靠标注与快照分片，不靠可见性。

@@ -1,6 +1,6 @@
 namespace PalORM;
 
-/// <summary>时间边界注入点（2026-10-31）：缓存 TTL、熔断冷却、能力探测负窗口共用。
+/// <summary>时间边界注入点（2026-10-31）：能力探测负窗口等时间边界共用。
 /// <para>默认直接读 <see cref="Environment.TickCount64"/>，与改造前逐位一致；测试可经
 /// <see cref="OverrideForTests"/> 注入假时钟，使时间敏感用例在毫秒内完成。
 /// 只在时间边界调用，不在逐行/逐命令热路径上使用。</para>

@@ -89,6 +89,16 @@ internal sealed class PerfResultRegime
     public double HealthThreshold { get; set; } = 0.10;
 }
 
+/// <summary>G2（2026-12-15）：分配读数的采集状态——区分「有效正值 / 确为零 / 未采集」，
+/// 0 字节不再把后两者混为一谈（旧文件缺字段按 0=未采集 兼容）。
+/// <para>正基线变成 0 必须携带 <see cref="ConfirmedZero"/> 才被视为可核实的采集状态。</para></summary>
+internal static class AllocMeasurementStatus
+{
+    public const int Unmeasured = 0;
+    public const int Measured = 1;
+    public const int ConfirmedZero = 2;
+}
+
 /// <summary>一行测量。Ratio 为同方言同批次内相对地板的比值，无地板时留 0。
 /// <para><b>Ratio 的基数（2026-10-02 定案）</b>：中位数，不是均值。均值对计时离群值极其敏感——
 /// 实测终验批 Insert/SQLite/2000 的 ADO 臂中位数 17.1µs、均值 45.6µs（errRatio 0.58），
@@ -108,6 +118,10 @@ internal sealed class PerfResultItem
     /// <summary>平均耗时（µs）——仅供门禁失败描述做方向判读，不参与比值。</summary>
     public double MeanUs { get; set; }
     public long AllocBytes { get; set; }
+
+    /// <summary>G2：分配采集状态（见 <see cref="AllocMeasurementStatus"/>；旧文件缺省 0=未采集）。</summary>
+    public int AllocStatus { get; set; }
+
     public double Ratio { get; set; }
 
     /// <summary>维度 8：每操作往返次数（0 = 本夹具未测）。</summary>

@@ -81,3 +81,6 @@ SetParameterValue
 BulkUpdateBatchAsync
 Include
 ThenInclude
+
+# M1（2026-12-15）：ColumnValueConverter 内部契约成员（生成器发射，不进用户文档表格）
+ToProviderArray

@@ -72,7 +72,6 @@ public sealed class DefaultFilterFormsTests
         {
             ConnectionString = ConnectionString(tag),
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 
     private static string ConnectionString(string tag)

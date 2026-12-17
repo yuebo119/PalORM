@@ -19,7 +19,7 @@ public sealed class PoolResetCompletenessTests
     /// _interceptors 是 readonly List（内容级复位，Clear+回填），字段本身免检。</summary>
     private static readonly HashSet<string> ResetOnReturn =
     [
-        "_ignoreFilters", "_tenantId", "_tenantScopeEntry", "_isolationLevel",
+        "_ignoreFilters", "_tenantId", "_isolationLevel",
         "_options", "_resilience", "_commandTimeoutSeconds",
         "_lastMigrationResult", "_rentDirtyMask", "_reusableCommandPromotions",
         // P2-8（2026-12-06）：两个 Last* 统一语义——都是「本会话最近一次迁移操作的产物」，
@@ -70,9 +70,9 @@ public sealed class PoolResetCompletenessTests
         "_compiledQueries",
         "_pool", "_poolBaseOptions", "_poolBaseInterceptors", "_poolBaseCommandInterceptors", "_poolBaseResilience",
         "ResilienceGeneration",
-        // Q11（2026-12-12）：连接串指纹缓存作用域键——由 _conn 的连接串派生，与 _conn 同生命周期
-        //（判死重建/替换连接时 RefreshConnectionScopeKey 刷新）；连接跨租期保留故一并保留。
-        "_connectionScopeKey",
+        // Q4（2026-12-15）：租期代际——单调递增、每次租出 +1（PrepareForRentAsync），
+        // 刻意不随归还复位（复位会让旧租期 builder 与新租期相等，破坏跨租期判定）。
+        "_rentEpoch",
     ];
 
     /// <summary>SessionOperationState 可变字段的跨租期归属全集（按复位机制分组，全部显式登记）：
@@ -97,7 +97,9 @@ public sealed class PoolResetCompletenessTests
         "_transactionOwner", "_transactionResources", "_transactionCompleting",
         "_readLeasesDrained",
         // 归还复位（ReturnToPoolAsync）
-        "DefersPostCommitActions", "_postCommitBackfills",
+        // T1（2026-12-15）：_transactionScope 由事务流退出/局部作用域退出清零；驻留时点
+        // 事务流与活动操作均被 Park 前置校验拒绝，故不可能带残留进池
+        "_transactionScope",
         // C6/OPT-2 单字原子门禁状态机与预热标志（Park/Unpark/Exit 收口）
         "_packedState", "_prewarmed",
         // 生命周期终态

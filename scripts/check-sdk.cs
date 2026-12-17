@@ -72,8 +72,9 @@ try
         Console.WriteLine("FAIL  check-sdk：无法启动 dotnet");
         return 2;
     }
+    Task<string> stderrDrain = p.StandardError.ReadToEndAsync();
     installedRaw = p.StandardOutput.ReadToEnd();
-    p.StandardError.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
     p.WaitForExit();
 }
 catch (Exception ex)

@@ -19,7 +19,7 @@
 
 </div>
 
-A Roslyn source generator produces the SQL, parameter binding, object mapping, and migration DDL for entity CRUD at compile time — zero reflection, zero IL Emit at runtime. Chainable queries build SQL at runtime from their shape (still parameterized, still reflection-free). PostgreSQL / MySQL / SQLite across three dialects, with enterprise features out of the box: multi-tenancy, optimistic locking, soft delete, auditing, advisory locks, and more.
+A Roslyn source generator produces the SQL, parameter binding, object mapping, and migration DDL for entity CRUD at compile time — zero reflection, zero IL Emit at runtime. Chainable queries build SQL at runtime from their shape (still parameterized, still reflection-free). PostgreSQL / MySQL / SQLite across three dialects, with enterprise features out of the box: multi-tenancy, optimistic locking, soft delete, auditing, advisory locks, versioned migrations, and transaction outcome classification.
 
 > Detailed docs (in Chinese) live under [docs/](docs/) — [API reference](docs/API参考.md), [architecture](docs/架构设计.md), [AOT deployment guide](docs/AOT部署指南.md), [benchmark methodology](docs/性能基准规范.md).
 
@@ -35,16 +35,18 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 - **Compile-time safety net**: 57 Roslyn diagnostics cover missing keys, nullable tenant columns bypassing isolation, zero-value optimistic-lock baselines, loop N+1 queries, and structurally invalid SQL in `[SqlFile]`/`Compile` literals. Missing keys and nullable tenant columns are `Error` and block by default; N+1 and the optimistic-lock baseline are `Warning` (this project turns on `TreatWarningsAsErrors`, so they block here too). All but two (the generator-skip case has no location; the degraded-checks info only points at the file) jump to the declaration site or to the offending `.sql` line (PALORM061/062).
 - **Full-pipeline Native AOT**: Publish verification and native execution pass on SQLite, PostgreSQL, and MySQL, and consumers need no TrimmerRootAssembly.
 - **Floor-level performance**: Single-row CRUD matches hand-written ADO.NET, bulk writes automatically take the fastest per-dialect path (PG Binary COPY, MySQL LOAD DATA, SQLite row-prepared batches and json_each bulk delete), and a session pool is built in for request-per-session web services.
-- **Enterprise cross-cutting**: Multi-tenant column isolation, optimistic locking, soft delete, audit interception, read/write splitting, advisory locks, resilient retry, and circuit breaking work out of the box.
+- **Enterprise cross-cutting**: Multi-tenant column isolation, optimistic locking, soft delete, audit interception, read/write splitting, advisory locks, and resilient retry (retry/backoff/timeout/overall deadline) work out of the box.
 - **SQL assets managed at compile time**: `[SqlFile]` embeds and validates .sql files, `[SqlTemplate]` turns interpolated SQL into constants, and AutoTagging (`PalORMAutoTagging=true` opt-in) injects "file:line member" locating comments automatically.
 - **Operations and observability**: Health checks, a cross-dialect unified exception family, and OpenTelemetry tracing and metrics are built in.
 - **Dialect-specific capabilities**: PostgreSQL gets UNNEST, advisory locks, LISTEN/NOTIFY, a pgvector text-boundary recipe (`VectorText` + `::vector` cast), and JSONB path queries; MySQL gets local_infile degradation and UPDATE JOIN; SQLite gets driver-level AES-256 encryption at rest and automatic PRAGMA tuning.
-- **Schema and seeding**: `MigrateAsync` runs three-dialect DDL in foreign-key topological order and holds a database-level named lock during DDL and drift detection by default (PG advisory lock / MySQL `GET_LOCK`; skipped on SQLite, so concurrent migrations serialize), `SeedAsync` seeds idempotently inside a transaction, and `ValidateSchemaAsync` reports missing columns against entity declarations.
+- **Schema and seeding**: `MigrateAsync` runs three-dialect idempotent DDL in foreign-key topological order and holds a database-level named lock during DDL and drift detection by default (PG advisory lock / MySQL `GET_LOCK`; skipped on SQLite, so concurrent migrations serialize); it refuses to run when the `__PalORM_Migrations` version table is present (use `MigrationRunner` instead); `SeedAsync` seeds idempotently inside a transaction, and `ValidateSchemaAsync` reports missing columns against entity declarations.
+- **Versioned migration toolchain**: `MigrationRunner<TProvider>` reads scripts embedded at compile time via `[SqlFile("Migrations/…")]` (version from the filename, down scripts as `{version}.down.sql`) and maintains the `__PalORM_Migrations` version table (version/name/checksum/applied_at): up applies versions in ascending order, down rolls back in descending order, and both reuse the migration lock. Checksums are fixed at emit time and verified at runtime; tampering or a missing down script is rejected with the version reported. `SchemaScriptGenerator<TProvider>` emits three-dialect DDL text for create table / add column / create index / unique index without executing it. `MigrateAsync` and `MigrationRunner` are mutually exclusive on the same database.
+- **Transaction result outcomes**: `WithTransactionResult<T>` returns `TransactionResult<T>` (`Value`/`Outcome`/`Error`) with `TransactionOutcome` four states `Committed` / `CallbackFailed` / `CommitFailed` / `RolledBack` to distinguish callback, commit, and rollback failures (a rollback failure after either callback or commit failure maps to `RolledBack`, with server state unknown); existing `WithTransaction` semantics are unchanged.
 - **Zero-dependency core**: PalORM.Core has no third-party runtime dependencies; code uses only the BCL, ADO.NET abstractions, and the logging abstraction in the shared framework. Build time adds only SonarAnalyzer (`PrivateAssets=all`, absent from consumer dependencies; SourceLink is built into the .NET 10 SDK with no explicit package reference).
 
 ## 🆚 Comparison with mainstream ORMs
 
-> Versions (verified 2026-12-14): PalORM 7.7.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1.
+> Versions (verified 2026-12-17): PalORM 7.8.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1.
 
 | Feature | **PalORM** | Dapper | EF Core | RepoDb |
 |------|:---:|:---:|:---:|:---:|
@@ -58,7 +60,7 @@ Deep docs: [Best practices](docs/最佳实践.md) · [Feature panorama](docs/功
 | **Optimistic locking** | ✓ `[ConcurrencyCheck]`; bulk uses versioned single statements | ❌ hand-written | ✓ `RowVersion` automatic | ❌ hand-written |
 | **Soft delete** | ✓ `[SoftDelete]` automatic filtering (bulk delete becomes UPDATE) | ❌ | ✓ global filters | ❌ |
 | **Multi-tenant isolation** | ✓ `[TenantAware]` compile-time isolation + cross-tenant write guards | ❌ | △ manual implementation | ❌ |
-| **Schema migration** | ✓ `MigrateAsync` (FK order + race tolerance) | ❌ no migration system | ✓ Migrations (most complete) | ❌ |
+| **Schema migration** | ✓ `MigrateAsync` (FK order + migration lock) + `MigrationRunner` (versioned up/down, checksum) | ❌ no migration system | ✓ Migrations (most complete) | ❌ |
 | **JSON columns** | ✓ `[OwnedJson]` source-generated; PG `WhereJson` path queries | △ PropertyHandler (AOT needs `JsonTypeInfo`) | ✓ EF7+ mapping + path queries | △ PropertyHandler, no path queries |
 | **Navigation assembly** | △ `Include` emits JOINs without assembly (group by parent yourself) | △ hand-written multi-mapping | ✓ full assembly + change tracking | ❌ |
 | **Change tracking / UoW** | ❌ stateless design (zero tracking overhead) | ❌ | ✓ ChangeTracker | ❌ |
@@ -85,7 +87,7 @@ Structural mistakes in `Compile<T>` and `[SqlFile]` are reported at build time b
 
 What matters for AOT is how each library replaces runtime reflection: **compile-time source generation** (PalORM, Dapper.AOT), **expression interpretation + trimming annotations** (RepoDb), **runtime building with optional pre-generation** (EF Core), **runtime reflection with no adaptation** (FreeSql).
 
-| Dimension&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | PalORM 7.7.0                                                                                                                                           | Dapper.AOT 1.1.0                                                                                                                                                                                                                                                             | RepoDb 1.17.1&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                         | EF Core 10.0.15&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                                                       | FreeSql 3.5.312                                                                                                                                                                              |
+| Dimension&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | PalORM 7.8.0                                                                                                                                           | Dapper.AOT 1.1.0                                                                                                                                                                                                                                                             | RepoDb 1.17.1&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                         | EF Core 10.0.15&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                                                                       | FreeSql 3.5.312                                                                                                                                                                              |
 |-----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Implementation approach** | Entity CRUD generated at compile time, chainable queries built at runtime; zero runtime reflection | Source generation + interceptors replacing call sites | Runtime expression trees, interpreted under AOT | Runtime expression-tree compilation + model building | Runtime reflection, no AOT adaptation |
 | **AOT support level** | ✅ **Full**: three-dialect publish passes, zero IL warnings, 5-platform CI matrix | 🟦 **High**: core APIs generated, explicit opt-in | 🟨 **Medium**: regular entities and LINQ work | 🟧 **Low**: Compiled Model + precompiled queries, experimental | 🟥 **None**: zero annotations, no AOT CI, 7 of 9 default-publish projects fail |
@@ -100,7 +102,7 @@ What matters for AOT is how each library replaces runtime reflection: **compile-
 
 > **Test environment**: AMD Ryzen 9 8945HX · Windows 10 22H2 · .NET 10.0.15 (measured on the `net10.0` single-target build) · SQLite temp-file database (WAL + 2 MB cache + mmap, default since 7.2.0) · PostgreSQL 18.6 / MySQL 8.4.11 local containers.
 >
-> **Data source**: 9 groups measured in the same batch, 2026-12-14, batch `crossbench-20261214-144036.json` (1566 measurements, two reverse-order passes); the PalORM column uses the 7.7.0-dev code baseline. The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Historical full report: [性能全量报告-2026-12-09.md](docs/性能全量报告-2026-12-09.md).
+> **Data source**: 9 groups measured in the same batch, 2026-12-14, batch `crossbench-20261214-144036.json` (1566 measurements, two reverse-order passes); the PalORM column uses the 7.7.0-dev code baseline (the cross-bench batch has not been re-run on 7.8.0). PerfHub self-regression for 7.8.0 is tracked in the latest complete batch `history-20261217-184450.json` (2026-12-17, 560 measurements across three dialects). The groups are PalORM / Dapper / Dapper.AOT / linq2db / EF Core / SqlSugar / FreeSql / RepoDb plus hand-written ADO.NET SQL as the baseline, each written in its ecosystem idiomatic form. Historical full report: [性能全量报告-2026-12-09.md](docs/性能全量报告-2026-12-09.md).
 
 ### Overview
 
@@ -260,11 +262,11 @@ Notes: all 9 groups come from a single batch, so ratios are only comparable with
 > `.NET 10` (every package targets `net10.0` only) + SDK version pinned by `global.json` (currently `10.0.401`); the IDE must support Roslyn source generators. Native AOT publish additionally needs about 4 GB of memory (ILC compile time, not runtime).
 
 ```xml
-<PackageReference Include="PalORM.PostgreSql" Version="7.7.0" />   <!-- or PalORM.MySql / PalORM.Sqlite -->
-<PackageReference Include="PalORM.SourceGen" Version="7.7.0" PrivateAssets="all" />
+<PackageReference Include="PalORM.PostgreSql" Version="7.8.0" />   <!-- or PalORM.MySql / PalORM.Sqlite -->
+<PackageReference Include="PalORM.SourceGen" Version="7.8.0" PrivateAssets="all" />
 ```
 
-The provider package brings `PalORM.Core` and the driver; the source generator must be referenced separately (`PalORM.SourceGen` with `PrivateAssets="all"` so it does not flow downstream). Six steps below, full patterns and decision tables in [Best practices](docs/最佳实践.md).
+The provider package brings `PalORM.Core` and the driver; the source generator must be referenced separately (`PalORM.SourceGen` with `PrivateAssets="all"` so it does not flow downstream). The steps below cover the core path; full patterns and decision tables in [Best practices](docs/最佳实践.md).
 
 ### Define an entity
 
@@ -303,13 +305,34 @@ var pool = DataSessionPool<PostgreSqlProvider>.Create(options, maxIdleSize: 16);
 await using var db = await pool.RentAsync();   // DisposeAsync returns it to the pool; when the pool is full or disposed it degrades to a real release and closes the physical connection
 ```
 
-### Migrate and seed
+### Migrate, version, and seed
 
 ```csharp
 await db.MigrateAsync();                                                                    // three-dialect DDL, idempotent; FK order
 await db.SeedAsync([new User { Id = 1, Email = "admin@example.com", CreatedAt = DateTime.UtcNow }]);   // idempotent upsert
 List<string> missing = await db.ValidateSchemaAsync<User>();                                // diff the database against the entity
 ```
+
+`MigrateAsync` is the entity-wide idempotent create path; use `MigrationRunner<TProvider>` when you need a reversible version history. The two are mutually exclusive on the same database (`MigrateAsync` throws a clear error when `__PalORM_Migrations` is present). Put scripts under the `Migrations/` prefix and the source generator collects the migration manifest automatically and fixes the SHA-256 checksum at emit time:
+
+```csharp
+public static partial class DbMigrations
+{
+    [SqlFile("Migrations/0001_init.sql")]
+    public static partial string Up0001();
+
+    [SqlFile("Migrations/0001_init.down.sql")]
+    public static partial string Down0001();
+}
+
+var runner = new MigrationRunner<PostgreSqlProvider>(db);
+IReadOnlyList<string> applied = await runner.MigrateUpAsync();          // all pending versions, ascending
+applied = await runner.MigrateDownAsync("0001_init");                   // roll back to target ("" or no-arg rolls back all)
+IReadOnlyList<string> alter = await new SchemaScriptGenerator<PostgreSqlProvider>(db)
+    .GenerateAsync<User>();                                             // emits CREATE TABLE / ADD COLUMN / index text only; does not execute
+```
+
+The filename is the version (`0001_init.sql` → `0001_init`; down is `0001_init.down.sql`). Re-running is a no-op; a tampered checksum for an applied version or a missing down script is rejected with the version reported; down only guarantees structural rollback, not data rollback.
 
 ### CRUD
 
@@ -325,6 +348,32 @@ await db.DeleteAsync<User>(alice.Id);   // soft-delete entities become an UPDATE
 ```
 
 **Use `GetAsync` for single-key lookups**: ~880 B per operation less and 25~30% faster than the equivalent `From<T>().Where(Id==x).FirstOrDefaultAsync()`.
+
+### Transaction outcomes
+
+`WithTransactionResult<T>` separates callback, commit, and rollback failures into four outcomes instead of inferring the commit phase from the exception type:
+
+```csharp
+TransactionResult<long> result = await db.WithTransactionResult(async ct =>
+{
+    User saved = await db.InsertAsync(new User { Email = "bob@example.com", CreatedAt = DateTime.UtcNow }, ct);
+    return saved.Id;
+});
+
+switch (result.Outcome)
+{
+    case TransactionOutcome.Committed:       // result.Value is the callback value; Error is null
+        break;
+    case TransactionOutcome.CallbackFailed:  // callback threw and the transaction rolled back; Error is the callback exception
+        break;
+    case TransactionOutcome.CommitFailed:    // commit failed; rollback succeeded or the server already ended the transaction
+        break;
+    case TransactionOutcome.RolledBack:      // rollback failed after callback or commit failure; server state unknown, verify manually
+        break;
+}
+```
+
+Caller cancellation still throws `OperationCanceledException`; a local backfill failure after commit keeps the `PalORM.CommittedWithPostCommitFailure` marker and throws rather than folding into the four outcomes.
 
 ### Compiled queries (repeated shapes)
 
@@ -350,7 +399,7 @@ await db.BulkMergeAsync(users);                  // multi-row UPSERT
 
 ## 🔧 Configuration
 
-> Start from the three presets (Development / Production / Testing); override any of the 32 settings as needed, connection-string auto-tuning only fills driver defaults. Full list: [configuration reference](docs/配置参考.md) (Chinese).
+> Start from the three presets (Development / Production / Testing); override any of the 29 settings as needed, connection-string auto-tuning only fills driver defaults. Full list: [configuration reference](docs/配置参考.md) (Chinese).
 
 ```csharp
 var dev  = DbOptions.Development(connectionString);            // development
@@ -367,7 +416,7 @@ var env  = DbOptions.FromEnvironment("PALORM_CONNECTION");    // environment var
 | --- | --- | --- | --- |
 | PostgreSQL | **18.6** (CI `postgres:18`) | Npgsql 11.0.0 | none; the source does no version probing, so the real floor follows the SQL used (Binary COPY, JSONB `->>`, `pg_advisory_xact_lock`) |
 | MySQL | **8.4.11** (CI `mysql:8.4`) | MySqlConnector 3.0.0 | **8.0.19** (`UPDATE JOIN VALUES ROW`); older servers fall back to `CASE WHEN`, and the version parser accepts 5.7 strings |
-| SQLite | **3.54.1** (SQLite3MC 2.7.1) | Microsoft.Data.Sqlite.Core 11.0.1 | **3.35+** (`INSERT ... RETURNING`, declared unconditionally); bulk delete `json_each` uses a runtime probe and falls back to `IN` |
+| SQLite | **3.54.1** (SQLite3MC 2.8.0) | Microsoft.Data.Sqlite.Core 11.0.1 | **3.35+** (`INSERT ... RETURNING`, declared unconditionally); bulk delete `json_each` uses a runtime probe and falls back to `IN` |
 
 > Verified versions come from CI. The MySQL 8.0.19 and SQLite 3.35 floors are syntax branches visible in the source; SQLite `json_each` and MySQL `JSON_TABLE` (8.0.4+) use a runtime engine capability probe and fall back when unavailable; PostgreSQL is not version-checked.
 

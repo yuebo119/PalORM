@@ -4,9 +4,8 @@
 // 映射规则（自上而下，命中即止）：
 //   1. 根级基础设施文件（Directory.Build.props/Directory.Packages.props/.editorconfig/
 //      global.json/NuGet.Config/*.slnf/*.slnx）→ 全量 ci.slnf（影响所有项目）。
-//   2. bench/BenchmarkDotNet/**（vendored 子树，ci.slnf 登记豁免）→ 跳过。
-//   3. docs//.github//.githooks//.ai/ 与 .md/.txt/.html/.yml/.ps1/.cmd 等非编译产物 → 跳过。
-//   4. 其余文件 → 向上找最近含 *.csproj 的目录；找不到 → 保守全量（ci.slnf）并提示。
+//   2. docs//.github//.githooks//.ai/ 与 .md/.txt/.html/.yml/.ps1/.cmd 等非编译产物 → 跳过。
+//   3. 其余文件 → 向上找最近含 *.csproj 的目录；找不到 → 保守全量（ci.slnf）并提示。
 // 构建口径：Debug 增量（最快反馈；analyzer 严重级不随配置变化）。// 已知边界（登记不掩饰）：本地 SDK 与 CI 的 analyzer 激活集存在版本漂移（2026-10-17
 // IDE0033/IDE0305 实例：本地 rc.2 为 suggestion、CI 侧 SDK 为 warning），该类风格回归
 // 本段捕不到，仍由 CI 兜底；本段负责编译断裂与本地可见的一切诊断。
@@ -46,11 +45,10 @@ if (files.Length == 0)
 // 反向依赖需要解析 ProjectReference 闭包，而实测整份 ci.slnf 增量构建仅约 9 秒——启发式
 // 映射省下的两三秒不值得换取漏检风险。新规则：
 //   src/** · test/** · tools/**（全部在 ci.slnf 内）→ 直接全量 ci.slnf 增量构建；
-//   bench/** 非 vendored → 映射到该 bench 项目（Benchmarks 依赖本地 BDN fork，不在 ci.slnf）；
+//   bench/** → 映射到该 bench 项目（Benchmarks/DapperSuite 不在 ci.slnf）；
 //   根级基础设施 → ci.slnf；docs/.md 等非编译文件 → 跳过；无法判定 → 保守 ci.slnf。
 var projects = new SortedSet<string>(StringComparer.Ordinal);
 var skippedDocs = 0;
-var skippedVendored = 0;
 
 foreach (var file in files)
 {
@@ -59,11 +57,6 @@ foreach (var file in files)
     if (IsRootInfra(rel))
     {
         projects.Add(SlnPath());
-        continue;
-    }
-    if (rel.StartsWith("bench/BenchmarkDotNet/", StringComparison.Ordinal))
-    {
-        skippedVendored++;
         continue;
     }
     if (IsNonBuild(rel))
@@ -91,13 +84,13 @@ foreach (var file in files)
 
 if (projects.Count == 0)
 {
-    Console.WriteLine($"PASS 暂存 {files.Length} 个文件均不涉及编译（非编译文件 {skippedDocs}，vendored 豁免 {skippedVendored}），跳过构建。");
+    Console.WriteLine($"PASS 暂存 {files.Length} 个文件均不涉及编译（非编译文件 {skippedDocs}），跳过构建。");
     return 0;
 }
 
-if (skippedDocs > 0 || skippedVendored > 0)
+if (skippedDocs > 0)
 {
-    Console.WriteLine($"  （跳过非编译文件 {skippedDocs} 个、vendored BenchmarkDotNet {skippedVendored} 个）");
+    Console.WriteLine($"  （跳过非编译文件 {skippedDocs} 个）");
 }
 
 // ─── 构建（逐项目循环：dotnet build 只接受单个项目参数，多项目传参第二个会被 MSBuild
@@ -107,10 +100,6 @@ foreach (var p in projects)
 {
     Console.WriteLine($"  - {p}");
 }
-if (skippedVendored > 0)
-{
-    Console.WriteLine($"  （跳过 vendored BenchmarkDotNet 子树 {skippedVendored} 个文件，ci.slnf 登记豁免）");
-}
 
 var sw = Stopwatch.StartNew();
 var failures = new List<string>();
@@ -119,7 +108,7 @@ foreach (var p in projects)
     // 2026-12-12：预提交构建统一 --no-restore。原因：本机沙箱对
     // Program Files (x86)/NuGet/Config 无读权限，一旦 restore 真正执行（assets 指纹变化，
     // 例如 bench 项目带额外全局属性 restore 后 src 项目的 dgSpecHash 失效）就恒失败，拦下
-    // 全部提交；且 bench 项目不在 ci.slnf、restore 依赖本地 BDN fork 与 vendored feed。
+    // 全部提交；且 bench 项目不在 ci.slnf、其依赖由独立包还原决定。
     // 预提交段只回答「编译是否断裂」：assets 缺失/过期时 --no-restore 给出显式
     // NETSDK1004/NETSDK1064（提示先手动 restore），不会假绿。日常改动 csproj 或包版本后
     // 请先 restore（dotnet restore <项目或 PalORM.ci.slnf> --configfile NuGet.Config）。
@@ -188,8 +177,13 @@ static string? FindProject(string startPath)
         : startPath;
     while (dir is not null)
     {
-        var found = Directory.GetFiles(dir, "*.csproj");
-        if (found.Length > 0) return found[0];
+        // 暂存删除的整棵目录（如移除 bench/bdn-overlay）在磁盘上不存在，先上溯到仍存在的
+        // 目录再枚举，否则 Directory.GetFiles 抛 DirectoryNotFoundException（2026-12-16 实测）。
+        if (Directory.Exists(dir))
+        {
+            var found = Directory.GetFiles(dir, "*.csproj");
+            if (found.Length > 0) return found[0];
+        }
         dir = Path.GetDirectoryName(dir);
     }
     return null;

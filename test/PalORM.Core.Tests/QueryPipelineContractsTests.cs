@@ -12,7 +12,6 @@ public sealed class QueryPipelineContractsTests
         {
             ConnectionString = $"Data Source=pipe_{Guid.NewGuid():N};Mode=Memory",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 
     private static async Task SeedAsync(DataSession<SqliteProvider> session)

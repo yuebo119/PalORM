@@ -52,9 +52,11 @@ if (p is null)
     Console.Error.WriteLine("::error::无法启动 gh（GitHub CLI 未安装或不在 PATH）");
     return 2;
 }
-var output = p.StandardOutput.ReadToEnd();
-var err = p.StandardError.ReadToEnd();
+var stdoutTask = p.StandardOutput.ReadToEndAsync();
+var stderrTask = p.StandardError.ReadToEndAsync();
 p.WaitForExit();
+var output = stdoutTask.GetAwaiter().GetResult();
+var err = stderrTask.GetAwaiter().GetResult();
 if (p.ExitCode != 0)
 {
     Console.Error.WriteLine($"::error::gh run list 失败（exit {p.ExitCode}）：{err.Trim()}");

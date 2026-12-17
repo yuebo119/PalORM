@@ -12,7 +12,6 @@ internal sealed class CompiledQueryTypedOverloadsTests
         {
             ConnectionString = $"Data Source=compiled_typed_{Guid.NewGuid():N};Mode=Memory",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 
     private static async Task SeedAsync(DataSession<SqliteProvider> session)

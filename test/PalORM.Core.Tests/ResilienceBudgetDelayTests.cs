@@ -16,7 +16,6 @@ public sealed class ResilienceBudgetDelayTests
             CommandTimeout = TimeSpan.FromSeconds(30),
             MaxRetries = 3,
             RetryBackoff = _ => TimeSpan.FromSeconds(3),
-            CircuitBreakerThreshold = 0,
             OverallDeadline = TimeSpan.FromMilliseconds(200)
         };
         var executor = new ResilienceExecutor(opts, static _ => true);

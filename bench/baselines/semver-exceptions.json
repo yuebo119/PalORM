@@ -28,6 +28,21 @@
         "src/PalORM.Core/CrudMetadata.cs",
         "src/PalORM.Core/CompatibilitySuppressions.xml"
       ]
+    },
+    {
+      "version": "7.8.0",
+      "declared": "MINOR",
+      "required": "MAJOR",
+      "approvedBy": "用户（项目所有者）",
+      "approvedAt": "2026-12-17",
+      "reason": "用户裁决（7.8 优化方案 §1.4/§3.4/§10）：按 ADR-AA 移除熔断与查询结果缓存（R1/R2）——删除 CircuitBreakerScope、CircuitBreakerOpenException、IQueryCache、BoundedQueryCache 四个公共类型，DbOptions 四个属性、DataSession.WithCircuitBreaker/EvictQueryCache、QueryBuilder.WithCache 等公共成员，破坏性 API 移除按 SemVer 属 MAJOR；版本号按用户要求保持 7.8.0（MINOR）不升 MAJOR。同版新增迁移工具链与事务结果双分支（MINOR）。破坏清单见 src/PalORM.Core/CompatibilitySuppressions.xml（15 条抑制：4 个类型删除 CP0001 + 11 个成员删除 CP0002）与 CHANGELOG 7.8.0 段破坏性条目。",
+      "evidence": [
+        "src/PalORM.Core/CompatibilitySuppressions.xml",
+        "CHANGELOG.md",
+        "docs/adr/ADR-AA-移除熔断与查询结果缓存.md",
+        "docs/升级指南.md",
+        "bench/baselines/public-api/v7.7.0/"
+      ]
     }
   ]
 }

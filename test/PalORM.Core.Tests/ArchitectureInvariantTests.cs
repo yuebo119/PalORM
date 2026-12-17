@@ -135,6 +135,8 @@ public sealed class ArchitectureInvariantTests
                 "BeginTransactionAsync", "WithTransaction", "HealthCheckAsync",
                 // API-003（2026-09-23）：整事务重放——事务编排入口，不触表、不走过滤路由
                 "WithTransactionRetry",
+                // M2（7.8.0）：事务结果双分支——事务编排入口，不触表、不走过滤路由
+                "WithTransactionResult",
                 "ForRead", "DisposeAsync", "QueryMultipleAsync",
                 "CreateAsync",
                 // 池化（2026-10-13 二轮方案）：DataSessionPool.RentAsync 是会话生命周期入口

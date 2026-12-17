@@ -4,13 +4,13 @@ namespace PalORM;
 
 /// <summary>数据会话池——"一请求一会话"推荐用法下的固定成本消除器（2026-10-13 二轮方案）。
 /// <para><b>为什么需要</b>：每次 <c>DataSession.CreateAsync</c> 付出连接建立 + 拦截器表 +
-/// ResilienceExecutor/CircuitBreaker + 读路由委托组的构造税（实测每操作 ~1.5KB 分配差横跨
+/// ResilienceExecutor + 读路由委托组的构造税（实测每操作 ~1.5KB 分配差横跨
 /// Count/GetByKey/Update 五组基准项）；更重要的是<b>全部惰性晋升复用槽</b>（PL-2 CRUD 槽、
 /// A9 查询槽、P1-1 直查槽，阈值 3）在"会话活不过 3 次操作"的形态下结构性永不生效。池化让
 /// 会话与连接跨请求存活：构造税归零、复用槽真正激活、租用归还零解析。</para>
 /// <para><b>语义契约</b>：租出（<see cref="RentAsync"/>）到归还（会话 DisposeAsync）为一个
 /// 租期。归还时<b>瞬态状态全部复位</b>（WithTenant/IgnoreFilters/WithIsolationLevel/
-/// WithTimeout/WithRetry/WithCircuitBreaker 的租期内覆写、AddInterceptor 的加项）——下一租期
+/// WithTimeout/WithRetry 的租期内覆写、AddInterceptor 的加项）——下一租期
 /// 从池基准配置干净起步；<b>复用槽、读连接、物化容量启发保留</b>（跨租期存活即收益）。
 /// 归还门禁：有事务、在飞操作（未消费完的流式枚举器）或并行读作用域未收口时抛出。</para>
 /// <para><b>与连接池的分工</b>：本池的是"会话包装"（元数据/槽/配置状态）；驱动物理连接池

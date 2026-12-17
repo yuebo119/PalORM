@@ -17,7 +17,7 @@ namespace PalORM;
 /// SQL 一起进入批命令；⑥ 拦截器按逻辑查询逐个通知（OnBefore 在执行前一次、OnAfter 携带该
 /// 结果集行数、OnError 覆盖整批失败）。</para>
 /// <para><b>能力门禁</b>：Provider 未声明 <see cref="IDbProvider.SupportsQueryPipeline"/> 时回退
-/// 顺序执行（SQLite 当前即此路径，语义一致、无往返收益）。<c>WithCache</c>/<c>AsPrepared</c>/
+/// 顺序执行（SQLite 当前即此路径，语义一致、无往返收益）。<c>AsPrepared</c>/
 /// <c>ForRead</c>/builder 级 <c>WithTransaction</c> 在管道内不受支持——入队时明确拒绝，避免静默丢弃。
 /// <c>WithTracing</c>/<c>WithMetrics</c> 受支持：各入队 builder 的开关合并为批级开关，由统一内核
 /// 发射一份批级观测（P1-6，2026-12-06）。</para>
@@ -103,7 +103,8 @@ public sealed class QueryPipeline<TProvider> : IDisposable
                 ParameterNameCache.GetName(i), sql.GetArgument(i));
         List<IQueryInterceptor> interceptors = _session.PipelineInterceptors;
         var item = new PipelineStructList<T>(
-            DataSession<TProvider>.GetRowFactory<T>(), _session.PreferSynchronousRowRead)
+            DataSession<TProvider>.GetRowFactory<T>(), _session.PreferSynchronousRowRead,
+            _session.PipelineValidateColumnOrder)
         {
             Sql = text,
             Parameters = parameters,
@@ -198,12 +199,33 @@ public sealed class QueryPipeline<TProvider> : IDisposable
                 $"A query pipeline supports at most {TProvider.MaxPipelineCommands} commands for this provider.");
     }
 
+    /// <summary>Q4/Q3（2026-12-15）：入队前校验 builder 已初始化且属于当前会话当前租期；
+    /// 管道 Count 明确拒绝 Take/Skip/Lock（BuildCountSql 会静默忽略它们）。</summary>
+    private void ValidateBuilderForKind<T>(QueryBuilder<T> builder, PipelineKind kind)
+        where T : class, new()
+    {
+        builder.ThrowIfUninitialized();
+        if (!ReferenceEquals(builder._session, _session) || builder._sessionRentEpoch != _session.RentEpoch)
+        {
+            throw new InvalidOperationException(
+                "The query builder was created by a different DataSession (or by a previous rental of this pooled session). "
+                + "A pipeline can only execute builders created from the same session and current rental; create a new builder with From<T>().");
+        }
+        if (kind != PipelineKind.Count) return;
+        if (builder._take.HasValue || builder._skip.HasValue)
+        {
+            throw new NotSupportedException(
+                "Count inside a query pipeline does not support Take/Skip modifiers; the count would silently ignore them. "
+                + "Remove Take/Skip from the builder, or use Query(builder) and count the returned rows.");
+        }
+        if (builder.HasClause(QueryClauseKind.Lock))
+            throw new NotSupportedException("Lock clauses are not supported for Count inside a query pipeline.");
+    }
+
     private int Add<T>(QueryBuilder<T> builder, PipelineKind kind)
         where T : class, new()
     {
         ValidateAdd();
-        if (builder._cacheKey is not null)
-            throw new NotSupportedException("WithCache is not supported inside a query pipeline.");
         if (builder._prepared)
             throw new NotSupportedException("AsPrepared is not supported inside a query pipeline.");
         // P1-6（2026-12-06）：WithTracing/WithMetrics 不再拒绝——合并为批级开关，执行时交给
@@ -216,16 +238,18 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Select projection is not supported inside a query pipeline; the pipeline materializes the full entity row factory.");
+        ValidateBuilderForKind(builder, kind);
 
         string sql = kind == PipelineKind.Count ? builder.BuildCountSql() : builder.BuildSql();
         IReadOnlyList<DbParameter> parameters =
             kind == PipelineKind.Count ? builder.GetCountParameters() : builder.GetQueryParameters();
         var context = new QueryContext(sql, parameters, builder._sensitiveMasks);
         bool syncRead = _session.PreferSynchronousRowRead;
+        bool validate = _session.PipelineValidateColumnOrder;
         PipelineItem item = kind switch
         {
-            PipelineKind.List => new PipelineList<T>(builder._factory, syncRead, _session.CompiledCapacity<T>()),
-            PipelineKind.First => new PipelineFirst<T>(builder._factory, syncRead),
+            PipelineKind.List => new PipelineList<T>(builder._factory, syncRead, _session.PipelineListCapacity<T>(builder._take), validate),
+            PipelineKind.First => new PipelineFirst<T>(builder._factory, syncRead, validate),
             _ => new PipelineCount(syncRead),
         };
         item.Sql = sql;
@@ -439,26 +463,30 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             DbDataReader reader, CancellationToken ct);
     }
 
-    private sealed class PipelineList<T>(Func<DbDataReader, T> factory, bool syncRead, int initialCapacity = 16) : PipelineItem
+    private sealed class PipelineList<T>(Func<DbDataReader, T> factory, bool syncRead, int initialCapacity = 16, bool validate = false) : PipelineItem
         where T : class, new()
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
         {
             List<T> list = await ResultListReader.ReadAllAsync(
-                reader, factory, initialCapacity, ct, syncRead: syncRead).ConfigureAwait(false);
+                reader, factory, initialCapacity, ct,
+                validate ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                syncRead: syncRead).ConfigureAwait(false);
             return new PipelineMaterialization(list, list.Count);
         }
     }
 
-    private sealed class PipelineStructList<T>(Func<DbDataReader, T> factory, bool syncRead) : PipelineItem
+    private sealed class PipelineStructList<T>(Func<DbDataReader, T> factory, bool syncRead, bool validate = false) : PipelineItem
         where T : struct
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
         {
             List<T> list = await ResultListReader.ReadAllAsync(
-                reader, factory, 16, ct, syncRead: syncRead).ConfigureAwait(false);
+                reader, factory, 16, ct,
+                validate ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                syncRead: syncRead).ConfigureAwait(false);
             return new PipelineMaterialization(list, list.Count);
         }
     }
@@ -469,7 +497,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         return reader.Read();
     }
 
-    private sealed class PipelineFirst<T>(Func<DbDataReader, T> factory, bool syncRead = false) : PipelineItem
+    private sealed class PipelineFirst<T>(Func<DbDataReader, T> factory, bool syncRead = false, bool validate = false) : PipelineItem
         where T : class, new()
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
@@ -480,6 +508,8 @@ public sealed class QueryPipeline<TProvider> : IDisposable
                 : await reader.ReadAsync(ct).ConfigureAwait(false);
             if (!hasRow)
                 return new PipelineMaterialization(null, 0);
+            if (validate)
+                ColumnOrderValidator.Validate<T>(reader, true);
             return new PipelineMaterialization(factory(reader), 1);
         }
     }

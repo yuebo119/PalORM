@@ -158,7 +158,6 @@ internal sealed class QueryBuilderStringOverloadTests
         {
             ConnectionString = $"Data Source=string_overload_{Guid.NewGuid():N};Mode=Memory",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 }
 

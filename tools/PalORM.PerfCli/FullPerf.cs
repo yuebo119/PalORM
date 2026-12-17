@@ -96,8 +96,8 @@ internal static class FullPerf
             Path.Combine(logDir, "bdn.log"), "Global total");
         // B131（2026-10-04 实测）：BDN filter 失配（含 glob 展开形态）时进交互/打印清单后仍退 0——
         // RunFiltered 第四参是控制台过滤正则不是失败判据，只看退出码会把零执行报成 OK。
-        // B191（2026-10-17 实测）：存在性判据仍被零执行打穿——BDN job exe 构建失败（NU1101，
-        // vendored Weaver 冷缓存）时同样打印 "Global total time: .. executed benchmarks: 0"
+        // B191（2026-10-17 实测）：存在性判据仍被零执行打穿——BDN job exe 构建失败（依赖
+        // 还原失败等）时同样打印 "Global total time: .. executed benchmarks: 0"
         // 且退 0；判据升级为解析 executed benchmarks 计数，缺失或为 0 即失败（与 DapperSuite 的
         // "returned 0 benchmarks" 判据同族对称，d855b65）。
         var bdnLog = File.ReadAllText(Path.Combine(logDir, "bdn.log"));

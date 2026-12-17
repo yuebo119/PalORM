@@ -98,7 +98,6 @@ public sealed class CoreGuardAdversarialTests
         {
             ConnectionString = "Data Source=:memory:",
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 }
 

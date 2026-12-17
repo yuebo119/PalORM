@@ -129,9 +129,9 @@ Report("props/csproj 的 <Version> 属性",
         GrepRecursiveEx(".", "*.props", new Regex($"<Version>{oldRe}</Version>")),
         GrepRecursiveEx(".", "*.csproj", new Regex($"<Version>{oldRe}</Version>"))));
 
-// 2026-09-28（v6.0.1 发布实测）：PackageReference 残留扫描收窄到 PalORM.* 包——vendored
-// BDN 子树（bench/BenchmarkDotNet）的第三方依赖版本与 PalORM 版本号巧合（AsmResolver 6.0.0）
-// 构成发布阻断误报；自家版本残留的载体恒为 PalORM.* 前缀引用。
+// 2026-09-28（v6.0.1 发布实测）：PackageReference 残留扫描收窄到 PalORM.* 包——第三方
+// 依赖版本与 PalORM 版本号巧合（如 AsmResolver 6.0.0）会构成发布阻断误报；
+// 自家版本残留的载体恒为 PalORM.* 前缀引用。
 var pkgRefPattern = new Regex($"Include=\"PalORM\\.[A-Za-z]+\"[^>]*Version=\"{oldRe}\"");
 Report("PackageReference Version= 属性（PalORM.* 包）", GrepRecursiveEx(".", "*.csproj", pkgRefPattern));
 
@@ -204,7 +204,9 @@ static string Git(string arguments)
         UseShellExecute = false,
     };
     using var p = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = p.StandardError.ReadToEndAsync();
     var stdout = p.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
     p.WaitForExit();
     return stdout;
 }

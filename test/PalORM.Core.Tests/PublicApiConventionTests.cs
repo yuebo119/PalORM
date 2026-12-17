@@ -56,8 +56,8 @@ public sealed class PublicApiConventionTests
         await Assert.That(HasMustUseReturnValue(unannotated)).IsFalse();
     }
 
-    /// <summary>方案 §7.1 的 21 个内部契约类型（已标 6 + 补标 12 + T12 增补 2 + G01 增补 1）。类型必须存在且带
-    /// <c>[EditorBrowsable(Never)]</c>——清单随 §7.1 演进时在这里同步，缺类型同样判红。</summary>
+    /// <summary>方案 §7.1 的 24 个内部契约类型（已标 6 + 补标 12 + T12 增补 2 + G01 增补 1 + M1 增补 2 + MigrationRegistry）。
+    /// 类型必须存在且带 <c>[EditorBrowsable(Never)]</c>——清单随 §7.1 演进时在这里同步，缺类型同样判红。</summary>
     private static readonly string[] _internalContractTypeNames =
     [
         "BulkOperationFramework", "CrudMetadata", "IdentifierSafety", "MultiValueBulkInsert",
@@ -69,6 +69,10 @@ public sealed class PublicApiConventionTests
         "ParameterNameCache", "EntityFeatures",
         // G01（2026-12-14）：CommandSqlSet 的 UPSERT 两个成员改发切段描述，生成代码引用本类型。
         "UpsertSqlParts",
+        // M1（2026-12-15）：生成器发射的成员型查询转换元数据，生成代码直接引用但非用户 API。
+        "ColumnValueConversionKind", "ColumnValueConverter",
+        // M1 迁移工具链（2026-12-17）：生成器清单在模块初始化期调用注册，非用户 API。
+        "MigrationRegistry",
     ];
 
     [Test]
@@ -101,7 +105,7 @@ public sealed class PublicApiConventionTests
             .Where(m => !m.IsSpecialName)
             .Where(m => ReturnsAwaitable(m.ReturnType))
             .Where(m => !m.Name.EndsWith("Async", StringComparison.Ordinal))
-            .Where(m => m.Name is not ("ExecuteWithResilience" or "WithTransaction" or "WithTransactionRetry"))
+            .Where(m => m.Name is not ("ExecuteWithResilience" or "WithTransaction" or "WithTransactionRetry" or "WithTransactionResult"))
             .Select(m => $"{m.DeclaringType!.Name}.{m.Name}")
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)

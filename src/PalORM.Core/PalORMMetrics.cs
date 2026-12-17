@@ -20,7 +20,7 @@ public static class PalORMMetrics
 
     internal static readonly ActivitySource ActivitySource = new(ActivitySourceName, InstrumentationVersion);
 
-    /// <summary>共享 Meter——供其他模块（如 <see cref="BoundedQueryCache"/>）注册指标。
+    /// <summary>共享 Meter——供其他模块（如 <see cref="SqlShapeCache"/>）注册指标。
     /// 通过 <c>PalORM</c> 名称统一导出到 OpenTelemetry。</summary>
     internal static Meter Meter { get; } = new(MeterName, InstrumentationVersion);
 

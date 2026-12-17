@@ -112,8 +112,6 @@ public sealed class CoreBoundaryAdversarialTests
         await Assert.That(() => session.From<AdvRow>().With(" ", $"SELECT 1")).Throws<ArgumentException>();
         await Assert.That(() => session.From<AdvRow>().WithCommandTimeout(0))
             .Throws<ArgumentOutOfRangeException>();
-        await Assert.That(() => session.From<AdvRow>().WithCache(" "))
-            .Throws<ArgumentException>();
     }
 
     private static async Task<DataSession<SqliteProvider>> CreateSessionAsync()

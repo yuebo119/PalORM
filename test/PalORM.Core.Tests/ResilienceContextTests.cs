@@ -13,12 +13,11 @@ public sealed class ResilienceContextTests
     {
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
         var existing = new ResilienceExecutor(
-            SnapshotOptions(1), static _ => false, typeof(SqliteProvider));
+            SnapshotOptions(1), static _ => false);
         var context = new QueryBuilderExtensions.ResilienceContext(
             Configured: true, DirectFirst: false,
             Existing: existing, Session: session, Generation: GenerationOf(session) + 1,
-            OptionsSnapshot: SnapshotOptions(2), IsTransient: static _ => true,
-            ProviderType: typeof(SqliteProvider));
+            OptionsSnapshot: SnapshotOptions(2), IsTransient: static _ => true);
 
         await Assert.That(ReferenceEquals(context.Resolve(), existing)).IsTrue();
     }
@@ -30,8 +29,7 @@ public sealed class ResilienceContextTests
         var context = new QueryBuilderExtensions.ResilienceContext(
             Configured: true, DirectFirst: false,
             Existing: null, Session: session, Generation: GenerationOf(session),
-            OptionsSnapshot: SnapshotOptions(3), IsTransient: static _ => true,
-            ProviderType: typeof(SqliteProvider));
+            OptionsSnapshot: SnapshotOptions(3), IsTransient: static _ => true);
 
         // 代际一致优先于 options 快照——返回会话执行器本身（同一引用）
         await Assert.That(ReferenceEquals(context.Resolve(), SessionExecutor(session))).IsTrue();
@@ -45,8 +43,7 @@ public sealed class ResilienceContextTests
             Configured: true, DirectFirst: false,
             Existing: null, Session: session, Generation: GenerationOf(session) + 1,
             OptionsSnapshot: SnapshotOptions(2),
-            IsTransient: static _ => true,
-            ProviderType: typeof(SqliteProvider));
+            IsTransient: static _ => true);
 
         ResilienceExecutor resolved = context.Resolve();
         await Assert.That(ReferenceEquals(resolved, SessionExecutor(session))).IsFalse();
@@ -61,7 +58,7 @@ public sealed class ResilienceContextTests
         var context = new QueryBuilderExtensions.ResilienceContext(
             Configured: true, DirectFirst: false,
             Existing: null, Session: session, Generation: GenerationOf(session) + 1,
-            OptionsSnapshot: null, IsTransient: null, ProviderType: null);
+            OptionsSnapshot: null, IsTransient: null);
 
         await Assert.That(ReferenceEquals(context.Resolve(), SessionExecutor(session))).IsTrue();
     }

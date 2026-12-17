@@ -398,8 +398,9 @@ static string RunCapture(string fileName, string arguments)
         StandardErrorEncoding = Encoding.UTF8,
     };
     using var p = Process.Start(psi)!;
+    Task<string> stderrDrain = p.StandardError.ReadToEndAsync();
     var output = p.StandardOutput.ReadToEnd();
-    p.StandardError.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
     p.WaitForExit();
     return output;
 }

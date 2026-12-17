@@ -34,8 +34,8 @@
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Dapper" />
-    <PackageReference Include="Dapper.AOT" />
+    <!-- Dapper / Dapper.AOT 等对比库由 bench/thirdparty-packages.props 登记、
+         bench/Directory.Build.targets 在 restore 阶段动态注入（CPM 下走 VersionOverride）。 -->
     <PackageReference Include="Microsoft.Data.Sqlite.Core" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="MySqlConnector" />

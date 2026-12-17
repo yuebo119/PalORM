@@ -49,8 +49,7 @@ internal static class VersionedBulkUpdateProbe
         var options = new DbOptions
         {
             ConnectionString = connectionString,
-            MaxRetries = 0,
-            CircuitBreakerThreshold = 0
+            MaxRetries = 0
         };
         await using DataSession<PostgreSqlProvider> session =
             await DataSession<PostgreSqlProvider>.CreateAsync(options).ConfigureAwait(false);
@@ -109,8 +108,7 @@ internal static class VersionedBulkUpdateProbe
         var options = new DbOptions
         {
             ConnectionString = connectionString,
-            MaxRetries = 0,
-            CircuitBreakerThreshold = 0
+            MaxRetries = 0
         };
         await using DataSession<MySqlProvider> session =
             await DataSession<MySqlProvider>.CreateAsync(options).ConfigureAwait(false);
@@ -163,8 +161,7 @@ internal static class VersionedBulkUpdateProbe
         var options = new DbOptions
         {
             ConnectionString = $"Data Source={dbPath}",
-            MaxRetries = 0,
-            CircuitBreakerThreshold = 0
+            MaxRetries = 0
         };
         try
         {

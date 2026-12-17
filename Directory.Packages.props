@@ -13,8 +13,10 @@
          下界不变 3.0.5，与 SQLite3MC 2.7.1 的 core 线无变化）。 -->
     <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="11.0.1" />
     <!-- 2026-11-22 依赖升级轮：2.6.1→2.7.1（引擎小版本；先例 2026-10-14 轮与本仓使用面
-         Batteries_V2.Init + 标准 SQL 零交集，无初始化 API 变更）。 -->
-    <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.7.1" />
+         Batteries_V2.Init + 标准 SQL 零交集，无初始化 API 变更）。
+         2026-12-16 依赖升级轮：2.7.1→2.8.0（引擎 minor；使用面同上零交集，随本轮
+         ci.slnf 构建与三测试套全量验证）。 -->
+    <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.8.0" />
     <!-- NET10 分支实测（2026-12-08）：11.0.0 的 nuget 依赖组只声明 net10.0，net10.0 目标
          可直接消费——ci.slnf 构建 0 警告 0 错误，Integration 真库全绿，与主线同版本。
          曾试降 10.0.4 作回退：同环境下 TimeKindMatrixTests（PG 非 UTC Kind 拒绝路径）在
@@ -60,27 +62,19 @@
     <!-- 2026-11-22 依赖升级轮：1.76.0→1.87.12（跨 11 个 minor，测试框架）——
          升后 ci.slnf 构建 + 三测试套全量验证。
          2026-12-06 依赖升级轮：1.87.12→1.90.6（3 个 minor），升后 ci.slnf 构建 + 三测试套全量验证。
-         2026-12-10 依赖升级轮：1.90.6→1.91.0（minor），同口径验证。 -->
-    <PackageVersion Include="TUnit" Version="1.91.0" />
-    <PackageVersion Include="TUnit.Assertions" Version="1.91.0" />
+         2026-12-10 依赖升级轮：1.90.6→1.91.0（minor），同口径验证。
+         2026-12-16 依赖升级轮：1.91.0→1.94.1（跨 3 个 minor，测试框架），升后
+         ci.slnf 构建 + 三测试套全量验证。 -->
+    <PackageVersion Include="TUnit" Version="1.94.1" />
+    <PackageVersion Include="TUnit.Assertions" Version="1.94.1" />
     <!-- v5.0 阶段 1.3：移除 Microsoft.NET.Test.Sdk——TUnit 1.x 走 MTP 模式，
          dotnet run 直接执行，不再需要 VSTest 桥接（dotnet test 入口）。 -->
   </ItemGroup>
 
-  <!-- 基准 -->
-  <ItemGroup>
-    <!-- v5.0 阶段 3.4：BenchmarkDotNet 从 NuGet 0.15.8 改为本地 ProjectReference（fork 已支持 net11）。
-         删除此处的 PackageVersion，避免 NuGet 把旧包带回来覆盖 ProjectReference。
-         PalORM.Benchmarks.csproj 直接 ProjectReference 引用 bench/BenchmarkDotNet。 -->
-    <!-- 2026-11-22 依赖升级轮：Dapper 2.1.89→2.1.100（patch 流）。
-         口径注记：Dapper 是三臂对照的外部锚点——版本变化会让 PerfHub/DapperSuite 的 Dapper 臂数字
-         与历史批次漂移，下次全量跑测起 P/Dapper 列跨批不直接可比（批内三臂仍同批可比）。 -->
-    <PackageVersion Include="Dapper" Version="2.1.100" />
-    <PackageVersion Include="Dapper.AOT" Version="1.1.0" />
-    <!-- RepoDb 钉版已删（2026-12-10）：唯一引用方 bench/PalORM.Benchmarks 与
-         bench/crossbench/PalormProtocol 均退出 CPM 且硬编码版本，本文件条目无人消费。
-         RepoDb 仍是对照臂外部锚点，版本变更口径不变。 -->
-  </ItemGroup>
+  <!-- 对比/基准测试第三方库（BenchmarkDotNet / Dapper / Dapper.AOT / RepoDb / FreeSql /
+       linq2db / EF Core / SqlSugar）不再以 PackageReference 或 CPM PackageVersion 随源码
+       提交：统一在 bench/thirdparty-packages.props 登记，由 bench/Directory.Build.targets
+       在 restore 阶段动态注入为 PackageReference（NuGet 从源临时下载）。 -->
 
   <!-- 质量分析器（v3.0：CI 守护层——让 SonarLint IDE 报告与 CI 编译错误对齐） -->
   <ItemGroup>
@@ -117,9 +111,9 @@
     <!-- 2026-11-09：10.0.13→10.0.14。BDN 上游要求 >= 10.0.14，CPM 钉 10.0.13 致 perf-gate
          Restore NU1109（package downgrade）连续红。补丁版；本仓单目标 net10.0 不用该包 API
          （IAsyncEnumerable/IAsyncDisposable 为 BCL 内置），属纯传递依赖固定。
-         net10 分支：主线 11.0.0（满足 BDN fork 下界）与 net10 共享框架版本线冲突，回退
-         10.0.x。依赖此包 >= 11.0.0 的基准工程（PalORM.DapperSuite）退出 CPM 自行声明，
-         不走本钉版（同理 PalORM.Benchmarks）。2026-12-10：10.0.15→10.0.16。 -->
+         net10 分支：主线 11.0.0 与 net10 共享框架版本线冲突，回退 10.0.x。
+         基准项目退出 CPM，其对比库与基准框架依赖版本由 bench/thirdparty-packages.props
+         动态注入决定，不走本钉版。2026-12-10：10.0.15→10.0.16。 -->
     <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
@@ -130,8 +124,9 @@
     <PackageVersion Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.93.0" />
     <PackageVersion Include="Microsoft.IdentityModel.Abstractions" Version="8.25.0" />
     <!-- 2026-12-06 依赖升级轮：Extensions.Hosting 1.18.0→1.21.0、PersistentStorage.FileSystem 1.1.1→1.2.0。
-         2026-12-10：PersistentStorage.FileSystem 1.2.0→1.3.0（测试图，小版本）。 -->
-    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+         2026-12-10：PersistentStorage.FileSystem 1.2.0→1.3.0（测试图，小版本）。
+         2026-12-16：Extensions.Hosting 1.21.0→1.22.0（小版本，测试图传递依赖）。 -->
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
     <PackageVersion Include="OpenTelemetry.PersistentStorage.FileSystem" Version="1.3.0" />
     <PackageVersion Include="System.Memory.Data" Version="10.0.16" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />

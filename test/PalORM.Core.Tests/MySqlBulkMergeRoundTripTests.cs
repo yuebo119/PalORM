@@ -137,13 +137,24 @@ internal sealed class MySqlProbeConnection : DbConnection
         public override object? ExecuteScalar()
         {
             connection._executes++;
-            return 1L;
+            return ScalarValue();
         }
 
         public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken)
         {
             connection._executes++;
-            return Task.FromResult<object?>(1L);
+            return Task.FromResult<object?>(ScalarValue());
+        }
+
+        /// <summary>D1（2026-12-15）：证明条件探测查询的假响应——会话步长 1、表无触发器；
+        /// 其余 LAST_INSERT_ID 返回批首值 1。</summary>
+        private long ScalarValue()
+        {
+            if (CommandText.Contains("auto_increment_increment", StringComparison.Ordinal))
+                return 1L;
+            if (CommandText.Contains("information_schema.TRIGGERS", StringComparison.Ordinal))
+                return 0L;
+            return 1L;
         }
 
         public override void Prepare() { }

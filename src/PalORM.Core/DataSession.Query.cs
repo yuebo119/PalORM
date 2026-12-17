@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace PalORM;
 
@@ -284,7 +285,7 @@ public sealed partial class DataSession<TProvider>
     /// <summary>聚合执行内核（不带操作门禁）——门禁由四个聚合入口持有（ITM-613：
     /// 先入门禁再拼 SQL）。Enter 不可重入，此处再 Enter 会抛
     /// "already has an active database operation"（SoftDelete 聚合测试实证）。
-    /// v5.4 弹性接入：无事务只读标量经会话弹性策略（重试/熔断）。
+    /// v5.4 弹性接入：无事务只读标量经会话弹性策略（重试/超时）。
     /// 刀1：features 经合并视图；刀2：事务传入。</summary>
     private async ValueTask<object?> ExecuteScalarAsync(string sql, FormattableString original,
         EntityRuntimeInfo info, DbTransaction? activeTransaction, CancellationToken ct)
@@ -322,7 +323,7 @@ public sealed partial class DataSession<TProvider>
     /// <summary>A2（2026-10-01 全 API 逐项轮）：只读标量直调重载——省调用点 async lambda
     /// 的闭包与状态机（与 P2-1 <see cref="ExecuteWriteRowsAsync"/> 同型；该注释实测
     /// 包装层约 208B/次）。语义与委托版逐位一致：直通（策略直通或事务内）直接执行并返回；
-    /// 非直通分支才包执行器（重试/熔断与超时包装要求，此时包装成本本就少见且必要）。
+    /// 非直通分支才包执行器（重试与超时包装要求，此时包装成本本就少见且必要）。
     /// <para>Core 内核用 <c>new ValueTask&lt;T&gt;(task)</c> 直包而非 async 方法——连状态机
     /// 一并省去；ConfigureAwait 由消费端 <c>await ... .ConfigureAwait(false)</c> 覆盖
     /// （ValueTask 包装 Task 的 awaiter 即 Task 的 awaiter）。</para></summary>
@@ -430,6 +431,10 @@ public sealed partial class DataSession<TProvider>
         return QueryAsyncEnumerableCore<T>(sql, readFromReplica, ct);
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S3776:CognitiveComplexity",
+        Justification = "异步枚举器状态机：yield 不能进带 catch 的 try，逐步捕获 + finally 唯一终态"
+            + "收口的结构性复杂度；拆分需把 reader/lease/completion 跨局部函数传递，状态面更大。")]
     private async IAsyncEnumerable<T> QueryAsyncEnumerableCore<T>(
         FormattableString sql,
         bool readFromReplica,
@@ -456,6 +461,11 @@ public sealed partial class DataSession<TProvider>
         // 均为空安全空操作，调用点保持无分支形态（Nullable<T>.Value 是只读属性，经它调用
         // 变异方法会作用在临时拷贝上，故不用 Nullable 形态）。
         ReadCommandLease lease = default;
+        DbDataReader? reader = null;
+        CommandCompletion completion = default;
+        int streamed = 0;
+        Exception? failure = null;
+        bool bodyFailed = false;
         try
         {
             DbCommand cmd;
@@ -490,9 +500,12 @@ public sealed partial class DataSession<TProvider>
                 throw;
             }
 
-            DbDataReader reader = execution.Reader;
-            int streamed = 0;
-            await using (reader.ConfigureAwait(false))
+            // R2（2026-12-15）：一个打开成功的读取器只产生一个终态——读取/列序校验/转换/取消
+            // 失败走 Fail；正常读完与提前 break（枚举器 DisposeAsync）按已交付行数走 Complete。
+            // yield 不能进带 catch 的 try：逐步捕获记录 failure，finally 统一收口并释放清理。
+            reader = execution.Reader;
+            completion = execution.Completion;
+            try
             {
                 // A1：reader 成功打开即证明连接本轮可用——先标记健康（早终止消费如 First/Single 族
                 // 在首行后 break 属正常路径，池连接照常归还）；读取阶段异常时撤销标记并丢弃。
@@ -511,27 +524,80 @@ public sealed partial class DataSession<TProvider>
                         lease.MarkFailed();
                         // C2：reader 读取阶段的连接异常同样要标记判死
                         MarkConnectionPoisoned(ex);
+                        failure = ex;
+                        bodyFailed = true;
                         throw;
                     }
                     if (!hasRow) break;
                     if (firstRow)
                     {
-                        ValidateColumnOrder<T>(reader);
+                        try
+                        {
+                            ValidateColumnOrder<T>(reader);
+                        }
+                        catch (Exception ex)
+                        {
+                            failure = ex;
+                            bodyFailed = true;
+                            throw;
+                        }
                         firstRow = false;
                     }
+                    T row;
+                    try
+                    {
+                        row = tf(reader);
+                    }
+                    catch (Exception ex)
+                    {
+                        failure = ex;
+                        bodyFailed = true;
+                        throw;
+                    }
                     streamed++;
-                    yield return tf(reader);
+                    yield return row;
                 }
             }
-            execution.Completion.Complete(streamed);
+            finally
+            {
+                try
+                {
+                    await reader.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    failure = ExceptionBag.Attach(failure, ex, "PalORM.ReaderCleanupException");
+                }
+                try
+                {
+                    await lease.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    failure = ExceptionBag.Attach(failure, ex, "PalORM.LeaseCleanupException");
+                }
+                if (failure is null)
+                {
+                    completion.Complete(streamed);
+                }
+                else
+                {
+                    completion.Fail(failure, cancelled: IsCancelled(failure, ct));
+                    // 主异常来自正文捕获时由它继续向上传播；仅清理失败时在此抛出。
+                    if (!bodyFailed)
+                        ExceptionDispatchInfo.Capture(failure).Throw();
+                }
+            }
         }
         finally
         {
-            await lease.DisposeAsync().ConfigureAwait(false);
+            // 仅在 reader 尚未接管（命令创建/打开失败）时释放租约；进入读取阶段后由内层收口。
+            if (reader is null)
+                await lease.DisposeAsync().ConfigureAwait(false);
         }
     }
 
-    // ─── 查询缓存 ────────────────────────────────────────
+    // ─── 主键绑定辅助 ────────────────────────────────────
 
     /// <summary>键绑定直达入口——调用方已持有会话级合并视图（<see cref="EntityRuntimeInfo"/>），
     /// 原实现每次操作再走一次 <see cref="GetEntityInfo{T}"/> 静态槽读取；热路径（GetByKey/Delete
@@ -560,8 +626,9 @@ public sealed partial class DataSession<TProvider>
     /// <para><b>宿主是会话</b>（API-10，2026-12-05）：多结果集不使用任何 builder 子句，
     /// 因此入口从 <c>QueryBuilder&lt;T&gt;</c> 扩展方法迁到会话；旧 builder 版已于 7.2.0 删除。
     /// <c>readFromReplica</c> 与原 builder 的 <c>ForRead()</c> 同义（读路由）。
-    /// 列映射与流式读取语义见 <see cref="GridReader"/>；流式结果集不经 ICommandInterceptor
-    ///（GridReader 无单一 rowCount，单端 OnBefore 会让 begin/end 配对型拦截器泄漏，ITM-548）。</para>
+    /// 列映射与流式读取语义见 <see cref="GridReader"/>；命令级拦截器经 GridReader 收尾：
+    /// OnExecuting 在读取器打开时触发一次，Dispose 成功发 OnExecuted（Rows = 各结果集累计行数），
+    /// 任一读取/清理失败只发一次 OnFailed（R2，2026-12-15 订正旧注释「流式结果集不触发拦截器」）。</para>
     /// <para><b>观测开关（B3，7.2.0）</b>：builder 旧宿主删除后，多结果集的自定义观测入口随之
     /// 收归会话——<paramref name="enableTracing"/> 与 <paramref name="metricsName"/> 与 builder 的
     /// <c>WithTracing()</c>/<c>WithMetrics(name)</c> 同义（观测随 <see cref="GridReader"/> 的
@@ -626,11 +693,20 @@ public sealed partial class DataSession<TProvider>
                 List<T> reusedList;
                 await using (DbDataReader reusedReader = reusedExecution.Reader)
                 {
-                    reusedList = await ResultListReader.ReadAllAsync(
-                        reusedReader, rowFactory, GetMaterializedCapacity<T>(), ct,
-                        _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
-                        PreferSynchronousRowRead)
-                        .ConfigureAwait(false);
+                    try
+                    {
+                        reusedList = await ResultListReader.ReadAllAsync(
+                            reusedReader, rowFactory, GetMaterializedCapacity<T>(), ct,
+                            _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                            PreferSynchronousRowRead)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        // R2（2026-12-15）：物化/列序校验失败回填 Fail（一个读取器唯一终态）。
+                        reusedExecution.Completion.Fail(ex, cancelled: IsCancelled(ex, ct));
+                        throw;
+                    }
                 }
                 reusedExecution.Completion.Complete(reusedList.Count);
                 RecordMaterializedCount<T>(reusedList.Count);
@@ -649,11 +725,19 @@ public sealed partial class DataSession<TProvider>
             List<T> list;
             await using (DbDataReader reader = execution.Reader)
             {
-                list = await ResultListReader.ReadAllAsync(
-                    reader, rowFactory, GetMaterializedCapacity<T>(), ct,
-                    _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
-                    PreferSynchronousRowRead)
-                    .ConfigureAwait(false);
+                try
+                {
+                    list = await ResultListReader.ReadAllAsync(
+                        reader, rowFactory, GetMaterializedCapacity<T>(), ct,
+                        _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                        PreferSynchronousRowRead)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    execution.Completion.Fail(ex, cancelled: IsCancelled(ex, ct));
+                    throw;
+                }
             }
             execution.Completion.Complete(list.Count);
             RecordMaterializedCount<T>(list.Count);
@@ -708,10 +792,18 @@ public sealed partial class DataSession<TProvider>
                 List<T> structRows;
                 await using (DbDataReader reusedReader = reusedExecution.Reader)
                 {
-                    structRows = await ResultListReader.ReadAllAsync(
-                        reusedReader, rowFactory, 16, ct,
-                        _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
-                        PreferSynchronousRowRead).ConfigureAwait(false);
+                    try
+                    {
+                        structRows = await ResultListReader.ReadAllAsync(
+                            reusedReader, rowFactory, 16, ct,
+                            _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                            PreferSynchronousRowRead).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        reusedExecution.Completion.Fail(ex, cancelled: IsCancelled(ex, ct));
+                        throw;
+                    }
                 }
                 reusedExecution.Completion.Complete(structRows.Count);
                 return structRows;
@@ -727,10 +819,18 @@ public sealed partial class DataSession<TProvider>
             List<T> list;
             await using (DbDataReader reader = execution.Reader)
             {
-                list = await ResultListReader.ReadAllAsync(
-                    reader, rowFactory, 16, ct,
-                    _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
-                    PreferSynchronousRowRead).ConfigureAwait(false);
+                try
+                {
+                    list = await ResultListReader.ReadAllAsync(
+                        reader, rowFactory, 16, ct,
+                        _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                        PreferSynchronousRowRead).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    execution.Completion.Fail(ex, cancelled: IsCancelled(ex, ct));
+                    throw;
+                }
             }
             execution.Completion.Complete(list.Count);
             lease.MarkHealthy();
@@ -748,6 +848,10 @@ public sealed partial class DataSession<TProvider>
     /// 把"同型列静默交换数据"变为明确失败。仅首行执行，热路径零开销。</summary>
     private void ValidateColumnOrder<T>(DbDataReader reader) where T : class, new()
         => ColumnOrderValidator.Validate<T>(reader, _options.ValidateQueryColumnOrder);
+
+    /// <summary>R2：失败归类——仅当调用方取消令牌已置位才记 cancelled（与内核 CommandOutcome 同口径）。</summary>
+    private static bool IsCancelled(Exception exception, CancellationToken ct)
+        => exception is OperationCanceledException && ct.IsCancellationRequested;
 
     /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：直查首行，无结果抛 InvalidOperationException。
     /// <para>review R4：流式读取首行后立即释放 reader，不物化全表（大结果集场景省分配）。</para></summary>

@@ -251,6 +251,17 @@ internal static class CommandFactoryEmitter
         GenerateIncrementVersionBody(model, sb);
         sb.AppendLine("    }");
         sb.AppendLine();
+        // T3（2026-12-15）：并发令牌读写委托——库自有事务回滚时还原内存版本。
+        sb.AppendLine($"    internal static long ReadVersion({model.EntityTypeName} entity)");
+        sb.AppendLine("    {");
+        GenerateReadVersionBody(model, sb);
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    internal static void WriteVersion({model.EntityTypeName} entity, long version)");
+        sb.AppendLine("    {");
+        GenerateWriteVersionBody(model, sb);
+        sb.AppendLine("    }");
+        sb.AppendLine();
         // 版本化单语句批量更新（MySQL VALUES ROW）：每行一个版本参数，只写 Value。
         if (SupportedConcurrencyColumn(model) is { } bindVersionColumn)
         {
@@ -294,8 +305,159 @@ internal static class CommandFactoryEmitter
             sb.AppendLine("        };");
             sb.AppendLine("    }");
         }
+        // M1（2026-12-15）：特殊列的双向转换与 Provider 类型化数组构造——成员型查询
+        // （Set / In / 游标 / Max / Min）复用与 CRUD 写路径同一份持久化映射。
+        foreach (var col in model.Columns)
+        {
+            if (col.ConverterTypeName is not null)
+                EmitConverterColumnConversionMethods(sb, col);
+            else if (col.EnumStorage == EnumStorageKind.AsString)
+                EmitEnumStringConversionMethods(sb, col);
+            else if (col.EnumStorage != EnumStorageKind.None)
+                EmitEnumNumericConversionMethods(sb, col);
+        }
         sb.AppendLine("}");
         return sb.ToString();
+    }
+
+    private static void EmitEnumStringConversionMethods(StringBuilder sb, ColumnModel col)
+    {
+        string prop = col.PropertyName;
+        string enumType = col.EnumClrTypeName!;
+        sb.AppendLine($"    internal static object? ToProvider_{prop}(object? value)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (value is null) return null;");
+        sb.AppendLine($"        return EnumStr_{prop}(({enumType})value);");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    internal static object? FromProvider_{prop}(object? value)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (value is null) return null;");
+        sb.AppendLine("        string text = value as string ?? global::System.Convert.ToString("
+            + "value, global::System.Globalization.CultureInfo.InvariantCulture)!;");
+        sb.AppendLine("        return text switch");
+        sb.AppendLine("        {");
+        if (!string.IsNullOrEmpty(col.EnumParseSwitchBody))
+            sb.Append("            ").AppendLine(col.EnumParseSwitchBody);
+        sb.AppendLine($"            _ => throw new global::System.InvalidOperationException(\"Value '\" + text "
+            + $"+ \"' does not match a defined member of {enumType}.\")");
+        sb.AppendLine("        };");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    internal static global::System.Array CreateProviderArray_{prop}(global::System.Collections.Generic.IReadOnlyList<object?> values)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        var array = new string?[values.Count];");
+        sb.AppendLine("        for (int i = 0; i < array.Length; i++)");
+        sb.AppendLine("        {");
+        sb.AppendLine($"            object? converted = ToProvider_{prop}(values[i]);");
+        sb.AppendLine("            array[i] = converted is null ? null : (string)converted;");
+        sb.AppendLine("        }");
+        sb.AppendLine("        return array;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+    }
+
+    private static void EmitEnumNumericConversionMethods(StringBuilder sb, ColumnModel col)
+    {
+        string prop = col.PropertyName;
+        string enumType = col.EnumClrTypeName!;
+        bool isLong = col.EnumStorage == EnumStorageKind.AsInt64;
+        string clr = isLong ? "long" : "int";
+        string convert = isLong ? "ToInt64" : "ToInt32";
+        sb.AppendLine($"    internal static object? ToProvider_{prop}(object? value)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (value is null) return null;");
+        sb.AppendLine($"        return ({clr})({enumType})value;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    internal static object? FromProvider_{prop}(object? value)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (value is null) return null;");
+        sb.AppendLine($"        return ({enumType})global::System.Convert.{convert}("
+            + "value, global::System.Globalization.CultureInfo.InvariantCulture);");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    internal static global::System.Array CreateProviderArray_{prop}(global::System.Collections.Generic.IReadOnlyList<object?> values)");
+        sb.AppendLine("    {");
+        sb.AppendLine($"        var array = new {clr}?[values.Count];");
+        sb.AppendLine("        for (int i = 0; i < array.Length; i++)");
+        sb.AppendLine("        {");
+        sb.AppendLine($"            object? converted = ToProvider_{prop}(values[i]);");
+        sb.AppendLine($"            array[i] = converted is null ? null : ({clr})converted;");
+        sb.AppendLine("        }");
+        sb.AppendLine("        return array;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+    }
+
+    private static void EmitConverterColumnConversionMethods(StringBuilder sb, ColumnModel col)
+    {
+        string prop = col.PropertyName;
+        string clrType = col.ClrTypeName;
+        string providerType = col.ProviderClrTypeName;
+        string providerElementType = providerType.EndsWith("?", StringComparison.Ordinal)
+            ? providerType
+            : providerType + "?";
+        sb.AppendLine($"    internal static object? ToProvider_{prop}(object? value)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (value is null) return null;");
+        sb.AppendLine($"        return _conv_{prop}.ToProvider(({clrType})value);");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    internal static object? FromProvider_{prop}(object? value)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (value is null) return null;");
+        sb.AppendLine($"        return _conv_{prop}.FromProvider({ProviderValueFromObjectExpression(providerType)});");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    internal static global::System.Array CreateProviderArray_{prop}(global::System.Collections.Generic.IReadOnlyList<object?> values)");
+        sb.AppendLine("    {");
+        sb.AppendLine($"        var array = new {providerElementType}[values.Count];");
+        sb.AppendLine("        for (int i = 0; i < array.Length; i++)");
+        sb.AppendLine("        {");
+        sb.AppendLine($"            object? converted = ToProvider_{prop}(values[i]);");
+        sb.AppendLine($"            array[i] = converted is null ? null : ({providerType})converted;");
+        sb.AppendLine("        }");
+        sb.AppendLine("        return array;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+    }
+
+    /// <summary>M1：[Converter] 列的 FromProvider 入参归一——聚合/游标读数可能是驱动装箱的
+    /// 宽整型，按 Provider 目标类型归一后再交给转换器（与 RowFactory 的强类型读取同口径）。</summary>
+    private static string ProviderValueFromObjectExpression(string providerType)
+    {
+        string normalized = NormalizeClrType(providerType);
+        const string Invariant = "global::System.Globalization.CultureInfo.InvariantCulture";
+        return normalized switch
+        {
+            "string" or "System.String"
+                => $"value as string ?? global::System.Convert.ToString(value, {Invariant})!",
+            "int" or "System.Int32" => $"global::System.Convert.ToInt32(value, {Invariant})",
+            "long" or "System.Int64" => $"global::System.Convert.ToInt64(value, {Invariant})",
+            "short" or "System.Int16" => $"global::System.Convert.ToInt16(value, {Invariant})",
+            "byte" or "System.Byte" => $"global::System.Convert.ToByte(value, {Invariant})",
+            "sbyte" or "System.SByte" => $"global::System.Convert.ToSByte(value, {Invariant})",
+            "uint" or "System.UInt32" => $"global::System.Convert.ToUInt32(value, {Invariant})",
+            "ulong" or "System.UInt64" => $"global::System.Convert.ToUInt64(value, {Invariant})",
+            "ushort" or "System.UInt16" => $"global::System.Convert.ToUInt16(value, {Invariant})",
+            "bool" or "System.Boolean" => $"global::System.Convert.ToBoolean(value, {Invariant})",
+            "decimal" or "System.Decimal" => $"global::System.Convert.ToDecimal(value, {Invariant})",
+            "double" or "System.Double" => $"global::System.Convert.ToDouble(value, {Invariant})",
+            "float" or "System.Single" => $"global::System.Convert.ToSingle(value, {Invariant})",
+            "System.DateTime" => $"global::System.Convert.ToDateTime(value, {Invariant})",
+            "System.Guid"
+                => $"value is global::System.Guid __guid ? __guid : global::System.Guid.Parse(global::System.Convert.ToString(value, {Invariant})!)",
+            "System.DateTimeOffset"
+                => $"value is global::System.DateTimeOffset __dto ? __dto : global::System.DateTimeOffset.Parse(global::System.Convert.ToString(value, {Invariant})!, {Invariant})",
+            "System.DateOnly"
+                => $"value is global::System.DateOnly __date ? __date : global::System.DateOnly.Parse(global::System.Convert.ToString(value, {Invariant})!, {Invariant})",
+            "System.TimeOnly"
+                => $"value is global::System.TimeOnly __time ? __time : global::System.TimeOnly.Parse(global::System.Convert.ToString(value, {Invariant})!, {Invariant})",
+            "System.TimeSpan"
+                => $"value is global::System.TimeSpan __span ? __span : global::System.TimeSpan.Parse(global::System.Convert.ToString(value, {Invariant})!, {Invariant})",
+            _ => $"({providerType})value"
+        };
     }
 
     /// <summary><c>FillUpdateColumnArrays</c> 与 <c>UpdateColumnArrayElementTypes</c> 的发射体——列序与
@@ -702,6 +864,30 @@ internal static class CommandFactoryEmitter
         sb.AppendLine($"        entity.{concurrencyColumn.EscapedPropertyName}++;");
     }
 
+    private static void GenerateReadVersionBody(TableModel model, StringBuilder sb)
+    {
+        var concurrencyColumn = model.Columns.AsSpan().ToArray().FirstOrDefault(c => c.IsConcurrencyToken);
+        if (concurrencyColumn is null)
+        {
+            sb.AppendLine("        return 0;");
+            return;
+        }
+        sb.AppendLine($"        return entity.{concurrencyColumn.EscapedPropertyName};");
+    }
+
+    private static void GenerateWriteVersionBody(TableModel model, StringBuilder sb)
+    {
+        var concurrencyColumn = model.Columns.AsSpan().ToArray().FirstOrDefault(c => c.IsConcurrencyToken);
+        if (concurrencyColumn is null) return;
+        string cast = NormalizeClrType(concurrencyColumn.ClrTypeName) switch
+        {
+            "int" or "global::System.Int32" => "(int)",
+            "long" or "global::System.Int64" => "",
+            _ => "(int)" // 分析器限制 int/long；未知形态按 int 收窄
+        };
+        sb.AppendLine($"        entity.{concurrencyColumn.EscapedPropertyName} = {cast}version;");
+    }
+
     private static void GenerateSetIdBody(TableModel model, StringBuilder sb)
     {
         var pkCol = model.Columns.AsSpan().ToArray().FirstOrDefault(c => c.IsPrimaryKey);
@@ -710,14 +896,16 @@ internal static class CommandFactoryEmitter
             sb.AppendLine("        // 仅自增 int/long 主键需要数据库 ID 回填");
             return;
         }
-        // 生成的代码: entity.Id = id; 或 entity.UserId = (int)id;（IsAutoIncrement 已限定 int/long）
+        // 生成的代码: entity.Id = id; 或 entity.UserId = checked((int)id);（IsAutoIncrement 已限定 int/long）
+        // M2（2026-12-15）：窄化赋值走 checked 兜底——运行时回填前已按注册上界做范围校验，
+        // 此处防止绕过回填入口的直接调用把越界值静默包成负数。
         string cast = NormalizeClrType(pkCol.ClrTypeName) switch
         {
-            "int" or "global::System.Int32" => "(int)",
-            "long" or "global::System.Int64" => "",
-            _ => "(long)" // 默认转为 long 再写入
+            "int" or "global::System.Int32" => "checked((int)id)",
+            "long" or "global::System.Int64" => "id",
+            _ => "(long)id" // 默认转为 long 再写入
         };
-        sb.AppendLine($"        entity.{pkCol.EscapedPropertyName} = {cast}id;");
+        sb.AppendLine($"        entity.{pkCol.EscapedPropertyName} = {cast};");
     }
 
     /// <summary>去除可空标注（string? → string），供主键类型精确匹配——EndsWith 匹配

@@ -288,7 +288,9 @@ public sealed partial class DataSession<TProvider>
             return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
         }
 
-        var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+        var combined = new List<T>();
+        // K1（2026-12-15）：多批按数据库返回的实际主键去重（集合语义与批宽无关）。
+        var seen = new HashSet<object>();
         for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
         {
             int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -300,8 +302,7 @@ public sealed partial class DataSession<TProvider>
             cmd.Parameters.Add(TProvider.CreateParameter(
                 ArrayParameterName, BuildJsonKeyArrayText(keys, offset, count, convertKey, typeof(T).Name)));
             BindDefaultFilterParameters(cmd, info.Features);
-            List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, token).ConfigureAwait(false);
-            combined.AddRange(chunk);
+            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, lease, token).ConfigureAwait(false);
         }
         return combined;
     }
@@ -377,7 +378,8 @@ public sealed partial class DataSession<TProvider>
             return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
         }
 
-        var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+        var combined = new List<T>();
+        var seen = new HashSet<object>();
         for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
         {
             int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -389,8 +391,7 @@ public sealed partial class DataSession<TProvider>
             cmd.Parameters.Add(TProvider.CreateParameter(
                 ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, offset, count)));
             BindDefaultFilterParameters(cmd, info.Features);
-            List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
-            combined.AddRange(chunk);
+            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, lease, ct).ConfigureAwait(false);
         }
         return combined;
     }

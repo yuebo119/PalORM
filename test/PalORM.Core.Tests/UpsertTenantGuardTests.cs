@@ -154,7 +154,6 @@ internal sealed class UpsertTenantGuardTests
         {
             ConnectionString = keeper.ConnectionString,
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
 
     private static async Task<(long TenantId, long Value)> ReadRow(SqliteConnection keeper, long id)
@@ -166,7 +165,6 @@ internal sealed class UpsertTenantGuardTests
         {
             ConnectionString = keeper.ConnectionString,
             MaxRetries = 0,
-            CircuitBreakerThreshold = 0,
         });
         session.WithTenant(tenantId);
         return session;

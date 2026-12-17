@@ -3,6 +3,54 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [7.8.0] - 2026-12-17
+
+移除熔断与查询结果缓存（破坏性 API 移除，MINOR→MAJOR 例外登记），新增迁移工具链与事务结果双分支。
+
+### 破坏性/行为变更
+
+- **移除熔断**：删除 `DbOptions.CircuitBreakerThreshold` / `CircuitBreakerResetAfter` / `CircuitBreakerScope`、`DataSession.WithCircuitBreaker`、`CircuitBreakerOpenException`、`PALORM_CIRCUIT_BREAKER_THRESHOLD` 环境变量与三个预设的熔断赋值；`ResilienceExecutor` 保留重试/退避/超时/总预算与瞬时判定，不再有快速失败异常。迁移：删除上述配置与调用；需要熔断时在应用层使用 Polly。ADR-AA。
+- **移除查询结果缓存**：删除 `DbOptions.QueryCache`、`IQueryCache`、`BoundedQueryCache`、`QueryBuilder<T>.WithCache`、`DataSession.EvictQueryCache` 与 4 个 `palorm.cache.*` 指标（requests/evictions/entries/estimated_size）。迁移：在应用层使用 `IMemoryCache` / Redis，由业务掌握写后失效。ADR-AA。
+- **SemVer 例外**：上述 API 移除按 SemVer 属 MAJOR；7.8.0 按 MINOR 发布，在 `bench/baselines/semver-exceptions.json` 登记例外（先例 7.2.0、7.7.0）；`src/PalORM.Core/CompatibilitySuppressions.xml` 为 Package Validation 抑制记录（发版后删除并推进基线）。详见 [升级指南](docs/升级指南.md) 7.8.0 节与 [ADR-AA](docs/adr/ADR-AA-移除熔断与查询结果缓存.md)。
+- **`Where`/`Having` 条件禁止关键字前缀**：条件本体以 `AND`/`OR`/`WHERE`/`HAVING` 开头时构建期抛 `ArgumentException`。此前会生成 `(AND x)` 类无效 SQL；去掉前缀即可，OR 组合改用 `OrWhere`，内部出现的关键字不受影响。
+- **`IgnoreFilters()` 仅影响之后创建的 builder**：已创建 builder 保持 `From<T>()` 时的过滤快照，之后调用 `IgnoreFilters()` 再执行旧 builder 抛 `InvalidOperationException`。原实现静默带回软删/跨租户行；升级动作是把 `IgnoreFilters()` 移到 `From<T>()` 之前或重建 builder。
+- **列序校验覆盖编译查询与查询管道**：`ValidateQueryColumnOrder`（默认开）现在也校验 `Compile` 计划、`QueryPipeline` 与多结果集的后续结果集。使用别名列或自定义 SQL 换序的调用方修正列序，或显式设 `ValidateQueryColumnOrder = false`。
+- **管道拒绝 `Take`/`Skip`/`Lock` 构建器**：`QueryPipeline` 入队含 `Take`/`Skip`/`Lock` 的构建器会在执行前抛 `NotSupportedException`。单行断言 `SingleAsync`/`SingleOrDefaultAsync` 改为按 `min(Take, 2)` 上界读取（`Take(1).SingleAsync` 不再误报多行）；移除管道内无定义的分页/锁修饰符。
+- **枚举与转换器列成员查询按存储值执行**：`WhereIn`/`WhereNotIn`/`Set`/键集分页等成员查询对 `StoreAs` 枚举与 `[Converter]` 列改用存储值转换。原实现按 CLR 值比较导致漏查或错查；字符串存储枚举的 `Max`/`Min` 执行前拒绝。
+- **`WithTransactionRetry` 不重放已确认提交**：提交确认后的本地回填异常打 `PalORM.CommittedWithPostCommitFailure` 标记并原样抛出，不再当瞬时错误重放整笔事务。回调含外部副作用时不再有重复执行风险；调用方按该标记判定已提交。
+- **自增整数主键越界抛 `OverflowException`**：自增主键超出 `int`/`long` 可表示范围时显式抛 `OverflowException`，不再回填负数。内存实体保持默认值；事务内整笔回滚，自动提交形态库内行已写入需按异常处置。
+
+### 新功能
+
+- **迁移工具链（M1）**：`MigrationRunner` 基于 `[SqlFile("Migrations/…")]` 编译期嵌入脚本（`0001_init.sql` / `0001_init.down.sql`）与 `__PalORM_Migrations` 版本表提供可逆版本执行（up 升序、down 倒序、全程迁移锁、checksum 编译期固化并运行期比对）；`SchemaScriptGenerator` 产出建表/加列/加索引/加唯一约束四类 DDL 文本（只产出不执行）；检测到版本表时 `MigrateAsync` 抛明确异常（两套机制不混用）。
+- **事务结果双分支（M2）**：`WithTransactionResult<T>` 返回 `TransactionResult<T>`（`Value` / `Outcome` / `Error`），`TransactionOutcome` 四态 `Committed` / `CallbackFailed` / `CommitFailed` / `RolledBack`。`RolledBack` 覆盖回调或提交失败后回滚也失败的未知状态（`Error` 为回滚失败包装、原失败异常在 `InnerException`）；既有 `WithTransaction` 行为不变。
+- **键集分页新增完整排序键重载**：新增 `ToPageAsync(orderBy, tieBreaker, cursor)` 与 `ToKeysetPageAsync` 双键重载，以及只续页不查总数的 `ToKeysetPageAsync`。非唯一排序列由主键 tie-breaker 构成稳定全序（防同值组切开漏行）；双键重载拒绝可空排序列与非主键 tie-breaker，`ToKeysetPageAsync` 用 `pageSize+1` 判 `HasMore`。
+
+### 变更要点
+
+- **保留内部缓存**：`SqlShapeCache`、`ParameterNameCache`、`CapabilityProbeCache`、`DataSessionCache`、`EntityInfoCache` 是内部性能机制，不随查询结果缓存移除。
+- **弹性回归锁定**：瞬时错误按 `MaxRetries + 1` 次执行、非瞬时错误直接抛出、`Production()` 预设不再含熔断字段。
+- **文档与门禁**：公共 API 基线与分片重录、`internal-contract-types.txt` 与 `PublicApiConventionTests` 同步、`doc-consistency-check` 全绿；诊断条数不变（57）。
+- **事务回滚还原乐观锁版本号**：回滚后恢复实体内存中的 `[ConcurrencyCheck]` 版本为进入事务前的值，重试不再误报版本冲突（T3）。提交后清空版本日志。
+- **嵌套事务拒绝不再关闭外层延迟回填**：外层事务中嵌套 `WithTransaction` 被拒后，外层新增实体的自增 ID 仍在提交后回填（T1）。
+- **旧事务子任务不能跨事务使用会话**：两次事务不再共享异步流身份，旧事务派生的任务在新事务进行中或结束后使用会话抛 `InvalidOperationException`（T2）。
+- **读取命令完成通知唯一终态**：`ICommandInterceptor` 的 `OnExecuted`/`OnFailed` 互斥且只触发一次，覆盖 `GridReader` 与提前停止的流式枚举器（R2）。
+- **多次 `Having` 条件按整体加括号**：`Having(A OR B).Having(B)` 生成 `HAVING (A OR B) AND (B)`，修复 `OR`/`AND` 优先级导致的不符合条件行（Q2）。
+- **重复键多键读取结果稳定**：`GetByKeyManyAsync` 多批读取按数据库返回的实际主键去重并保序，20000/20001 批边界结果一致（K1）。
+- **字符串主键批量诊断按数据库相等规则**：批量诊断 SQL 改为按输入位置 `UNION ALL` 由数据库比较，`COLLATE NOCASE` 等规则下 `VersionMismatch` 定位正确（K2）。
+- **MySQL 多行默认键回填按可证明条件选择**：`BulkMerge` 仅在 `auto_increment_increment=1` 且表无触发器时批量推算自增 ID，否则逐行回读真实值（D1）。
+- **批量合并重复键语义文档按方言对齐**：API 参考按方言与语句边界说明重复主键行为（SQLite/MySQL 后写覆盖，PG 同语句报错、跨批覆盖）（D2）。
+- **SQL 形状缓存淘汰后可重新加入**：修复满员淘汰保留空桶导致后续重新填充可能卡住的缺陷（C1）；容量上界与命中零分配路径不变。
+- **列表预分配服从查询上界**：有 `Take` 时预分配容量取 `min(Take, 4096)`，无上界才用历史提示（P1）。
+- **多键读取按命中规模增长**：多批读取共用单一结果收集器并按命中规模增长预分配，空结果延迟分配（P4）。
+- **混合 `BulkMerge` 按段零复制**：批量合并混合输入改用零复制段视图，命令数不变（P3 第一步；远程按序批量发送未实施）。
+- **依赖升级**：`SQLite3MC.PCLRaw.bundle` 2.7.1→2.8.0（SQLite 引擎小版本，原生库更新）、TUnit/TUnit.Assertions 1.91.0→1.94.1（测试框架）、OpenTelemetry.Extensions.Hosting 1.21.0→1.22.0（测试依赖图）。
+- **性能门禁 L0 覆盖校验与分配三态**：〔内部〕`record-index`/`check-index` 增加 18 键完整性逐键校验与缺项/重复/无效值拦截；分配列区分未测/已测/确认零并统一窗口口径（G1/G2）。
+- **对比测试依赖改为构建期注入**：〔内部〕移除本地 BenchmarkDotNet fork，对比库改由 MSBuild 构建期从 NuGet 动态注入，源码不再声明 `PackageReference`/`PackageVersion`。
+- **形状基准采样量提升与基线重录**：〔内部〕`ShapeBenchmarks` 12 项加入 `InvocationCount`（GetByKey 256 / GetAll 16 / Insert 128）消除短测噪声门禁假红，并按新口径重录 `bench/baselines/perf-baseline.json`（40 项，门禁 40/40）。
+- **性能全量批入库**：〔内部〕2026-12-17 7.8.0 开发树 PerfHub 三方言 560 项与 BDN 门禁同参集入库（结果库 213 项比对 0 失败）。
+- **EPSL v1.11 与脚本加固**：〔内部〕性能系统六查接入与 17 个门禁脚本 `stderr` 异步排空。
+
 ## [7.7.0] - 2026-12-14
 
 JOIN 过滤修复堵跨租户读，连接与弹性多项行为变更，生成器契约升 4。

@@ -111,60 +111,7 @@ public sealed class DialectStateInvariantTests
         }
     }
 
-    // ── 3. 查询缓存键（租户参与键） ──────────────────────────────
-
-    [Test]
-    [Property("Category", "ExternalDatabase")]
-    public async Task PostgreSql_QueryCacheKeyIncludesTenant_Holds()
-        => await CacheKeyAsync(static () => TestDb.PostgreSqlAsync());
-
-    [Test]
-    [Property("Category", "ExternalDatabase")]
-    public async Task MySql_QueryCacheKeyIncludesTenant_Holds()
-        => await CacheKeyAsync(static () => TestDb.MySqlAsync());
-
-    private static async Task CacheKeyAsync<TProvider>(
-        Func<Task<DataSession<TProvider>>> factory)
-        where TProvider : IDbProvider
-    {
-        await using DataSession<TProvider> migrate = await factory();
-        await migrate.MigrateAsync();
-
-        (DataSession<TProvider> seed, IAsyncDisposable owner) = await DialectStateScope.OpenAsync(factory);
-        await using (owner)
-        {
-            await seed.InsertAsync(new CfTenantEntity { TenantId = 1, Value = "t1" });
-            await seed.InsertAsync(new CfTenantEntity { TenantId = 2, Value = "t2" });
-        }
-
-        var cache = new CountingCache();
-        string connectionString = typeof(TProvider) == typeof(PostgreSqlProvider)
-            ? TestEnvironment.ResolvePostgreSqlConnectionString()
-            : TestEnvironment.ResolveMySqlConnectionString();
-
-        await using (DataSession<TProvider> tenantOne = await DataSession<TProvider>.CreateAsync(
-            new DbOptions { ConnectionString = connectionString, QueryCache = cache }))
-        {
-            tenantOne.WithTenant(1L);
-            List<CfTenantEntity> rows = await tenantOne.From<CfTenantEntity>()
-                .WithCache("shared-key").ToListAsync();
-            await Assert.That(rows.Count).IsEqualTo(1);
-            await Assert.That(rows[0].TenantId).IsEqualTo(1L);
-        }
-
-        await using (DataSession<TProvider> tenantTwo = await DataSession<TProvider>.CreateAsync(
-            new DbOptions { ConnectionString = connectionString, QueryCache = cache }))
-        {
-            tenantTwo.WithTenant(2L);
-            List<CfTenantEntity> rows = await tenantTwo.From<CfTenantEntity>()
-                .WithCache("shared-key").ToListAsync();
-            // 缓存键若漏掉租户态，这里会命中租户 1 并返回 t1
-            await Assert.That(rows.Count).IsEqualTo(1);
-            await Assert.That(rows[0].TenantId).IsEqualTo(2L);
-        }
-    }
-
-    // ── 4. 池租还复位 ────────────────────────────────────────
+    // ── 3. 池租还复位 ────────────────────────────────────────
 
     [Test]
     [Property("Category", "ExternalDatabase")]
@@ -205,26 +152,5 @@ public sealed class DialectStateInvariantTests
         await Assert.That(unfiltered).IsEqualTo(2L);
         await Assert.That(filtered).IsEqualTo(1L);
         await Assert.That(pool.IdleCount).IsEqualTo(1);
-    }
-
-    private sealed class CountingCache : IQueryCache
-    {
-        private readonly Dictionary<string, object> _store = new(StringComparer.Ordinal);
-
-        public bool TryGet<T>(string key, out T? value) where T : class
-        {
-            if (_store.TryGetValue(key, out object? cached) && cached is T typed)
-            {
-                value = typed;
-                return true;
-            }
-            value = null;
-            return false;
-        }
-
-        public void Set<T>(string key, T value, TimeSpan? ttl = null) where T : class
-            => _store[key] = value;
-
-        public void Clear() => _store.Clear();
     }
 }

@@ -156,15 +156,42 @@ internal static class FormattableSqlFormatter
             return formatted;
         if (string.IsNullOrWhiteSpace(formatted))
             return string.Empty;
+        ThrowIfLeadingClauseKeyword(formatted);
         return k.ClauseMode switch
         {
             ClauseModeParen => string.Concat("(", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
             ClauseModeAndParen => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
             ClauseModeOrParen => string.Concat("OR (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
-            ClauseModeHaving => "HAVING " + formatted,
-            ClauseModeHavingAnd => "AND " + formatted,
+            // Q2（2026-12-15）：单次 Having 谓词为一个整体——与 Where 同款加括号，
+            // 多次 Having 的 AND 组合才符合 "(A OR B) AND C" 的布尔优先级。
+            ClauseModeHaving => string.Concat("HAVING (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeHavingAnd => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
             _ => formatted,
         };
+    }
+
+    /// <summary>P0-1（2026-12-14）：Where/Having 的条件本体不得带逻辑或 SQL 关键字前缀。
+    /// 条件文本由调用方以 <c>FormattableString</c> 传入、本方法统一加括号或 AND/HAVING 前缀；
+    /// 本体自带 <c>AND x</c> 会产出 <c>(AND x)</c> 这类语法错误（SQLite 报 near "AND"）。
+    /// 构建期给出明确异常，避免到数据库才失败。</summary>
+    private static void ThrowIfLeadingClauseKeyword(string formatted)
+    {
+        ReadOnlySpan<char> trimmed = formatted.AsSpan().TrimStart();
+        if (HasKeywordPrefix(trimmed, "AND") || HasKeywordPrefix(trimmed, "OR")
+            || HasKeywordPrefix(trimmed, "WHERE") || HasKeywordPrefix(trimmed, "HAVING"))
+            throw new ArgumentException(
+                "Query clause must not start with a logical/SQL keyword (AND/OR/WHERE/HAVING): "
+                + "Where()/Having() wrap the condition and add the prefix automatically. "
+                + "Pass the condition body only (e.g. Where($\"name = {value}\")); use OrWhere() for OR groups.");
+    }
+
+    private static bool HasKeywordPrefix(ReadOnlySpan<char> text, string keyword)
+    {
+        if (text.Length < keyword.Length) return false;
+        if (!text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase)) return false;
+        if (text.Length == keyword.Length) return true;
+        char next = text[keyword.Length];
+        return !char.IsLetterOrDigit(next) && next != '_';
     }
 
     /// <summary>P-04（2026-12-04）：快路径的批次判定——引号外遇到这些起始字符时必须落回

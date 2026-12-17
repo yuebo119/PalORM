@@ -238,7 +238,7 @@ internal static class Program
     /// <summary>表达式构建器的原生 AOT 覆盖。
     /// <para>此前 <c>OrderBy</c>/<c>ThenBy</c>/<c>OrderByDescending</c>/<c>Select</c>/<c>GroupBy</c>/
     /// <c>Having</c>/<c>WhereIn</c>/<c>WhereNotIn</c>/<c>Set</c>/<c>Include</c>/<c>ThenInclude</c>/<c>With(CTE)</c>/
-    /// <c>UnsafeWindowOver</c>/<c>ForUpdate</c>/<c>ForShare</c>/<c>WithCache</c>/<c>AsPrepared</c>/<c>Tag</c>
+    /// <c>UnsafeWindowOver</c>/<c>ForUpdate</c>/<c>ForShare</c>/<c>AsPrepared</c>/<c>Tag</c>
     /// 从未被任何 AOT 程序调用——它们的 AOT 兼容性此前是**未验证的声明**。本方法在原生二进制里
     /// 执行这些路径并校验结果（与 JIT 侧 <c>ExpressionBuilderSmokeTests</c> 同一套断言）。</para>
     /// <para>锁语句按 ITM-639 的终态契约**在构建期拒绝**：SQLite 不支持 FOR UPDATE/SHARE，
@@ -345,13 +345,6 @@ internal static class Program
             || !Throws<NotSupportedException>(() => db.From<AotChildEntity>().ForUpdate(skipLocked: true))
             || !Throws<NotSupportedException>(() => db.From<AotChildEntity>().ForShare()))
             throw new InvalidOperationException("ForUpdate/ForShare should be rejected on SQLite at build time");
-
-        var cached = db.From<AotChildEntity>()
-            .WithCache("aot-cache", TimeSpan.FromSeconds(5)).Where($"label = {"c0"}");
-        List<AotChildEntity> cacheFirst = await cached.ToListAsync().ConfigureAwait(false);
-        List<AotChildEntity> cacheSecond = await cached.ToListAsync().ConfigureAwait(false); // 第二次走缓存
-        if (cacheFirst.Count != 1 || cacheSecond.Count != 1)
-            throw new InvalidOperationException("WithCache failed");
 
         if ((await db.From<AotChildEntity>().AsPrepared().Where($"label = {"c0"}")
                 .ToListAsync().ConfigureAwait(false)).Count != 1)

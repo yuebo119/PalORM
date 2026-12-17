@@ -130,7 +130,7 @@ public sealed partial class DataSession<TProvider>
         // 若它（或 EnterTransactionFlow 之后的任何语句）在 try 之外抛出，finally 的
         // ExitTransactionFlow 永不执行 → _transactionOwner/_activeTransaction 永不清，
         // 会话后续操作永久失败且 DisposeAsync 挂到超时。owner 先置 null，仅在登记成功后赋值。
-        object? owner = null;
+        SessionOperationState.TransactionContext? owner = null;
         DbTransaction? previousTransaction = null;
         DbTransaction? transaction = null;
         Exception? primaryException = null;
@@ -139,12 +139,11 @@ public sealed partial class DataSession<TProvider>
         TransactionCleanup.TransactionCompletionState completion = new();
         try
         {
-            owner = _operationState.EnterTransactionFlow();
+            // T1/T2（2026-12-15）：本次事务流拥有独立上下文（含延迟回填队列与版本日志）；
+            // 嵌套调用被拒时 owner 保持 null，finally 不会触碰外层上下文。
+            owner = _operationState.EnterTransactionFlow(defersPostCommitActions: true);
             previousTransaction = GetActiveTransaction();
             transaction = await BeginTransactionAsync(level, ct).ConfigureAwait(false);
-            // TX-004（2026-09-23）：本方法持有提交权——生成 ID 等回填延迟到提交成功后回放，
-            // 否则 action 中途失败回滚会让实体持有已不存在行的 ID。
-            _operationState.DefersPostCommitActions = true;
             try
             {
                 T result = await action(ct).ConfigureAwait(false);
@@ -154,7 +153,8 @@ public sealed partial class DataSession<TProvider>
                     _operationState.EnterTransactionOperation();
                 await completion.CommitAsync(
                     transaction, _commandTimeoutSeconds, TProvider.PreferSynchronousIo, ct).ConfigureAwait(false);
-                ReplayPostCommitActions();
+                ReplayPostCommitActions(owner);
+                owner.ClearVersionJournal();
                 return result;
             }
             catch (Exception exception)
@@ -162,6 +162,14 @@ public sealed partial class DataSession<TProvider>
                 primaryException = exception;
                 await _operationState.DisposeTransactionResourcesAsync(exception)
                     .ConfigureAwait(false);
+                if (completion.CommitSucceeded)
+                {
+                    // T4（2026-12-15）：提交已确认——本地回填失败的异常原样抛出并打标记，
+                    // 不进入回滚/重放分支；外层 WithTransactionRetry 见到标记不整笔重放。
+                    exception.Data[TransactionCleanup.CommittedDataKey] = true;
+                    owner.ClearVersionJournal();
+                    throw;
+                }
                 // H2（2026-12-03）：COMMIT 超时时先尝试回滚；若回滚成功说明服务端未提交，丢弃回填
                 //（避免数据库无行但内存实体已被回填无效 ID）；仅回滚失败/跳过且满足重放条件时才重放。
                 if (completion.ShouldRollback(TProvider.Dialect, exception))
@@ -173,16 +181,19 @@ public sealed partial class DataSession<TProvider>
                 if (!completion.RollbackSucceeded(exception)
                     && ShouldReplayPostCommitActions(
                         completion.CommitAttempted, completion.CommitSucceeded, exception))
-                    ReplayPostCommitActions();
+                    ReplayPostCommitActions(owner);
                 else
-                    _operationState.DiscardPostCommitBackfills();
+                    owner.DiscardBackfills();
+                // T3（2026-12-15）：确认回滚（含服务端已终止事务的跳过形态）后还原内存版本；
+                // 结果未知分支不还原，调用方须重查。
+                if (completion.RollbackSucceeded(exception)
+                    || exception.Data.Contains(TransactionCleanup.RollbackSkippedDataKey))
+                    owner.RollbackVersions();
                 throw;
             }
         }
         finally
         {
-            // TX-004：无论提交/回滚/异常，收口后必须复位——否则会话后续的无事务写入也会被延迟回填。
-            _operationState.DefersPostCommitActions = false;
             try
             {
                 if (transaction is not null)
@@ -209,11 +220,167 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    /// <summary>提交成功后回放延迟的提交后回填（TX-004）——空清单零开销。
-    /// W2：回填以类型化元组存储，回放即逐条调 backfill(entity, id)（无闭包解包）。</summary>
-    private void ReplayPostCommitActions()
+    /// <summary>事务包裹执行（带返回值）并返回结果双分支（M2，7.8.0）：调用方可按
+    /// <see cref="TransactionOutcome"/> 区分业务回调失败与事务提交失败，而不是靠异常类型/Data 键。
+    /// <para><b>四态语义表</b>：</para>
+    /// <list type="table">
+    /// <item><term>Committed</term><description>提交成功；<c>Value</c> 非空，<c>Error</c> 为 null。</description></item>
+    /// <item><term>CallbackFailed</term><description>回调抛出且事务已回滚；<c>Value</c> 为 default，
+    /// <c>Error</c> 为回调异常。若回调失败后回滚也失败，则归为 <c>RolledBack</c>（服务端状态未知）。</description></item>
+    /// <item><term>CommitFailed</term><description>提交阶段失败（超时或服务端拒绝），回滚裁决成功或已终结
+    ///（服务端已终止事务而跳过回滚）；<c>Value</c> 为 default，<c>Error</c> 为提交异常
+    ///（超时形态保留 <c>Data["PalORM.InfrastructureTimeout"]</c> 标记）。</description></item>
+    /// <item><term>RolledBack</term><description>事务失败（回调失败或提交失败）后回滚也失败：服务端事务最终
+    ///状态未知；<c>Value</c> 为 default，<c>Error</c> 为表示回滚失败的 <see cref="PalORMException"/>，
+    ///原失败异常（回调异常或提交异常）在 <see cref="Exception.InnerException"/>，回滚异常本体在
+    ///<c>Error.Data["PalORM.RollbackException"]</c>。</description></item>
+    /// </list>
+    /// <para>调用方取消（<paramref name="ct"/> 取消）仍按原语义抛出 <see cref="OperationCanceledException"/>，
+    /// 不折进四态；提交成功后的本地回填失败属已提交状态，保留既有
+    /// <c>Data["PalORM.CommittedWithPostCommitFailure"]</c> 标记并抛出。</para>
+    /// <para>复用 <see cref="WithTransaction{T}"/> 的提交窗口与回滚裁决逻辑（提交超时包装、失败后
+    /// 跳过/执行回滚、延迟回填与版本还原），只改变返回形态。回调内仅支持顺序数据库操作，不支持嵌套事务。
+    /// </para></summary>
+    public async ValueTask<TransactionResult<T>> WithTransactionResult<T>(
+        Func<CancellationToken, Task<T>> action, CancellationToken ct = default)
     {
-        if (_operationState.TakePostCommitBackfills() is not { } backfills)
+        ArgumentNullException.ThrowIfNull(action);
+        SessionOperationState.TransactionContext? owner = null;
+        DbTransaction? previousTransaction = null;
+        DbTransaction? transaction = null;
+        Exception? primaryException = null;
+        TransactionCleanup.TransactionCompletionState completion = new();
+        try
+        {
+            owner = _operationState.EnterTransactionFlow(defersPostCommitActions: true);
+            previousTransaction = GetActiveTransaction();
+            transaction = await BeginTransactionAsync(null, ct).ConfigureAwait(false);
+            try
+            {
+                T result = await action(ct).ConfigureAwait(false);
+                await _operationState.DisposeTransactionResourcesAsync(null)
+                    .ConfigureAwait(false);
+                using SessionOperationState.SessionOperationLease operation =
+                    _operationState.EnterTransactionOperation();
+                await completion.CommitAsync(
+                    transaction, _commandTimeoutSeconds, TProvider.PreferSynchronousIo, ct).ConfigureAwait(false);
+                ReplayPostCommitActions(owner);
+                owner.ClearVersionJournal();
+                return new TransactionResult<T>(result, TransactionOutcome.Committed, null);
+            }
+            catch (Exception exception)
+            {
+                primaryException = exception;
+                return await HandleTransactionResultFailureAsync<T>(
+                    owner, transaction, completion, exception, ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (transaction is not null)
+                {
+                    try
+                    {
+                        _operationState.RestoreTransaction(transaction, previousTransaction);
+                    }
+                    finally
+                    {
+                        await TransactionCleanup.DisposeTransactionPreservingAsync(
+                            transaction, primaryException).ConfigureAwait(false);
+                    }
+                }
+            }
+            finally
+            {
+                if (owner is not null)
+                    _operationState.ExitTransactionFlow(owner);
+            }
+        }
+    }
+
+    /// <summary><see cref="WithTransactionResult{T}"/> 的失败分类路径：与
+    /// <see cref="WithTransaction{T}"/> 的 catch 段同构（资源释放、回滚裁决、回填/版本收尾），
+    /// 末尾按「是否已尝试提交 / 回滚是否失败」折成 <see cref="TransactionOutcome"/>；
+    /// 提交已确认的本地回填失败与调用方取消保持抛出。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
+        Justification = "与 WithTransaction 的 catch 段逐位同构：资源释放/回滚裁决/回填/版本收尾/四态分类"
+            + "是同一异常路径的顺序语义，拆分会把清理顺序与分类依据拆散。")]
+    private async ValueTask<TransactionResult<T>> HandleTransactionResultFailureAsync<T>(
+        SessionOperationState.TransactionContext owner,
+        DbTransaction transaction,
+        TransactionCleanup.TransactionCompletionState completion,
+        Exception exception,
+        CancellationToken ct)
+    {
+        await _operationState.DisposeTransactionResourcesAsync(exception)
+            .ConfigureAwait(false);
+        if (completion.CommitSucceeded)
+        {
+            // T4：提交已确认——本地回填失败属已提交状态，原样抛出并打标记，不折进四态。
+            exception.Data[TransactionCleanup.CommittedDataKey] = true;
+            owner.ClearVersionJournal();
+            throw exception;
+        }
+        // H2：提交失败时按方言裁决是否回滚（服务端已终止事务则跳过）。
+        if (completion.ShouldRollback(TProvider.Dialect, exception))
+        {
+            completion.MarkRollbackAttempted();
+            await RollbackTransactionPreservingAsync(transaction, exception)
+                .ConfigureAwait(false);
+        }
+        if (!completion.RollbackSucceeded(exception)
+            && ShouldReplayPostCommitActions(
+                completion.CommitAttempted, completion.CommitSucceeded, exception))
+            ReplayPostCommitActions(owner);
+        else
+            owner.DiscardBackfills();
+        if (completion.RollbackSucceeded(exception)
+            || exception.Data.Contains(TransactionCleanup.RollbackSkippedDataKey))
+            owner.RollbackVersions();
+        // 调用方取消：保持既有取消语义（OCE 原样传播），不折进业务/提交失败分类。
+        if (exception is OperationCanceledException && ct.IsCancellationRequested)
+            throw exception;
+        // 回滚失败优先于回调/提交分类：回调抛出后回滚也可能失败，此时服务端状态未知，
+        // 必须归 RolledBack（Error 以回滚失败为主异常），不能报成「事务已回滚」的 CallbackFailed。
+        if (completion.RollbackAttempted && !completion.RollbackSucceeded(exception))
+            return new TransactionResult<T>(
+                default, TransactionOutcome.RolledBack, BuildRollbackFailureError(exception));
+        if (!completion.CommitAttempted)
+            return new TransactionResult<T>(default, TransactionOutcome.CallbackFailed, exception);
+        return new TransactionResult<T>(default, TransactionOutcome.CommitFailed, exception);
+    }
+
+    /// <summary>事务失败（回调失败或提交失败）且回滚也失败时的结果 Error：以回滚失败为主异常、
+    /// 原失败异常为 InnerException（回滚异常本体挂 <c>Data["PalORM.RollbackException"]</c>，
+    /// 与清理链既有约定一致）。</summary>
+    private static PalORMException BuildRollbackFailureError(Exception primaryException)
+    {
+        string rollbackMessage = "Transaction rollback failed; the server-side transaction state is unknown.";
+        Exception? rollbackError = null;
+        foreach (string key in (string[])
+            ["PalORM.RollbackException", "PalORM.RollbackCancelledException", "PalORM.RollbackTimeoutException"])
+        {
+            if (primaryException.Data[key] is Exception recorded)
+            {
+                rollbackError = recorded;
+                rollbackMessage = $"Transaction rollback failed: {recorded.Message}";
+                break;
+            }
+        }
+        var error = new PalORMException(rollbackMessage, primaryException);
+        if (rollbackError is not null)
+            error.Data["PalORM.RollbackException"] = rollbackError;
+        return error;
+    }
+
+    /// <summary>提交成功后回放延迟的提交后回填（TX-004）——空清单零开销。
+    /// W2：回填以类型化元组存储，回放即逐条调 backfill(entity, id)（无闭包解包）。
+    /// T1：清单归属本轮事务上下文，不再从会话级字段取。</summary>
+    private static void ReplayPostCommitActions(SessionOperationState.TransactionContext context)
+    {
+        if (context.TakeBackfills() is not { } backfills)
             return;
         // F22（2026-12-04，P1-18）：单个回填委托抛异常不得阻断其余回填——原实现首项抛出
         // 即中止，剩余实体保留未提交的旧 ID（提交已发生，数据与内存不一致）。先全部执行，
@@ -274,6 +441,7 @@ public sealed partial class DataSession<TProvider>
             }
             catch (Exception exception) when (attempt < maxRetries
                 && exception is not OperationCanceledException
+                && !exception.Data.Contains(TransactionCleanup.CommittedDataKey)
                 && TProvider.IsTransient(exception))
             {
                 TimeSpan delay = customBackoff is not null
@@ -306,6 +474,7 @@ public sealed partial class DataSession<TProvider>
             }
             catch (Exception exception) when (attempt < maxRetries
                 && exception is not OperationCanceledException
+                && !exception.Data.Contains(TransactionCleanup.CommittedDataKey)
                 && TProvider.IsTransient(exception))
             {
                 TimeSpan delay = customBackoff is not null
@@ -397,8 +566,10 @@ public sealed partial class DataSession<TProvider>
         // B02a（2026-12-12 缺陷 S2）：与 WithTransaction 共用事务收尾状态机（原四处本地标志组合）。
         TransactionCleanup.TransactionCompletionState completion = new();
         // TX-004（2026-09-23）：自开事务时持有提交权——生成 ID 等回填延迟到提交成功后回放。
-        if (ownsTransaction)
-            _operationState.DefersPostCommitActions = true;
+        // T1/T3（2026-12-15）：延迟回填与版本日志归属本轮局部事务上下文（不写全局标志）。
+        SessionOperationState.TransactionContext? scope = ownsTransaction
+            ? _operationState.EnterLocalTransactionScope(defersPostCommitActions: true)
+            : null;
         try
         {
             T result = await work(transaction, ct).ConfigureAwait(false);
@@ -406,27 +577,24 @@ public sealed partial class DataSession<TProvider>
             {
                 await completion.CommitAsync(
                     transaction, _commandTimeoutSeconds, TProvider.PreferSynchronousIo, ct).ConfigureAwait(false);
-                ReplayPostCommitActions();
+                ReplayPostCommitActions(scope!);
+                scope!.ClearVersionJournal();
             }
             return result;
         }
         catch (Exception exception)
         {
             primaryException = exception;
-            // H1（2026-12-03）：回滚统一传 CancellationToken.None（仅受 RollbackTimeoutSeconds 约束），
-            // 与 WithTransaction 保持一致，防止调用方 ct 已取消时跳过回滚导致服务端事务长期占锁。
-            // H2：COMMIT 超时先尝试回滚，回滚成功则丢弃回填。
-            if (ownsTransaction && completion.ShouldRollback(TProvider.Dialect, exception))
+            if (ownsTransaction && completion.CommitSucceeded)
             {
-                await completion.RollbackAsync(
-                    transaction, exception, RollbackTimeoutSeconds, TProvider.PreferSynchronousIo,
-                    CancellationToken.None)
-                    .ConfigureAwait(false);
+                // T4：提交已确认——本地回填异常不再触发回滚/重放。
+                exception.Data[TransactionCleanup.CommittedDataKey] = true;
+                scope!.ClearVersionJournal();
+                throw;
             }
             if (ownsTransaction)
-                FinalizeOwnedPostCommitActions(
-                    completion.CommitAttempted, completion.CommitSucceeded,
-                    completion.RollbackAttempted, exception);
+                await HandleOwnedTransactionFailureAsync(transaction, completion, scope!, exception)
+                    .ConfigureAwait(false);
             ThrowIfUniqueViolation(exception, translateUniqueViolation);
             throw;
         }
@@ -434,7 +602,6 @@ public sealed partial class DataSession<TProvider>
         {
             if (ownsTransaction)
             {
-                _operationState.DefersPostCommitActions = false;
                 // F22（2026-12-04，P2-14）：排空事务资源——与 WithTransaction 同口径；
                 // 原实现只在提交/回滚后释放事务句柄，注册到事务作用域的资源（命令句柄等）
                 // 会存活到会话释放。
@@ -446,6 +613,8 @@ public sealed partial class DataSession<TProvider>
                 }
                 finally
                 {
+                    if (scope is not null)
+                        _operationState.ExitLocalTransactionScope(scope);
                     await TransactionCleanup.DisposeTransactionPreservingAsync(transaction, primaryException).ConfigureAwait(false);
                 }
             }
@@ -458,17 +627,42 @@ public sealed partial class DataSession<TProvider>
             && !exception.Data.Contains("PalORM.RollbackCancelledException")
             && !exception.Data.Contains("PalORM.RollbackTimeoutException");
 
-    private void FinalizeOwnedPostCommitActions(
+    /// <summary>自开事务失败路径（Bulk 骨架）：回滚裁决、版本日志还原与回填收尾。</summary>
+    private async ValueTask HandleOwnedTransactionFailureAsync(
+        DbTransaction transaction,
+        TransactionCleanup.TransactionCompletionState completion,
+        SessionOperationState.TransactionContext scope,
+        Exception exception)
+    {
+        // H1（2026-12-03）：回滚统一传 CancellationToken.None（仅受 RollbackTimeoutSeconds 约束），
+        // 与 WithTransaction 保持一致，防止调用方 ct 已取消时跳过回滚导致服务端事务长期占锁。
+        // H2：COMMIT 超时先尝试回滚，回滚成功则丢弃回填。
+        if (completion.ShouldRollback(TProvider.Dialect, exception))
+        {
+            await completion.RollbackAsync(
+                transaction, exception, RollbackTimeoutSeconds, TProvider.PreferSynchronousIo,
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        if (completion.RollbackSucceeded(exception)
+            || exception.Data.Contains(TransactionCleanup.RollbackSkippedDataKey))
+            scope.RollbackVersions();
+        FinalizeOwnedPostCommitActions(
+            scope, completion.CommitAttempted, completion.CommitSucceeded,
+            completion.RollbackAttempted, exception);
+    }
+
+    private static void FinalizeOwnedPostCommitActions(
+        SessionOperationState.TransactionContext scope,
         bool commitAttempted, bool commitSucceeded, bool rollbackAttempted, Exception exception)
     {
         if (!DidRollbackSucceed(rollbackAttempted, exception)
             && ShouldReplayPostCommitActions(commitAttempted, commitSucceeded, exception))
         {
-            ReplayPostCommitActions();
+            ReplayPostCommitActions(scope);
         }
         else
         {
-            _operationState.DiscardPostCommitBackfills();
+            scope.DiscardBackfills();
         }
     }
 

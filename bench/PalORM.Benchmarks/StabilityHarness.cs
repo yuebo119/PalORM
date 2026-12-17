@@ -37,8 +37,7 @@ internal static class StabilityHarness
             var sessionOptions = new DbOptions
             {
                 ConnectionString = $"Data Source={dbPath}",
-                MaxRetries = 0,
-                CircuitBreakerThreshold = 0
+                MaxRetries = 0
             };
             await using DataSession<SqliteProvider> setup = await DataSession<SqliteProvider>.CreateAsync(sessionOptions).ConfigureAwait(false);
             await setup.ExecuteAsync(FormattableStringFactory.Create("PRAGMA journal_mode=WAL")).ConfigureAwait(false);

@@ -10,13 +10,6 @@ public class PalORMException : Exception
     public PalORMException(string message, Exception inner) : base(message, inner) { }
 }
 
-/// <summary>熔断器打开异常。</summary>
-public sealed class CircuitBreakerOpenException : PalORMException
-{
-    /// <summary>以熔断状态描述（含重置窗口）创建异常。</summary>
-    public CircuitBreakerOpenException(string message) : base(message) { }
-}
-
 /// <summary>并发冲突异常（乐观锁）。</summary>
 public sealed class ConcurrencyConflictException : PalORMException
 {

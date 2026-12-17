@@ -1,0 +1,4 @@
+CREATE TABLE mig_items (
+    id INTEGER PRIMARY KEY,
+    name VARCHAR(100) NOT NULL
+);

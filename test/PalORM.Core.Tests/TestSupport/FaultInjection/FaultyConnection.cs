@@ -41,6 +41,25 @@ internal sealed class FaultyConnection : DbConnection
     private readonly ConcurrentDictionary<int, FaultPlan> _plans = new();
     private readonly ConcurrentDictionary<int, (int CommandOrdinal, int Row, Exception Exception)> _readerFaults = new();
     private int _commandOrdinal;
+    private Exception? _commitFailure;
+    private Exception? _rollbackFailure;
+
+    /// <summary>M2（7.8.0）：让本连接开启的事务在提交时抛指定异常（测试提交失败路径）。</summary>
+    internal FaultyConnection FailCommit(Exception exception)
+    {
+        _commitFailure = exception;
+        return this;
+    }
+
+    /// <summary>M2（7.8.0）：让本连接开启的事务在回滚时抛指定异常（测试回滚失败路径）。</summary>
+    internal FaultyConnection FailRollback(Exception exception)
+    {
+        _rollbackFailure = exception;
+        return this;
+    }
+
+    internal Exception? CommitFailure => _commitFailure;
+    internal Exception? RollbackFailure => _rollbackFailure;
 
     internal FaultyConnection(DbConnection inner)
     {
@@ -127,7 +146,12 @@ internal sealed class FaultyConnection : DbConnection
     public override Task OpenAsync(CancellationToken cancellationToken) => _inner.OpenAsync(cancellationToken);
 
     protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
-        => _inner.BeginTransaction(isolationLevel);
+    {
+        DbTransaction inner = _inner.BeginTransaction(isolationLevel);
+        return _commitFailure is null && _rollbackFailure is null
+            ? inner
+            : new FaultyTransaction(inner, this);
+    }
 
     protected override void Dispose(bool disposing)
     {
@@ -138,6 +162,71 @@ internal sealed class FaultyConnection : DbConnection
     public override async ValueTask DisposeAsync()
     {
         await _inner.DisposeAsync().ConfigureAwait(false);
+        await base.DisposeAsync().ConfigureAwait(false);
+    }
+}
+
+/// <summary>事务层包装（M2，7.8.0）：透传真实驱动事务，可按 <see cref="FaultyConnection"/>
+/// 的提交/回滚故障开关在对应阶段注入异常；命令侧赋值时经 <see cref="Inner"/> 解包回真实事务。</summary>
+internal sealed class FaultyTransaction : DbTransaction
+{
+    private readonly DbTransaction _inner;
+    private readonly FaultyConnection _owner;
+    private bool _disposed;
+
+    internal FaultyTransaction(DbTransaction inner, FaultyConnection owner)
+    {
+        _inner = inner;
+        _owner = owner;
+    }
+
+    internal DbTransaction Inner => _inner;
+
+    public override IsolationLevel IsolationLevel => _inner.IsolationLevel;
+
+    protected override DbConnection? DbConnection => _disposed ? null : _owner;
+
+    public override void Commit()
+    {
+        if (_owner.CommitFailure is { } failure) throw failure;
+        _inner.Commit();
+    }
+
+    public override Task CommitAsync(CancellationToken cancellationToken = default)
+    {
+        if (_owner.CommitFailure is { } failure) return Task.FromException(failure);
+        return _inner.CommitAsync(cancellationToken);
+    }
+
+    public override void Rollback()
+    {
+        if (_owner.RollbackFailure is { } failure) throw failure;
+        _inner.Rollback();
+    }
+
+    public override Task RollbackAsync(CancellationToken cancellationToken = default)
+    {
+        if (_owner.RollbackFailure is { } failure) return Task.FromException(failure);
+        return _inner.RollbackAsync(cancellationToken);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !_disposed)
+        {
+            _disposed = true;
+            _inner.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (!_disposed)
+        {
+            _disposed = true;
+            await _inner.DisposeAsync().ConfigureAwait(false);
+        }
         await base.DisposeAsync().ConfigureAwait(false);
     }
 }
@@ -252,7 +341,7 @@ internal sealed class FaultyCommand : DbCommand
     protected override DbTransaction? DbTransaction
     {
         get => _inner.Transaction;
-        set => _inner.Transaction = value;
+        set => _inner.Transaction = value is FaultyTransaction faulty ? faulty.Inner : value;
     }
 
     public override void Cancel() => _inner.Cancel();

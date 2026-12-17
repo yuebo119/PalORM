@@ -198,6 +198,16 @@ public sealed partial class DataSession<TProvider>
         List<string> missingTables = [];
         await using (MigrationLockLease migrationLock = await AcquireMigrationLockAsync(ct).ConfigureAwait(false))
         {
+            // M1-07（7.8.0）：版本化迁移工具链创建的版本表存在时拒绝实体 DDL 迁移——两套机制
+            // 不允许在同一库混用（空库上两者均可启动）。检查在迁移锁内，与 MigrationRunner 同一把锁。
+            if (await MigrationVersionTableExistsAsync(ct).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException(
+                    "Cannot run MigrateAsync: the database contains the '__PalORM_Migrations' version table created by "
+                    + "MigrationRunner. The versioned migration toolchain and MigrateAsync must not be mixed on the same database. "
+                    + "Use MigrationRunner<...>.MigrateUpAsync/MigrateDownAsync instead, or remove the '__PalORM_Migrations' table "
+                    + "only if you intend to switch back to entity DDL migrations.");
+            }
             if (TProvider.Dialect == SqlDialect.PostgreSql)
             {
                 missingTables = await GetMissingTableNamesAsync(tableNames, ct).ConfigureAwait(false);
@@ -519,28 +529,6 @@ public sealed partial class DataSession<TProvider>
     /// <summary>ITM-723：零超时配置（= ADO.NET 无限等待）下 DDL/探活的有限兜底上限。</summary>
     private int ProbeCommandTimeoutSeconds
         => _options.CommandTimeoutSeconds == 0 ? DefaultProbeTimeoutSeconds : _options.CommandTimeoutSeconds;
-
-    /// <summary>清空本会话生效的查询缓存（ADR-O C3：写后显式失效 API）。
-    /// <para>解析口径与查询路径同源（<see cref="DbOptions.QueryCache"/> 注入优先，未注入时为
-    /// 进程级默认实例 <see cref="ScopedQueryCache"/> 的<b>当前连接桶</b>，对照 QueryBuilder
-    /// 构造的 <c>ctx.QueryCache ?? ScopedQueryCache.ResolveDefaultBucket</c>）。清的是"缓存实例"
-    /// 而非"本会话创建的条目"：注入实例被多会话共享时整体失效（语义即"该缓存已过期"）。</para>
-    /// <para><b>F11（2026-12-09，P1-09）</b>：默认实例的语义自"清进程级全部桶"收窄为
-    /// "清本会话连接桶（连接串指纹异或方言）"——多库部署下写后失效只影响目标库缓存，
-    /// 不再误伤其它库的桶。原实现调 <c>ScopedQueryCache.Default.Clear()</c> 清全部桶。</para>
-    /// <para><b>ADR-O 定位</b>：TTL 最终一致（C1）语义不变，本方法是显式收窄失效窗口的
-    ///  opt-in——写后调用即写后读一致，忘调 = 等价旧行为，无更差。典型 recipe：
-    /// <c>await db.InsertAsync(e); db.EvictQueryCache();</c></para></summary>
-    public void EvictQueryCache()
-    {
-        if (_options.QueryCache is { } injected)
-        {
-            injected.Clear();
-            return;
-        }
-        ScopedQueryCache.ResolveDefaultBucket(
-            QueryBuilderShared.ComputeCacheScopeKey(_conn, TProvider.Dialect)).Clear();
-    }
 
     /// <summary>迁移锁获取（2026-12-11）：开关关闭或 Provider 无原语时返回默认租约（no-op）。
     /// 锁必须落在迁移实际使用的连接上（PG advisory lock 与 MySQL GET_LOCK 均为连接级），

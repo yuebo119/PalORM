@@ -9,8 +9,7 @@ name: "PalORM CodeQL 配置"
 #      只覆盖 IDbCommand，DbBatchCommand 不实现该接口）；IdentifierSafety 守卫建模。
 #   2) 项目不变量查询：运行时 QuoteIdentifier 必须调用 ThrowIfUnsafe。
 #
-# paths-ignore 只影响告警上报，不影响提取；bench/BenchmarkDotNet 是 vendored 第三方子树，
-# 扫描噪声大且不随发布物交付。
+# paths-ignore 只影响告警上报，不影响提取。
 queries:
     - uses: security-extended
     - uses: ./.github/codeql/palorm
@@ -19,8 +18,6 @@ packs:
     - ./.github/codeql/palorm
 
 paths-ignore:
-    - bench/BenchmarkDotNet/**
-    - bench/bdn-overlay/**
     - "**/obj/**"
     - "**/bin/**"
     - "**/*.g.cs"

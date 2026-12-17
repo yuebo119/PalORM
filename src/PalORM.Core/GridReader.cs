@@ -31,6 +31,9 @@ public sealed class GridReader : IAsyncDisposable
     private readonly bool _validateColumnOrder;
     private readonly bool _syncRowRead;
     private bool _hasResultSet = true;
+    /// <summary>R2（2026-12-15）：命令终态——0=未定、1=已 Complete、2=已 Fail。首次失败后的
+    /// Dispose 只收资源，不得再发 Complete（原实现先 Fail 再 Complete 双重通知）。</summary>
+    private int _terminalState;
 
     internal readonly record struct GridReaderContext(
         CommandCompletion Completion = default,
@@ -182,6 +185,8 @@ public sealed class GridReader : IAsyncDisposable
         if (!callerFault)
             _healthy = false;
         _session?.MarkConnectionPoisoned(exception);
+        if (Interlocked.CompareExchange(ref _terminalState, 2, 0) != 0)
+            return;
         _completion.Fail(
             exception,
             cancelled: exception is OperationCanceledException && ct.IsCancellationRequested);
@@ -295,16 +300,22 @@ public sealed class GridReader : IAsyncDisposable
         if (fatal is not null)
         {
             // Q12：失败收尾（OnFailed + 内核观测）优先于本地观测（两条路径各完成一份，
-            // default 收尾为空操作不会重复触发拦截器）。
-            _completion.Fail(fatal, cancelled: false);
-            _observation?.Complete("error");
+            // default 收尾为空操作不会重复触发拦截器）。R2：已失败过不重复通知。
+            if (Interlocked.CompareExchange(ref _terminalState, 2, 0) == 0)
+            {
+                _completion.Fail(fatal, cancelled: false);
+                _observation?.Complete("error");
+            }
             ExceptionDispatchInfo.Capture(fatal).Throw();
         }
 
         // Q12：成功收尾——行数为多结果集累计（无会话路径 default 收尾为空操作，
-        // 观测仍由 _observation 完成）。
-        _completion.Complete(_totalRows);
-        _observation?.Complete("success");
+        // 观测仍由 _observation 完成）。R2：读失败已发 Fail 时这里只收资源、不再发 Complete。
+        if (Interlocked.CompareExchange(ref _terminalState, 1, 0) == 0)
+        {
+            _completion.Complete(_totalRows);
+            _observation?.Complete("success");
+        }
     }
 
     private static async ValueTask<Exception?> DisposeStepAsync(

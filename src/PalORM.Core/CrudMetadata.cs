@@ -240,6 +240,12 @@ internal sealed class CrudPlan
     /// <summary>递增并发令牌委托；实体无 [ConcurrencyCheck] 时为 null。</summary>
     internal readonly Action<object>? IncrementVersion;
 
+    /// <summary>T3（2026-12-15）：读取/写入并发令牌的生成委托（int/long 令牌，统一按 long 承载）——
+    /// 库自有事务回滚时还原 ORM 写入的内存版本。旧生成器程序集为 null（回退：不还原）。</summary>
+    internal readonly Func<object, long>? ReadVersion;
+
+    internal readonly Action<object, long>? WriteVersion;
+
     /// <summary>判断实体主键是否仍为默认值（用于 Save 区分 Insert/Update）。</summary>
     internal readonly Func<object, bool> HasDefaultKey;
 
@@ -254,6 +260,8 @@ internal sealed class CrudPlan
         Bindings = metadata.Bindings;
         Columns = metadata.Columns;
         IncrementVersion = metadata.IncrementVersion;
+        ReadVersion = metadata.ReadVersion;
+        WriteVersion = metadata.WriteVersion;
         HasDefaultKey = metadata.HasDefaultKey;
     }
 }
@@ -277,6 +285,12 @@ public readonly struct CrudMetadata
     /// <summary>递增并发令牌委托；实体无 [ConcurrencyCheck] 时为 null。</summary>
     public readonly Action<object>? IncrementVersion;
 
+    /// <summary>T3（2026-12-15）：读取并发令牌（int/long 统一为 long）；旧生成器为 null。</summary>
+    public readonly Func<object, long>? ReadVersion;
+
+    /// <summary>T3（2026-12-15）：写入并发令牌（回滚还原用）；旧生成器为 null。</summary>
+    public readonly Action<object, long>? WriteVersion;
+
     /// <summary>判断实体主键是否仍为默认值（用于 Save 区分 Insert/Update）。</summary>
     public readonly Func<object, bool> HasDefaultKey;
 
@@ -284,7 +298,8 @@ public readonly struct CrudMetadata
     public readonly bool InsertBinderValidated;
 
     /// <summary>推荐构造——接受聚合对象，避免参数列表过长（S107）。
-    /// 评审 2026-09-02 收敛后的新形态：不含 legacy 无方言 SQL 载荷。</summary>
+    /// 评审 2026-09-02 收敛后的新形态：不含 legacy 无方言 SQL 载荷。
+    /// 保留原签名供旧生成器程序集使用（ReadVersion/WriteVersion 为 null）。</summary>
     /// <param name="bindings">CRUD 委托聚合（含全部绑定委托与数组形态载荷）。</param>
     /// <param name="columns">列名聚合（Insert/Upsert/Update，注册时做只读快照）。</param>
     /// <param name="incrementVersion">递增并发令牌委托，无并发列时传 null。</param>
@@ -296,10 +311,28 @@ public readonly struct CrudMetadata
         Action<object>? incrementVersion,
         Func<object, bool> hasDefaultKey,
         bool insertBinderValidated = true)
+        : this(bindings, columns, incrementVersion, null, null, hasDefaultKey, insertBinderValidated)
+    {
+    }
+
+    /// <summary>T3 构造重载：带并发令牌读写委托（版本回滚日志消费）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
+        "S107:Constructor should not have more than 7 parameters",
+        Justification = "生成器契约聚合构造；新增重载并存以保持旧签名二进制兼容。")]
+    public CrudMetadata(
+        CrudBindings bindings,
+        CrudColumns columns,
+        Action<object>? incrementVersion,
+        Func<object, long>? readVersion,
+        Action<object, long>? writeVersion,
+        Func<object, bool> hasDefaultKey,
+        bool insertBinderValidated = true)
     {
         Bindings = bindings;
         Columns = columns;
         IncrementVersion = incrementVersion;
+        ReadVersion = readVersion;
+        WriteVersion = writeVersion;
         HasDefaultKey = hasDefaultKey;
         InsertBinderValidated = insertBinderValidated;
     }
@@ -307,5 +340,5 @@ public readonly struct CrudMetadata
     /// <summary>深拷贝——G05 后只剩聚合对象的整体复制，新增委托成员无需改本方法
     /// （原实现此处逐字段重建 25 参 CrudBindings，是全仓最高频的「加字段漏改」点）。</summary>
     internal CrudMetadata Copy()
-        => new(Bindings, Columns, IncrementVersion, HasDefaultKey, InsertBinderValidated);
+        => new(Bindings, Columns, IncrementVersion, ReadVersion, WriteVersion, HasDefaultKey, InsertBinderValidated);
 }

@@ -133,31 +133,4 @@ public sealed class ConcurrencyInterleaveTests
         }
     }
 
-    /// <summary>CS-05：静态 SQL 槽在缓存/槽清理后仍能返回正确行（可做的部分）。
-    /// <para><b>能做什么、不能做什么要分清</b>：本工程（Integration.Tests）没有 Core 的
-    /// InternalsVisibleTo，拿不到 <c>DataSessionCache.ClearForTesting</c> 与
-    /// <c>PalORM_Runtime.RestoreStateForTesting</c>，因此「注册表换表名后旧静态槽残留」这一子场景
-    /// 无法在此通道构造，已在修订版方案 §5 标为 deferred（触发条件：给 Integration 开 IVT 或
-    /// 在 Core.Tests 通道补用例）。
-    /// 本例做的是可达部分：清进程级查询缓存后，新建会话走产品查询路径仍读到正确行与正确值，
-    /// 证明槽/缓存清理不会把后续查询带偏。</para></summary>
-    [Test]
-    public async Task CS05_AfterProcessStateReset_ProductQueryStillSeesCorrectRows()
-    {
-        await using SharedSqliteDb shared = await SharedSqliteDb.CreateAsync("cs05").ConfigureAwait(false);
-        await shared.ExecuteRawAsync(
-            "INSERT INTO cf_tenant (tenant_id, value) VALUES (1, 'before')").ConfigureAwait(false);
-
-        await using (DataSession<SqliteProvider> first = await shared.OpenSessionAsync().ConfigureAwait(false))
-            await Assert.That(await first.CountAsync<CfTenantEntity>().ConfigureAwait(false)).IsEqualTo(1L);
-
-        // 清进程级查询缓存（公开入口；注册表代际复位是 internal，本工程不可达）。
-        ConcurrencyHarness.ResetProcessState();
-
-        await using DataSession<SqliteProvider> afterReset = await shared.OpenSessionAsync().ConfigureAwait(false);
-        List<CfTenantEntity> rows = await afterReset.From<CfTenantEntity>().ToListAsync().ConfigureAwait(false);
-        await Assert.That(rows.Count).IsEqualTo(1);
-        await Assert.That(rows[0].Value).IsEqualTo("before");
-        await Assert.That(rows[0].TenantId).IsEqualTo(1L);
-    }
 }

@@ -5,8 +5,8 @@ namespace PalORM.Core.Tests;
 /// <summary>
 /// 审计 2026-09-19（dev@0e6a040）A1/A2 防线——SqlShapeCache 的容量纪律与哈希一致性。
 /// <para><b>A1（SHAPE-001）</b>：Take/Skip 的值内联进 SQL 文本且进缓存键，而缓存只增不减——
-/// 动态 OFFSET 分页（Skip 随页码无界）使进程级缓存无界增长。与 BoundedQueryCache 的
-/// 1024 上限纪律（CacheStore.cs）对照，本缓存必须有同等上界。</para>
+/// 动态 OFFSET 分页（Skip 随页码无界）使进程级缓存无界增长。与同类内部缓存的
+/// 1024 上限纪律对照，本缓存必须有同等上界。</para>
 /// <para><b>A2（SHAPE-002）</b>：CloneForExecution 绕过 AddClause 直接重建子句链，
 /// 克隆体 _shapeHash 丢失全部子句成分——同一形状经原生/克隆两条路径产生双份条目，
 /// 同表不同 Where 的分页查询全部挤进同一残缺哈希桶。命中核对（Matches 全量比对）

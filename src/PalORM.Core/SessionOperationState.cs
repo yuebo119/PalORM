@@ -19,9 +19,105 @@ internal sealed class SessionOperationState
     /// 跨线程一致性的正确性职责。GridReader 经构造注入引用同一实例。</para></summary>
     internal TimeSpan DisposeWaitTimeout { get; set; } = DefaultDisposeWaitTimeout;
 
+    /// <summary>单轮事务上下文（T1/T2/T4，2026-12-15 全量代码复核）：每次真正开启事务流
+    /// （或 Bulk 自开事务作用域）创建独立实例，承载回填队列、版本回滚日志与所有权身份。
+    /// <para><b>为什么不能复用会话对象自身当身份</b>：同一会话连续两轮事务会让 AsyncLocal
+    /// 中捕获的值与下一轮相等（T2），上一轮派生的子任务仍能通过归属检查。独立实例 + Active
+    /// 标志让旧身份在退出后失效。</para>
+    /// <para><b>为什么回填列表挂在上下文而非会话</b>：嵌套事务被拒时内层不持有上下文，收尾
+    /// 逻辑碰不到外层的延迟标志与列表（T1）。</para></summary>
+    internal sealed class TransactionContext
+    {
+        internal TransactionContext(TransactionContext? previousOwner, bool defersPostCommitActions)
+        {
+            PreviousOwner = previousOwner;
+            DefersPostCommitActions = defersPostCommitActions;
+        }
+
+        /// <summary>进入本事务流前异步流中已有的上下文值——退出时恢复（T2）。</summary>
+        internal TransactionContext? PreviousOwner { get; }
+
+        /// <summary>本轮是否由 PalORM 持有提交权（提交成功后才回放回填）。</summary>
+        internal bool DefersPostCommitActions { get; }
+
+        /// <summary>事务流存活期间为 true；退出后置 false，旧任务据此拒绝。</summary>
+        internal bool Active { get; set; } = true;
+
+        private List<(Action<object, long> Backfill, object Entity, long Id)>? _postCommitBackfills;
+
+        internal void AddBackfill(Action<object, long> backfill, object entity, long id)
+            => (_postCommitBackfills ??= []).Add((backfill, entity, id));
+
+        internal List<(Action<object, long> Backfill, object Entity, long Id)>? TakeBackfills()
+        {
+            List<(Action<object, long> Backfill, object Entity, long Id)>? backfills = _postCommitBackfills;
+            _postCommitBackfills = null;
+            return backfills;
+        }
+
+        internal void DiscardBackfills() => _postCommitBackfills = null;
+
+        private struct VersionJournalEntry
+        {
+            public object Entity;
+            public Func<object, long> Read;
+            public Action<object, long> Write;
+            public long Original;
+            public long LastWritten;
+        }
+
+        private List<VersionJournalEntry>? _versionJournal;
+
+        /// <summary>T3：事务内记录实体首次修改前的版本与 ORM 最近写入的版本。
+        /// 增量在语句成功后立即执行（同对象连续更新才能拿到新版本），回滚确认时按日志还原。</summary>
+        internal void IncrementVersionTracked(
+            object entity, Func<object, long> read, Action<object, long> write, Action<object> increment)
+        {
+            List<VersionJournalEntry> journal = _versionJournal ??= [];
+            int index = -1;
+            for (int i = 0; i < journal.Count; i++)
+            {
+                if (ReferenceEquals(journal[i].Entity, entity))
+                {
+                    index = i;
+                    break;
+                }
+            }
+            long original = index < 0 ? read(entity) : journal[index].Original;
+            increment(entity);
+            long written = read(entity);
+            var entry = new VersionJournalEntry
+            {
+                Entity = entity,
+                Read = read,
+                Write = write,
+                Original = original,
+                LastWritten = written
+            };
+            if (index < 0) journal.Add(entry);
+            else journal[index] = entry;
+        }
+
+        /// <summary>确认回滚：只还原仍等于 ORM 最近写入值的对象（调用方在事务内另行改过则保留）。</summary>
+        internal void RollbackVersions()
+        {
+            List<VersionJournalEntry>? journal = _versionJournal;
+            _versionJournal = null;
+            if (journal is null) return;
+            foreach (VersionJournalEntry entry in journal)
+            {
+                if (entry.Read(entry.Entity) == entry.LastWritten)
+                    entry.Write(entry.Entity, entry.Original);
+            }
+        }
+
+        /// <summary>提交成功：丢弃版本日志。</summary>
+        internal void ClearVersionJournal() => _versionJournal = null;
+    }
+
     private readonly Lock _sync = new();
     private readonly AsyncLocal<object?> _currentOperationOwner = new();
-    private readonly AsyncLocal<object?> _currentTransactionOwner = new();
+    private readonly AsyncLocal<TransactionContext?> _currentTransactionOwner = new();
     // v4.5：TCS 延迟创建 -- 仅 Dispose/WaitForActive 需要等待时才创建
     private TaskCompletionSource? _activeOperation;
     private TaskCompletionSource? _activeTransaction;
@@ -41,7 +137,9 @@ internal sealed class SessionOperationState
     // 说明：RestoreTransaction 还原目标恒为内部发布的事务或空——WithTransaction 在存在
     // 活动事务时被嵌套守卫拒绝（BeginTransactionCoreAsync），ToPageAsync 仅在无活动事务时
     // 自开并发布。因此收口后无需保存/还原"被覆盖事务的外部性"，复位为 false 即正确。
-    private object? _transactionOwner;
+    private TransactionContext? _transactionOwner;
+    /// <summary>当前承载回填/版本日志归属的事务作用域（WithTransaction 流或 Bulk 自开事务）。</summary>
+    private TransactionContext? _transactionScope;
     private List<IAsyncDisposable>? _transactionResources;
     private bool _transactionCompleting;
 
@@ -273,8 +371,8 @@ internal sealed class SessionOperationState
     private void ThrowIfEnterBlocked(int packedState, bool ownedOperation)
     {
         int lifecycle = GetLifecycle(packedState);
-        bool currentTransaction = _transactionOwner is not null
-            && ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value);
+        TransactionContext? captured = _currentTransactionOwner.Value;
+        bool currentTransaction = IsCurrentTransactionFlowLocked();
         ObjectDisposedException.ThrowIf(
             lifecycle is LifecycleDisposed or LifecycleParked
             || (lifecycle == LifecycleDisposing && !ownedOperation && !currentTransaction),
@@ -284,22 +382,36 @@ internal sealed class SessionOperationState
             throw new InvalidOperationException(
                 "The active transaction flow is completing.");
         }
-        if (_transactionOwner is not null
-            && !ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value))
+        if (captured is not null && !currentTransaction)
+        {
+            throw new InvalidOperationException(
+                _transactionOwner is not null
+                    ? "The active transaction belongs to another asynchronous flow."
+                    : "The transaction associated with the current asynchronous flow has already completed.");
+        }
+        if (_transactionOwner is not null && !currentTransaction)
         {
             throw new InvalidOperationException(
                 "The active transaction belongs to another asynchronous flow.");
         }
     }
 
-    /// <summary>R2-#9：owner 重入快路径的只读判定。</summary>
+    /// <summary>当前异步流是否正拥有本会话的活动事务流（锁内或单线程读）。</summary>
+    private bool IsCurrentTransactionFlowLocked()
+        => _transactionOwner is { Active: true } owner
+            && ReferenceEquals(owner, _currentTransactionOwner.Value);
+
+    /// <summary>R2-#9：owner 重入快路径的只读判定。
+    /// 无事务流时若当前异步流仍捕获了已结束事务的上下文，须回落到慢路径由守卫拒绝（T2）。</summary>
     private bool CanFastReenterOwner(object owner)
     {
         int packed = Volatile.Read(ref _packedState);
-        return (packed & ActiveBit) != 0
-            && ReferenceEquals(Volatile.Read(ref _activeOperationOwner), owner)
-            && ((packed & HasTxFlowBit) == 0
-                || ReferenceEquals(Volatile.Read(ref _transactionOwner), _currentTransactionOwner.Value));
+        if ((packed & ActiveBit) == 0
+            || !ReferenceEquals(Volatile.Read(ref _activeOperationOwner), owner))
+            return false;
+        if ((packed & HasTxFlowBit) != 0)
+            return IsCurrentTransactionFlowLocked();
+        return _currentTransactionOwner.Value is null;
     }
 
     /// <summary>并行只读租约上限（ARCH-001，2026-09-23）——作用域内允许的并发只读操作数。</summary>
@@ -419,8 +531,7 @@ internal sealed class SessionOperationState
             {
                 int current = Volatile.Read(ref _packedState);
                 ObjectDisposedException.ThrowIf(GetLifecycle(current) == LifecycleDisposed, this);
-                if (_transactionOwner is null
-                    || !ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value))
+                if (!IsCurrentTransactionFlowLocked())
                 {
                     throw new InvalidOperationException(
                         "EnterTransactionOperation requires an active transaction flow owned by the current asynchronous flow.");
@@ -527,6 +638,13 @@ internal sealed class SessionOperationState
         return current > floor * ShrinkFactor ? floor : current;
     }
 
+    /// <summary>P1（2026-12-15）：列表终结方式共用的无分配容量决策——存在明确 Take 上界时
+    /// 按 min(take, 4096) 预分配（与普通列表路径一致）；无确切上界时才读取会话历史提示。</summary>
+    internal int ResolveMaterializedCapacity<T>(int? take) where T : class, new()
+        => take is { } bound
+            ? Math.Min(bound, SqlLimits.MaxMaterializedCapacityHint)
+            : GetMaterializedCapacity<T>();
+
     /// <summary>取会话内上次同实体物化行数（无记录 16）。</summary>
     internal int GetMaterializedCapacity<T>() where T : class, new()
     {
@@ -591,7 +709,9 @@ internal sealed class SessionOperationState
         }
     }
 
-    internal object EnterTransactionFlow()
+    /// <summary>进入事务流（T1/T2）：每次创建独立 <see cref="TransactionContext"/> 作为所有权
+    /// 身份，并把当前异步流之前的值存入上下文供退出时恢复。被拒时不产生任何上下文。</summary>
+    internal TransactionContext EnterTransactionFlow(bool defersPostCommitActions = false)
     {
         lock (_sync)
         {
@@ -620,12 +740,32 @@ internal sealed class SessionOperationState
                 if (Interlocked.CompareExchange(ref _packedState, current | HasTxFlowBit, current) != current)
                     continue;
 
-                Volatile.Write(ref _transactionOwner, this);
-                _currentTransactionOwner.Value = _transactionOwner;
+                var context = new TransactionContext(
+                    _currentTransactionOwner.Value, defersPostCommitActions);
+                Volatile.Write(ref _transactionOwner, context);
+                Volatile.Write(ref _transactionScope, context);
+                _currentTransactionOwner.Value = context;
                 _transactionCompleting = false;
-                return _transactionOwner;
+                return context;
             }
         }
+    }
+
+    /// <summary>Bulk 自开事务作用域（T1/T3）：调用方已持有操作租约，不等同于事务流所有权，
+    /// 只为回填与版本日志提供归属上下文。仅在无活动事务流的自开事务分支使用。</summary>
+    internal TransactionContext EnterLocalTransactionScope(bool defersPostCommitActions)
+    {
+        var context = new TransactionContext(previousOwner: null, defersPostCommitActions);
+        Volatile.Write(ref _transactionScope, context);
+        return context;
+    }
+
+    /// <summary>结束 Bulk 自开事务作用域——清空归属并令上下文失效。</summary>
+    internal void ExitLocalTransactionScope(TransactionContext context)
+    {
+        context.Active = false;
+        if (ReferenceEquals(Volatile.Read(ref _transactionScope), context))
+            Volatile.Write(ref _transactionScope, null);
     }
 
     /// <summary>登记事务流结束时要释放的资源。
@@ -765,11 +905,16 @@ internal sealed class SessionOperationState
     internal void ExitTransactionFlow(object owner)
     {
         TaskCompletionSource? completion = null;
+        TransactionContext? exiting = null;
         lock (_sync)
         {
             if (ReferenceEquals(_transactionOwner, owner))
             {
+                exiting = _transactionOwner;
+                exiting.Active = false;
                 Volatile.Write(ref _transactionOwner, null);
+                if (ReferenceEquals(Volatile.Read(ref _transactionScope), exiting))
+                    Volatile.Write(ref _transactionScope, null);
                 AtomicTransformState(static s => s & ~HasTxFlowBit);
                 _transactionResources = null;
                 _transactionCompleting = false;
@@ -777,6 +922,8 @@ internal sealed class SessionOperationState
                 _activeTransaction = null;
             }
         }
+        if (exiting is not null)
+            _currentTransactionOwner.Value = exiting.PreviousOwner;
         completion?.TrySetResult();
     }
 
@@ -812,8 +959,7 @@ internal sealed class SessionOperationState
         {
             lock (_sync)
             {
-                return _transactionOwner is not null
-                    && ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value);
+                return IsCurrentTransactionFlowLocked();
             }
         }
     }
@@ -825,8 +971,7 @@ internal sealed class SessionOperationState
         lock (_sync)
         {
             int lifecycle = GetLifecycle(Volatile.Read(ref _packedState));
-            bool currentTransaction = _transactionOwner is not null
-                && ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value);
+            bool currentTransaction = IsCurrentTransactionFlowLocked();
             ObjectDisposedException.ThrowIf(
                 lifecycle is LifecycleDisposed or LifecycleParked
                 || (lifecycle == LifecycleDisposing && !currentTransaction), this);
@@ -851,33 +996,53 @@ internal sealed class SessionOperationState
         }
     }
 
-    /// <summary>事务流内是否延迟"提交后回填"（TX-004，2026-09-23）。仅由<b>自开事务</b>的收口路径
-    /// （WithTransaction / RunInTransactionScopeAsync 且 ownsTransaction）在动作执行前置 true、
-    /// 收口后复位；外部事务（提交权在调用方）保持 false——提交时点不可知，延迟会让回填永不发生。
-    /// 复用外部事务的内层路径（owns=false）不读写本标记，不会清掉外层的设置。</summary>
-    internal bool DefersPostCommitActions { get; set; }
-
-    /// <summary>W2（深挖轮 2026-10-14）：延迟回填的存储从 List&lt;Action&gt; 改为类型化元组列表——
-    /// 原唯一登记面 BackfillGeneratedId 每次登记一个捕获 (backfill, entity, id) 三字段的闭包
-    ///（display class + Action 委托约 80B）；元组经值内联进 List 背衬数组，逐条零堆分配。
-    /// 语义逐位不变：回滚整体丢弃、成功提交后回放（TX-004）。</summary>
-    private List<(Action<object, long> Backfill, object Entity, long Id)>? _postCommitBackfills;
-
-    /// <summary>登记"提交成功后回放"的生成 ID 回填（TX-004）——事务回滚时整体丢弃。
-    /// 事务流内单线执行（单活动操作契约），无需加锁。</summary>
-    internal void AddPostCommitBackfill(Action<object, long> backfill, object entity, long id)
-        => (_postCommitBackfills ??= []).Add((backfill, entity, id));
-
-    /// <summary>取走并清空待回放回填（成功提交后调用）。</summary>
-    internal List<(Action<object, long> Backfill, object Entity, long Id)>? TakePostCommitBackfills()
+    /// <summary>T1（2026-12-15）：当前事务作用域是否由 PalORM 持有提交权并延迟回填。
+    /// 回填列表挂在 <see cref="TransactionContext"/> 上而非会话级字段——嵌套事务被拒时
+    /// 内层不持有上下文，无法改动外层状态。外部事务（提交权在调用方）不设上下文，保持立即回填。</summary>
+    internal bool DefersPostCommitActions
     {
-        List<(Action<object, long> Backfill, object Entity, long Id)>? backfills = _postCommitBackfills;
-        _postCommitBackfills = null;
-        return backfills;
+        get
+        {
+            TransactionContext? scope = Volatile.Read(ref _transactionScope);
+            return scope is not null && scope.Active && scope.DefersPostCommitActions;
+        }
     }
 
-    /// <summary>丢弃待回放回填（回滚路径调用）——未提交的写入不得体现在内存实体上。</summary>
-    internal void DiscardPostCommitBackfills() => _postCommitBackfills = null;
+    /// <summary>登记"提交成功后回放"的生成 ID 回填；返回 false 表示当前不在可延迟的自有事务中，
+    /// 调用方应立即回填。</summary>
+    internal bool TryAddPostCommitBackfill(Action<object, long> backfill, object entity, long id)
+    {
+        TransactionContext? scope = Volatile.Read(ref _transactionScope);
+        if (scope is null || !scope.Active || !scope.DefersPostCommitActions)
+            return false;
+        scope.AddBackfill(backfill, entity, id);
+        return true;
+    }
+
+    /// <summary>测试/内部直接登记回填（不检查 Defers 标志，要求存在活动事务作用域）。</summary>
+    internal void AddPostCommitBackfill(Action<object, long> backfill, object entity, long id)
+    {
+        TransactionContext? scope = Volatile.Read(ref _transactionScope);
+        if (scope is null || !scope.Active)
+            throw new InvalidOperationException("No active transaction scope for post-commit backfill.");
+        scope.AddBackfill(backfill, entity, id);
+    }
+
+    /// <summary>T3（2026-12-15）：事务内实体版本递增的统一入口——自有事务中记录回滚日志后
+    /// 立即递增；非事务/外部事务保持原立即递增语义（外部事务回滚后需调用方重查，契约明示）。
+    /// 返回 false 表示未走日志路径，调用方需自行执行 <paramref name="increment"/>。</summary>
+    internal bool TryIncrementVersionTracked(
+        object entity, Func<object, long>? read, Action<object, long>? write, Action<object> increment)
+    {
+        TransactionContext? scope = Volatile.Read(ref _transactionScope);
+        if (scope is null || !scope.Active || !scope.DefersPostCommitActions
+            || read is null || write is null)
+        {
+            return false;
+        }
+        scope.IncrementVersionTracked(entity, read, write, increment);
+        return true;
+    }
 
     /// <summary>是否存在可用事务——不抛异常的查询形式（API-002，2026-09-22）。
     /// <see cref="GetActiveTransaction"/> 在"外部设入的事务被外部释放"时响亮抛异常（ITM-640/767），
@@ -968,8 +1133,7 @@ internal sealed class SessionOperationState
             int lifecycle = GetLifecycle(Volatile.Read(ref _packedState));
             bool ownedOperation = operationOwner is not null
                 && ReferenceEquals(operationOwner, _activeOperationOwner);
-            bool currentTransaction = _transactionOwner is not null
-                && ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value);
+            bool currentTransaction = IsCurrentTransactionFlowLocked();
             ObjectDisposedException.ThrowIf(
                 lifecycle is LifecycleDisposed or LifecycleParked
                 || (lifecycle == LifecycleDisposing && !ownedOperation && !currentTransaction),

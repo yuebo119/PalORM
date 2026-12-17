@@ -23,7 +23,7 @@ dotnet publish test/PalORM.AotTest -c Release -r win-x64 \
 
 PalORM 是纯托管库：`src/` 内零 `DllImport`/`LibraryImport`、零 `RuntimeInformation`/`OperatingSystem.Is*` 平台分支、零 SIMD/硬件内建项特化。架构差异由 .NET 运行时承担（JIT 在目标架构重新编译同一份 IL，Native AOT 由 ILC 按 RID 交叉编译），库层不按 CPU 或操作系统分叉，也不做架构专属性能优化。
 
-唯一按 RID 分发原生资产的是 SQLite Provider 的 `SQLite3MC.PCLRaw.bundle 2.7.1`，包内自带 30 个 RID 的预编译库：
+唯一按 RID 分发原生资产的是 SQLite Provider 的 `SQLite3MC.PCLRaw.bundle 2.8.0`，包内自带 30 个 RID 的预编译库：
 
 | 平台 | x86 | x64 | arm | arm64 |
 |------|-----|-----|-----|-------|
@@ -48,7 +48,7 @@ PalORM 是纯托管库：`src/` 内零 `DllImport`/`LibraryImport`、零 `Runtim
 
 ### SQLite — 推荐 AOT 首选
 
-当前固定的 `Microsoft.Data.Sqlite.Core 11.0.0` 搭配 `SQLite3MC.PCLRaw.bundle 2.7.1`。Bundle 为目标 RID 提供 `e_sqlite3mc` 原生库，发布时该原生资产与应用一起部署；复制产物时必须保留完整发布目录。ADO.NET 层和原生 SQLite 安全更新可独立升级，未配置密码时保持普通 SQLite 行为。
+当前固定的 `Microsoft.Data.Sqlite.Core 11.0.1` 搭配 `SQLite3MC.PCLRaw.bundle 2.8.0`。Bundle 为目标 RID 提供 `e_sqlite3mc` 原生库，发布时该原生资产与应用一起部署；复制产物时必须保留完整发布目录。ADO.NET 层和原生 SQLite 安全更新可独立升级，未配置密码时保持普通 SQLite 行为。
 
 验证：
 ```bash

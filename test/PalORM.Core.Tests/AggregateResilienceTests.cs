@@ -41,7 +41,6 @@ public sealed class AggregateResilienceTests
             {
                 ConnectionString = cs,
                 MaxRetries = maxRetries,
-                CircuitBreakerThreshold = 0,
             },
             [],
             null);

@@ -49,7 +49,6 @@ internal sealed class QueryBuilderSessionlessCoverageTests
                 {
                     ConnectionString = "sessionless-cov",
                     MaxRetries = 0,
-                    CircuitBreakerThreshold = 0,
                 }),
                 TimeSpan.FromSeconds(30)),
             "qb_cov_rows",

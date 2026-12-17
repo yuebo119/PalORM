@@ -23,10 +23,7 @@ Console.WriteLine();
 
 // ─── 1. [Obsolete] 残留（WARN 级，有明确移除计划的允许）───
 // ITM-681：锚定行首——注释行（/// [Obsolete...）不算真实特性（B13 同型）
-// 2026-10-18 审计：补 vendored 排除（与检查 2 对齐）——此处原先扫 bench/ 全树，命中的
-// 3 处全是 bench/BenchmarkDotNet/ 上游 fork 自带的 BDN 代码，本仓无从处置，属纯噪音
-// 假阳性（ci.slnf 已把该子树登记为豁免）。
-var obsolete = GrepLines(Rx(@"^\s*\[Obsolete"), "bench/BenchmarkDotNet/", "src", "test", "tools", "bench");
+var obsolete = GrepLines(Rx(@"^\s*\[Obsolete"), null, "src", "test", "tools", "bench");
 if (obsolete.Count == 0)
 {
     Console.WriteLine("PASS  1. [Obsolete] 残留 (0 处)");
@@ -39,7 +36,7 @@ else
     passCount++;
 }
 
-Check("2. TODO/HACK/FIXME 注释", GrepLines(Rx(@"// TODO|// HACK|// FIXME|// XXX"), "bench/BenchmarkDotNet/", "src", "test", "tools", "bench"), strict: true);
+Check("2. TODO/HACK/FIXME 注释", GrepLines(Rx(@"// TODO|// HACK|// FIXME|// XXX"), null, "src", "test", "tools", "bench"), strict: true);
 Check("3. Console.WriteLine 在 src/", GrepLines(Rx(@"Console\."), null, "src"), strict: true);
 Check("4. 空 catch 无注释", GrepLines(Rx(@"catch.*\{\}"), null, "src", "test"), strict: true);
 Check("5. tab 字符（应为 space）", TabFiles(), strict: true);
@@ -396,8 +393,9 @@ static string RunCapture(string fileName, string arguments)
         StandardErrorEncoding = Encoding.UTF8,
     };
     using var p = Process.Start(psi)!;
+    Task<string> stderrDrain = p.StandardError.ReadToEndAsync();
     var output = p.StandardOutput.ReadToEnd();
-    p.StandardError.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
     p.WaitForExit();
     return output;
 }

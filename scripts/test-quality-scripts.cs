@@ -48,6 +48,7 @@ try
     FixtureSecretGuardSelfTest();
     FixtureGateRegistrySelfChecks(repoRoot, tmp);
     FixtureScriptLanguagePolicy(repoRoot);
+    FixtureScriptStderrDrain(repoRoot);
 
     if (fail == 0)
     {
@@ -331,8 +332,10 @@ bool RunGateExpectFailure(string gateScript, string faultRoot, string expectSubs
         WorkingDirectory = faultRoot,
     };
     using var gateProc = System.Diagnostics.Process.Start(psi)!;
-    string log = gateProc.StandardOutput.ReadToEnd() + gateProc.StandardError.ReadToEnd();
+    Task<string> stdoutTask = gateProc.StandardOutput.ReadToEndAsync();
+    Task<string> stderrTask = gateProc.StandardError.ReadToEndAsync();
     gateProc.WaitForExit();
+    string log = stdoutTask.GetAwaiter().GetResult() + stderrTask.GetAwaiter().GetResult();
     if (gateProc.ExitCode == 0 || !log.Contains(expectSubstring, StringComparison.Ordinal))
     {
         Bail($"FAIL 参数集合复用门禁未拦截：{label}");
@@ -548,7 +551,7 @@ void FixtureScriptLanguagePolicy(string root)
         if (rel.StartsWith("obj/", StringComparison.Ordinal) || rel.StartsWith("bin/", StringComparison.Ordinal)
             || rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal)
             || rel.StartsWith(".git/", StringComparison.Ordinal) || rel.StartsWith("node_modules/", StringComparison.Ordinal)
-            || rel.StartsWith("bench/BenchmarkDotNet/", StringComparison.Ordinal) || rel.StartsWith("packages/", StringComparison.Ordinal)
+            || rel.StartsWith("packages/", StringComparison.Ordinal)
             || rel.StartsWith("nupkgs/", StringComparison.Ordinal) || rel.StartsWith("artifacts/", StringComparison.Ordinal)
             || rel.StartsWith("data/", StringComparison.Ordinal) || rel.StartsWith(".ai/", StringComparison.Ordinal)
             || rel.StartsWith("docs/", StringComparison.Ordinal) || rel.StartsWith("BenchmarkDotNet.Artifacts/", StringComparison.Ordinal)
@@ -559,7 +562,7 @@ void FixtureScriptLanguagePolicy(string root)
             // 克隆无此目录，从未暴露）。政策约束的是入库脚本，scratch 不在管辖面。
             || rel.StartsWith("tmp/", StringComparison.Ordinal))
         {
-            continue; // 依赖树/vendored 子树/本地工具(.ai 不入仓库)/历史文档/scratch 不在政策范围
+            continue; // 依赖树/本地工具(.ai 不入仓库)/历史文档/scratch 不在政策范围
         }
         if (extensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase) && !whitelist.Contains(rel, StringComparer.OrdinalIgnoreCase))
         {
@@ -761,7 +764,35 @@ static (int Code, string Output) RunGateScriptCapture(string fileName, string ar
         WorkingDirectory = workingDirectory,
     };
     using var p = System.Diagnostics.Process.Start(startInfo)!;
-    var output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+    Task<string> stdoutTask = p.StandardOutput.ReadToEndAsync();
+    Task<string> stderrTask = p.StandardError.ReadToEndAsync();
     p.WaitForExit();
+    var output = stdoutTask.GetAwaiter().GetResult() + stderrTask.GetAwaiter().GetResult();
     return (p.ExitCode, output);
+}
+
+// B255（2026-12-15）：子进程同时重定向 stdout/stderr 时，同步先读 stdout 后读 stderr 会在
+// stderr 写满管道时互等死锁（check-locked-tests 在 20+ 快照改动下实测挂起）。静态守卫
+// 扫描 scripts/*.cs：禁止同步读取 StandardError；重定向 stderr 的文件必须有异步或事件排空。
+void FixtureScriptStderrDrain(string root)
+{
+    Console.WriteLine("\n─── 脚本 stderr 排空纪律（B255）───");
+    string forbidden = "StandardError." + "ReadToEnd()";
+    var violations = new List<string>();
+    foreach (string file in Directory.EnumerateFiles(Path.Combine(root, "scripts"), "*.cs"))
+    {
+        string text = File.ReadAllText(file);
+        string name = Path.GetFileName(file);
+        if (text.Contains(forbidden, StringComparison.Ordinal))
+            violations.Add($"{name} 含同步 {forbidden}");
+        if (text.Contains("RedirectStandardError = true", StringComparison.Ordinal)
+            && !Regex.IsMatch(text, @"ReadToEndAsync|BeginErrorReadLine|ErrorDataReceived|StandardError\.ReadAsync"))
+            violations.Add($"{name} 重定向 stderr 但未见异步/事件排空");
+    }
+    if (violations.Count > 0)
+    {
+        Bail("FAIL 脚本 stderr 排空纪律：" + string.Join("; ", violations));
+        return;
+    }
+    Console.WriteLine("PASS 脚本 stderr 排空纪律（无同步 StandardError.ReadToEnd，重定向文件均有异步或事件排空）");
 }

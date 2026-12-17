@@ -6,7 +6,7 @@ namespace PalORM.Integration.Tests;
 /// <para>背景（审计 TEST-012 更正）：历史上三个 AOT 验收程序只走 CRUD/Bulk/OwnedJson/软删路径，
 /// <c>OrderBy</c>/<c>ThenBy</c>/<c>Select</c>/<c>GroupBy</c>/<c>Having</c>/<c>WhereIn</c>/<c>WhereNotIn</c>/
 /// <c>Set</c>/<c>Include</c>/<c>ThenInclude</c>/<c>With(CTE)</c>/<c>UnsafeWindowOver</c>/
-/// <c>ForUpdate</c>/<c>WithCache</c>/<c>AsPrepared</c>/<c>Tag</c> 曾全部未被 AOT 程序调用；
+/// <c>ForUpdate</c>/<c>AsPrepared</c>/<c>Tag</c> 曾全部未被 AOT 程序调用；
 /// 该缺口已由 <c>PalORM.AotTest/Program.cs</c> 的 VerifyExpressionBuildersAsync 补上
 /// （JIT/AOT 镜像对）。本用例保留 JIT 侧同源验证：迭代快、失败定位准，
 /// 与 AOT 侧共同构成"构建器原生运行验证"的双面防线。</para>
@@ -104,10 +104,7 @@ internal sealed class ExpressionBuilderSmokeTests
         await Assert.That(() => db.From<SmokeChild>().ForUpdate(skipLocked: true)).Throws<NotSupportedException>();
         await Assert.That(() => db.From<SmokeChild>().ForShare()).Throws<NotSupportedException>();
 
-        // ── 缓存 / 预编译 / 标签 ──
-        var cached = db.From<SmokeChild>().WithCache("aot-smoke-cache", TimeSpan.FromSeconds(5)).Where($"label = {"c0"}");
-        await Assert.That((await cached.ToListAsync()).Count).IsEqualTo(1);
-        await Assert.That((await cached.ToListAsync()).Count).IsEqualTo(1); // 第二次走缓存
+        // ── 预编译 / 标签 ──
         var prepared = await db.From<SmokeChild>().AsPrepared().Where($"label = {"c0"}").ToListAsync();
         await Assert.That(prepared.Count).IsEqualTo(1);
         await Assert.That(db.From<SmokeChild>().Tag("aot-smoke").AsDryRun().Sql).Contains("aot-smoke");

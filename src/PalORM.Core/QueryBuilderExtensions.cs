@@ -12,31 +12,6 @@ public static class QueryBuilderExtensions
     /// 无上限的预分配可被单个超大值放大为进程级 OOM；超出部分由 <see cref="ResultListReader"/> 池化收集。</summary>
     private const int MaxPreallocatedCapacity = SqlLimits.MaxMaterializedCapacityHint;
 
-    /// <summary>实际缓存 key 组装（ADR-L 结构性隔离 + F01 形状隔离 + F02 连接隔离）：
-    /// <c>#c{scopeKey:x8}s{shapeHash:x8}:{租户作用域}:{userKey}</c>。
-    /// <para><b>F01（2026-12-04，P0-01）</b>：原 key 只有"租户作用域 + 用户 key"，同 key 用于
-    /// 不同查询串时直接命中另一查询的结果集（静默串数据）。形状哈希（<see cref="QueryBuilder{T}.ComputeShapeHash()"/>）
-    /// 并入后，同 key 不同形状结构性不命中；同形状同 key 仍命中。</para>
-    /// <para><b>F02（2026-12-04，P0-02）</b>：连接作用域键（<see cref="QueryBuilder{T}"/> 的
-    /// <c>_cacheScopeKey</c>，连接串指纹异或方言）并入——多库部署同类查询跨库不命中。
-    /// 默认缓存实例另按同一 scope 分桶（<see cref="ScopedQueryCache"/>），key 前缀与桶
-    /// 双保险：用户注入的第三方 IQueryCache 也拿到含 scope 的 key（接口保持 string 不变）。</para>
-    /// <para>两个前缀均为定长十六进制，key 长度不随查询复杂度增长。租户作用域语义（ADR-L）：
-    /// 非空时 <c>__t:{len}:{id}</c>（租户过滤查询）或 <c>__all__</c>（IgnoreFilters 无论是否有租户 /
-    /// 租户会话的非 TenantAware 实体），全量数据独立命名空间；null 时不加作用域段（单租户会话）。</para>
-    /// <para>调用方仍按自己的 userKey 推理缓存，前缀是框架内部命名空间。</para></summary>
-    private static string EffectiveCacheKey<T>(in QueryBuilder<T> builder) where T : class, new()
-    {
-        int shapeHash = builder.ComputeShapeHash();
-        // F17（2026-12-09，P2）：结果缓存键并入 Take/Skip 实际值——参数化分页的 SQL 文本相同
-        //（形状哈希只标"有分页"），同 key 不同分页会互相命中（文档已声明 key 须含参数值，
-        //属边界误用）。SQL 形状缓存不受影响（其键仍需参数化形状忽略值）。
-        shapeHash = System.HashCode.Combine(shapeHash, builder._take ?? 0, builder._skip ?? 0);
-        return builder._cacheTenantScope is { } scope
-            ? $"#c{builder._cacheScopeKey:x8}s{shapeHash:x8}:{scope}:{builder._cacheKey}"
-            : $"#c{builder._cacheScopeKey:x8}s{shapeHash:x8}:{builder._cacheKey}";
-    }
-
     /// <summary>builder → 内核执行选项（P1-2/P1-6）：掩码与逐查询观测开关随命令进入统一内核，
     /// 由内核合并会话开关后一次性发射事件与指标（builder 侧不再自建 Activity/Meter）。
     /// <paramref name="operation"/> 是观测名覆盖——聚合/分页等入口沿用既有名称（T21：PerfHub
@@ -76,9 +51,6 @@ public static class QueryBuilderExtensions
         bool Prepared,
         int CommandTimeoutSeconds,
         SqlDialect Dialect,
-        IQueryCache QueryCache,
-        string? CacheKey,
-        TimeSpan? CacheTtl,
         string Sql,
         IReadOnlyList<ParameterBinding> Parameters,
         Func<string, object?, DbParameter> ParamFactory,
@@ -100,8 +72,7 @@ public static class QueryBuilderExtensions
         IQuerySessionResilience? Session,
         int Generation,
         DbOptions? OptionsSnapshot,
-        Func<Exception, bool>? IsTransient,
-        Type? ProviderType)
+        Func<Exception, bool>? IsTransient)
     {
         internal ResilienceExecutor Resolve()
         {
@@ -109,7 +80,7 @@ public static class QueryBuilderExtensions
             if (Session is { } session && session.ResilienceGeneration == Generation)
                 return session.GetResilienceExecutor();
             if (OptionsSnapshot is not null && IsTransient is not null)
-                return new ResilienceExecutor(OptionsSnapshot, IsTransient, ProviderType);
+                return new ResilienceExecutor(OptionsSnapshot, IsTransient);
             return Session!.GetResilienceExecutor();
         }
 
@@ -149,7 +120,6 @@ public static class QueryBuilderExtensions
                     return await executor.ExecuteAfterFirstFailureAsync(core, state, ct)
                         .ConfigureAwait(false);
                 }
-                executor.RecordDirectFailure(ex);
                 throw;
             }
         }
@@ -250,15 +220,16 @@ public static class QueryBuilderExtensions
             state.Session?.NormalizeCommandParameters(cmd);
             await EnsureReusablePreparedAsync(state.QuerySlot, usingReusable, token).ConfigureAwait(false);
             await PrepareCommandAsync(cmd, state.Prepared, token).ConfigureAwait(false);
-            int capacity = state.Take.HasValue
-                ? Math.Min(state.Take.Value, MaxPreallocatedCapacity)
-                : state.OperationState.GetMaterializedCapacity<T>();
+            int capacity = state.OperationState.ResolveMaterializedCapacity<T>(state.Take);
             List<T> list = await ExecuteReadMaterializationAsync<
                 T, ListMaterializer<T>, ListMaterializeState<T>, List<T>>(
                 state, cmd, connection,
                 new ListMaterializeState<T>(state.Factory, capacity, state.SyncRowRead),
                 token).ConfigureAwait(false);
-            state.OperationState.RecordMaterializedCount<T>(list.Count);
+            // P1：有明确 Take 上界的结果集不反馈进无界容量提示——否则一页结果会改写全表查询的
+            // 历史容量（4096→16 之类的反复波动）。
+            if (!state.Take.HasValue)
+                state.OperationState.RecordMaterializedCount<T>(list.Count);
             healthy = true;
             return list;
         }
@@ -452,9 +423,7 @@ public static class QueryBuilderExtensions
         return reader.Read();
     }
 
-    /// <summary>执行查询并返回全部实体列表。
-    /// <para>配置 <c>WithCache</c> 时先查缓存：命中返回新 List，但元素是共享实体实例（浅拷贝契约，见 WithCache 文档）；
-    /// 未命中则执行查询并将副本写入缓存。</para></summary>
+    /// <summary>执行查询并返回全部实体列表。</summary>
     public static ValueTask<List<T>> ToListAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
     {
         builder.ThrowIfUninitialized();
@@ -470,37 +439,20 @@ public static class QueryBuilderExtensions
         builder.ThrowIfUninitialized();
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
-        // E8-01（2026-11-24）：投影守卫必须在缓存命中之前——原守卫只在 ExecuteListCoreAsync
-        // 内，缓存命中路径直接 return 绕过它，同一 key 先被全实体查询填充后，带 Select 的查询
-        // 会静默返回全列实体（key 不含 SQL 形状）。把守卫视点前移到入口，缓存命中不能短路契约。
+        // E8-01（2026-11-24）：投影守卫在入口前置（Select 投影的实体查询不支持）。
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Partial Select projection is not supported for entity queries; use the full entity query or an explicit QueryAsync projection type.");
-        // 缓存命中返回列表副本——List 本身隔离，但元素是共享实体实例（浅拷贝，ITM-308）：
-        // 调用方修改命中实体会污染缓存与其他调用方。契约声明见 WithCache 文档。
-        // ADR-L：实际 key 经租户作用域前缀组装（跨租户命中结构性不可能）。
-        // A8（2026-10-01 全 API 逐项轮）：key 单次组装贯穿 TryGet 与 Set——原实现未命中
-        // 路径（TryGet 一次 + Set 一次）在租户会话下每次查询拼两次前缀串。
-        string? effectiveCacheKey = builder._cacheKey is not null ? EffectiveCacheKey(builder) : null;
-        // F10（2026-12-09，P1-08）：事务内与读路由查询不读共享结果缓存——缓存键不含事务身份/
-        // 隔离级别，事务内读到的未提交/回滚前状态会被事务外同 key 命中（读路由则可能拿到副本库
-        // 写入的条目污染主库缓存）。命中路径与写入路径同一守卫。
-        if (effectiveCacheKey is not null
-            && builder.GetActiveTransaction() is null
-            && !builder._useReadRoute
-            && builder._queryCache.TryGet(effectiveCacheKey, out List<T>? cached) && cached is not null)
-            return new List<T>(cached);
 
         return await ExecuteQueryAsync(
-            builder, ct, operationLease.Owner, effectiveCacheKey).ConfigureAwait(false);
+            builder, ct, operationLease.Owner).ConfigureAwait(false);
     }
 
     /// <summary>流式消费查询结果——每行经回调处理，<b>不物化列表</b>。
     /// <para><b>与 ToListAsync 的取舍</b>：大结果集（10 万行级）下省去整表 List 分配与
     /// 实体存活内存（实测 100K 行：分配 15.5MB/存活 10.8MB → 回调形态仅剩每行实体本身）；
     /// 小结果集二者等价。回调逐行同步执行——回调里的 DB 调用会触发 PALORM005（那是正确的）。</para>
-    /// <para><b>语义契约</b>：① 不写 <c>WithCache</c> 缓存（流式结果没有可缓存的列表，
-    /// 与 First 族的截断防护同理）；② 拦截器语义与 ToListAsync 一致——OnBefore 每次<b>调用</b>
+    /// <para><b>语义契约</b>：① 流式结果不物化列表；② 拦截器语义与 ToListAsync 一致——OnBefore 每次<b>调用</b>
     /// 触发一次、OnAfter 携带实际行数、OnError 每次调用至多一次（H16，2026-12-03：OnBefore
     /// 已移出单次重试核，瞬时故障重试不会重复触发；回调抛异常直接上抛且不重放已交付行）；
     /// ③ 弹性管线覆盖与 ToListAsync 同口径（无事务、非直通）；④ 回调抛出的异常原样上抛并终止
@@ -555,8 +507,7 @@ public static class QueryBuilderExtensions
         var state = new QueryExecutionState<T>(
             builder._conn, builder._useReadRoute, operationState,
             builder._readConnProvider, builder._querySlot, builder._factory,
-            builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect, builder._queryCache,
-            builder._cacheKey, builder._cacheTtl,
+            builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect,
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
             BuildExecutionOptions(builder, operation));
@@ -618,8 +569,7 @@ public static class QueryBuilderExtensions
     private static async ValueTask<List<T>> ExecuteQueryAsync<T>(
         QueryBuilder<T> builder,
         CancellationToken ct,
-        object? operationOwner = null,
-        string? effectiveCacheKey = null) where T : class, new()
+        object? operationOwner = null) where T : class, new()
     {
         // F06：Raw 子句的连接态标脏在执行期
         builder.MarkRawSqlStateUnknownIfNeeded();
@@ -648,8 +598,7 @@ public static class QueryBuilderExtensions
         var state = new QueryExecutionState<T>(
             builder._conn, builder._useReadRoute, operationState,
             builder._readConnProvider, builder._querySlot, builder._factory,
-            builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect, builder._queryCache,
-            builder._cacheKey, builder._cacheTtl,
+            builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect,
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
             BuildExecutionOptions(builder, operation));
@@ -659,28 +608,10 @@ public static class QueryBuilderExtensions
         // S01：租约在入口的 async 方法体内取得、移交模板释放（时机同原骨架）。
         SessionOperationState.SessionOperationLease operationLease =
             operationState.EnterReadOnly(operationOwner);
-        List<T> list = await ExecutionTemplate.ExecuteEntryAsync<
+        return await ExecutionTemplate.ExecuteEntryAsync<
             ListEntryCore<T>, ListEntryState<T>, List<T>>(
             operationLease, new ListEntryState<T>(state, resilience), interceptors, context,
             localObservation, swStart, hooks, ct).ConfigureAwait(false);
-        // 成功附加动作留在入口（模板返回之后）：OnAfter 之后的缓存写入异常原语义即不触发
-        // OnError 与判死，与迁移前逐位等价。
-        string? key = effectiveCacheKey;
-        if (key is null && state.CacheKey is not null)
-        {
-            // F01：键组装单一真源——分页续页等不预计算的入口也并入形状哈希，
-            // 原实现按"租户作用域 + 用户 key"直接拼装，缺形状维度。
-            key = EffectiveCacheKey(builder);
-        }
-        if (key is not null && boundTransaction is null && !state.UseReadRoute)
-        {
-            // Q09（2026-12-12 缺陷 Q10）：缓存的浅拷贝语义第二处声明（第一处是
-            // QueryBuilder.WithCache 的 XML doc）：这里存的是**新 List 实例**，元素仍是
-            // 本次调用方拿到的同一批实体对象——命中缓存的后续调用方与首次调用方共享实体。
-            // 读取方应视为只读；需要修改时自行深拷贝（或关闭缓存）。
-            state.QueryCache.Set(key, new List<T>(list), state.CacheTtl);
-        }
-        return list;
     }
 
     /// <summary>S01：ToList 策略点的状态包（执行状态 + 弹性上下文，值类型零分配）。
@@ -760,7 +691,7 @@ public static class QueryBuilderExtensions
     }
 
     /// <summary>返回第一行实体；无结果抛 <see cref="InvalidOperationException"/>。
-    /// <para>内部限制 Take(1) 并跳过缓存写入——截断结果写入用户缓存键会导致同键 ToListAsync 静默丢行。</para>
+    /// <para>内部限制 Take(1)。</para>
     /// <para>G1（2026-10-13 五轮全量重读微项包）：截断族改走 <see cref="ExecuteQueryRowsAsync{T}"/>
     /// 单行物化内核——不再为最多 2 行的结果建 List（约 −56B/次），管线语义（拦截器时序/
     /// 观测性/弹性覆盖/A9 复用槽/截断防护）与 ToListAsync 逐位一致。</para></summary>
@@ -771,7 +702,7 @@ public static class QueryBuilderExtensions
     }
 
     /// <summary>返回第一行实体，无结果返回 null。
-    /// <para>内部限制 Take(1) 并跳过缓存写入——截断结果写入用户缓存键会导致同键 ToListAsync 静默丢行。</para></summary>
+    /// <para>内部限制 Take(1)。</para></summary>
     public static ValueTask<T?> FirstOrDefaultAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
     {
         builder.ThrowIfUninitialized();
@@ -783,39 +714,44 @@ public static class QueryBuilderExtensions
     private static async ValueTask<T?> FirstOrDefaultEntryAsync<T>(QueryBuilder<T> builder, CancellationToken ct) where T : class, new()
     {
         var limited = builder;
-        limited._take = 1;
+        // Q3（2026-12-15）：单行断言按「原结果上界与检测上限的较小值」读取。
+        // First 只需要 1 行且 Take 合法值 ≥1，故上界恒 1（用户 Take 已保留）。
+        int limit = 1;
+        limited._take = limit;
         limited._takeLiteral = true;   // SQLite 上内联成 LIMIT 1（理由与实测见 QueryBuilder.LiteralTakeValue）
-        // First/Single 族的 _take 截断列表不得写入用户缓存键——后续同键 ToListAsync
-        // 会命中截断数据静默丢行（ITM-406）
-        limited._cacheKey = null;
-        (T? row, _) = await ExecuteQueryRowsAsync(limited, maxRows: 1, ct).ConfigureAwait(false);
+        (T? row, _) = await ExecuteQueryRowsAsync(limited, maxRows: limit, ct).ConfigureAwait(false);
         return row;
     }
 
+    /// <summary>Q3：单行断言的有效上界 = min(用户已有 Take, 检测上限 2)。
+    /// Take(1).SingleAsync() 读 1 行即成功（旧实现覆写为 2 把合法的 1 行结果误判为多行）。</summary>
+    private static int SingleRowLimit<T>(QueryBuilder<T> builder) where T : class, new()
+        => builder._take is { } userTake ? Math.Min(userTake, 2) : 2;
+
     /// <summary>返回恰好一行实体；无结果或多于一行均抛 <see cref="InvalidOperationException"/>。
-    /// <para>内部限制 Take(2) 检测多行并跳过缓存写入（同 FirstOrDefaultAsync 的截断防护）。</para></summary>
+    /// <para>内部限制 min(已有 Take, 2) 检测多行。</para></summary>
     public static async ValueTask<T> SingleAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
     {
         builder.ThrowIfUninitialized();
         var limited = builder;
-        limited._take = 2;
-        limited._takeLiteral = true;   // SQLite 上内联成 LIMIT 2（同 FirstOrDefaultAsync）
-        limited._cacheKey = null;
-        (T? row, int count) = await ExecuteQueryRowsAsync(limited, maxRows: 2, ct).ConfigureAwait(false);
+        int limit = SingleRowLimit(builder);
+        limited._take = limit;
+        limited._takeLiteral = true;   // SQLite 上内联成 LIMIT 1/2（同 FirstOrDefaultAsync）
+        (T? row, int count) = await ExecuteQueryRowsAsync(limited, maxRows: limit, ct).ConfigureAwait(false);
         if (count == 1) return row!;
         throw new InvalidOperationException(count == 0 ? "Empty." : "More than one.");
     }
 
     /// <summary>返回至多一行实体：无结果返回 null，多于一行抛 <see cref="InvalidOperationException"/>。
-    /// <para>内部限制 Take(2) 检测多行并跳过缓存写入（同 FirstOrDefaultAsync 的截断防护）。</para></summary>
+    /// <para>内部限制 min(已有 Take, 2) 检测多行。</para></summary>
     public static async ValueTask<T?> SingleOrDefaultAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
     {
         builder.ThrowIfUninitialized();
         var limited = builder;
-        limited._take = 2;
-        limited._takeLiteral = true;   // SQLite 上内联成 LIMIT 2（同 FirstOrDefaultAsync）
-        limited._cacheKey = null;
-        (T? row, int count) = await ExecuteQueryRowsAsync(limited, maxRows: 2, ct).ConfigureAwait(false);
+        int limit = SingleRowLimit(builder);
+        limited._take = limit;
+        limited._takeLiteral = true;   // SQLite 上内联成 LIMIT 1/2（同 FirstOrDefaultAsync）
+        (T? row, int count) = await ExecuteQueryRowsAsync(limited, maxRows: limit, ct).ConfigureAwait(false);
         return count <= 1 ? row : throw new InvalidOperationException("More than one.");
     }
 
@@ -824,8 +760,7 @@ public static class QueryBuilderExtensions
     /// OnBefore → OnAfter(实际行数) → OnError、观测性、弹性覆盖、A9 复用槽、A1 并行池归还、
     /// READ-001 读连接失效），差异仅在物化：最多 maxRows 行直读进返回元组，不建 List
     ///（截断族原先为 1~2 行结果付 List + 元素数组约 56B，且 OnAfter 行数口径不变）。
-    /// <para><b>缓存写入结构性跳过</b>：三个调用方入口在进入前清空 _cacheKey（ITM-406 截断防护），
-    /// 本内核无缓存写入面。maxRows 恒等于已设的 Take 值（1 或 2）——SQL 的 LIMIT 已在服务端
+    /// <para>maxRows 恒等于已设的 Take 值（1 或 2）——SQL 的 LIMIT 已在服务端
     /// 截断，循环上限是双保险而非额外扫描。</para></summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -863,8 +798,7 @@ public static class QueryBuilderExtensions
         var state = new QueryExecutionState<T>(
             builder._conn, builder._useReadRoute, operationState,
             builder._readConnProvider, builder._querySlot, builder._factory,
-            builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect, builder._queryCache,
-            builder._cacheKey, builder._cacheTtl,
+            builder._take, builder._prepared, DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect,
             sql, parameters, builder._paramFactory, context, interceptors, swStart, boundTransaction,
             builder._readConnReturner, builder._syncRowRead, builder._syncIo, builder._session,
             BuildExecutionOptions(builder, operation));
@@ -932,6 +866,9 @@ public static class QueryBuilderExtensions
     /// 或 <c>&gt;</c>（升序）续页条件；首页传 default。键值为 default 的行无法作为续页锚点。
     /// <b>值类型键</b>：本重载把 <c>default</c> 视为首页，键值 0 须改用可空重载并显式传
     /// <c>(TKey?)0</c>，否则会被当作无游标重复返回首页。</para>
+    /// <para><b>Q1 前提（2026-12-15）</b>：单列游标重载要求 orderBy 列<b>唯一且非空</b>——
+    /// 非唯一列在同一值组中间切开时必然漏行，请改用携带完整排序键的
+    /// <see cref="ToPageAsync{T, TKey, TSecondaryKey}"/>(orderBy, tieBreaker, cursor)。</para>
     /// <para>ITM-582: ① COUNT 查询走 Tracing/Metrics 但<b>不经过</b> IQueryInterceptor（页查询经过）——
     /// 审计型拦截器不会看到 COUNT SQL；② builder 上已设的 <c>Skip()</c> 抛
     /// <see cref="InvalidOperationException"/>（键集分页以 lastValue 锚点续页，OFFSET 语义不适用；
@@ -947,7 +884,9 @@ public static class QueryBuilderExtensions
         if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             builder._operationState.PrewarmCurrentOperationOwner();
         bool hasCursor = lastValue is not null && !EqualityComparer<TKey>.Default.Equals(lastValue, default);
-        return ToPageEntryAsync(builder, pageSize, orderBy, lastValue, hasCursor, descending, ct);
+        string orderColumn = MemberResolver.GetColumnName<T, TKey>(orderBy);
+        return ToPageEntryAsync(builder, pageSize,
+            new PageOrderSpec(orderColumn, null, lastValue, null, hasCursor, descending), ct);
     }
 
     /// <summary>H17（2026-12-03）：键集分页的可空值类型游标重载——支持 <c>lastValue = 0</c> 等
@@ -968,8 +907,190 @@ public static class QueryBuilderExtensions
                 "ToPageAsync performs keyset pagination on the orderBy argument and cannot be combined with a pre-configured OrderBy; remove the existing OrderBy call.");
         if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             builder._operationState.PrewarmCurrentOperationOwner();
-        return ToPageEntryAsync(builder, pageSize, orderBy, lastValue.GetValueOrDefault(), lastValue.HasValue, descending, ct);
+        string orderColumn = MemberResolver.GetColumnName<T, TKey>(orderBy);
+        return ToPageEntryAsync(builder, pageSize,
+            new PageOrderSpec(orderColumn, null, lastValue.GetValueOrDefault(), null, lastValue.HasValue, descending), ct);
     }
+
+    /// <summary>Q1（2026-12-15）：携带完整排序键的键集分页——<paramref name="orderBy"/> 可非唯一，
+    /// <paramref name="tieBreaker"/> 必须是实体单主键，二者构成稳定全序（ORDER BY order, pk）。
+    /// <para><b>为什么需要</b>：单列游标越页在同值组中间切开时必然漏行；双键游标把
+    /// <c>(grp &gt; @g OR (grp = @g AND id &gt; @id))</c> 作为整体谓词与既有条件取交。
+    /// 降序同步翻转两列方向。游标以非空元组显式表达（null = 首页），合法的 0 值键不再被误判为首页；
+    /// 可空排序列/非主键 tieBreaker 在执行前明确拒绝（须先定义稳定全序）。</para></summary>
+    public static ValueTask<(List<T> Rows, long Total)> ToPageAsync<T, TKey, TSecondaryKey>(
+        this QueryBuilder<T> builder,
+        int pageSize,
+        Expression<Func<T, TKey>> orderBy,
+        Expression<Func<T, TSecondaryKey>> tieBreaker,
+        (TKey Order, TSecondaryKey Tie)? cursor = null,
+        bool descending = true,
+        CancellationToken ct = default)
+        where T : class, new()
+    {
+        builder.ThrowIfUninitialized();
+        ArgumentNullException.ThrowIfNull(orderBy);
+        ArgumentNullException.ThrowIfNull(tieBreaker);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
+        if (builder.HasClause(QueryClauseKind.OrderBy))
+            throw new InvalidOperationException(
+                "ToPageAsync performs keyset pagination on the orderBy argument and cannot be combined with a pre-configured OrderBy; remove the existing OrderBy call.");
+        if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
+            builder._operationState.PrewarmCurrentOperationOwner();
+        string orderColumn = MemberResolver.GetColumnName<T, TKey>(orderBy);
+        string tieColumn = MemberResolver.GetColumnName<T, TSecondaryKey>(tieBreaker);
+        if (!PalORM_Runtime.PkColumns.TryGetValue(typeof(T), out string? pkColumn)
+            || !string.Equals(pkColumn, tieColumn, StringComparison.Ordinal))
+        {
+            throw new NotSupportedException(
+                "ToPageAsync with a full sort key requires the tie-breaker to be the entity's single primary key; "
+                + $"column '{tieColumn}' is not the primary key. Supply the primary key as the tie-breaker.");
+        }
+        if (PalORM_Runtime.IsColumnNullable(typeof(T), orderColumn))
+        {
+            throw new NotSupportedException(
+                $"ToPageAsync requires a non-nullable ordering column; column '{orderColumn}' is nullable. "
+                + "Use a non-nullable leading sort column (or define a null-ordering policy) before keyset paging.");
+        }
+        bool hasCursor = cursor.HasValue;
+        object? orderCursor = hasCursor ? cursor!.Value.Order : null;
+        object? tieCursor = hasCursor ? cursor!.Value.Tie : null;
+        return ToPageEntryAsync(builder, pageSize,
+            new PageOrderSpec(orderColumn, tieColumn, orderCursor, tieCursor, hasCursor, descending), ct);
+    }
+
+    /// <summary>P2（2026-12-15）：仅续页的无总数键集分页（完整排序键：排序列 + 主键 tie-breaker）。
+    /// 取 <c>pageSize + 1</c> 行判断是否还有下一页（额外一行只用于 HasMore，不交付），
+    /// 下一游标取最后一条交付记录。校验正数、加一溢出、空页与末页。与 <see cref="ToPageAsync{T, TKey, TSecondaryKey}"/>
+    /// 共用完整排序键与续页谓词；需要精确总数时继续用 ToPageAsync（对未加续页条件的基查询计数，
+    /// 外部事务照常绑定）。</summary>
+    public static ValueTask<(List<T> Rows, bool HasMore)> ToKeysetPageAsync<T, TKey, TSecondaryKey>(
+        this QueryBuilder<T> builder,
+        int pageSize,
+        Expression<Func<T, TKey>> orderBy,
+        Expression<Func<T, TSecondaryKey>> tieBreaker,
+        (TKey Order, TSecondaryKey Tie)? cursor = null,
+        bool descending = true,
+        CancellationToken ct = default)
+        where T : class, new()
+    {
+        builder.ThrowIfUninitialized();
+        ArgumentNullException.ThrowIfNull(orderBy);
+        ArgumentNullException.ThrowIfNull(tieBreaker);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
+        if (pageSize == int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(pageSize), pageSize, "pageSize + 1 overflows Int32; use a smaller page size.");
+        }
+        if (builder.HasClause(QueryClauseKind.OrderBy))
+        {
+            throw new InvalidOperationException(
+                "ToKeysetPageAsync performs keyset pagination on the orderBy argument and cannot be combined with a pre-configured OrderBy; remove the existing OrderBy call.");
+        }
+        if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
+            builder._operationState.PrewarmCurrentOperationOwner();
+        string orderColumn = MemberResolver.GetColumnName<T, TKey>(orderBy);
+        string tieColumn = MemberResolver.GetColumnName<T, TSecondaryKey>(tieBreaker);
+        if (!PalORM_Runtime.PkColumns.TryGetValue(typeof(T), out string? pkColumn)
+            || !string.Equals(pkColumn, tieColumn, StringComparison.Ordinal))
+        {
+            throw new NotSupportedException(
+                "ToKeysetPageAsync with a full sort key requires the tie-breaker to be the entity's single primary key; "
+                + $"column '{tieColumn}' is not the primary key. Supply the primary key as the tie-breaker.");
+        }
+        if (PalORM_Runtime.IsColumnNullable(typeof(T), orderColumn))
+        {
+            throw new NotSupportedException(
+                $"ToKeysetPageAsync requires a non-nullable ordering column; column '{orderColumn}' is nullable. "
+                + "Use a non-nullable leading sort column (or define a null-ordering policy) before keyset paging.");
+        }
+        bool hasCursor = cursor.HasValue;
+        object? orderCursor = hasCursor ? cursor!.Value.Order : null;
+        object? tieCursor = hasCursor ? cursor!.Value.Tie : null;
+        return ToKeysetPageEntryAsync(builder, pageSize,
+            new PageOrderSpec(orderColumn, tieColumn, orderCursor, tieCursor, hasCursor, descending), ct);
+    }
+
+    /// <summary>P2：仅续页的无总数键集分页（单排序键重载——要求排序列唯一、非空，与
+    /// <c>ToPageAsync</c> 单键重载同一前提；非唯一排序列请使用带 tieBreaker 的重载）。</summary>
+    public static ValueTask<(List<T> Rows, bool HasMore)> ToKeysetPageAsync<T, TKey>(
+        this QueryBuilder<T> builder,
+        int pageSize,
+        Expression<Func<T, TKey>> orderBy,
+        TKey? lastValue = default,
+        bool descending = true,
+        CancellationToken ct = default)
+        where T : class, new()
+    {
+        builder.ThrowIfUninitialized();
+        ArgumentNullException.ThrowIfNull(orderBy);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
+        if (pageSize == int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(pageSize), pageSize, "pageSize + 1 overflows Int32; use a smaller page size.");
+        }
+        if (builder.HasClause(QueryClauseKind.OrderBy))
+        {
+            throw new InvalidOperationException(
+                "ToKeysetPageAsync performs keyset pagination on the orderBy argument and cannot be combined with a pre-configured OrderBy; remove the existing OrderBy call.");
+        }
+        if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
+            builder._operationState.PrewarmCurrentOperationOwner();
+        bool hasCursor = lastValue is not null && !EqualityComparer<TKey>.Default.Equals(lastValue, default);
+        string orderColumn = MemberResolver.GetColumnName<T, TKey>(orderBy);
+        return ToKeysetPageEntryAsync(builder, pageSize,
+            new PageOrderSpec(orderColumn, null, lastValue, null, hasCursor, descending), ct);
+    }
+
+    private static async ValueTask<(List<T> Rows, bool HasMore)> ToKeysetPageEntryAsync<T>(
+        QueryBuilder<T> builder, int pageSize, PageOrderSpec order, CancellationToken ct)
+        where T : class, new()
+    {
+        using SessionOperationState.SessionOperationLease operationLease =
+            builder._operationState.EnterReadOnly();
+        builder.MarkRawSqlStateUnknownIfNeeded();
+        var paged = builder.CloneForExecution();
+        paged._useReadRoute = false;
+        if (paged._session is { } pagedSession)
+            paged._conn = pagedSession.GetPrimaryConnectionForExecution();
+        if (paged._skip.HasValue)
+        {
+            throw new InvalidOperationException(
+                "ToKeysetPageAsync uses keyset pagination with the cursor as the continuation anchor, so a Skip() on the builder "
+                + "would be silently ignored. Remove Skip(), or use ToListAsync with Skip/Take for OFFSET pagination.");
+        }
+        int fetchLimit = pageSize + 1;
+        paged._take = fetchLimit;
+        paged._takeLiteral = false;
+        string operation = order.Descending ? "<" : ">";
+        string orderByColumn = paged.ResolveQualifiedColumn(order.OrderColumn);
+        string? tieColumn = order.TieColumn is null ? null : paged.ResolveQualifiedColumn(order.TieColumn);
+        if (order.HasCursor)
+        {
+            paged.AddKeysetComparison(
+                orderByColumn, operation, order.OrderCursor,
+                tieColumn, order.TieCursor, order.OrderColumn, order.TieColumn);
+        }
+        paged.AddOrderBy(orderByColumn, order.Descending);
+        if (tieColumn is not null)
+            paged.AddOrderBy(tieColumn, order.Descending);
+        List<T> rows = await ExecuteQueryAsync(paged, ct, operationLease.Owner).ConfigureAwait(false);
+        bool hasMore = rows.Count > pageSize;
+        if (hasMore)
+            rows.RemoveRange(pageSize, rows.Count - pageSize);
+        return (rows, hasMore);
+    }
+
+    /// <summary>键集分页的排序与游标规格（Q1：单键与双键共用同一执行内核）。</summary>
+    private readonly record struct PageOrderSpec(
+        string OrderColumn,
+        string? TieColumn,
+        object? OrderCursor,
+        object? TieCursor,
+        bool HasCursor,
+        bool Descending);
 
     /// <summary>H16：承载 ForEachAsync 用户回调抛出的异常，阻止外层瞬时重试重复交付前 N 行。</summary>
     private sealed class CallbackFailureHolder
@@ -1070,12 +1191,12 @@ public static class QueryBuilderExtensions
         "S3776:CognitiveComplexity",
         Justification = "分页事务骨架（自开/复用、提交/回滚/还原/释放）叠加 PG 无事务批路径与 "
             + "MySQL 事务内批路径分支；拆分需跨方法传递事务生命周期与提交标志，状态面更大。")]
-    private static async ValueTask<(List<T> Rows, long Total)> ToPageEntryAsync<T, TKey>(QueryBuilder<T> builder,
-        int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue, bool hasCursor, bool descending, CancellationToken ct) where T : class, new()
+    private static async ValueTask<(List<T> Rows, long Total)> ToPageEntryAsync<T>(QueryBuilder<T> builder,
+        int pageSize, PageOrderSpec order, CancellationToken ct) where T : class, new()
     {
         builder.ThrowIfUninitialized();
         // Q02：keyset 续页比较的游标值按 orderBy 列的敏感掩码登记（未限定列名一次解析复用）。
-        string sensitiveOrderColumn = MemberResolver.GetColumnName<T, TKey>(orderBy);
+        string sensitiveOrderColumn = order.OrderColumn;
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
         // F06：Raw 子句的连接态标脏在执行期
@@ -1100,9 +1221,6 @@ public static class QueryBuilderExtensions
                 + "would be silently ignored. Remove Skip(), or use ToListAsync with Skip/Take for OFFSET pagination.");
         paged._take = pageSize;
         paged._takeLiteral = false;   // pageSize 由调用方给、值域无界：必须参数化，保住 SHAPE-010 的有限形状集
-        // r9-S-A(P1)：页截断结果不得写入用户缓存键——同键 ToListAsync 将静默命中单页子集
-        // （ITM-406 同型面唯一漏口，First/Single/SingleOrDefault 三入口均已清）
-        paged._cacheKey = null;
         DbTransaction? existingTransaction = paged.GetActiveTransaction();
         // P0-1（2026-10-12 全量重读）：PG 默认形态的单往返分页——COUNT 与页 SELECT 打进一个
         // DbBatch 单次协议往返。PG 默认 READ COMMITTED 下事务内两条语句<b>各取快照</b>
@@ -1112,7 +1230,7 @@ public static class QueryBuilderExtensions
         // 价值）走下方经典事务路径；门禁细则见 CanUseBatchedPage。
         if (CanUseBatchedPage(paged, existingTransaction))
         {
-            return await ExecuteBatchedPageAsync(paged, pageSize, orderBy, lastValue, hasCursor, descending, ct)
+            return await ExecuteBatchedPageAsync(paged, pageSize, order, ct)
                 .ConfigureAwait(false);
         }
         // ITM-649：自有事务经 PublishTransaction 登记进 SessionOperationState——会话 Dispose
@@ -1147,11 +1265,18 @@ public static class QueryBuilderExtensions
                 // S6：COUNT 与页 SELECT 打包为一个 DbBatch，单次协议往返；事务与隔离级别
                 // 沿用经典路径，MySQL 的快照一致性语义不变。
                 IReadOnlyList<DbParameter> countParameters = paged.GetCountParameters();
-                string pageOperation = descending ? "<" : ">";
-                string pageOrderByColumn = paged.ResolveColumn(orderBy);
-                if (hasCursor)
-                    paged.AddWhereComparison(pageOrderByColumn, pageOperation, lastValue!, sensitiveOrderColumn);
-                paged.AddOrderBy(pageOrderByColumn, descending);
+                string pageOperation = order.Descending ? "<" : ">";
+                string pageOrderByColumn = paged.ResolveQualifiedColumn(order.OrderColumn);
+                string? pageTieColumn = order.TieColumn is null ? null : paged.ResolveQualifiedColumn(order.TieColumn);
+                if (order.HasCursor)
+                {
+                    paged.AddKeysetComparison(
+                        pageOrderByColumn, pageOperation, order.OrderCursor,
+                        pageTieColumn, order.TieCursor, sensitiveOrderColumn, order.TieColumn);
+                }
+                paged.AddOrderBy(pageOrderByColumn, order.Descending);
+                if (pageTieColumn is not null)
+                    paged.AddOrderBy(pageTieColumn, order.Descending);
                 int pageTimeoutSeconds = DbOptions.ToCommandTimeoutSeconds(paged._commandTimeout);
                 long pageStartTimestamp = CommandTimeoutNormalizer.Begin(
                     CommandTimeoutNormalizer.RequiresElapsedCheck(paged._dialect, pageTimeoutSeconds));
@@ -1178,14 +1303,21 @@ public static class QueryBuilderExtensions
                         "COUNT query returned null scalar — the ADO.NET driver behaved unexpectedly.");
                 total = countResult is long count ? count : Convert.ToInt64(countResult);
 
-                string operation = descending ? "<" : ">";
+                string operation = order.Descending ? "<" : ">";
                 // C16：orderBy 列解析一次复用（原 AddWhereComparison + AddOrderBy 各解析一次）
-                string orderByColumn = paged.ResolveColumn(orderBy);
-                if (hasCursor)
-                    paged.AddWhereComparison(orderByColumn, operation, lastValue!, sensitiveOrderColumn);
+                string orderByColumn = paged.ResolveQualifiedColumn(order.OrderColumn);
+                string? tieColumn = order.TieColumn is null ? null : paged.ResolveQualifiedColumn(order.TieColumn);
+                if (order.HasCursor)
+                {
+                    paged.AddKeysetComparison(
+                        orderByColumn, operation, order.OrderCursor,
+                        tieColumn, order.TieCursor, sensitiveOrderColumn, order.TieColumn);
+                }
                 // review R3：如果 builder 已有 OrderBy，AddOrderBy 追加为次级排序键。
                 // keyset 续页条件始终锚定 orderBy 参数列——用户预设排序不影响续页正确性。
-                paged.AddOrderBy(orderByColumn, descending);
+                paged.AddOrderBy(orderByColumn, order.Descending);
+                if (tieColumn is not null)
+                    paged.AddOrderBy(tieColumn, order.Descending);
                 rows = await ExecuteQueryAsync(
                     paged, ct, operationLease.Owner).ConfigureAwait(false);
             }
@@ -1275,23 +1407,29 @@ public static class QueryBuilderExtensions
     /// <summary>P0-1：PG 单往返分页——COUNT 与页查询的语句/参数在批执行内核外构建一次，
     /// 重试经会话弹性策略包裹（幂等读，每次尝试重建批与读取器；经典路径的页查询同受
     /// 弹性覆盖，COUNT 原直连——批形态两条语句同享覆盖是收窄而非放松）。</summary>
-    private static async ValueTask<(List<T> Rows, long Total)> ExecuteBatchedPageAsync<T, TKey>(
-        QueryBuilder<T> paged, int pageSize, Expression<Func<T, TKey>> orderBy,
-        TKey? lastValue, bool hasCursor, bool descending, CancellationToken ct)
+    private static async ValueTask<(List<T> Rows, long Total)> ExecuteBatchedPageAsync<T>(
+        QueryBuilder<T> paged, int pageSize, PageOrderSpec order, CancellationToken ct)
         where T : class, new()
     {
         // COUNT 先行构建（键集续页条件尚未注入——与经典路径的构建次序逐位一致，
         // COUNT 不含续页条件是 keyset 语义本体）
         string countSql = paged.BuildCountSql();
         IReadOnlyList<DbParameter> countParameters = paged.GetCountParameters();
-        string operation = descending ? "<" : ">";
+        string operation = order.Descending ? "<" : ">";
         // C16：orderBy 列解析一次复用
-        string orderByColumn = paged.ResolveColumn(orderBy);
+        string orderByColumn = paged.ResolveQualifiedColumn(order.OrderColumn);
+        string? tieColumn = order.TieColumn is null ? null : paged.ResolveQualifiedColumn(order.TieColumn);
         // Q02：游标值的敏感列掩码按 orderBy 列登记（未限定列名）。
-        string sensitiveOrderColumn = MemberResolver.GetColumnName<T, TKey>(orderBy);
-        if (hasCursor)
-            paged.AddWhereComparison(orderByColumn, operation, lastValue!, sensitiveOrderColumn);
-        paged.AddOrderBy(orderByColumn, descending);
+        string sensitiveOrderColumn = order.OrderColumn;
+        if (order.HasCursor)
+        {
+            paged.AddKeysetComparison(
+                orderByColumn, operation, order.OrderCursor,
+                tieColumn, order.TieCursor, sensitiveOrderColumn, order.TieColumn);
+        }
+        paged.AddOrderBy(orderByColumn, order.Descending);
+        if (tieColumn is not null)
+            paged.AddOrderBy(tieColumn, order.Descending);
         string pageSql = paged.BuildSql();
         IReadOnlyList<DbParameter> pageParameters = paged.GetQueryParameters();
 
@@ -1493,7 +1631,7 @@ public static class QueryBuilderExtensions
         builder.MarkRawSqlStateUnknownIfNeeded();
         // ITM-523: 守卫只统计"用户实质子句"——Tag/TagWithCaller 产生的 Comment 类别与
         // From<T>() 注入的 DefaultFilter 均应豁免，否则加个 Tag 就误触误用异常。
-        // ITM-715(r20)：Take/Skip/Select/AsSplitQuery/WithCache 是字段不是子句，
+        // ITM-715(r20)：Take/Skip/Select/AsSplitQuery 是字段不是子句，
         // CountUserSubstantiveClauses 看不见——它们同样会被静默忽略，必须一并拒绝。
         if (builder.CountUserSubstantiveClauses() > 0 || builder.HasIgnoredExecutionModifiers)
             throw new InvalidOperationException(
@@ -1648,7 +1786,7 @@ public static class QueryBuilderExtensions
     // ─── API-19：builder 聚合终结符（六件）──────────────────────────────
     // 与 session 聚合（DataSession.CountAsync/SumAsync/...）语义一致：默认过滤生效、单值标量。
     // 子句兼容检查在 BuildAggregateSql/BuildAnySql 的守卫（Join/GroupBy/Having/OrderBy/
-    // Lock/Window/CTE 与 Take/Skip/Select/WithCache 显式拒绝）。
+    // Lock/Window/CTE 与 Take/Skip/Select 显式拒绝）。
 
     /// <summary>COUNT 聚合（builder 形态）。WHERE 段自动含软删与租户过滤。</summary>
     public static async ValueTask<long> CountAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default)
@@ -1695,7 +1833,9 @@ public static class QueryBuilderExtensions
     }
 
     /// <summary>MAX 聚合（builder 形态）。<typeparamref name="TValue"/> 限 IConvertible 基元
-    ///（与 session 版 MaxAsync 同口径；Guid/DateOnly/枚举经 ChangeType 抛 InvalidCastException）。</summary>
+    ///（与 session 版 MaxAsync 同口径；Guid/DateOnly/枚举经 ChangeType 抛 InvalidCastException）。
+    /// M1（2026-12-15）：特殊列（枚举/转换器）经生成的双向转换；字符串存储枚举按存储文本排序，
+    /// 无业务顺序保证时在执行前明确拒绝。</summary>
     public static async ValueTask<TValue?> MaxAsync<T, TValue>(
         this QueryBuilder<T> builder, Expression<Func<T, TValue>> member, CancellationToken ct = default)
         where T : class, new()
@@ -1703,9 +1843,23 @@ public static class QueryBuilderExtensions
         builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(member);
         string propertyName = MemberResolver.GetMemberName(member);
+        string columnName = MemberResolver.GetColumnName<T, TValue>(member);
+        ColumnValueConverter? converter = null;
+        if (PalORM_Runtime.TryGetColumnConverter(typeof(T), columnName, out ColumnValueConverter found))
+        {
+            if (found.Kind == ColumnValueConversionKind.EnumString)
+                throw new NotSupportedException(
+                    $"MAX on '{typeof(T).Name}.{propertyName}' is not supported: the enum is stored as text "
+                    + "and database ordering compares member names, not enum values. Cast/aggregate explicitly "
+                    + "in SQL or store the enum as a number.");
+            converter = found;
+        }
         object? value = await ExecuteAggregateScalarAsync(
             builder, builder.BuildAggregateSql("MAX", propertyName), "max", ct).ConfigureAwait(false);
-        return value is null or DBNull ? default : ConvertAggregateScalar<TValue>(value);
+        if (value is null or DBNull) return default;
+        return converter is { } conv
+            ? (TValue)conv.FromProvider(value)!
+            : ConvertAggregateScalar<TValue>(value);
     }
 
     /// <summary>MIN 聚合（builder 形态）。<typeparamref name="TValue"/> 限制同 MaxAsync。</summary>
@@ -1716,9 +1870,23 @@ public static class QueryBuilderExtensions
         builder.ThrowIfUninitialized();
         ArgumentNullException.ThrowIfNull(member);
         string propertyName = MemberResolver.GetMemberName(member);
+        string columnName = MemberResolver.GetColumnName<T, TValue>(member);
+        ColumnValueConverter? converter = null;
+        if (PalORM_Runtime.TryGetColumnConverter(typeof(T), columnName, out ColumnValueConverter found))
+        {
+            if (found.Kind == ColumnValueConversionKind.EnumString)
+                throw new NotSupportedException(
+                    $"MIN on '{typeof(T).Name}.{propertyName}' is not supported: the enum is stored as text "
+                    + "and database ordering compares member names, not enum values. Cast/aggregate explicitly "
+                    + "in SQL or store the enum as a number.");
+            converter = found;
+        }
         object? value = await ExecuteAggregateScalarAsync(
             builder, builder.BuildAggregateSql("MIN", propertyName), "min", ct).ConfigureAwait(false);
-        return value is null or DBNull ? default : ConvertAggregateScalar<TValue>(value);
+        if (value is null or DBNull) return default;
+        return converter is { } conv
+            ? (TValue)conv.FromProvider(value)!
+            : ConvertAggregateScalar<TValue>(value);
     }
 
     /// <summary>AVG 聚合（builder 形态）。空集/全过滤返回 0（与 session 版 ITM-408 一致）。</summary>
@@ -1763,7 +1931,6 @@ public static class QueryBuilderExtensions
             builder._readConnProvider, builder._querySlot, builder._factory,
             builder._take, builder._prepared,
             DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout), builder._dialect,
-            builder._queryCache, builder._cacheKey, builder._cacheTtl,
             sql, parameters, builder._paramFactory, context, interceptors, swStart,
             builder.GetActiveTransaction(), builder._readConnReturner,
             builder._syncRowRead, builder._syncIo, builder._session,

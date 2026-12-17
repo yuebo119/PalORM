@@ -30,4 +30,12 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>管道顺序回退路径的命令工厂（超时/事务由 CreateCommand 统一设置）。</summary>
     internal DbCommand CreatePipelineCommand() => CreateCommand();
+
+    /// <summary>R1（2026-12-15）：管道结果集首行列序校验开关（与直查族共享同一 DbOptions）。</summary>
+    internal bool PipelineValidateColumnOrder => _options.ValidateQueryColumnOrder;
+
+    /// <summary>P1（2026-12-15）：管道列表结果集的容量决策——有 Take 上界时服从上界，
+    /// 不能用同类型历史行数提示（否则 Take(1) 结果集按上次 4096 行预留背衬数组）。</summary>
+    internal int PipelineListCapacity<T>(int? take) where T : class, new()
+        => _operationState.ResolveMaterializedCapacity<T>(take);
 }

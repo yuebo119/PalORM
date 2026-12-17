@@ -164,12 +164,19 @@ static (int ExitCode, string Output) RunBuild(string dir)
 
     using var process = Process.Start(startInfo)
         ?? throw new InvalidOperationException("无法启动 dotnet build");
-    string stdout = process.StandardOutput.ReadToEnd();
-    string stderr = process.StandardError.ReadToEnd();
-    if (!process.WaitForExit(120_000))
+    Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+    Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+    bool exited = process.WaitForExit(120_000);
+    if (!exited)
     {
         try { process.Kill(entireProcessTree: true); }
         catch { /* 进程已退出 */ }
+        process.WaitForExit(5_000);
+    }
+    string stdout = stdoutTask.GetAwaiter().GetResult();
+    string stderr = stderrTask.GetAwaiter().GetResult();
+    if (!exited)
+    {
         return (-1, "dotnet build 超时（120s）\n" + stdout + stderr);
     }
     return (process.ExitCode, stdout + stderr);

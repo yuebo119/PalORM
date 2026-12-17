@@ -23,7 +23,6 @@ var options = new DbOptions
 {
     ConnectionString = "Data Source=" + dbPath,
     MaxRetries = 0,
-    CircuitBreakerThreshold = 0,
 };
 
 await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(options);
@@ -97,7 +96,7 @@ Console.WriteLine($"product fixed overhead (1 row, avg of 4): {fixedSum / 4:F0} 
     object?[] reflArgs = { typeof(Row), null };
     bool ok = (bool)tryGet.Invoke(dict, reflArgs)!;
     var md = (PalORM.CrudMetadata)reflArgs[1]!;
-    Console.WriteLine($"registry TryGetValue={ok} BindInsertValues={(md.BindInsertValues is null ? "NULL" : "present")} InitInsertParameters={(md.InitInsertParameters is null ? "NULL" : "present")}");
+    Console.WriteLine($"registry TryGetValue={ok} BindInsertValues={(md.Bindings.BindInsertValues is null ? "NULL" : "present")} InitInsertParameters={(md.Bindings.InitInsertParameters is null ? "NULL" : "present")}");
 
     var rpType = asm.GetType("PalORM.RowPreparedBulkInsert")!;
     var cacheField = rpType.GetField("SingleRowSqlCache", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;

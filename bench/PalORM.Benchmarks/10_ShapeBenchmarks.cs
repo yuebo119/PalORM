@@ -35,6 +35,13 @@ public class ShapeBenchmarks : IAsyncDisposable
     /// <summary>Insert 基准的 id 起点：与种子行（1..1000）不重叠，Cleanup 按此下界删除。</summary>
     private const long InsertIdFloor = 1_000_000;
 
+    // 单迭代内的调用次数（InvocationCount）：单次操作仅 ~70-450µs，IterationCount=3 时
+    // 全迭代窗口不足 1ms，比例噪声足以把 1.0× 推成 2×（门禁假红）。按操作成本分档提高
+    // 单迭代采样量，每操作语义与基线同口径（每次调用仍新建连接/会话，结果按操作数折算）。
+    private const int GetByKeyInvocationCount = 256;
+    private const int GetAllInvocationCount = 16;
+    private const int InsertInvocationCount = 128;
+
     private SqliteConnection? _keeper;
     private readonly DbOptions _options = new() { ConnectionString = BenchmarkConfig.SqliteCs };
     private long _counter;
@@ -73,7 +80,7 @@ public class ShapeBenchmarks : IAsyncDisposable
 
     // ═══════ S3 Sparse：主键 + 4 可空列，确定性 70% null ═══════
 
-    [Benchmark(Baseline = true), BenchmarkCategory("S3-Sparse")]
+    [InvocationCount(GetByKeyInvocationCount), Benchmark(Baseline = true), BenchmarkCategory("S3-Sparse")]
     public async Task<BenchSparse?> ADO_NET_S3_GetByKey()
     {
         using var c = BenchmarkConfig.OpenSqlite(BenchmarkConfig.SqliteCs);
@@ -92,14 +99,14 @@ public class ShapeBenchmarks : IAsyncDisposable
         };
     }
 
-    [Benchmark, BenchmarkCategory("S3-Sparse")]
+    [InvocationCount(GetByKeyInvocationCount), Benchmark, BenchmarkCategory("S3-Sparse")]
     public async Task<BenchSparse?> PalORM_S3_GetByKey()
     {
         await using var db = await DataSession<SqliteProvider>.CreateAsync(_options);
         return await db.GetAsync<BenchSparse>(NextId());
     }
 
-    [Benchmark, BenchmarkCategory("S3-Sparse")]
+    [InvocationCount(GetAllInvocationCount), Benchmark, BenchmarkCategory("S3-Sparse")]
     public async Task<List<BenchSparse>> ADO_NET_S3_GetAll()
     {
         using var c = BenchmarkConfig.OpenSqlite(BenchmarkConfig.SqliteCs);
@@ -121,14 +128,14 @@ public class ShapeBenchmarks : IAsyncDisposable
         return list;
     }
 
-    [Benchmark, BenchmarkCategory("S3-Sparse")]
+    [InvocationCount(GetAllInvocationCount), Benchmark, BenchmarkCategory("S3-Sparse")]
     public async Task<List<BenchSparse>> PalORM_S3_GetAll()
     {
         await using var db = await DataSession<SqliteProvider>.CreateAsync(_options);
         return await db.From<BenchSparse>().ToListAsync();
     }
 
-    [Benchmark, BenchmarkCategory("S3-Sparse")]
+    [InvocationCount(InsertInvocationCount), Benchmark, BenchmarkCategory("S3-Sparse")]
     public async Task<int> ADO_NET_S3_Insert()
     {
         long id = NextInsertId();
@@ -145,7 +152,7 @@ public class ShapeBenchmarks : IAsyncDisposable
         return await cmd.ExecuteNonQueryAsync();
     }
 
-    [Benchmark, BenchmarkCategory("S3-Sparse")]
+    [InvocationCount(InsertInvocationCount), Benchmark, BenchmarkCategory("S3-Sparse")]
     public async Task<int> PalORM_S3_Insert()
     {
         await using var db = await DataSession<SqliteProvider>.CreateAsync(_options);
@@ -156,7 +163,7 @@ public class ShapeBenchmarks : IAsyncDisposable
 
     // ═══════ S5 LongText：主键 + 64 字符摘要 + 2000 字符正文 ═══════
 
-    [Benchmark(Baseline = true), BenchmarkCategory("S5-Text")]
+    [InvocationCount(GetByKeyInvocationCount), Benchmark(Baseline = true), BenchmarkCategory("S5-Text")]
     public async Task<BenchText?> ADO_NET_S5_GetByKey()
     {
         using var c = BenchmarkConfig.OpenSqlite(BenchmarkConfig.SqliteCs);
@@ -168,14 +175,14 @@ public class ShapeBenchmarks : IAsyncDisposable
         return new BenchText { Id = r.GetInt64(0), Summary = r.GetString(1), Body = r.GetString(2) };
     }
 
-    [Benchmark, BenchmarkCategory("S5-Text")]
+    [InvocationCount(GetByKeyInvocationCount), Benchmark, BenchmarkCategory("S5-Text")]
     public async Task<BenchText?> PalORM_S5_GetByKey()
     {
         await using var db = await DataSession<SqliteProvider>.CreateAsync(_options);
         return await db.GetAsync<BenchText>(NextId());
     }
 
-    [Benchmark, BenchmarkCategory("S5-Text")]
+    [InvocationCount(GetAllInvocationCount), Benchmark, BenchmarkCategory("S5-Text")]
     public async Task<List<BenchText>> ADO_NET_S5_GetAll()
     {
         using var c = BenchmarkConfig.OpenSqlite(BenchmarkConfig.SqliteCs);
@@ -190,14 +197,14 @@ public class ShapeBenchmarks : IAsyncDisposable
         return list;
     }
 
-    [Benchmark, BenchmarkCategory("S5-Text")]
+    [InvocationCount(GetAllInvocationCount), Benchmark, BenchmarkCategory("S5-Text")]
     public async Task<List<BenchText>> PalORM_S5_GetAll()
     {
         await using var db = await DataSession<SqliteProvider>.CreateAsync(_options);
         return await db.From<BenchText>().ToListAsync();
     }
 
-    [Benchmark, BenchmarkCategory("S5-Text")]
+    [InvocationCount(InsertInvocationCount), Benchmark, BenchmarkCategory("S5-Text")]
     public async Task<int> ADO_NET_S5_Insert()
     {
         long id = NextInsertId();
@@ -212,7 +219,7 @@ public class ShapeBenchmarks : IAsyncDisposable
         return await cmd.ExecuteNonQueryAsync();
     }
 
-    [Benchmark, BenchmarkCategory("S5-Text")]
+    [InvocationCount(InsertInvocationCount), Benchmark, BenchmarkCategory("S5-Text")]
     public async Task<int> PalORM_S5_Insert()
     {
         await using var db = await DataSession<SqliteProvider>.CreateAsync(_options);

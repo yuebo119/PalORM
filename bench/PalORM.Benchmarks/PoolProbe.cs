@@ -33,8 +33,7 @@ internal static class PoolProbe
         var options = new DbOptions
         {
             ConnectionString = connectionString,
-            MaxRetries = 0,
-            CircuitBreakerThreshold = 0
+            MaxRetries = 0
         };
         await using var pool = DataSessionPool<TProvider>.Create(options, maxIdleSize: 4);
 

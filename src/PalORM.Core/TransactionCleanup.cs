@@ -10,6 +10,10 @@ internal static class TransactionCleanup
     /// <summary>失败提交后跳过回滚时写主异常 Data 的键（T1，v5.6.0）。</summary>
     internal const string RollbackSkippedDataKey = "PalORM.RollbackSkipped";
 
+    /// <summary>T4（2026-12-15）：事务已确认提交后本地收尾（回填）失败时写异常 Data 的键——
+    /// 外层 WithTransactionRetry 见到此标记不得整笔重放数据库动作。</summary>
+    internal const string CommittedDataKey = "PalORM.CommittedWithPostCommitFailure";
+
     /// <summary>失败提交后的回滚裁决（T1，v5.6.0）。
     /// <para><b>裁决依据</b>：PG/MySQL 的失败 COMMIT 在<b>服务端返回错误</b>时已由服务端
     /// 终止事务（PG 文档：COMMIT 出错即回滚；MySQL 错误处理同义）——后续 RollbackAsync

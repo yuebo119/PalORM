@@ -264,7 +264,9 @@ static int RunMain(string[] args)
             StandardErrorEncoding = Encoding.UTF8,
         };
         using var p = System.Diagnostics.Process.Start(psi)!;
+        Task<string> stderrDrain = p.StandardError.ReadToEndAsync();
         var stdout = p.StandardOutput.ReadToEnd();
+        _ = stderrDrain.GetAwaiter().GetResult();
         p.WaitForExit();
         return stdout;
     }

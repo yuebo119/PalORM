@@ -1,0 +1,45 @@
+<Project>
+  <!-- 对比/基准测试专用第三方库清单（名称 + 版本）。
+       不随源码提交包本身，也不在 csproj / Directory.Packages.props 中声明 PackageReference
+       或 PackageVersion；由 bench/Directory.Build.targets 在 restore 阶段
+       （CollectPackageReferences 之前）动态注入为 PackageReference，NuGet 从 nuget.org
+       临时下载到全局包缓存。版本升级只改本文件；README 的版本声明由
+       scripts/doc-consistency-check.cs D19 对照本清单校验。 -->
+  <ItemGroup>
+    <!-- 基准框架：PalORM.Benchmarks / PalORM.DapperSuite -->
+    <PalORMThirdPartyPackage Include="BenchmarkDotNet" Version="0.16.0-preview.2" Condition="'$(MSBuildProjectName)' == 'PalORM.Benchmarks' Or '$(MSBuildProjectName)' == 'PalORM.DapperSuite'" />
+
+    <!-- Dapper 三臂对照：四个基准/横评消费方共用同一版本（口径锚点） -->
+    <PalORMThirdPartyPackage Include="Dapper" Version="2.1.100" Condition="'$(MSBuildProjectName)' == 'PalORM.Benchmarks' Or '$(MSBuildProjectName)' == 'PalORM.DapperSuite' Or '$(MSBuildProjectName)' == 'PalORM.PerfHub' Or '$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="Dapper.AOT" Version="1.1.0" Condition="'$(MSBuildProjectName)' == 'PalORM.Benchmarks' Or '$(MSBuildProjectName)' == 'PalORM.PerfHub' Or '$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+
+    <!-- RepoDb：主包 1.17.1，三方言 provider 与 BulkOperations 官方稳定版仍 1.17.0（无 1.17.1） -->
+    <PalORMThirdPartyPackage Include="RepoDb" Version="1.17.1" Condition="'$(MSBuildProjectName)' == 'PalORM.Benchmarks' Or '$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="RepoDb.Sqlite.Microsoft" Version="1.17.0" Condition="'$(MSBuildProjectName)' == 'PalORM.Benchmarks' Or '$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="RepoDb.MySqlConnector" Version="1.17.0" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="RepoDb.PostgreSql" Version="1.17.0" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="RepoDb.MySqlConnector.BulkOperations" Version="1.17.0" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="RepoDb.PostgreSql.BulkOperations" Version="1.17.0" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+
+    <!-- FreeSql（四包同轨） -->
+    <PalORMThirdPartyPackage Include="FreeSql" Version="3.5.312" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="FreeSql.Provider.SqliteCore" Version="3.5.312" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="FreeSql.Provider.MySqlConnector" Version="3.5.312" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="FreeSql.Provider.PostgreSQL" Version="3.5.312" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+
+    <!-- linq2db（SQLite/PG 走原生 provider；MySQL 走 linq2db.Mysql / MySql.Data 驱动——
+         nuget.org 区域镜像缺 linq2db.MySqlConnector，2026-10-30 实测 BlobNotFound） -->
+    <PalORMThirdPartyPackage Include="linq2db" Version="6.6.0" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="linq2db.SQLite" Version="6.6.0" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="linq2db.Mysql" Version="6.6.0" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="linq2db.PostgreSQL" Version="6.6.0" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+
+    <!-- EF Core 线（net10：Sqlite 10.0.15 / Npgsql provider 10.0.4 / MySQL 10.0.12） -->
+    <PalORMThirdPartyPackage Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="MySql.EntityFrameworkCore" Version="10.0.12" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+    <PalORMThirdPartyPackage Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+
+    <!-- SqlSugar -->
+    <PalORMThirdPartyPackage Include="SqlSugarCore" Version="5.1.4.222" Condition="'$(MSBuildProjectName)' == 'PalORM.CrossBench'" />
+  </ItemGroup>
+</Project>

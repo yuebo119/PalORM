@@ -73,24 +73,139 @@ public sealed partial class DataSession<TProvider>
 
         using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
         DbTransaction? activeTransaction = GetActiveTransaction();
+        // K2（2026-12-15）：字符串/转换器键的数据库相等规则可能与 .NET 默认比较不同（如
+        // SQLite NOCASE 主键）——按输入序号查库（DB 按目标列规则判定相等），按序号映射结果；
+        // 整数直接路径保持原实现。
+        if (typeof(TKey) == typeof(string) || info.Crud.Bindings.ConvertDeleteKey is not null)
+        {
+            long?[] versionsByPosition = await ReadCurrentVersionsByOrdinalAsync<T, TKey>(
+                info, pkCol, versionCol, keys, activeTransaction, ct).ConfigureAwait(false);
+            return BuildOrdinalConflicts(keys, expectedVersions, versionsByPosition);
+        }
+
         Dictionary<TKey, long> current = await ReadCurrentVersionsAsync<T, TKey>(
             info, pkCol, versionCol, keys, activeTransaction, ct).ConfigureAwait(false);
+        return BuildConflicts(keys, expectedVersions, current);
+    }
 
+    private static List<BulkUpdateConflict<TKey>> BuildOrdinalConflicts<TKey>(
+        IReadOnlyList<TKey> keys, IReadOnlyList<long> expectedVersions, long?[] versionsByPosition)
+        where TKey : notnull
+    {
+        var conflicts = new List<BulkUpdateConflict<TKey>>();
+        for (int i = 0; i < keys.Count; i++)
+        {
+            if (versionsByPosition[i] is not { } version)
+                conflicts.Add(new BulkUpdateConflict<TKey>(keys[i], BulkUpdateConflictKind.Missing, null));
+            else if (version != expectedVersions[i])
+                conflicts.Add(new BulkUpdateConflict<TKey>(keys[i], BulkUpdateConflictKind.VersionMismatch, version));
+        }
+        return conflicts;
+    }
+
+    private static List<BulkUpdateConflict<TKey>> BuildConflicts<TKey>(
+        IReadOnlyList<TKey> keys, IReadOnlyList<long> expectedVersions, Dictionary<TKey, long> current)
+        where TKey : notnull
+    {
         var conflicts = new List<BulkUpdateConflict<TKey>>();
         for (int i = 0; i < keys.Count; i++)
         {
             TKey key = keys[i];
             if (!current.TryGetValue(key, out long version))
-            {
                 conflicts.Add(new BulkUpdateConflict<TKey>(key, BulkUpdateConflictKind.Missing, null));
-            }
             else if (version != expectedVersions[i])
-            {
-                conflicts.Add(new BulkUpdateConflict<TKey>(
-                    key, BulkUpdateConflictKind.VersionMismatch, version));
-            }
+                conflicts.Add(new BulkUpdateConflict<TKey>(key, BulkUpdateConflictKind.VersionMismatch, version));
         }
         return conflicts;
+    }
+
+    /// <summary>K2：按输入序号查询版本——每条输入键一条 UNION ALL 分支，由数据库按主键列
+    /// 自身的相等/排序规则匹配（不假定数据库排序规则等价于 .NET 忽略大小写），结果按 pos 映射回
+    /// 原输入位置；缺失位置保留 null。</summary>
+    private async ValueTask<long?[]> ReadCurrentVersionsByOrdinalAsync<T, TKey>(
+        EntityRuntimeInfo info, string pkCol, string versionCol, IReadOnlyList<TKey> keys,
+        DbTransaction? activeTransaction, CancellationToken ct)
+        where T : class, new()
+        where TKey : notnull
+    {
+        string quotedTable = SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName);
+        string quotedPk = TProvider.QuoteIdentifier(pkCol);
+        string quotedVersion = TProvider.QuoteIdentifier(versionCol);
+        string filter = GetDefaultFilterFragment<T>(info.Features);
+        int tenantParamCount = HasTenantFilter(info.Features) ? 1 : 0;
+        // UNION ALL 分支数受 SQLite 复合查询上限约束（默认 500），诊断失败路径取 200 安全值。
+        int batchSize = Math.Min(BatchPlan.RowsPerStatement(
+            TProvider.Dialect, tenantParamCount, parametersPerRow: 1, rowCap: SqlLimits.MaxRowsPerBatch), 200);
+        Func<object, object?>? convertKey = info.Crud.Bindings.ConvertDeleteKey;
+
+        var versions = new long?[keys.Count];
+        for (int start = 0; start < keys.Count; start += batchSize)
+        {
+            int batchLen = Math.Min(batchSize, keys.Count - start);
+            await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(
+                readFromReplica: false, activeTransaction, ct).ConfigureAwait(false);
+            DbCommand cmd = lease.Command;
+            cmd.CommandText = BuildOrdinalDiagnosisSql(quotedTable, quotedPk, quotedVersion, batchLen, filter);
+            cmd.CommandTimeout = _commandTimeoutSeconds;
+            for (int i = 0; i < batchLen; i++)
+            {
+                TKey key = keys[start + i];
+                cmd.Parameters.Add(TProvider.CreateParameter(
+                    TProvider.GetParameterPlaceholder(i), convertKey?.Invoke(key) ?? key));
+            }
+            BindDefaultFilterParameters(cmd, info.Features);
+
+            CommandReader execution = await ExecuteReaderWithPoisonAsync(
+                cmd, CommandKind.Select, ct).ConfigureAwait(false);
+            int read = 0;
+            await using (DbDataReader reader = execution.Reader)
+            {
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    int pos = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
+                    long version = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
+                    if ((uint)pos < (uint)batchLen)
+                        versions[start + pos] = version;
+                    read++;
+                }
+            }
+            execution.Completion.Complete(read);
+            lease.MarkHealthy();
+        }
+        return versions;
+    }
+
+    /// <summary>K2：有序号映射的诊断 SQL——按输入位置逐条等值比较，`t.pk = @pN` 由数据库按
+    /// 目标列的类型与排序规则判定相等；同一参数（租户）在分支间重复引用，绑定一次。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive",
+        Justification = "标识符是引用后的缓存，Filter 是内部生成模板；键值一律经 @pN 参数绑定。")]
+    private static string BuildOrdinalDiagnosisSql(
+        string quotedTable, string quotedPk, string quotedVersion, int batchLen, string filter)
+    {
+        var sb = new ValueStringBuilder(stackalloc char[512]);
+        try
+        {
+            for (int i = 0; i < batchLen; i++)
+            {
+                if (i > 0) sb.Append(" UNION ALL ");
+                sb.Append("SELECT ");
+                sb.Append(i);
+                sb.Append(" AS pos, ");
+                sb.Append(quotedVersion);
+                sb.Append(" FROM ");
+                sb.Append(quotedTable);
+                sb.Append(" WHERE ");
+                sb.Append(quotedPk);
+                sb.Append(" = ");
+                sb.Append(TProvider.GetParameterPlaceholder(i));
+                sb.Append(filter);
+            }
+            return sb.ToString();
+        }
+        finally
+        {
+            sb.Dispose();
+        }
     }
 
     /// <summary>诊断查询内核：分批 <c>SELECT pk, version FROM t WHERE pk IN (...) + 默认过滤</c>。
