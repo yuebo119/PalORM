@@ -25,6 +25,14 @@ internal sealed partial class ParamRow
     [Column("score")] public int Score { get; set; }
 }
 
+[Table("param_tags")]
+internal sealed partial class ParamTagRow
+{
+    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
+    [Column("row_id")] public long RowId { get; set; }
+    [Column("label")] public string Label { get; set; } = "";
+}
+
 /// <summary>B（7.9.0）：原生 SQL 参数增强——SqlIn 列表展开、SqlAny 数组形态、SqlParam 类型提示，
 /// 以及格式化描述符、复用槽回退、全入口接线与 Provider 钩子。</summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000",
@@ -247,16 +255,18 @@ public sealed class NativeSqlParameterTests
         await using DataSession<SqliteProvider> session = await CreateSessionAsync();
         long[] ids = [1, 3];
 
-        DryRunResult dry = session.From<ParamRow>()
+        QueryBuilder<ParamRow> previewBuilder = session.From<ParamRow>()
             .Where($"\"id\" IN ({SqlIn.Values(ids)})")
-            .OrderBy(static r => r.Id)
-            .AsDryRun();
+            .OrderBy(static r => r.Id);
+        DryRunResult dry = previewBuilder.AsDryRun();
+        string toSql = previewBuilder.ToSql();
         List<ParamRow> rows = await session.From<ParamRow>()
             .Where($"\"id\" IN ({SqlIn.Values(ids)})")
             .OrderBy(static r => r.Id)
             .ToListAsync();
 
         await Assert.That(dry.Sql).Contains("IN (@p0, @p1)");
+        await Assert.That(toSql).IsEqualTo(dry.Sql);
         await Assert.That(dry.Parameters.Count).IsEqualTo(2);
         await Assert.That(dry.Parameters[0].ParameterName).IsEqualTo("@p0");
         await Assert.That(dry.Parameters[0].Value).IsEqualTo(1L);
@@ -432,4 +442,166 @@ public sealed class NativeSqlParameterTests
         await Assert.That(mysql!.Message).Contains("MySQL");
         await Assert.That(sqlite!.Message).Contains("SQLite");
     }
+    private sealed class CapturingCommandInterceptor : ICommandInterceptor
+    {
+        internal string? Sql { get; private set; }
+        internal List<(string Name, object? Value)> Parameters { get; } = [];
+
+        public void OnExecuting(in CommandContext context)
+        {
+            Sql = context.Sql;
+            Parameters.Clear();
+            for (int i = 0; i < context.Parameters.Count; i++)
+            {
+                Parameters.Add((context.Parameters[i].ParameterName, context.Parameters[i].Value));
+            }
+        }
+
+        public void OnExecuted(in CommandContext context, in CommandResult result)
+        {
+        }
+
+        public void OnFailed(in CommandContext context, Exception exception)
+        {
+        }
+    }
+
+    [Test]
+    public async Task EntryPoints_DataSessionFamily_TypeHint_Works()
+    {
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+
+        List<ParamNameView> rows = await session.QueryAsync<ParamNameView>(
+            $"SELECT id, name FROM param_rows WHERE id = {SqlParam.WithDbType(1L, DbType.Int64)}");
+        List<ParamStructRow> structs = await session.QueryStructsAsync<ParamStructRow>(
+            $"SELECT id, name FROM param_rows WHERE id = {SqlParam.WithDbType(1L, DbType.Int64)}");
+        var streamed = new List<ParamNameView>();
+        await foreach (ParamNameView row in session.QueryAsyncEnumerable<ParamNameView>(
+            $"SELECT id, name FROM param_rows WHERE id = {SqlParam.WithDbType(1L, DbType.Int64)}"))
+        {
+            streamed.Add(row);
+        }
+        long count = await session.CountAsync<ParamRow>(
+            where: $"\"id\" = {SqlParam.WithDbType(1L, DbType.Int64)}");
+        bool any = await session.AnyAsync<ParamRow>(
+            where: $"\"id\" = {SqlParam.WithDbType(3L, DbType.Int64)}");
+        int updated = await session.ExecuteAsync(
+            $"UPDATE param_rows SET score = {SqlParam.WithDbType(99, DbType.Int32)} WHERE id = {SqlParam.WithDbType(1L, DbType.Int64)}");
+        int score = await session.ScalarAsync<int>($"SELECT score FROM param_rows WHERE id = {1L}");
+
+        await Assert.That(rows.Count).IsEqualTo(1);
+        await Assert.That(structs.Count).IsEqualTo(1);
+        await Assert.That(streamed.Count).IsEqualTo(1);
+        await Assert.That(count).IsEqualTo(1L);
+        await Assert.That(any).IsTrue();
+        await Assert.That(updated).IsEqualTo(1);
+        await Assert.That(score).IsEqualTo(99);
+    }
+
+    [Test]
+    public async Task QueryBuilderClauses_AndOtherEntries_WithWrapperAndTypeHint_Work()
+    {
+        await using DataSession<SqliteProvider> session = await CreateSessionAsync();
+        await session.ExecuteAsync(
+            $"CREATE TABLE param_tags (id INTEGER PRIMARY KEY, row_id INTEGER NOT NULL, label TEXT NOT NULL)");
+        await session.ExecuteAsync(
+            $"INSERT INTO param_tags (id, row_id, label) VALUES (1, 1, 't1'), (2, 2, 't2')");
+
+        List<ParamRow> hinted = await session.From<ParamRow>()
+            .Where($"\"id\" = {SqlParam.WithDbType(2L, DbType.Int64)}")
+            .OrderBy(static r => r.Id)
+            .ToListAsync();
+        List<ParamRow> having = await session.From<ParamRow>()
+            .GroupBy(static r => r.Id)
+            .Having($"\"id\" IN ({SqlIn.Values(new long[] { 4, 5 })})")
+            .OrderBy(static r => r.Id)
+            .ToListAsync();
+        List<ParamRow> joined = await session.From<ParamRow>()
+            .InnerJoin<ParamTagRow>(
+                $"\"param_rows\".\"id\" = \"param_tags\".\"row_id\" AND \"param_rows\".\"id\" IN ({SqlIn.Values(new long[] { 1, 2 })})")
+            .OrderBy(static r => r.Id)
+            .ToListAsync();
+
+        List<ParamRow> multiple;
+        await using (GridReader grid = await session.QueryMultipleAsync<ParamRow>(
+            $"SELECT id, name, score FROM param_rows WHERE id = {SqlParam.WithDbType(2L, DbType.Int64)}"))
+        {
+            multiple = await grid.ReadAsync<ParamRow>();
+        }
+        var pipeline = session.CreatePipeline();
+        PipelineStructQuery<ParamStructRow, SqliteProvider> pipelineQuery =
+            pipeline.QueryStructs<ParamStructRow>(
+                $"SELECT id, name FROM param_rows WHERE id = {SqlParam.WithDbType(3L, DbType.Int64)}");
+        await pipeline.ExecuteAsync();
+        using SessionBatch<SqliteProvider> batch = session.CreateBatch();
+        batch.Append(
+            $"UPDATE param_rows SET score = {SqlParam.WithDbType(88, DbType.Int32)} WHERE id = {SqlParam.WithDbType(4L, DbType.Int64)}");
+        int batchAffected = await batch.ExecuteNonQueryAsync();
+        int score = await session.ScalarAsync<int>($"SELECT score FROM param_rows WHERE id = {4L}");
+
+        await Assert.That(hinted.Count).IsEqualTo(1);
+        await Assert.That(hinted[0].Id).IsEqualTo(2L);
+        await Assert.That(having.Count).IsEqualTo(2);
+        await Assert.That(having[0].Id).IsEqualTo(4L);
+        await Assert.That(joined.Count).IsEqualTo(2);
+        await Assert.That(joined[1].Id).IsEqualTo(2L);
+        await Assert.That(multiple.Count).IsEqualTo(1);
+        await Assert.That(pipelineQuery.Value.Count).IsEqualTo(1);
+        await Assert.That(pipelineQuery.Value[0].Id).IsEqualTo(3L);
+        await Assert.That(batchAffected).IsEqualTo(1);
+        await Assert.That(score).IsEqualTo(88);
+    }
+
+    [Test]
+    public async Task CommandInterceptor_SeesExpandedParameters()
+    {
+        var capture = new CapturingCommandInterceptor();
+        await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions
+            {
+                ConnectionString = $"Data Source=sqlparam_hook_{Guid.NewGuid():N};Mode=Memory;Cache=Shared",
+                MaxRetries = 0,
+                CommandInterceptors = [capture],
+            });
+        await session.ExecuteAsync(
+            $"CREATE TABLE param_rows (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score INTEGER NOT NULL)");
+        await session.ExecuteAsync(
+            $"INSERT INTO param_rows (id, name, score) VALUES (1, 'a', 10), (2, 'b', 20)");
+        capture.Parameters.Clear();
+
+        await session.ExecuteAsync(
+            $"UPDATE param_rows SET score = {99} WHERE id IN ({SqlIn.Values(new long[] { 1, 2 })})");
+
+        await Assert.That(capture.Sql).Contains("IN (@p1, @p2)");
+        await Assert.That(capture.Parameters.Count).IsEqualTo(3);
+        await Assert.That(capture.Parameters[0].Name).IsEqualTo("@p0");
+        await Assert.That(capture.Parameters[0].Value).IsEqualTo(99);
+        await Assert.That(capture.Parameters[1].Name).IsEqualTo("@p1");
+        await Assert.That(capture.Parameters[1].Value).IsEqualTo(1L);
+        await Assert.That(capture.Parameters[2].Name).IsEqualTo("@p2");
+        await Assert.That(capture.Parameters[2].Value).IsEqualTo(2L);
+    }
+
+    private static DbParameter CreateWithProviderHint<TProvider>()
+        where TProvider : IDbProvider
+    {
+        var spec = new FormattableParameterSpec(0, "x", false, null, null, "jsonb");
+        return FormattableBinding.CreateParameter(
+            spec, new FormattableParameterFactory(
+                TProvider.CreateParameter, TProvider.CreateTypedArrayParameter,
+                TProvider.ApplyParameterTypeHint));
+    }
+
+    [Test]
+    public async Task ThirdPartyProvider_DefaultTypeHint_ThrowsNotSupported()
+    {
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() =>
+        {
+            _ = CreateWithProviderHint<PgWhereInArrayProvider>();
+            return Task.CompletedTask;
+        });
+
+        await Assert.That(error!.Message).Contains("jsonb");
+    }
+
 }

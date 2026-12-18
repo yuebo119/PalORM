@@ -166,6 +166,30 @@ internal sealed class SnapshotTests
             [ForeignKey("fk_parent", "Id", OnDelete = DeleteAction.SetNull)]
             public long? SetNullRef { get; set; }
         }
+
+        // 7.9.0（A-04）：投影构造器物化快照——位置 record class、只读构造类、init 属性类三形态
+        [Projection]
+        public sealed record SnapshotCtorRecord(long Id, string Name);
+
+        [Projection]
+        public sealed class SnapshotReadonlyCtor
+        {
+            public SnapshotReadonlyCtor(long id, string name)
+            {
+                Id = id;
+                Name = name;
+            }
+
+            public long Id { get; }
+            public string Name { get; }
+        }
+
+        [Projection]
+        public sealed class SnapshotInitProjection
+        {
+            public long Id { get; init; }
+            public string Name { get; init; } = "";
+        }
         """;
 
     [Test]

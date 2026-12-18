@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.8.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2478 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2486 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -234,6 +234,8 @@
 | `StoredProcBuilder.WithOutputParam<T>(name, Action<T?>)` | 输出参数完成回调：命令成功且读取器释放后调用一次，`DBNull` 转 `default(T)`，回调异常向上传播；`QueryAsync<T>` 与 `ExecuteAsync` 均触发 |
 | `DbOptions.MapQueryColumnsByName` | 默认 `false`；开启后原生 SQL/存储过程结果集按映射列名（`OrdinalIgnoreCase`）解析下标（任意列序/别名；缺列与重名列抛 `InvalidOperationException`；多余列忽略；空结果集不解析） |
 | `[Projection]` 构造器物化 | 无公有参数less构造的类投影按唯一可用公有构造器物化（参数按映射列名匹配、类型一致、覆盖全部映射列）；位置 `record class` 与只读构造类可用 |
+
+> 包装类型不参与敏感列掩码登记：`SqlIn` / `SqlAny` / `SqlParam` 的实参按手写 SQL 实参处理，不进入 `QueryContext.SensitiveParameterMasks`（该表仅登记 builder `Set(member, value)` 与批量写路径的 `[SensitiveData]` 列）。
 
 ### 写入 / 批量
 

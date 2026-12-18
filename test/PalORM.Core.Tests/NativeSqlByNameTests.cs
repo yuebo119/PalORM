@@ -1,4 +1,6 @@
+using System.Data;
 using Microsoft.Data.Sqlite;
+using Npgsql;
 using PalORM.Sqlite;
 
 namespace PalORM.Core.Tests;
@@ -291,6 +293,28 @@ public sealed class NativeSqlByNameTests
 
         await Assert.That(query.Value.Count).IsEqualTo(3);
         await Assert.That(query.Value[1]).IsEqualTo(new PositionalRecordStructRow(2, "beta"));
+    }
+
+    [Test]
+    public async Task StoredProc_ByNamed_MapsReorderedReaderColumns()
+    {
+        using NpgsqlConnection connection = new();
+        using var table = new DataTable();
+        table.Columns.Add("name", typeof(string));
+        table.Columns.Add("Id", typeof(long));
+        table.Rows.Add("alpha", 1L);
+        var builder = new StoredProcBuilder(
+            connection, "core_proc", TimeSpan.FromSeconds(5),
+            static (name, value) => new NpgsqlParameter(name, value ?? DBNull.Value),
+            new SessionOperationState(),
+            mapQueryColumnsByName: true,
+            readerExecutor: (_, _) => ValueTask.FromResult(
+                new CommandReader { Reader = table.CreateDataReader() }));
+
+        List<PositionalRecordClassRow> rows = await builder.QueryAsync<PositionalRecordClassRow>();
+
+        await Assert.That(rows.Count).IsEqualTo(1);
+        await Assert.That(rows[0]).IsEqualTo(new PositionalRecordClassRow(1, "alpha"));
     }
 
     [Test]
