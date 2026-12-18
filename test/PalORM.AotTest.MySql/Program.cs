@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json.Serialization;
 using PalORM.MySql;
 
@@ -45,6 +46,10 @@ internal sealed class AotMySqlSummary
     public long Id { get; set; }
     public string Name { get; set; } = "";
 }
+
+// 7.9.0：构造器投影 + 按列名映射 + SqlIn/SqlParam 的 AOT 载体
+[Projection]
+internal sealed record AotMySqlCtorRow(long Id, string Name);
 
 // ITM-419：经 MigrateAsync（源生成 CreateTableSqlByDialect MySQL 产物）建表的实体——
 // 此前 MySQL 宿主全部手写 DDL，源生成 MySQL DDL 在 AOT 原生路径零真库验证（E1 残留敞口）
@@ -107,6 +112,7 @@ internal static class Program
 
             // R1（v6.0）：[Projection] DTO 物化（AOT 全链）
             await VerifyProjectionAsync(db, inserted.Id).ConfigureAwait(false);
+            await VerifyNativeSqlEnhancementsAsync(options, inserted.Id).ConfigureAwait(false);
 
             first.Name = "AOT MySQL updated";
             if (await db.UpdateAsync(first).ConfigureAwait(false) != 1 || first.Version != 1)
@@ -274,5 +280,25 @@ internal static class Program
             .ConfigureAwait(false);
         if (summaries.Count != 1 || summaries[0].Id != id || summaries[0].Name != "AOT MySQL works!")
             throw new InvalidOperationException("MySQL [Projection] materialization failed");
+    }
+
+    /// <summary>7.9.0：按列名映射 + 构造器投影 + SqlIn/SqlParam 的 AOT 全链冒烟。</summary>
+    private static async Task VerifyNativeSqlEnhancementsAsync(DbOptions options, long id)
+    {
+        DataSession<MySqlProvider> session = await DataSession<MySqlProvider>.CreateAsync(
+            options with { MapQueryColumnsByName = true }).ConfigureAwait(false);
+        await using (session.ConfigureAwait(false))
+        {
+            System.Collections.Generic.List<AotMySqlCtorRow> rows = await session.QueryAsync<AotMySqlCtorRow>(
+                    $"SELECT name AS \"Name\", id AS \"Id\" FROM aot_mysql_test WHERE id IN ({SqlIn.Values(new long[] { id })})")
+                .ConfigureAwait(false);
+            if (rows.Count != 1 || rows[0].Id != id || rows[0].Name != "AOT MySQL works!")
+                throw new InvalidOperationException("MySQL by-name/constructor projection failed");
+            int hinted = await session.ScalarAsync<int>(
+                    $"SELECT {SqlParam.WithDbType(42, DbType.Int32)}")
+                .ConfigureAwait(false);
+            if (hinted != 42)
+                throw new InvalidOperationException("MySQL SqlParam.WithDbType failed");
+        }
     }
 }

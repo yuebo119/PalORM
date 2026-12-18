@@ -35,6 +35,35 @@ internal static class RowFactory_global__AllTypesEntity_7f6c8145
         };
     };
 
+    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, int[], global::AllTypesEntity> ReadByName
+        = static (global::System.Data.Common.DbDataReader r, int[] index) =>
+    {
+        return new global::AllTypesEntity
+        {
+            Id = r.GetInt64(index[0]),
+            IntValue = r.GetInt32(index[1]),
+            ShortValue = r.GetInt16(index[2]),
+            ByteValue = r.GetByte(index[3]),
+            StringValue = r.GetString(index[4]),
+            CharValue = ReadChar(r, index[5], "char_value"),
+            BoolValue = r.GetBoolean(index[6]),
+            DecimalValue = r.GetDecimal(index[7]),
+            DoubleValue = r.GetDouble(index[8]),
+            FloatValue = r.GetFloat(index[9]),
+            DateTimeValue = r.GetDateTime(index[10]),
+            GuidValue = r.GetGuid(index[11]),
+            DateTimeOffsetValue = r.GetFieldValue<global::System.DateTimeOffset>(index[12]),
+            DateOnlyValue = global::System.DateOnly.FromDateTime(r.GetDateTime(index[13])),
+            TimeOnlyValue = global::System.TimeOnly.FromTimeSpan(r.GetFieldValue<global::System.TimeSpan>(index[14])),
+            BytesValue = r.GetFieldValue<byte[]>(index[15]),
+            NullableInt = r.IsDBNull(index[16]) ? null : r.GetInt32(index[16]),
+            NullableString = r.IsDBNull(index[17]) ? null : r.GetString(index[17]),
+            NullableGuid = r.IsDBNull(index[18]) ? null : r.GetGuid(index[18]),
+            NullableTimeOnly = r.IsDBNull(index[19]) ? null : global::System.TimeOnly.FromTimeSpan(r.GetFieldValue<global::System.TimeSpan>(index[19])),
+            NullableBytes = r.IsDBNull(index[20]) ? null : r.GetFieldValue<byte[]>(index[20]),
+        };
+    };
+
     private static char ReadChar(global::System.Data.Common.DbDataReader r, int ordinal, string column)
     {
         string s = r.GetString(ordinal);

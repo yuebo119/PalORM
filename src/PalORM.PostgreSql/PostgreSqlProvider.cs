@@ -531,6 +531,32 @@ public sealed class PostgreSqlProvider : IDbProvider
         NormalizeParameterCollection(command.Parameters);
     }
 
+    /// <summary>B（7.9.0）：PostgreSQL 私有参数类型提示映射——支持 jsonb/json/uuid/bytea/text/timestamptz
+    ///（<c>OrdinalIgnoreCase</c>），未知名称抛 <see cref="ArgumentException"/> 列出支持项。</summary>
+    public static void ApplyParameterTypeHint(DbParameter parameter, string providerType)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        ArgumentNullException.ThrowIfNull(providerType);
+        if (parameter is not NpgsqlParameter npg)
+            throw new ArgumentException("Parameter must be an NpgsqlParameter.", nameof(parameter));
+        if (string.Equals(providerType, "jsonb", StringComparison.OrdinalIgnoreCase))
+            npg.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb;
+        else if (string.Equals(providerType, "json", StringComparison.OrdinalIgnoreCase))
+            npg.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Json;
+        else if (string.Equals(providerType, "uuid", StringComparison.OrdinalIgnoreCase))
+            npg.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid;
+        else if (string.Equals(providerType, "bytea", StringComparison.OrdinalIgnoreCase))
+            npg.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea;
+        else if (string.Equals(providerType, "text", StringComparison.OrdinalIgnoreCase))
+            npg.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text;
+        else if (string.Equals(providerType, "timestamptz", StringComparison.OrdinalIgnoreCase))
+            npg.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz;
+        else
+            throw new ArgumentException(
+                $"Unsupported PostgreSQL parameter type hint '{providerType}'. Supported: jsonb, json, uuid, bytea, text, timestamptz.",
+                nameof(providerType));
+    }
+
     /// <summary>OPT-9（2026-12-03）：PG 零装箱强类型参数创建（JIT 编译期按 typeof(T) 折叠分支）。
     /// <para><b>D03（2026-12-09，P1-24）</b>：null 语义按 Npgsql 实测修正——<c>NpgsqlParameter&lt;T&gt;</c>
     /// 接受 null（TypedValue = null）但<b>拒绝</b> <c>DBNull.Value</c>（InvalidCastException）。

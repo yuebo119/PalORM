@@ -17,4 +17,16 @@ internal static class RowFactory_global__FkChildEntity_9e8ce632
             SetNullRef = r.IsDBNull(3) ? null : r.GetInt64(3),
         };
     };
+
+    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, int[], global::FkChildEntity> ReadByName
+        = static (global::System.Data.Common.DbDataReader r, int[] index) =>
+    {
+        return new global::FkChildEntity
+        {
+            Id = r.GetInt64(index[0]),
+            ParentId = r.GetInt64(index[1]),
+            RestrictRef = r.GetInt64(index[2]),
+            SetNullRef = r.IsDBNull(index[3]) ? null : r.GetInt64(index[3]),
+        };
+    };
 }

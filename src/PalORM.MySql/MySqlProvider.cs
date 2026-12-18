@@ -490,6 +490,15 @@ public sealed class MySqlProvider : IDbProvider
                     or MySqlErrorCode.DuplicateEntryWithKeyName
             };
 
+    /// <summary>B（7.9.0）：MySQL 不支持 Provider 私有参数类型名——明确拒绝并建议通用 DbType 提示。</summary>
+    public static void ApplyParameterTypeHint(DbParameter parameter, string providerType)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        throw new NotSupportedException(
+            $"The MySQL provider does not support provider-specific parameter type hints (requested '{providerType}'). " +
+            "Use SqlParam.WithDbType(value, dbType) for generic DbType hints.");
+    }
+
     /// <summary>用 SHOW COLUMNS 查询列信息(表名/库名经反引号引用内联),列名位于结果集序号 0。</summary>
     public static int ConfigureSchemaCommand(DbCommand command, string tableName, string? schema = null)
     {

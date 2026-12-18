@@ -233,6 +233,7 @@ M:PalORM.ICommandInterceptor|OnExecuted(PalORM.CommandContext&, PalORM.CommandRe
 M:PalORM.ICommandInterceptor|OnExecuting(PalORM.CommandContext&)|System.Void|instance
 M:PalORM.ICommandInterceptor|OnFailed(PalORM.CommandContext&, System.Exception)|System.Void|instance
 M:PalORM.IDataSessionFactory`1|RentAsync(System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.IDbProvider|ApplyParameterTypeHint(System.Data.Common.DbParameter, System.String)|System.Void|static
 M:PalORM.IDbProvider|BulkInsertAsync<1>(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, IReadOnlyList`1, System.Int32, System.Int32, System.Threading.CancellationToken, System.Data.IsolationLevel)|System.Threading.Tasks.Task`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.IDbProvider|ClearPool(System.Data.Common.DbConnection)|System.Void|static
 M:PalORM.IDbProvider|ConfigureSchemaCommand(System.Data.Common.DbCommand, System.String, System.String)|System.Int32|static
@@ -380,12 +381,18 @@ M:PalORM.SessionBatch`1|Append(System.FormattableString)|PalORM.SessionBatch`1|i
 M:PalORM.SessionBatch`1|Dispose()|System.Void|instance
 M:PalORM.SessionBatch`1|ExecuteNonQueryAsync(System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
 M:PalORM.SoftDeleteAttribute|.ctor()
+M:PalORM.SqlAny|Of<1>(IEnumerable`1)|SqlAnyValue`1|static
 M:PalORM.SqlFileAttribute|.ctor(System.String)
+M:PalORM.SqlIn|Values<1>(IEnumerable`1)|SqlInValue`1|static
+M:PalORM.SqlParam|WithDbType<1>(T, System.Data.DbType)|SqlParamValue`1|static
+M:PalORM.SqlParam|WithProviderType<1>(T, System.String)|SqlParamValue`1|static
 M:PalORM.SqlTemplateAttribute|.ctor(System.String)
 M:PalORM.StoredProcBuilder|ExecuteAsync(System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
 M:PalORM.StoredProcBuilder|GetOutputValue<1>(System.String)|T|instance
 M:PalORM.StoredProcBuilder|QueryAsync<1>(System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.StoredProcBuilder|WithInputOutputParam<1>(System.String, T)|PalORM.StoredProcBuilder|instance
 M:PalORM.StoredProcBuilder|WithOutputParam<1>(System.String)|PalORM.StoredProcBuilder|instance
+M:PalORM.StoredProcBuilder|WithOutputParam<1>(System.String, Action`1)|PalORM.StoredProcBuilder|instance
 M:PalORM.StoredProcBuilder|WithParam(System.String, System.Object)|PalORM.StoredProcBuilder|instance
 M:PalORM.TableAttribute|.ctor(System.String)
 M:PalORM.TenantAwareAttribute|.ctor()
@@ -450,6 +457,7 @@ P:PalORM.DbOptions|IgnoreSoftDeleteOnUpdate|System.Boolean
 P:PalORM.DbOptions|InterceptInternalCommands|System.Boolean
 P:PalORM.DbOptions|Interceptors|System.Collections.Generic.IReadOnlyList`1[[PalORM.IQueryInterceptor, PalORM.Core]]
 P:PalORM.DbOptions|LoggerFactory|Microsoft.Extensions.Logging.ILoggerFactory
+P:PalORM.DbOptions|MapQueryColumnsByName|System.Boolean
 P:PalORM.DbOptions|MaxPoolSize|System.Int32
 P:PalORM.DbOptions|MaxRetries|System.Int32
 P:PalORM.DbOptions|MigrationLockTimeout|System.TimeSpan
@@ -581,8 +589,14 @@ T:PalORM.SensitiveDataAttribute|base=System.Attribute
 T:PalORM.SessionBatch`1|base=System.Object
 T:PalORM.SessionResetStrategy|base=System.Enum
 T:PalORM.SoftDeleteAttribute|base=System.Attribute
+T:PalORM.SqlAnyValue`1|base=System.ValueType
+T:PalORM.SqlAny|base=System.Object
 T:PalORM.SqlDialect|base=System.Enum
 T:PalORM.SqlFileAttribute|base=System.Attribute
+T:PalORM.SqlInValue`1|base=System.ValueType
+T:PalORM.SqlIn|base=System.Object
+T:PalORM.SqlParamValue`1|base=System.ValueType
+T:PalORM.SqlParam|base=System.Object
 T:PalORM.SqlTemplateAttribute|base=System.Attribute
 T:PalORM.StoreAs|base=System.Enum
 T:PalORM.StoredProcBuilder|base=System.Object

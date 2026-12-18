@@ -503,6 +503,136 @@ internal static class SourceGenerationValidation
             constructor.Parameters.Length == 0
             && constructor.DeclaredAccessibility == Accessibility.Public);
 
+    /// <summary>A-04（7.9.0）：[Projection] 形态校验——类无公有参数less构造时允许构造器物化
+    ///（参数less路径仍要求可写属性；构造器路径的列覆盖与类型兼容由
+    /// <see cref="ResolveProjectionConstructor"/> 校验）。</summary>
+    internal static bool IsSupportedProjection(INamedTypeSymbol type)
+    {
+        if (type.IsGenericType
+            || type.ContainingType is not null
+            || type.IsAbstract
+            || type.IsStatic
+            || type.IsFileLocal
+            || HasUnmappedRequiredMember(type))
+        {
+            return false;
+        }
+        if (type.TypeKind == TypeKind.Struct || HasPublicParameterlessConstructor(type))
+        {
+            return EnumerateMappedProperties(type)
+                .All(static property => property.SetMethod is
+                {
+                    DeclaredAccessibility: Accessibility.Public
+                        or Accessibility.Internal
+                });
+        }
+        return true;
+    }
+
+    /// <summary>A-04：投影构造器选取结果。<see cref="ColumnOrder"/> 为构造参数顺序对应的列下标；
+    /// <see cref="Error"/> 非空表示无可用构造器或多构造器歧义（PALORM067）。</summary>
+    internal sealed record ProjectionConstructorPlan(int[]? ColumnOrder, string? Error);
+
+    /// <summary>A-04：无公有参数less构造的类投影选取构造器。返回 null 表示走既有
+    /// 对象初始化器路径（非类、或存在公有参数less构造）。</summary>
+    internal static ProjectionConstructorPlan? ResolveProjectionConstructor(
+        INamedTypeSymbol type,
+        IReadOnlyList<IPropertySymbol> properties,
+        IReadOnlyList<string> columnNames)
+    {
+        if (type.TypeKind != TypeKind.Class || HasPublicParameterlessConstructor(type))
+            return null;
+        IMethodSymbol[] publicConstructors = type.InstanceConstructors
+            .Where(static constructor => !constructor.IsStatic
+                && constructor.DeclaredAccessibility == Accessibility.Public)
+            .ToArray();
+        string mappedColumns = string.Join(", ", columnNames);
+        if (publicConstructors.Length == 0)
+        {
+            return new ProjectionConstructorPlan(null,
+                $"type has no public constructors; mapped columns are ({mappedColumns}). "
+                + "Add a public parameterless constructor, or a public constructor whose parameters match the mapped column names and property types");
+        }
+
+        var usable = new List<(IMethodSymbol Constructor, int[] Order)>();
+        string? firstReason = null;
+        foreach (IMethodSymbol constructor in publicConstructors)
+        {
+            (int[]? order, string? reason) = TryMatchConstructor(constructor, properties, columnNames);
+            if (order is not null)
+            {
+                usable.Add((constructor, order));
+            }
+            else
+            {
+                firstReason ??= reason;
+            }
+        }
+        if (usable.Count == 0)
+        {
+            return new ProjectionConstructorPlan(null,
+                $"no public constructor matches all mapped columns ({mappedColumns}): {firstReason}");
+        }
+        if (usable.Count > 1)
+        {
+            return new ProjectionConstructorPlan(null,
+                $"{usable.Count} public constructors match all mapped columns ({mappedColumns}); "
+                + "remove the ambiguity or add a public parameterless constructor to select property materialization");
+        }
+        return new ProjectionConstructorPlan(usable[0].Order, null);
+    }
+
+    private static (int[]? Order, string? Reason) TryMatchConstructor(
+        IMethodSymbol constructor,
+        IReadOnlyList<IPropertySymbol> properties,
+        IReadOnlyList<string> columnNames)
+    {
+        IParameterSymbol[] parameters = constructor.Parameters.ToArray();
+        string signature = constructor.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+        var matchedColumns = new HashSet<int>();
+        var order = new int[parameters.Length];
+        for (int position = 0; position < parameters.Length; position++)
+        {
+            IParameterSymbol parameter = parameters[position];
+            if (parameter.RefKind != RefKind.None)
+                return (null, $"constructor '{signature}' parameter '{parameter.Name}' must be passed by value");
+            int columnIndex = -1;
+            for (int i = 0; i < columnNames.Count; i++)
+            {
+                if (string.Equals(columnNames[i], parameter.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    columnIndex = i;
+                    break;
+                }
+            }
+            if (columnIndex < 0)
+                return (null, $"constructor '{signature}' parameter '{parameter.Name}' does not match any mapped column");
+            if (!matchedColumns.Add(columnIndex))
+                return (null, $"constructor '{signature}' binds column '{columnNames[columnIndex]}' more than once");
+            IPropertySymbol property = properties[columnIndex];
+            if (!SymbolEqualityComparer.Default.Equals(parameter.Type, property.Type))
+            {
+                return (null, $"constructor '{signature}' parameter '{parameter.Name}' type "
+                    + $"'{parameter.Type.ToDisplayString()}' is not compatible with property type "
+                    + $"'{property.Type.ToDisplayString()}'");
+            }
+            if (property.NullableAnnotation == NullableAnnotation.Annotated
+                && parameter.NullableAnnotation != NullableAnnotation.Annotated)
+            {
+                return (null, $"constructor '{signature}' parameter '{parameter.Name}' is non-nullable "
+                    + $"but column '{columnNames[columnIndex]}' maps to nullable property '{property.Name}'");
+            }
+            order[position] = columnIndex;
+        }
+        if (matchedColumns.Count != columnNames.Count)
+        {
+            string missing = string.Join(", ", columnNames
+                .Where((_, i) => !matchedColumns.Contains(i)));
+            return (null, $"constructor '{signature}' does not cover mapped column(s) {missing}");
+        }
+        return (order, null);
+    }
+
     internal static bool IsValidOwnedJsonContext(
         INamedTypeSymbol contextType,
         ITypeSymbol propertyType)

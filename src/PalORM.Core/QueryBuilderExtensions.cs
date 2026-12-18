@@ -1658,10 +1658,10 @@ public static class QueryBuilderExtensions
                 builder._markStateUnknown?.Invoke(connection);
             command = connection.CreateCommand();
             command.Transaction = builder.GetActiveTransaction();
-            command.CommandText = QueryBuilder<T>.FormatFormattableSql(sql, 0, builder._dialect);
+            FormattableCommandSql formattedSql = builder.FormatFormattableCommand(sql);
+            command.CommandText = formattedSql.Sql;
             command.CommandTimeout = DbOptions.ToCommandTimeoutSeconds(builder._commandTimeout);
-            for (int i = 0; i < sql.ArgumentCount; i++)
-                command.Parameters.Add(builder._paramFactory(QueryBuilder<T>.GetParameterName(i), sql.GetArgument(i)));
+            builder.BindFormattableParameters(command, formattedSql);
             builder._session?.NormalizeCommandParameters(command);
             await PrepareCommandAsync(command, builder._prepared, ct).ConfigureAwait(false);
 
@@ -1678,7 +1678,8 @@ public static class QueryBuilderExtensions
                 execution.Reader, command, new GridReader.GridReaderContext(
                     execution.Completion, localObservation, operationLease,
                     builder._validateColumnOrder, builder._operationState, builder._syncRowRead,
-                    connection, builder._readConnReturner, builder._session));
+                    connection, builder._readConnReturner, builder._session,
+                    builder._mapQueryColumnsByName));
             operationTransferred = true;
             builder._operationState.RegisterTransactionResource(grid);
             return grid;

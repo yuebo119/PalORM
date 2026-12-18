@@ -1,5 +1,6 @@
 I:PalORM.Sqlite.SqliteProvider|PalORM.IDbProvider
 M:PalORM.Sqlite.SqliteProvider|.ctor()
+M:PalORM.Sqlite.SqliteProvider|ApplyParameterTypeHint(System.Data.Common.DbParameter, System.String)|System.Void|static
 M:PalORM.Sqlite.SqliteProvider|BulkInsertAsync<1>(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, IReadOnlyList`1, System.Int32, System.Int32, System.Threading.CancellationToken, System.Data.IsolationLevel)|System.Threading.Tasks.Task`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.Sqlite.SqliteProvider|ConfigureSchemaCommand(System.Data.Common.DbCommand, System.String, System.String)|System.Int32|static
 M:PalORM.Sqlite.SqliteProvider|CreateConnection(System.String, PalORM.DbOptions)|System.Data.Common.DbConnection|static

@@ -49,6 +49,18 @@ public interface IDbProvider
     /// <summary>创建 DbParameter。避免 QueryBuilder.Where() 中 CreateCommand() 资源泄漏。</summary>
     static abstract DbParameter CreateParameter(string name, object? value);
 
+    /// <summary>B（7.9.0）：应用 Provider 私有参数类型提示（如 PostgreSQL 的 <c>"jsonb"</c>）。
+    /// <para>默认实现抛 <see cref="NotSupportedException"/>——未覆写本钩子的第三方 Provider
+    /// 仍可编译并正常使用默认路径，仅调用 <c>SqlParam.WithProviderType</c> 时明确拒绝。
+    /// 实现方在参数按 CLR 值类型完成创建与映射之后调用（提示覆盖默认推断）。</para></summary>
+    static virtual void ApplyParameterTypeHint(DbParameter parameter, string providerType)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        throw new NotSupportedException(
+            $"This provider does not support provider-specific parameter type hints (requested '{providerType}'). " +
+            "Use SqlParam.WithDbType for generic DbType hints.");
+    }
+
     /// <summary>OPT-9（2026-12-03）：强类型泛型参数工厂——默认返回 null（由调用方回退
     /// <see cref="CreateParameter(string, object?)"/>），PostgreSQL 等强类型驱动覆写为
     /// <c>new NpgsqlParameter&lt;T&gt;(name, value)</c> 实现零装箱参数创建。</summary>

@@ -62,6 +62,9 @@ I:PalORM.EntityFeatures|System.IComparable
 I:PalORM.EntityFeatures|System.IConvertible
 I:PalORM.EntityFeatures|System.IFormattable
 I:PalORM.EntityFeatures|System.ISpanFormattable
+I:PalORM.SqlAnyValue`1|PalORM.IFormattableSqlArgument
+I:PalORM.SqlInValue`1|PalORM.IFormattableSqlArgument
+I:PalORM.SqlParamValue`1|PalORM.IFormattableSqlArgument
 I:PalORM.UpsertSqlParts|System.IEquatable`1[[PalORM.UpsertSqlParts, PalORM.Core]]
 M:PalORM.BulkContext|.ctor(System.Int32, System.Int32, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]], System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]], System.Int32, System.Data.IsolationLevel, System.Action`1[[System.Data.Common.DbCommand, System.Data.Common]])
 M:PalORM.BulkContext|Deconstruct(System.Int32&, System.Int32&, System.Func`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]]&, System.Func`3[[System.String, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Data.Common.DbParameter, System.Data.Common]]&, System.Int32&, System.Data.IsolationLevel&, System.Action`1[[System.Data.Common.DbCommand, System.Data.Common]]&)|System.Void|instance
@@ -201,6 +204,7 @@ P:PalORM.PalORM_Runtime|CreateIndexSqlByDialect|System.Collections.Frozen.Frozen
 P:PalORM.PalORM_Runtime|CreateTableSqlByDialect|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.CreateTableSqlSet, PalORM.Core]]
 P:PalORM.PalORM_Runtime|CrudMetadatas|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.CrudMetadata, PalORM.Core]]
 P:PalORM.PalORM_Runtime|EntityFeatures|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.EntityFeatures, PalORM.Core]]
+P:PalORM.PalORM_Runtime|NameBoundRowFactories|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[System.Object, System.Private.CoreLib]]
 P:PalORM.PalORM_Runtime|PkColumns|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.PalORM_Runtime|PropertyToColumn|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[System.Collections.Frozen.FrozenDictionary`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]], System.Collections.Immutable]]
 P:PalORM.PalORM_Runtime|RowFactories|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[System.Object, System.Private.CoreLib]]
@@ -226,6 +230,7 @@ P:PalORM.RegistryFragment|CrudMetadatas|System.Collections.Generic.IReadOnlyDict
 P:PalORM.RegistryFragment|EntityFeatures|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.EntityFeatures, PalORM.Core]]
 P:PalORM.RegistryFragment|FillVersionArrays|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`4[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array, System.Private.CoreLib]], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|MaxGeneratedIds|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Int64, System.Private.CoreLib]]
+P:PalORM.RegistryFragment|NameBoundRowFactories|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Object, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|NullableColumns|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String[], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|PkColumns|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|ProjectionColumnNames|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String[], System.Private.CoreLib]]

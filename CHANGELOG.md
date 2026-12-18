@@ -3,6 +3,21 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [Unreleased]
+
+规划版本 7.9.0（MINOR）：原生 SQL 按列名映射与构造器物化、原生 SQL 参数增强、存储过程输出绑定。
+
+### 新功能
+
+- **原生 SQL 按列名映射（A）**：`DbOptions.MapQueryColumnsByName`（默认 false）让原生 SQL 与存储过程结果集按映射列名（`OrdinalIgnoreCase`）解析下标，任意列序/别名可用；缺失列与重名列抛 `InvalidOperationException`（消息含类型与列名），多余列忽略，空结果集不解析，解析结果为 `0..N-1` 时复用 ordinal 快路径；覆盖 `QueryAsync`/`QueryFirstAsync`/`QuerySingleAsync`/`QueryAsyncEnumerable`/`QueryStructsAsync`/`QueryMultiple`/`GridReader`/`StoredProc`/`Compile`/`QueryPipeline.QueryStructs`，`From<T>()` 生成 SQL 始终 ordinal。开启后列序断言由按名存在性检查替代。
+- **`[Projection]` 构造器物化**：无公有参数less构造的类投影按唯一可用公有构造器物化（参数按映射列名匹配、类型一致、覆盖全部映射列），支持位置 `record class` 与只读构造类；无可用/歧义构造器编译期报 `PALORM067`（Error）；`record struct` 路径不变。raw SQL 查询族泛型约束 `where T : class, new()` 放宽为 `where T : class`。
+- **原生 SQL 参数增强（B）**：`SqlIn.Values(ids)` 展开 `IN (@p0, @p1, …)`（三方言，空集/超方言参数上限在格式化阶段抛 `ArgumentException`）；`SqlAny.Of(ids)`（仅 PG）生成单个 `= ANY(@p0)` 数组参数；`SqlParam.WithDbType` / `SqlParam.WithProviderType` 单参数类型提示；PG 支持 jsonb/json/uuid/bytea/text/timestamptz 并提供 `PgSql.Jsonb` 等辅助；`IDbProvider` 新增默认抛 `NotSupportedException` 的静态虚方法 `ApplyParameterTypeHint`。含包装类型的 SQL 不进入 4096 形状缓存且不走复用命令槽，默认路径零变化。
+- **存储过程输出绑定（D）**：`StoredProcBuilder.WithInputOutputParam<T>(name, value)` 与 `WithOutputParam<T>(name, Action<T?>)` 完成回调（命令成功且读取器释放后调用一次，`DBNull` 转 `default(T)`，回调异常传播；`QueryAsync<T>` 与 `ExecuteAsync` 均触发）。
+
+### 文档与门禁
+
+- 诊断计数 → 58 条（53 分析器 + 5 生成器，新增 `PALORM067`）；公共 API 基线、内部契约名单、测试计数与文档同步。
+
 ## [7.8.0] - 2026-12-17
 
 移除熔断与查询结果缓存（破坏性 API 移除，MINOR→MAJOR 例外登记），新增迁移工具链与事务结果双分支。

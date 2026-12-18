@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json.Serialization;
 using PalORM.AotModels.First;
 using PalORM.AotModels.Second;
@@ -70,6 +71,10 @@ internal sealed class AotSummary
     public string Value { get; set; } = "";
 }
 
+// 7.9.0：构造器投影（位置 record class）+ 按列名映射 + SqlIn/SqlParam 的 AOT 载体
+[Projection]
+internal sealed record AotCtorProjection(long Id, string Value);
+
 // 租户直绑（S5）的 AOT 载体：插入自动绑定 WithTenant 值，读取自动按租户过滤
 [TenantAware]
 [Table("aot_tenant_test")]
@@ -137,6 +142,7 @@ internal static class Program
                 .ConfigureAwait(false);
             await VerifyBinaryColumnAsync(db, inserted, first).ConfigureAwait(false);
             await VerifyProjectionAsync(db, inserted.Id).ConfigureAwait(false);
+            await VerifyNativeSqlEnhancementsAsync(options, inserted.Id).ConfigureAwait(false);
             AotEntity stale = await db.GetAsync<AotEntity>(inserted.Id).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("Stale GET failed");
 
@@ -589,6 +595,27 @@ internal static class Program
             .ConfigureAwait(false);
         if (rows.Count != 1 || rows[0].Id != id || rows[0].Value != "AOT works!")
             throw new InvalidOperationException("[Projection] materialization failed");
+    }
+
+    /// <summary>7.9.0：按列名映射 + 位置 record 构造器投影 + SqlIn/SqlParam 的 AOT 全链冒烟。</summary>
+    private static async Task VerifyNativeSqlEnhancementsAsync(DbOptions options, long id)
+    {
+        DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
+            options with { MapQueryColumnsByName = true, MaxRetries = 0 }).ConfigureAwait(false);
+        await using (session.ConfigureAwait(false))
+        {
+            System.Collections.Generic.List<AotCtorProjection> rows =
+                await session.QueryAsync<AotCtorProjection>(
+                        $"SELECT \"value\" AS \"Value\", \"Id\" FROM aot_test WHERE \"Id\" IN ({SqlIn.Values(new long[] { id })})")
+                    .ConfigureAwait(false);
+            if (rows.Count != 1 || rows[0].Id != id || rows[0].Value != "AOT works!")
+                throw new InvalidOperationException("Native SQL by-name/constructor projection failed");
+            int hinted = await session.ScalarAsync<int>(
+                    $"SELECT {SqlParam.WithDbType(42, DbType.Int32)}")
+                .ConfigureAwait(false);
+            if (hinted != 42)
+                throw new InvalidOperationException("SqlParam.WithDbType failed");
+        }
     }
 
     // 拦截器委托分派的 AOT 载体：OnFailed 契约为不抛（本冒烟无错误路径，空体即契约）

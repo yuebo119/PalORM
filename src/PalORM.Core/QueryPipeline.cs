@@ -96,15 +96,28 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         // S04：按语句首关键字分类——只读查询入队不置脏。
         if (RawSqlClassifier.MayMutateConnectionState(sql.Format))
             _session.MarkConnectionStateUnknownForRawSql(null);
-        string text = FormattableSqlFormatter.FormatCached(sql.Format, 0, sql.ArgumentCount, TProvider.Dialect);
-        var parameters = new DbParameter[sql.ArgumentCount];
-        for (int i = 0; i < sql.ArgumentCount; i++)
-            parameters[i] = TProvider.CreateParameter(
-                ParameterNameCache.GetName(i), sql.GetArgument(i));
+        FormattableCommandSql formattedPipelineSql = FormattableSqlFormatter.FormatCommandSql(sql, 0, TProvider.Dialect);
+        string text = formattedPipelineSql.Sql;
+        DbParameter[] parameters;
+        if (formattedPipelineSql.Plan is { } bindPlan)
+        {
+            parameters = FormattableBinding.Materialize(bindPlan, new FormattableParameterFactory(
+                TProvider.CreateParameter, TProvider.CreateTypedArrayParameter, TProvider.ApplyParameterTypeHint));
+        }
+        else
+        {
+            parameters = new DbParameter[sql.ArgumentCount];
+            for (int i = 0; i < sql.ArgumentCount; i++)
+                parameters[i] = TProvider.CreateParameter(
+                    ParameterNameCache.GetName(i), sql.GetArgument(i));
+        }
         List<IQueryInterceptor> interceptors = _session.PipelineInterceptors;
+        Func<DbDataReader, T> structFactory = DataSession<TProvider>.GetRowFactory<T>();
+        if (_session.PipelineMapQueryColumnsByName)
+            structFactory = NameBoundRowReader<T>.Wrap(structFactory);
         var item = new PipelineStructList<T>(
-            DataSession<TProvider>.GetRowFactory<T>(), _session.PreferSynchronousRowRead,
-            _session.PipelineValidateColumnOrder)
+            structFactory, _session.PreferSynchronousRowRead,
+            _session.PipelineValidateColumnOrder && !_session.PipelineMapQueryColumnsByName)
         {
             Sql = text,
             Parameters = parameters,

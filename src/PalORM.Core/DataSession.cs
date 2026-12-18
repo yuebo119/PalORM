@@ -1406,6 +1406,17 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return (Func<DbDataReader, T>)factory;
     }
 
+    /// <summary>A-05（7.9.0）：原生 SQL 查询族的行工厂选择——会话开启
+    /// <see cref="DbOptions.MapQueryColumnsByName"/> 时包一层按名解析，否则直返 ordinal 工厂。</summary>
+    internal Func<DbDataReader, T> GetQueryRowFactory<T>()
+        => _options.MapQueryColumnsByName
+            ? NameBoundRowReader<T>.Wrap(GetRowFactory<T>())
+            : GetRowFactory<T>();
+
+    /// <summary>A-05：列序校验的有效开关——按名模式下由存在性解析替代顺序断言。</summary>
+    private bool ValidateQueryColumnOrderEnabled
+        => _options.ValidateQueryColumnOrder && !_options.MapQueryColumnsByName;
+
     // ─── 默认过滤（软删除 + 租户）────────────────────────
     // 三个 Get* 形态 + Bind 必须共用同一判定谓词：条件里引用了 @__tenant0 而 Bind 未绑（或反之）
     // 都会直接产生运行时错误。租户过滤覆盖所有直连读写入口（ITM-302）；
@@ -2374,19 +2385,23 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return reader.Read();
     }
 
-    /// <summary>将复合格式项映射为参数名，参数值保持原始对象。
-    /// <para>A1（2026-10-01 全 API 逐项轮）：改走形状缓存（baseIndex 恒 0）——与 QueryBuilder
-    /// 路径（<see cref="QueryBuilder{T}.FormatFormattableSql"/>）同源。格式化是
-    /// （Format 文本, baseIndex, 参数个数）的纯函数；直查的 Format 是编译期常量或工厂定串，
-    /// 值相等键可稳定命中——命中时复用同一 SQL 文本实例并省去复合格式扫描
-    /// （FormatCached 注释口径：约 -40B/次 + 省扫描）。校验（裸 @pN 拒绝等）在首次
-    /// 未命中构建时执行，纯函数性保证命中项已通过同一校验。</para></summary>
-    private static string FormatSqlWithParameters(FormattableString sql)
-        => FormattableSqlFormatter.FormatCached(sql.Format, 0, sql.ArgumentCount, TProvider.Dialect);
+    /// <summary>将复合格式项映射为参数名并生成绑定计划（baseIndex 恒 0）。
+    /// <para>B（7.9.0）：统一走 <see cref="FormattableSqlFormatter.FormatCommandSql"/>——无包装类型
+    /// 时委托既有形状缓存（与 QueryBuilder 路径同源），含包装类型时产出展开 SQL 与同一份绑定计划。</para></summary>
+    private static FormattableCommandSql FormatSqlWithParameters(FormattableString sql)
+        => FormattableSqlFormatter.FormatCommandSql(sql, 0, TProvider.Dialect);
 
-    /// <summary>FormattableString → DbParameter 绑定。</summary>
-    private static void BindFormattableParameters(DbCommand cmd, FormattableString sql)
+    /// <summary>FormattableString → DbParameter 绑定（B 7.9.0：含包装类型时经统一绑定计划物化）。</summary>
+    private static void BindFormattableParameters(DbCommand cmd, in FormattableCommandSql formatted)
     {
+        if (formatted.Plan is { } plan)
+        {
+            FormattableBinding.AddParameters(cmd.Parameters, plan,
+                new FormattableParameterFactory(
+                    TProvider.CreateParameter, TProvider.CreateTypedArrayParameter, TProvider.ApplyParameterTypeHint));
+            return;
+        }
+        FormattableString sql = formatted.Source;
         for (int i = 0; i < sql.ArgumentCount; i++)
         {
             object? value = sql.GetArgument(i);
@@ -2399,22 +2414,22 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 参数对象（后续命中只写 Value）。只在参数集合为空时动作；非空但数量不匹配说明形态/
     /// 租户作用域已漂移，交由 <see cref="TryBindFormattableValuesInPlace"/> 返回 false 回退新建。</summary>
     private void EnsureReusableDirectParameters(
-        DbCommand command, FormattableString? sql, EntityFeatures features)
+        DbCommand command, in FormattableCommandSql formatted, EntityFeatures features)
     {
         if (command.Parameters.Count != 0)
             return;
-        if (sql is not null)
-            BindFormattableParameters(command, sql);
+        if (formatted.Source is not null)
+            BindFormattableParameters(command, formatted);
         BindDefaultFilterParameters(command, features);
         _querySlot?.CaptureParameterTypes(command);
     }
 
     /// <summary>无默认过滤形态的重载（原始 SQL 入口：QueryAsync/Scalar/Execute/流式）。</summary>
-    private void EnsureReusableDirectParameters(DbCommand command, FormattableString? sql)
+    private void EnsureReusableDirectParameters(DbCommand command, in FormattableCommandSql formatted)
     {
-        if (command.Parameters.Count != 0 || sql is null)
+        if (command.Parameters.Count != 0 || formatted.Source is null)
             return;
-        BindFormattableParameters(command, sql);
+        BindFormattableParameters(command, formatted);
         _querySlot?.CaptureParameterTypes(command);
     }
 
@@ -2442,13 +2457,22 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return slot.TryAcquire(_conn, sql);
     }
 
+    /// <summary>B（7.9.0）：含任意包装类型的 FormattableString 不走复用槽（展开后参数个数改变，
+    /// 槽的 ArgumentCount 快照与类型表不再成立）——直接返回 null 走新建命令路径。</summary>
+    private DbCommand? TryAcquireReusableDirectCommand(string sql, in FormattableCommandSql formatted)
+        => formatted.Plan is not null ? null : TryAcquireReusableDirectCommand(sql);
+
     /// <summary>P1-1 + C4（2026-12-03）：把 FormattableString 参数值就地写进复用命令的既有参数集合
     ///（<b>不 Clear、不 Add 新实例</b>）。比对槽内持久 <see cref="ReusableQuerySlot.ParameterTypes"/>
     /// 快照封堵 <c>string -&gt; null -&gt; int</c> 穿透，写值后由执行叶子统一经
-    /// <see cref="IDbProvider.NormalizeCommandParameters"/> 归一。</summary>
+    /// <see cref="IDbProvider.NormalizeCommandParameters"/> 归一。B（7.9.0）：含包装类型直接
+    /// 返回 false，保证不会把旧式实参下标绑定到展开后的参数集合。</summary>
     private bool TryBindFormattableValuesInPlace(
-        DbCommand cmd, FormattableString? sql, int extraSlots = 0)
+        DbCommand cmd, in FormattableCommandSql formatted, int extraSlots = 0)
     {
+        if (formatted.Plan is not null)
+            return false;
+        FormattableString? sql = formatted.Source;
         if (sql is null)
             return cmd.Parameters.Count == extraSlots;
         int argumentCount = sql.ArgumentCount;

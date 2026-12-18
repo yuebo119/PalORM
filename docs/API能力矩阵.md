@@ -10,6 +10,8 @@
 | 方法 | SQLite | PostgreSQL | MySQL | 入口守卫位置 | 覆盖测试 |
 |---|---|---|---|---|---|
 | `StoredProc(name)` | ❌ 抛 `NotSupportedException` | ✅ | ✅ | `DataSession.Query.cs`（名称校验先于方言检查） | `EntryGuardTests.StoredProc_OnSqlite_ThrowsAtEntry`、`CapabilityContractTests(C-SPROC-01)` |
+| `SqlAny.Of(values)`（7.9.0） | ❌ 格式化阶段抛 `NotSupportedException`（建议 `SqlIn.Values`） | ✅（类型化数组） | ❌ 格式化阶段抛 `NotSupportedException`（建议 `SqlIn.Values`） | `FormattableSqlFormatter.FormatCommandSql` | `NativeSqlParameterTests.SqlAny_OnSqlite_ThrowsNotSupportedWithSuggestion` |
+| `SqlParam.WithProviderType(...)`（7.9.0） | ❌ 绑定期抛 `NotSupportedException`（建议 `WithDbType`） | ✅（jsonb/json/uuid/bytea/text/timestamptz） | ❌ 绑定期抛 `NotSupportedException`（建议 `WithDbType`） | `IDbProvider.ApplyParameterTypeHint`（PG/MySQL/SQLite 覆写） | `NativeSqlParameterTests.SqlParam_WithProviderType_OnSqlite_ThrowsNotSupported`、`MySqlAndSqliteProviders_ProviderHintsRejectedWithDialectHint` |
 | `BulkInsertReturningAsync(entities)` | ✅ | ✅ | ❌ 抛 `NotSupportedException`（`LAST_INSERT_ID` 只保证首值） | `DataSession_Bulk.cs`（`SupportsReturningClause` 判定） | `CapabilityMatrixTests.MySql_BulkInsertReturning_ThrowsAtEntry` |
 | `BulkUpdateSetBasedAsync(entities)` 于 `[ConcurrencyCheck]` 实体 | ✅（回退逐条，保留版本语义） | ❌ 抛 `NotSupportedException` | ❌ 抛 `NotSupportedException` | `DataSession_Bulk.cs`（`IncrementVersion` 判定） | `CapabilityMatrixTests.VersionedEntity_BulkUpdateSetBased_Throws`、`PALORM031` 编译期警告 |
 | `QueryBuilder.ForUpdate()` / `ForShare()` | ❌ 构建期抛 `NotSupportedException`（无行锁） | ✅ | ✅ | `QueryBuilder.cs`（`ThrowIfRowLockUnsupported`） | `QueryBuilderGuardTests`、`AotTest` 行锁段 |

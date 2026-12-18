@@ -59,6 +59,10 @@ internal sealed class AotPgSummary
     public string Name { get; set; } = "";
 }
 
+// 7.9.0：构造器投影 + 按列名映射 + SqlAny 的 AOT 载体
+[Projection]
+internal sealed record AotPgCtorRow(long Id, string Name);
+
 internal static class Program
 {
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Globalization", "CA1303",
@@ -104,6 +108,7 @@ internal static class Program
 
             // R1（v6.0）：[Projection] DTO 物化（AOT 全链）
             await VerifyProjectionAsync(db, inserted.Id).ConfigureAwait(false);
+            await VerifyNativeSqlEnhancementsAsync(options, inserted.Id).ConfigureAwait(false);
 
             first.Name = "AOT PG updated";
             if (await db.UpdateAsync(first).ConfigureAwait(false) != 1 || first.Version != 1)
@@ -341,5 +346,20 @@ internal static class Program
             .ConfigureAwait(false);
         if (summaries.Count != 1 || summaries[0].Id != id || summaries[0].Name != "AOT PG works!")
             throw new InvalidOperationException("PostgreSQL [Projection] materialization failed");
+    }
+
+    /// <summary>7.9.0：按列名映射 + 构造器投影 + SqlAny 的 AOT 全链冒烟。</summary>
+    private static async Task VerifyNativeSqlEnhancementsAsync(DbOptions options, long id)
+    {
+        DataSession<PostgreSqlProvider> session = await DataSession<PostgreSqlProvider>.CreateAsync(
+            options with { MapQueryColumnsByName = true }).ConfigureAwait(false);
+        await using (session.ConfigureAwait(false))
+        {
+            System.Collections.Generic.List<AotPgCtorRow> rows = await session.QueryAsync<AotPgCtorRow>(
+                    $"SELECT name AS \"Name\", \"Id\" FROM aot_pg_test WHERE \"Id\" = ANY({SqlAny.Of(new long[] { id })})")
+                .ConfigureAwait(false);
+            if (rows.Count != 1 || rows[0].Id != id || rows[0].Name != "AOT PG works!")
+                throw new InvalidOperationException("PostgreSQL by-name/constructor projection failed");
+        }
     }
 }

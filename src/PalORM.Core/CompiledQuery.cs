@@ -25,7 +25,7 @@ internal interface ISessionCompiledQuery
 /// <typeparam name="T">实体或投影类型（需经源生成器注册行工厂）。</typeparam>
 /// <typeparam name="TProvider">数据库 Provider 类型。</typeparam>
 public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQuery
-    where T : class, new()
+    where T : class
     where TProvider : IDbProvider
 {
     private readonly DataSession<TProvider> _session;
@@ -74,7 +74,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
         _sql = sql;
         _mutatesConnectionState = RawSqlClassifier.MayMutateConnectionState(sql);
         _parameterNames = (string[])parameterNames.Clone();
-        _rowFactory = DataSession<TProvider>.GetRowFactory<T>();
+        _rowFactory = session.GetQueryRowFactory<T>();
     }
 
     /// <summary>计划执行的 SQL 文本（逐字）。</summary>
@@ -398,7 +398,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
             command, CommandKind.Select,
             new CompiledMaterializeState(
                 _rowFactory, _session.CompiledCapacity<T>(), _session.CompiledSyncRowRead,
-                _session.CompiledValidateColumnOrder),
+                _session.CompiledValidateColumnOrder && !_session.CompiledMapQueryColumnsByName),
             ct).ConfigureAwait(false);
         _session.CompiledRecordCount<T>(list.Count);
         return list;

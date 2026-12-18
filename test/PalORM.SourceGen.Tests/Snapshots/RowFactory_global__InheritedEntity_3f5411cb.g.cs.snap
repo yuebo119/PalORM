@@ -17,4 +17,16 @@ internal static class RowFactory_global__InheritedEntity_3f5411cb
             CreatedAt = r.GetFieldValue<global::System.DateTimeOffset>(3),
         };
     };
+
+    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, int[], global::InheritedEntity> ReadByName
+        = static (global::System.Data.Common.DbDataReader r, int[] index) =>
+    {
+        return new global::InheritedEntity
+        {
+            Id = r.GetInt64(index[0]),
+            Name = r.GetString(index[1]),
+            CreatedBy = r.GetString(index[2]),
+            CreatedAt = r.GetFieldValue<global::System.DateTimeOffset>(index[3]),
+        };
+    };
 }

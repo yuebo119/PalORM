@@ -19,6 +19,19 @@ internal static class RowFactory_global__EnumStorageEntity_425d6d2b
         };
     };
 
+    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, int[], global::EnumStorageEntity> ReadByName
+        = static (global::System.Data.Common.DbDataReader r, int[] index) =>
+    {
+        return new global::EnumStorageEntity
+        {
+            Id = r.GetInt64(index[0]),
+            Status = Parse_Status(r.GetString(index[1])),
+            Level = (global::SnapshotLevel)r.GetInt32(index[2]),
+            WideFlag = (global::SnapshotWideFlag)r.GetInt64(index[3]),
+            FallbackStatus = r.IsDBNull(index[4]) ? null : Parse_FallbackStatus(r.GetString(index[4])),
+        };
+    };
+
     private static global::SnapshotOrderStatus Parse_Status(string value)
     {
         return value switch

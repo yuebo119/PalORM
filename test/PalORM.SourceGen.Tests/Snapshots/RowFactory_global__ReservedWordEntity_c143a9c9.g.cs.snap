@@ -15,4 +15,14 @@ internal static class RowFactory_global__ReservedWordEntity_c143a9c9
             Value = r.GetString(1),
         };
     };
+
+    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, int[], global::ReservedWordEntity> ReadByName
+        = static (global::System.Data.Common.DbDataReader r, int[] index) =>
+    {
+        return new global::ReservedWordEntity
+        {
+            Id = r.GetString(index[0]),
+            Value = r.GetString(index[1]),
+        };
+    };
 }

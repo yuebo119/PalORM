@@ -34,16 +34,16 @@
     {
       "id": "R2",
       "file": "src/PalORM.SourceGen/RowFactoryEmitter.cs",
-      "original": "string readCall = GetReadExpression(col, ordinal, model.GeneratedTypeSuffix);",
-      "mutated": "string readCall = GetReadExpression(col, ordinal < 2 ? 1 - ordinal : ordinal, model.GeneratedTypeSuffix);",
+      "original": "string readCall = GetReadExpression(col, ordinalExpression(ordinal), model.GeneratedTypeSuffix);",
+      "mutated": "string readCall = GetReadExpression(col, ordinalExpression(ordinal < 2 ? 1 - ordinal : ordinal), model.GeneratedTypeSuffix);",
       "filter": "/*/*/DualSideComparisonTests/*",
       "note": "物化列序前两位互换（RowFactory 序号漂移）"
     },
     {
       "id": "R4",
       "file": "src/PalORM.Core/FormattableSqlFormatter.cs",
-      "original": "            ClauseModeAndParen => string.Concat(\"AND (\", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),",
-      "mutated": "            ClauseModeAndParen => string.Concat(\"(\", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),",
+      "original": "            ClauseModeAndParen => string.Concat(\"AND (\", formatted, CloseParenthesisSuffix(formatted, dialect)),",
+      "mutated": "            ClauseModeAndParen => string.Concat(\"(\", formatted, CloseParenthesisSuffix(formatted, dialect)),",
       "filter": "/*/*/IncidentFilterPrecedenceTests/*",
       "note": "AND 组补括号回退（C16 同源）。2026-12-07 重锚：括号判定重构为 ClauseMode 分支渲染（2026-12-04 P3 修订），旧 hasOr 单行判定消失；注入 AND 前缀丢失"
     },

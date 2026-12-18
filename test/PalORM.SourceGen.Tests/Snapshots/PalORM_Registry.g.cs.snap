@@ -18,6 +18,7 @@ internal static class PalORM_RegistryInitializer
     private static void AddChunk0(RegistryDraft draft)
     {
         draft.RowFactories[typeof(global::AllTypesEntity)] = RowFactory_global__AllTypesEntity_7f6c8145.Read;
+        draft.NameBoundRowFactories[typeof(global::AllTypesEntity)] = RowFactory_global__AllTypesEntity_7f6c8145.ReadByName;
         draft.TableNames[typeof(global::AllTypesEntity)] = "all_types";
         draft.TableMigrationOrder.Add(typeof(global::AllTypesEntity));
         draft.CommandSqlsByDialect[typeof(global::AllTypesEntity)] = new global::PalORM.CommandSqlByDialect(
@@ -127,6 +128,7 @@ internal static class PalORM_RegistryInitializer
         draft.NullableColumns[typeof(global::AllTypesEntity)] = new string[] { "nullable_int", "nullable_string", "nullable_guid", "nullable_time", "nullable_bytes" };
 
         draft.RowFactories[typeof(global::EnumStorageEntity)] = RowFactory_global__EnumStorageEntity_425d6d2b.Read;
+        draft.NameBoundRowFactories[typeof(global::EnumStorageEntity)] = RowFactory_global__EnumStorageEntity_425d6d2b.ReadByName;
         draft.TableNames[typeof(global::EnumStorageEntity)] = "enum_storage";
         draft.TableMigrationOrder.Add(typeof(global::EnumStorageEntity));
         draft.CommandSqlsByDialect[typeof(global::EnumStorageEntity)] = new global::PalORM.CommandSqlByDialect(
@@ -243,6 +245,7 @@ internal static class PalORM_RegistryInitializer
         draft.NullableColumns[typeof(global::EnumStorageEntity)] = new string[] { "fallback_status" };
 
         draft.RowFactories[typeof(global::FkParentEntity)] = RowFactory_global__FkParentEntity_9c81ae12.Read;
+        draft.NameBoundRowFactories[typeof(global::FkParentEntity)] = RowFactory_global__FkParentEntity_9c81ae12.ReadByName;
         draft.TableNames[typeof(global::FkParentEntity)] = "fk_parent";
         draft.TableMigrationOrder.Add(typeof(global::FkParentEntity));
         draft.CommandSqlsByDialect[typeof(global::FkParentEntity)] = new global::PalORM.CommandSqlByDialect(
@@ -332,6 +335,7 @@ internal static class PalORM_RegistryInitializer
         draft.MaxGeneratedIds[typeof(global::FkParentEntity)] = 9223372036854775807L;
 
         draft.RowFactories[typeof(global::FkChildEntity)] = RowFactory_global__FkChildEntity_9e8ce632.Read;
+        draft.NameBoundRowFactories[typeof(global::FkChildEntity)] = RowFactory_global__FkChildEntity_9e8ce632.ReadByName;
         draft.TableNames[typeof(global::FkChildEntity)] = "fk_child";
         draft.TableMigrationOrder.Add(typeof(global::FkChildEntity));
         draft.CommandSqlsByDialect[typeof(global::FkChildEntity)] = new global::PalORM.CommandSqlByDialect(
@@ -424,6 +428,7 @@ internal static class PalORM_RegistryInitializer
         draft.NullableColumns[typeof(global::FkChildEntity)] = new string[] { "setnull_ref" };
 
         draft.RowFactories[typeof(global::FullFeatureEntity)] = RowFactory_global__FullFeatureEntity_4964faa8.Read;
+        draft.NameBoundRowFactories[typeof(global::FullFeatureEntity)] = RowFactory_global__FullFeatureEntity_4964faa8.ReadByName;
         draft.TableNames[typeof(global::FullFeatureEntity)] = "full_feature";
         draft.TableMigrationOrder.Add(typeof(global::FullFeatureEntity));
         draft.CommandSqlsByDialect[typeof(global::FullFeatureEntity)] = new global::PalORM.CommandSqlByDialect(
@@ -548,6 +553,7 @@ internal static class PalORM_RegistryInitializer
         draft.NullableColumns[typeof(global::FullFeatureEntity)] = new string[] { "deleted_at" };
 
         draft.RowFactories[typeof(global::InheritedEntity)] = RowFactory_global__InheritedEntity_3f5411cb.Read;
+        draft.NameBoundRowFactories[typeof(global::InheritedEntity)] = RowFactory_global__InheritedEntity_3f5411cb.ReadByName;
         draft.TableNames[typeof(global::InheritedEntity)] = "inherited";
         draft.TableMigrationOrder.Add(typeof(global::InheritedEntity));
         draft.CommandSqlsByDialect[typeof(global::InheritedEntity)] = new global::PalORM.CommandSqlByDialect(
@@ -639,6 +645,7 @@ internal static class PalORM_RegistryInitializer
         draft.MaxGeneratedIds[typeof(global::InheritedEntity)] = 9223372036854775807L;
 
         draft.RowFactories[typeof(global::ReservedWordEntity)] = RowFactory_global__ReservedWordEntity_c143a9c9.Read;
+        draft.NameBoundRowFactories[typeof(global::ReservedWordEntity)] = RowFactory_global__ReservedWordEntity_c143a9c9.ReadByName;
         draft.TableNames[typeof(global::ReservedWordEntity)] = "order";
         draft.TableMigrationOrder.Add(typeof(global::ReservedWordEntity));
         draft.CommandSqlsByDialect[typeof(global::ReservedWordEntity)] = new global::PalORM.CommandSqlByDialect(
@@ -733,6 +740,7 @@ internal static class PalORM_RegistryInitializer
         {
             ApiVersion = 4,
             RowFactories = draft.RowFactories,
+            NameBoundRowFactories = draft.NameBoundRowFactories,
             TableNames = draft.TableNames,
             CommandSqlsByDialect = draft.CommandSqlsByDialect,
             BindInsert = draft.BindInsert,
@@ -765,6 +773,7 @@ internal static class PalORM_RegistryInitializer
     private sealed class RegistryDraft
     {
         internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, object> RowFactories = new();
+        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, object> NameBoundRowFactories = new();
         internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, string> TableNames = new();
         internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::PalORM.CommandSqlByDialect> CommandSqlsByDialect = new();
         internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::System.Action<global::System.Data.Common.DbCommand, object, int>> BindInsert = new();

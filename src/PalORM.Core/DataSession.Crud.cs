@@ -68,10 +68,13 @@ public sealed partial class DataSession<TProvider>
                 SyncIo: TProvider.PreferSynchronousIo,
                 // D1（2026-12-03）：批分页 COUNT 参数拷贝走 Provider 特化（保留 NpgsqlDbType 等
                 // 扩展类型）——默认三件套会把 PG 数组参数退化为 Unknown，COUNT 与页查询过滤不一致。
-                CopyParameter: TProvider.CopyParameterValue),
+                CopyParameter: TProvider.CopyParameterValue,
+                CreateTypedArrayParameter: TProvider.CreateTypedArrayParameter,
+                ApplyTypeHint: TProvider.ApplyParameterTypeHint),
             tableName, columnNames, _readConnProvider,
             _options.ValidateQueryColumnOrder, _readConnInvalidator,
-            _readConnReturner, _querySlot));
+            _readConnReturner, _querySlot,
+            MapQueryColumnsByName: _options.MapQueryColumnsByName));
 
         // ITM-866（r23）：租户值与过滤开关单次快照贯穿——原实现三次读 live 字段，
         // 并发 WithTenant 在读间穿插时过滤参数可能跨租户。引用读原子，快照后过滤与作用域
@@ -1672,10 +1675,10 @@ public sealed partial class DataSession<TProvider>
     /// <para>M4.6（2026-10-31）：记录宿主移到 <see cref="SessionOperationState"/>——LINQ 管线
     /// 经 <c>QueryExecutionState.OperationState</c> 共享同一份记录，直查族与 LINQ 路径的
     /// 容量启发从此同源。并发语义不变（作用域内读并发由 ConcurrentDictionary 兜住）。</para></summary>
-    private int GetMaterializedCapacity<T>() where T : class, new()
+    private int GetMaterializedCapacity<T>() where T : class
         => _operationState.GetMaterializedCapacity<T>();
 
-    private void RecordMaterializedCount<T>(int count) where T : class, new()
+    private void RecordMaterializedCount<T>(int count) where T : class
         => _operationState.RecordMaterializedCount<T>(count);
 
     // ─── 多键点读（GetByKeyManyAsync，2026-11-05 性能方案 Phase 1）──────

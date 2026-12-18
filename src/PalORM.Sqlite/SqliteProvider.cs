@@ -412,6 +412,15 @@ public sealed class SqliteProvider : IDbProvider
     public static DbParameter CreateParameter(string name, object? value)
         => new SqliteParameter(name, value ?? DBNull.Value);
 
+    /// <summary>B（7.9.0）：SQLite 不支持 Provider 私有参数类型名——明确拒绝并建议通用 DbType 提示。</summary>
+    public static void ApplyParameterTypeHint(DbParameter parameter, string providerType)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        throw new NotSupportedException(
+            $"The SQLite provider does not support provider-specific parameter type hints (requested '{providerType}'). " +
+            "Use SqlParam.WithDbType(value, dbType) for generic DbType hints.");
+    }
+
     /// <summary>SQLITE_BUSY (5) / SQLITE_LOCKED (6)——数据库或表被其他连接锁定,属可重试瞬时故障。</summary>
     public static bool IsTransient(Exception exception)
         => exception is SqliteException { SqliteErrorCode: 5 or 6 };

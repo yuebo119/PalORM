@@ -151,6 +151,8 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>r5-S2：会话隔离级别（WithIsolationLevel 透传，null=驱动默认）。</summary>
     internal readonly System.Data.IsolationLevel? _isolationLevel;
     internal readonly bool _validateColumnOrder;
+    /// <summary>A-05（7.9.0）：按列名映射开关（From&lt;T&gt;() 从会话 DbOptions 快照；仅 QueryMultiple/GridReader 消费）。</summary>
+    internal readonly bool _mapQueryColumnsByName;
     internal readonly Func<string, string> _quoteIdentifier;
     // v3.1: 字段类型 IRowFactory<T> → Func<DbDataReader, T>——消除接口虚分发，每行调用直接 invoke 委托。
     internal readonly Func<DbDataReader, T> _factory;
@@ -241,6 +243,10 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>P0-2（2026-10-12 全量重读）：数组参数委托（UNNEST 族同源的 Provider 能力面）
     /// ——WhereIn/WhereNotIn 的 PG 数组形态用；null（MySQL/SQLite 接口默认）时回退占位符。</summary>
     internal readonly Func<string, Array, DbParameter?>? _createArrayParameter;
+    /// <summary>B（7.9.0）：类型化数组参数委托（SqlAny.Of 的显式元素类型绑定）。</summary>
+    internal readonly Func<string, Array, Type, DbParameter?>? _createTypedArrayParameter;
+    /// <summary>B（7.9.0）：Provider 私有参数类型提示钩子（SqlParam.WithProviderType）。</summary>
+    internal readonly Action<DbParameter, string>? _applyTypeHint;
     /// <summary>原生/状态改写 SQL 的宿主通知器（Raw/Set/裸执行）——Provider 实现把连接标脏。</summary>
     internal readonly Action<DbConnection>? _markStateUnknown;
     /// <summary>全量物化逐行读是否走同步叶子（会话 <see cref="DbOptions.UseSynchronousRowRead"/>
@@ -254,6 +260,7 @@ public struct QueryBuilder<T> where T : class, new()
     internal QueryBuilder(QueryBuilderContext<T> ctx)
     {
         _validateColumnOrder = ctx.ValidateColumnOrder;
+        _mapQueryColumnsByName = ctx.MapQueryColumnsByName;
         _conn = ctx.Connection;
         _readConnProvider = ctx.ReadConnProvider;
         _readConnInvalidator = ctx.ReadConnInvalidator;
@@ -301,6 +308,8 @@ public struct QueryBuilder<T> where T : class, new()
         _joinTenantFilter = false;
         _querySlot = ctx.QuerySlot;
         _createArrayParameter = ctx.Services.CreateArrayParameter;
+        _createTypedArrayParameter = ctx.Services.CreateTypedArrayParameter;
+        _applyTypeHint = ctx.Services.ApplyTypeHint;
         _markStateUnknown = ctx.Services.MarkConnectionStateUnknown;
         _syncRowRead = ctx.Services.SyncRowRead;
         _syncIo = ctx.Services.SyncIo;
@@ -1253,9 +1262,12 @@ public struct QueryBuilder<T> where T : class, new()
                 MarkConnectionStateUnknown: _markStateUnknown,
                 SyncRowRead: _syncRowRead,  // S3b：克隆透传会话引用与配置快照
                 SyncIo: _syncIo,
-                CopyParameter: _copyParameter),
+                CopyParameter: _copyParameter,
+                CreateTypedArrayParameter: _createTypedArrayParameter,
+                ApplyTypeHint: _applyTypeHint),
             _tableName, _columnNames, _readConnProvider, _validateColumnOrder,
-            _readConnInvalidator, _readConnReturner, _querySlot))
+            _readConnInvalidator, _readConnReturner, _querySlot,
+            MapQueryColumnsByName: _mapQueryColumnsByName))
         {
             _selectColumns = _selectColumns,
             _take = _take,
@@ -2012,6 +2024,11 @@ public struct QueryBuilder<T> where T : class, new()
         FormattableString sql, byte clauseMode)
     {
         int baseIndex = _parameterCount;
+        if (FormattableSqlFormatter.HasWrapperArguments(sql))
+        {
+            FormattableCommandSql wrapped = FormattableSqlFormatter.FormatCommandSql(sql, baseIndex, _dialect, clauseMode);
+            return (wrapped.Sql, BuildWrappedBindings(wrapped.Plan!));
+        }
         string formatted = FormattableSqlFormatter.FormatClauseCached(
             sql.Format, baseIndex, sql.ArgumentCount, _dialect, clauseMode);
         if (sql.ArgumentCount == 0)
@@ -2033,6 +2050,15 @@ public struct QueryBuilder<T> where T : class, new()
     private void AddFormattableClauseWithMode(QueryClauseKind kind, FormattableString clause, byte clauseMode)
     {
         int baseIndex = _parameterCount;
+        if (FormattableSqlFormatter.HasWrapperArguments(clause))
+        {
+            FormattableCommandSql wrapped = FormattableSqlFormatter.FormatCommandSql(clause, baseIndex, _dialect, clauseMode);
+            if (wrapped.Sql.Length == 0)
+                throw new ArgumentException(
+                    "Query clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(clause));
+            AddClause(kind, wrapped.Sql, BuildWrappedBindings(wrapped.Plan!));
+            return;
+        }
         string clauseText = FormattableSqlFormatter.FormatClauseCached(
             clause.Format, baseIndex, clause.ArgumentCount, _dialect, clauseMode);
         if (clauseText.Length == 0)
@@ -2052,6 +2078,43 @@ public struct QueryBuilder<T> where T : class, new()
         for (int i = 0; i < clause.ArgumentCount; i++)
             parameters[i] = new ParameterBinding(GetParameterName(baseIndex + i), clause.GetArgument(i));
         AddClause(kind, clauseText, parameters);
+    }
+
+    /// <summary>B（7.9.0）：把含包装类型的绑定计划转为 QueryBuilder 的参数绑定列表；数组/类型提示
+    /// 参数在此一次性建为 Eager DbParameter（Provider 类型信息随克隆经 CopyParameterValue 保留）。</summary>
+    private ParameterBinding[] BuildWrappedBindings(FormattableBindPlan plan)
+    {
+        FormattableParameterSpec[] specs = plan.Specs;
+        var bindings = new ParameterBinding[specs.Length];
+        var factory = BuildFormattableFactory();
+        for (int i = 0; i < specs.Length; i++)
+        {
+            FormattableParameterSpec spec = specs[i];
+            bindings[i] = spec.IsArray || spec.DbType is not null || spec.ProviderType is not null
+                ? new ParameterBinding(FormattableBinding.CreateParameter(spec, factory))
+                : new ParameterBinding(GetParameterName(spec.Index), spec.Value);
+        }
+        return bindings;
+    }
+
+    private FormattableParameterFactory BuildFormattableFactory()
+        => new(_paramFactory, _createTypedArrayParameter, _applyTypeHint);
+
+    /// <summary>B（7.9.0）：多结果集入口的格式化/绑定助手（与 Where 子句共用同一描述符单点）。</summary>
+    internal FormattableCommandSql FormatFormattableCommand(FormattableString sql, int baseIndex = 0)
+        => FormattableSqlFormatter.FormatCommandSql(sql, baseIndex, _dialect);
+
+    /// <summary>B（7.9.0）：把格式化结果绑定到命令（含包装类型走统一绑定计划）。</summary>
+    internal void BindFormattableParameters(DbCommand command, in FormattableCommandSql formatted)
+    {
+        if (formatted.Plan is { } plan)
+        {
+            FormattableBinding.AddParameters(command.Parameters, plan, BuildFormattableFactory());
+            return;
+        }
+        FormattableString source = formatted.Source;
+        for (int i = 0; i < source.ArgumentCount; i++)
+            command.Parameters.Add(_paramFactory(GetParameterName(i), source.GetArgument(i)));
     }
 
     private void AddFormattableClause(QueryClauseKind kind, string prefix, FormattableString formattable)
@@ -2722,7 +2785,9 @@ internal readonly record struct QueryBuilderServices<T>(
     Action<DbConnection>? MarkConnectionStateUnknown = null,
     bool SyncRowRead = false,
     bool SyncIo = false,
-    Action<DbParameter, DbParameter>? CopyParameter = null)
+    Action<DbParameter, DbParameter>? CopyParameter = null,
+    Func<string, Array, Type, DbParameter?>? CreateTypedArrayParameter = null,
+    Action<DbParameter, string>? ApplyTypeHint = null)
     where T : class, new();
 
 /// <summary>QueryBuilder 构造上下文——把 Services + 连接 + 表元数据 + 读路由全部聚合。
@@ -2738,7 +2803,8 @@ internal readonly record struct QueryBuilderContext<T>(
     bool ValidateColumnOrder = false,
     Func<ValueTask>? ReadConnInvalidator = null,
     Func<DbConnection, bool, ValueTask>? ReadConnReturner = null,
-    ReusableQuerySlot? QuerySlot = null) where T : class, new();
+    ReusableQuerySlot? QuerySlot = null,
+    bool MapQueryColumnsByName = false) where T : class, new();
 
 /// <summary>F2a（2026-11-06）：BuildSql 命中必走的「表名限定列清单」缓存；F2a 之前由
 /// 会话级 <c>DataSessionCache</c> 内按 (Type, SqlDialect) 键的 ConcurrentDictionary 承载。

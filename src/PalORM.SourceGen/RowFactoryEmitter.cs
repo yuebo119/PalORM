@@ -27,22 +27,17 @@ internal static class RowFactoryEmitter
 
         // v3.1 性能优化 1：Read 委托——static readonly，消除接口虚分发（委托调用目标固定，
         // 现代 JIT 可能经去虚化内联，但不应作为性能假设依赖）。static lambda 保证无闭包捕获。
-        sb.AppendLine($"    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, {model.EntityTypeName}> Read");
-        sb.AppendLine($"        = static (global::System.Data.Common.DbDataReader r) =>");
-        sb.AppendLine("    {");
-        sb.AppendLine($"        return new {model.EntityTypeName}");
-        sb.AppendLine("        {");
-
-        int ordinal = 0;
-        foreach (var col in model.Columns)
-        {
-            string readCall = GetReadExpression(col, ordinal, model.GeneratedTypeSuffix);
-            sb.AppendLine($"            {col.EscapedPropertyName} = {readCall},");
-            ordinal++;
-        }
-
-        sb.AppendLine("        };");
-        sb.AppendLine("    };");
+        // 7.9.0（A-03）：读取表达式按下标表达式参数化——Read（常量 ordinal）与 ReadByName
+        //（index[i]）共用同一份读取代码，避免两套表达式漂移。
+        AppendFactoryDelegate(sb, model, "Read",
+            "global::System.Func<global::System.Data.Common.DbDataReader, " + model.EntityTypeName + ">",
+            "static (global::System.Data.Common.DbDataReader r) =>",
+            static ordinal => ordinal.ToString());
+        sb.AppendLine();
+        AppendFactoryDelegate(sb, model, "ReadByName",
+            "global::System.Func<global::System.Data.Common.DbDataReader, int[], " + model.EntityTypeName + ">",
+            "static (global::System.Data.Common.DbDataReader r, int[] index) =>",
+            static ordinal => $"index[{ordinal}]");
 
         // ITM-520：char 列经 GetString(o)[0] 读取，空串会抛 IndexOutOfRange 且无列名可诊断。
         // 统一走辅助方法，空串时抛带列名的 InvalidOperationException。仅在存在 char 列时生成。
@@ -77,6 +72,46 @@ internal static class RowFactoryEmitter
         return sb.ToString();
     }
 
+    /// <summary>A-03（7.9.0）：生成单个行工厂委托。读取表达式经 <paramref name="ordinalExpression"/>
+    /// 参数化——ordinal 工厂传常量下标，name-bound 工厂传 <c>index[i]</c>；构造器映射的投影
+    /// 按构造参数顺序读取（<c>new T(...)</c>），其余类型走对象初始化器。</summary>
+    private static void AppendFactoryDelegate(
+        StringBuilder sb, TableModel model, string fieldName, string delegateType,
+        string lambdaHeader, System.Func<int, string> ordinalExpression)
+    {
+        sb.AppendLine($"    internal static readonly {delegateType} {fieldName}");
+        sb.AppendLine($"        = {lambdaHeader}");
+        sb.AppendLine("    {");
+        if (model.ConstructorColumnOrder is { } constructorOrder)
+        {
+            int[] order = constructorOrder.ToArray();
+            ColumnModel[] orderedColumns = model.Columns.ToArray();
+            sb.AppendLine($"        return new {model.EntityTypeName}(");
+            for (int position = 0; position < order.Length; position++)
+            {
+                ColumnModel col = orderedColumns[order[position]];
+                string readCall = GetReadExpression(col, ordinalExpression(position), model.GeneratedTypeSuffix);
+                string separator = position == order.Length - 1 ? "" : ",";
+                sb.AppendLine($"            {readCall}{separator}");
+            }
+            sb.AppendLine("        );");
+        }
+        else
+        {
+            sb.AppendLine($"        return new {model.EntityTypeName}");
+            sb.AppendLine("        {");
+            int ordinal = 0;
+            foreach (var col in model.Columns)
+            {
+                string readCall = GetReadExpression(col, ordinalExpression(ordinal), model.GeneratedTypeSuffix);
+                sb.AppendLine($"            {col.EscapedPropertyName} = {readCall},");
+                ordinal++;
+            }
+            sb.AppendLine("        };");
+        }
+        sb.AppendLine("    };");
+    }
+
     /// <summary>模型是否含 char 列——决定是否生成 ReadChar 辅助方法（ITM-520）。</summary>
     private static bool HasCharColumn(TableModel model)
     {
@@ -91,7 +126,7 @@ internal static class RowFactoryEmitter
         return false;
     }
 
-    private static string GetReadExpression(ColumnModel col, int ordinal, string generatedTypeSuffix)
+    private static string GetReadExpression(ColumnModel col, string ordinal, string generatedTypeSuffix)
     {
         // GEN-007（2026-09-23）：可空性判定分三态，不再只认 NRT 注解。
         //   ① Annotated（`string?`）→ IsNullable：DB NULL 物化为 null（既有行为）。
@@ -126,7 +161,7 @@ internal static class RowFactoryEmitter
         return GetNonNullReadExpression(col, ordinal, generatedTypeSuffix);
     }
 
-    private static string GetNonNullReadExpression(ColumnModel col, int ordinal, string generatedTypeSuffix)
+    private static string GetNonNullReadExpression(ColumnModel col, string ordinal, string generatedTypeSuffix)
     {
         // Converter 的 provider 类型在编译期确定，读取后再转换为实体属性类型。
         // v3.1：引用类级 static readonly 字段 _conv_<prop>，避免每次 Read 分配新 Converter。
@@ -170,7 +205,7 @@ internal static class RowFactoryEmitter
 
     private static string GetRawReadExpression(
         string clrTypeName,
-        int ordinal,
+        string ordinal,
         string columnName)
     {
         string tn = clrTypeName;

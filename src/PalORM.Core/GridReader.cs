@@ -29,6 +29,7 @@ public sealed class GridReader : IAsyncDisposable
     private int _state;
     private bool _healthy = true;
     private readonly bool _validateColumnOrder;
+    private readonly bool _mapQueryColumnsByName;
     private readonly bool _syncRowRead;
     private bool _hasResultSet = true;
     /// <summary>R2（2026-12-15）：命令终态——0=未定、1=已 Complete、2=已 Fail。首次失败后的
@@ -44,7 +45,8 @@ public sealed class GridReader : IAsyncDisposable
         bool SyncRowRead = false,
         DbConnection? Connection = null,
         Func<DbConnection, bool, ValueTask>? ReadConnReturner = null,
-        IQuerySessionResilience? Session = null);
+        IQuerySessionResilience? Session = null,
+        bool MapQueryColumnsByName = false);
 
     internal GridReader(DbDataReader reader, DbCommand command,
         CommandCompletion completion,
@@ -66,6 +68,7 @@ public sealed class GridReader : IAsyncDisposable
         _observation = context.Observation;
         _operation = context.Operation;
         _validateColumnOrder = context.ValidateColumnOrder;
+        _mapQueryColumnsByName = context.MapQueryColumnsByName;
         _operationState = context.OperationState;
         _syncRowRead = context.SyncRowRead;
         _connection = context.Connection;
@@ -74,7 +77,7 @@ public sealed class GridReader : IAsyncDisposable
     }
 
     /// <summary>读取当前结果集。</summary>
-    public async ValueTask<List<T>> ReadAsync<T>(CancellationToken ct = default) where T : class, new()
+    public async ValueTask<List<T>> ReadAsync<T>(CancellationToken ct = default) where T : class
     {
         // ITM-813（r23 实修）+ ITM-882（r24 补全）：EnterRead 移入 try——_state!=0 时它抛
         // ObjectDisposedException，原形态该路径不过 catch → _observation.Complete 永不执行 →
@@ -94,13 +97,15 @@ public sealed class GridReader : IAsyncDisposable
                 ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
                     ? (Func<DbDataReader, T>)rawFactory
                     : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
+            if (_mapQueryColumnsByName)
+                factory = NameBoundRowReader<T>.Wrap(factory);
             // ITM-748：越界读取明确失败，避免调用方把"无更多结果集"当成"该集合为空"
             if (!_hasResultSet)
                 throw new InvalidOperationException(
                     "No more result sets are available on this GridReader; the query returned fewer result " +
                     "sets than read. Check the number and order of ReadAsync calls against the SQL.");
 
-            ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder);
+            ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder && !_mapQueryColumnsByName);
             List<T> list = await ResultListReader.ReadAllAsync(
                 _reader, factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
             _totalRows += list.Count;   // Q12：收尾回填的行数（多结果集累计）
@@ -120,7 +125,7 @@ public sealed class GridReader : IAsyncDisposable
     }
 
     /// <summary>读取当前结果集第一行（不物化全量）。</summary>
-    public async ValueTask<T?> ReadFirstAsync<T>(CancellationToken ct = default) where T : class, new()
+    public async ValueTask<T?> ReadFirstAsync<T>(CancellationToken ct = default) where T : class
     {
         // ITM-882（r24）：ITM-813 在 ReadAsync 修掉的形态在此原样残留——EnterRead 在 try 外，
         // 被拒路径绕过 catch（观测不 Complete）。与 ReadAsync 同款 entered 两面形态。
@@ -135,13 +140,15 @@ public sealed class GridReader : IAsyncDisposable
                 ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
                     ? (Func<DbDataReader, T>)rawFactory
                     : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
+            if (_mapQueryColumnsByName)
+                factory = NameBoundRowReader<T>.Wrap(factory);
             // ITM-748：越界读取明确失败（同 ReadAsync）
             if (!_hasResultSet)
                 throw new InvalidOperationException(
                     "No more result sets are available on this GridReader; the query returned fewer result " +
                     "sets than read. Check the number and order of ReadFirstAsync calls against the SQL.");
 
-            ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder);
+            ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder && !_mapQueryColumnsByName);
             Func<DbDataReader, T> typedFactory = factory;
             // DIG-E6（2026-11-24）：与 ReadAsync 的 syncRead 分流对齐——进程内引擎首行读
             // 同样免除驱动异步外壳开销。

@@ -163,6 +163,8 @@ public sealed class StoredProcBuilderContractsTests
 }
 
 /// <summary>未在 SourceGen 注册表登记的类型：QueryAsync 必须在元数据校验处失败。</summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812",
+    Justification = "Negative-test fixture: passed only as a type argument (unregistered type path); never instantiated by design.")]
 internal sealed class UnregisteredProcRow
 {
     public long Id { get; set; }

@@ -144,10 +144,13 @@ I:PalORM.SessionResetStrategy|System.IComparable
 I:PalORM.SessionResetStrategy|System.IConvertible
 I:PalORM.SessionResetStrategy|System.IFormattable
 I:PalORM.SessionResetStrategy|System.ISpanFormattable
+I:PalORM.SqlAnyValue`1|PalORM.IFormattableSqlArgument
 I:PalORM.SqlDialect|System.IComparable
 I:PalORM.SqlDialect|System.IConvertible
 I:PalORM.SqlDialect|System.IFormattable
 I:PalORM.SqlDialect|System.ISpanFormattable
+I:PalORM.SqlInValue`1|PalORM.IFormattableSqlArgument
+I:PalORM.SqlParamValue`1|PalORM.IFormattableSqlArgument
 I:PalORM.StoreAs|System.IComparable
 I:PalORM.StoreAs|System.IConvertible
 I:PalORM.StoreAs|System.IFormattable
@@ -363,6 +366,7 @@ M:PalORM.ICommandInterceptor|OnExecuted(PalORM.CommandContext&, PalORM.CommandRe
 M:PalORM.ICommandInterceptor|OnExecuting(PalORM.CommandContext&)|System.Void|instance
 M:PalORM.ICommandInterceptor|OnFailed(PalORM.CommandContext&, System.Exception)|System.Void|instance
 M:PalORM.IDataSessionFactory`1|RentAsync(System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.IDbProvider|ApplyParameterTypeHint(System.Data.Common.DbParameter, System.String)|System.Void|static
 M:PalORM.IDbProvider|BulkInsertAsync<1>(System.Data.Common.DbConnection, System.Data.Common.DbTransaction, IReadOnlyList`1, System.Int32, System.Int32, System.Threading.CancellationToken, System.Data.IsolationLevel)|System.Threading.Tasks.Task`1[[System.Int64, System.Private.CoreLib]]|static
 M:PalORM.IDbProvider|ClearPool(System.Data.Common.DbConnection)|System.Void|static
 M:PalORM.IDbProvider|ConfigureSchemaCommand(System.Data.Common.DbCommand, System.String, System.String)|System.Int32|static
@@ -528,13 +532,19 @@ M:PalORM.SessionBatch`1|Append(System.FormattableString)|PalORM.SessionBatch`1|i
 M:PalORM.SessionBatch`1|Dispose()|System.Void|instance
 M:PalORM.SessionBatch`1|ExecuteNonQueryAsync(System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
 M:PalORM.SoftDeleteAttribute|.ctor()
+M:PalORM.SqlAny|Of<1>(IEnumerable`1)|SqlAnyValue`1|static
 M:PalORM.SqlFileAttribute|.ctor(System.String)
+M:PalORM.SqlIn|Values<1>(IEnumerable`1)|SqlInValue`1|static
 M:PalORM.SqlLimits|MaxBindParametersFor(PalORM.SqlDialect)|System.Int32|static
+M:PalORM.SqlParam|WithDbType<1>(T, System.Data.DbType)|SqlParamValue`1|static
+M:PalORM.SqlParam|WithProviderType<1>(T, System.String)|SqlParamValue`1|static
 M:PalORM.SqlTemplateAttribute|.ctor(System.String)
 M:PalORM.StoredProcBuilder|ExecuteAsync(System.Threading.CancellationToken)|System.Threading.Tasks.ValueTask`1[[System.Int32, System.Private.CoreLib]]|instance
 M:PalORM.StoredProcBuilder|GetOutputValue<1>(System.String)|T|instance
 M:PalORM.StoredProcBuilder|QueryAsync<1>(System.Threading.CancellationToken)|ValueTask`1|instance
+M:PalORM.StoredProcBuilder|WithInputOutputParam<1>(System.String, T)|PalORM.StoredProcBuilder|instance
 M:PalORM.StoredProcBuilder|WithOutputParam<1>(System.String)|PalORM.StoredProcBuilder|instance
+M:PalORM.StoredProcBuilder|WithOutputParam<1>(System.String, Action`1)|PalORM.StoredProcBuilder|instance
 M:PalORM.StoredProcBuilder|WithParam(System.String, System.Object)|PalORM.StoredProcBuilder|instance
 M:PalORM.TableAttribute|.ctor(System.String)
 M:PalORM.TenantAwareAttribute|.ctor()
@@ -630,6 +640,7 @@ P:PalORM.DbOptions|IgnoreSoftDeleteOnUpdate|System.Boolean
 P:PalORM.DbOptions|InterceptInternalCommands|System.Boolean
 P:PalORM.DbOptions|Interceptors|System.Collections.Generic.IReadOnlyList`1[[PalORM.IQueryInterceptor, PalORM.Core]]
 P:PalORM.DbOptions|LoggerFactory|Microsoft.Extensions.Logging.ILoggerFactory
+P:PalORM.DbOptions|MapQueryColumnsByName|System.Boolean
 P:PalORM.DbOptions|MaxPoolSize|System.Int32
 P:PalORM.DbOptions|MaxRetries|System.Int32
 P:PalORM.DbOptions|MigrationLockTimeout|System.TimeSpan
@@ -713,6 +724,7 @@ P:PalORM.PalORM_Runtime|CreateIndexSqlByDialect|System.Collections.Frozen.Frozen
 P:PalORM.PalORM_Runtime|CreateTableSqlByDialect|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.CreateTableSqlSet, PalORM.Core]]
 P:PalORM.PalORM_Runtime|CrudMetadatas|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.CrudMetadata, PalORM.Core]]
 P:PalORM.PalORM_Runtime|EntityFeatures|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.EntityFeatures, PalORM.Core]]
+P:PalORM.PalORM_Runtime|NameBoundRowFactories|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[System.Object, System.Private.CoreLib]]
 P:PalORM.PalORM_Runtime|PkColumns|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.PalORM_Runtime|PropertyToColumn|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[System.Collections.Frozen.FrozenDictionary`2[[System.String, System.Private.CoreLib],[System.String, System.Private.CoreLib]], System.Collections.Immutable]]
 P:PalORM.PalORM_Runtime|RowFactories|System.Collections.Frozen.FrozenDictionary`2[[System.Type, System.Private.CoreLib],[System.Object, System.Private.CoreLib]]
@@ -746,6 +758,7 @@ P:PalORM.RegistryFragment|CrudMetadatas|System.Collections.Generic.IReadOnlyDict
 P:PalORM.RegistryFragment|EntityFeatures|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[PalORM.EntityFeatures, PalORM.Core]]
 P:PalORM.RegistryFragment|FillVersionArrays|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Action`4[[System.Collections.Generic.IReadOnlyList`1[[System.Object, System.Private.CoreLib]], System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Array, System.Private.CoreLib]], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|MaxGeneratedIds|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Int64, System.Private.CoreLib]]
+P:PalORM.RegistryFragment|NameBoundRowFactories|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.Object, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|NullableColumns|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String[], System.Private.CoreLib]]
 P:PalORM.RegistryFragment|PkColumns|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String, System.Private.CoreLib]]
 P:PalORM.RegistryFragment|ProjectionColumnNames|System.Collections.Generic.IReadOnlyDictionary`2[[System.Type, System.Private.CoreLib],[System.String[], System.Private.CoreLib]]
@@ -847,9 +860,15 @@ T:PalORM.SensitiveDataAttribute|base=System.Attribute
 T:PalORM.SessionBatch`1|base=System.Object
 T:PalORM.SessionResetStrategy|base=System.Enum
 T:PalORM.SoftDeleteAttribute|base=System.Attribute
+T:PalORM.SqlAnyValue`1|base=System.ValueType
+T:PalORM.SqlAny|base=System.Object
 T:PalORM.SqlDialect|base=System.Enum
 T:PalORM.SqlFileAttribute|base=System.Attribute
+T:PalORM.SqlInValue`1|base=System.ValueType
+T:PalORM.SqlIn|base=System.Object
 T:PalORM.SqlLimits|base=System.Object
+T:PalORM.SqlParamValue`1|base=System.ValueType
+T:PalORM.SqlParam|base=System.Object
 T:PalORM.SqlTemplateAttribute|base=System.Attribute
 T:PalORM.StoreAs|base=System.Enum
 T:PalORM.StoredProcBuilder|base=System.Object
