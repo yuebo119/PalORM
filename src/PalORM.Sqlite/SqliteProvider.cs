@@ -12,14 +12,47 @@ namespace PalORM.Sqlite;
 /// 并发迁移在写锁上串行化，不依赖额外锁表。</para></summary>
 public sealed class SqliteProvider : IDbProvider
 {
-    /// <summary>连接判死（2026-11-04，FLT-4；2026-11-09 FLT4-1 修正匹配式）：外部关闭连接后
-    /// <c>DbConnection.State</c> 可能仍报 Open，PalORM 靠这条判定把会话标脏并在下次建命令前重建连接。
-    /// SQLite 的真实形态是 <see cref="InvalidOperationException"/>（"ExecuteNonQuery can only be called
-    /// when the connection is open."，2026-11-09 实测；原精确匹配 "Connection is not open" 从不命中，
-    /// 是死代码）。</summary>
+    /// <summary>连接判死（2026-11-04，FLT-4；2026-11-09 FLT4-1 修正匹配式；2026-12-20 T06 错误码优先）：
+    /// 外部关闭连接后 <c>DbConnection.State</c> 可能仍报 Open，PalORM 靠这条判定把会话标脏并在
+    /// 下次建命令前重建连接。
+    /// <para><b>主判据（F-05）</b>：① <see cref="SqliteException"/> 的连接级错误码（SQLITE_IOERR 10 /
+    /// SQLITE_CORRUPT 11 / SQLITE_CANTOPEN 14 / SQLITE_MISUSE 21 / SQLITE_NOTADB 26——句柄失效或
+    /// IO 断裂）；② <see cref="ObjectDisposedException"/>（底层原生句柄被关闭/释放而 State 仍报 Open
+    /// 的外部终止形态，实测 Microsoft.Data.Sqlite 抛 "Cannot access a disposed object."）。这两类
+    /// 不依赖任何英文消息文本，驱动本地化或文案变化仍可判定。</para>
+    /// <para><b>兼容回退</b>：托管层在 State != Open 时抛 <see cref="InvalidOperationException"/>
+    /// （"ExecuteScalar can only be called when the connection is open."），该形态没有错误码可用，
+    /// 保留消息子串回退并计入 <see cref="MessageFallbackHitsForTests"/>（驱动升级/文案漂移可观测）。</para>
+    /// <para><b>非连接故障</b>：约束错误（19）、BUSY/LOCKED（5/6，属 <see cref="IsTransient"/>）、
+    /// READONLY（8）等不在此列。</para></summary>
     public static bool IsConnectionFailure(Exception exception)
-        => exception is InvalidOperationException
-            && exception.Message.Contains("when the connection is open", StringComparison.Ordinal);
+    {
+        if (exception is SqliteException sqlite && IsConnectionErrorCode(sqlite.SqliteErrorCode))
+            return true;
+        if (exception is ObjectDisposedException)
+            return true;
+        if (exception is InvalidOperationException invalid
+            && invalid.Message.Contains("when the connection is open", StringComparison.Ordinal))
+        {
+            Interlocked.Increment(ref _messageFallbackHits);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>F-05：SQLite 连接级错误码（主码）。10 IOERR / 11 CORRUPT / 14 CANTOPEN /
+    /// 21 MISUSE（句柄关闭/API 误用）/ 26 NOTADB。</summary>
+    private static bool IsConnectionErrorCode(int sqliteErrorCode)
+        => sqliteErrorCode is 10 or 11 or 14 or 21 or 26;
+
+    private static long _messageFallbackHits;
+
+    /// <summary>F-05 观测点：连接判死走消息文本兼容回退的累计命中次数（驱动升级/文案漂移可见）。</summary>
+    internal static long MessageFallbackHitsForTests => Interlocked.Read(ref _messageFallbackHits);
+
+    /// <summary>F-05：重置消息回退计数器（测试隔离用）。</summary>
+    internal static void ResetMessageFallbackHitsForTests()
+        => Interlocked.Exchange(ref _messageFallbackHits, 0);
 
     /// <summary>C5：SQLitePCL bundle 初始化改走 <see cref="ModuleInitializerAttribute"/>。
     /// <para><b>为什么</b>：显式静态构造器使类型失去 <c>beforefieldinit</c>，CLR 在<b>每次</b>
@@ -47,8 +80,8 @@ public sealed class SqliteProvider : IDbProvider
         // C3：连接模式解析缓存在此初始化（不得用字段初始化器——见字段 doc 的形态约束）。
         ConnectionModeCache = new();
         InitializedHandles = [];
-        // D11：后台 optimize 的每库调度标记（同上，字段初始化器会破坏 beforefieldinit）。
-        OptimizeIssued = new();
+        // D11：后台 optimize 的每库调度状态（同上，字段初始化器会破坏 beforefieldinit）。
+        OptimizeStates = new();
     }
 
     /// <summary>Provider 名称:SQLite。</summary>
@@ -202,41 +235,174 @@ public sealed class SqliteProvider : IDbProvider
         }
     }
 
-    /// <summary>D11：已执行过 optimize 的连接串指纹（每库一次；形态约束同
-    /// <see cref="ConnectionModeCache"/>——ModuleInitializer 内赋值保持 beforefieldinit）。</summary>
-    private static System.Collections.Concurrent.ConcurrentDictionary<ulong, byte>? OptimizeIssued;
+    /// <summary>F-04（2026-12-20 全量审计）：PRAGMA optimize 的每库状态机。
+    /// <para><b>旧缺陷</b>：先写入「已执行」指纹再执行 optimize，BUSY/LOCKED/READONLY 被吞后标记
+    /// 保留，当前进程后续连接永久跳过该库的优化——瞬态锁竞争使统计刷新永久缺失且不可观测。</para>
+    /// <para><b>新状态</b>：<see cref="SqliteOptimizeStatus"/> 四态（Pending/InProgress/Succeeded/
+    /// RetryableFailure/PermanentSkip）。只有执行成功才发布 Succeeded；BUSY(5)/LOCKED(6) 记
+    /// RetryableFailure + 失败次数 + 有限退避（下次连接到期后重试）；READONLY(8) 记 PermanentSkip
+    /// 不进入重试；InProgress 互斥保证并发首次打开只有一个线程执行（不放大锁竞争）。</para>
+    /// <para>形态约束同 <see cref="ConnectionModeCache"/>——ModuleInitializer 内赋值保持 beforefieldinit。</para></summary>
+    private static System.Collections.Concurrent.ConcurrentDictionary<ulong, OptimizeState>? OptimizeStates;
+
+    /// <summary>F-04：每库 optimize 状态（并发安全：字段在锁内更新）。</summary>
+    private sealed class OptimizeState
+    {
+        internal SqliteOptimizeStatus Status;
+        internal int Failures;
+        internal long NextRetryTimestamp;
+    }
+
+    /// <summary>F-04：optimize 状态枚举（测试可见）。</summary>
+    internal enum SqliteOptimizeStatus : byte
+    {
+        /// <summary>尚未尝试。</summary>
+        Pending = 0,
+
+        /// <summary>有线程正在执行（并发首开的其他线程直接跳过）。</summary>
+        InProgress = 1,
+
+        /// <summary>执行成功——不再重复执行。</summary>
+        Succeeded = 2,
+
+        /// <summary>瞬态失败（BUSY/LOCKED）——退避到期后下一次连接可重试。</summary>
+        RetryableFailure = 3,
+
+        /// <summary>永久跳过（READONLY）——不进入无限重试。</summary>
+        PermanentSkip = 4,
+    }
+
+    private static long _optimizeAttempts;
+    private static long _optimizeFailures;
+
+    /// <summary>F-04 观测点：optimize 实际执行次数。</summary>
+    internal static long OptimizeAttemptsForTests => Interlocked.Read(ref _optimizeAttempts);
+
+    /// <summary>F-04 观测点：optimize 失败次数（BUSY/LOCKED/READONLY 命中）。</summary>
+    internal static long OptimizeFailuresForTests => Interlocked.Read(ref _optimizeFailures);
+
+    /// <summary>F-04 测试钩子：optimize 命令执行器（null = 真实 ExecuteNonQuery）。
+    /// 测试替换为抛出指定错误码的委托以注入 BUSY/LOCKED/READONLY。进程级状态，测试须 NotInParallel。</summary>
+    internal static Action<DbCommand>? OptimizeCommandExecutorForTests { get; set; }
+
+    /// <summary>F-04 测试钩子：时间戳提供器（null = Environment.TickCount64）；测试推进退避窗口。</summary>
+    internal static Func<long>? OptimizeTimestampProviderForTests { get; set; }
+
+    /// <summary>F-04：查询某连接串的 optimize 状态（测试观测）。</summary>
+    internal static (SqliteOptimizeStatus Status, int Failures) OptimizeStateForTests(string connectionString)
+    {
+        ulong key = ConnectionStringFingerprint.Compute(connectionString);
+        if (OptimizeStates!.TryGetValue(key, out OptimizeState? state))
+        {
+            lock (state)
+                return (state.Status, state.Failures);
+        }
+        return (SqliteOptimizeStatus.Pending, 0);
+    }
+
+    /// <summary>F-04：清空状态与计数器（测试隔离用）。</summary>
+    internal static void ResetOptimizeStateForTests()
+    {
+        OptimizeStates!.Clear();
+        Interlocked.Exchange(ref _optimizeAttempts, 0);
+        Interlocked.Exchange(ref _optimizeFailures, 0);
+        Interlocked.Exchange(ref _messageFallbackHits, 0);
+    }
+
+    /// <summary>F-04：进入 optimize 执行权。返回 true 仅当本次调用负责执行（InProgress 互斥 +
+    /// 成功/永久跳过/退避窗口内均拒绝）。</summary>
+    private static bool TryEnterOptimize(ulong libraryKey, out OptimizeState state)
+    {
+        state = OptimizeStates!.GetOrAdd(libraryKey, static _ => new OptimizeState());
+        lock (state)
+        {
+            if (state.Status is SqliteOptimizeStatus.Succeeded
+                or SqliteOptimizeStatus.PermanentSkip
+                or SqliteOptimizeStatus.InProgress)
+            {
+                return false;
+            }
+            if (state.Status == SqliteOptimizeStatus.RetryableFailure
+                && CurrentOptimizeTimestamp() < state.NextRetryTimestamp)
+            {
+                return false;
+            }
+            state.Status = SqliteOptimizeStatus.InProgress;
+            return true;
+        }
+    }
+
+    /// <summary>F-04：发布成功状态（只有执行成功才到达）。</summary>
+    private static void CompleteOptimizeSuccess(OptimizeState state)
+    {
+        lock (state)
+        {
+            state.Status = SqliteOptimizeStatus.Succeeded;
+        }
+    }
+
+    /// <summary>F-04：记录失败——READONLY(8) 永久跳过；BUSY(5)/LOCKED(6) 可重试并退避。</summary>
+    private static void RecordOptimizeFailure(OptimizeState state, int sqliteErrorCode)
+    {
+        Interlocked.Increment(ref _optimizeFailures);
+        lock (state)
+        {
+            state.Failures++;
+            if (sqliteErrorCode == 8)
+            {
+                state.Status = SqliteOptimizeStatus.PermanentSkip;
+                return;
+            }
+            // 有限指数退避：200ms → 400ms → … → 上限 30s，避免持续锁竞争时每次连接都等待 busy_timeout。
+            int shift = Math.Min(state.Failures - 1, 7);
+            long delayMs = Math.Min(30_000L, 200L << shift);
+            state.NextRetryTimestamp = CurrentOptimizeTimestamp() + delayMs;
+            state.Status = SqliteOptimizeStatus.RetryableFailure;
+        }
+    }
+
+    private static long CurrentOptimizeTimestamp()
+        => OptimizeTimestampProviderForTests?.Invoke() ?? Environment.TickCount64;
 
     private static void TryRunOptimizeOnce(DbConnection connection)
     {
         ulong libraryKey = ConnectionStringFingerprint.Compute(connection.ConnectionString);
-        if (!OptimizeIssued!.TryAdd(libraryKey, 0))
+        if (!TryEnterOptimize(libraryKey, out OptimizeState state))
             return;
+        Interlocked.Increment(ref _optimizeAttempts);
         try
         {
             using DbCommand opt = connection.CreateCommand();
             opt.CommandText = PragmaOptimizeOnOpen;
-            opt.ExecuteNonQuery();
+            if (OptimizeCommandExecutorForTests is { } executor)
+                executor(opt);
+            else
+                opt.ExecuteNonQuery();
+            CompleteOptimizeSuccess(state);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
         {
-            // H23：并发首开 SQLITE_BUSY(5)/LOCKED(6) 或只读 SQLITE_READONLY(8) 时降级跳过
+            // F-04：BUSY/LOCKED 可重试（有限退避），READONLY 永久跳过；不再永久记忆失败。
+            RecordOptimizeFailure(state, ex.SqliteErrorCode);
         }
     }
 
     private static async Task TryRunOptimizeOnceAsync(DbConnection connection, CancellationToken ct)
     {
         ulong libraryKey = ConnectionStringFingerprint.Compute(connection.ConnectionString);
-        if (!OptimizeIssued!.TryAdd(libraryKey, 0))
+        if (!TryEnterOptimize(libraryKey, out OptimizeState state))
             return;
+        Interlocked.Increment(ref _optimizeAttempts);
         try
         {
             await using DbCommand opt = connection.CreateCommand();
             opt.CommandText = PragmaOptimizeOnOpen;
             await opt.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            CompleteOptimizeSuccess(state);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
         {
-            // H23：BUSY/LOCKED/READONLY 降级跳过
+            RecordOptimizeFailure(state, ex.SqliteErrorCode);
         }
     }
 

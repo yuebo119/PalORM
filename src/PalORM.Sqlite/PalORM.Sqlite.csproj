@@ -10,6 +10,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PalORM.Core\PalORM.Core.csproj" />
+    <!-- F-04/F-05（2026-12-20）：optimize 状态机与连接判死分类器的内部观测点/注入钩子
+         需要 Core.Tests 直接覆盖（状态转移、失败计数、消息回退命中）。 -->
+    <InternalsVisibleTo Include="PalORM.Core.Tests" />
   </ItemGroup>
 
   <ItemGroup>

@@ -81,14 +81,14 @@ CheckZero("G18", "禁止 TransactionScope", g18);
 
 // G19：运行时项目声明 IsAotCompatible=true（dotnet msbuild -getProperty 逐项目评估）
 var g19 = 0;
-foreach (var project in Directory.EnumerateFiles("src", "*.csproj", SearchOption.AllDirectories)
-             .Where(p => !p.Replace('\\', '/').StartsWith("src/PalORM.SourceGen/"))
+foreach (var project in TrackedFiles("src")
+             .Where(p => p.EndsWith(".csproj", StringComparison.Ordinal) && !p.StartsWith("src/PalORM.SourceGen/", StringComparison.Ordinal))
              .OrderBy(p => p, StringComparer.Ordinal))
 {
     var evaluated = RunCapture("dotnet", $"msbuild \"{project}\" -nologo -getProperty:IsAotCompatible").Trim();
     if (evaluated != "true")
     {
-        Console.WriteLine($"IsAotCompatible 未评估为 true：{project.Replace('\\', '/')}（实际：{(evaluated.Length == 0 ? "<空>" : evaluated)}）");
+        Console.WriteLine($"IsAotCompatible 未评估为 true：{project}（实际：{(evaluated.Length == 0 ? "<空>" : evaluated)}）");
         g19++;
     }
 }
@@ -102,7 +102,7 @@ var g23 = 0;
 foreach (var dir in new[] { "test/PalORM.AotTest", "test/PalORM.AotTest.MySql", "test/PalORM.AotTest.Pg" })
 {
     if (!Directory.Exists(dir)) continue;
-    foreach (var csproj in Directory.EnumerateFiles(dir, "*.csproj", SearchOption.AllDirectories))
+    foreach (var csproj in TrackedFiles(dir).Where(f => f.EndsWith(".csproj", StringComparison.Ordinal)))
     {
         foreach (var line in File.ReadLines(csproj))
         {
@@ -190,7 +190,7 @@ var g29 = 0;
 foreach (var dir in new[] { "src/PalORM.Core", "src/PalORM.Sqlite", "src/PalORM.MySql", "src/PalORM.PostgreSql" })
 {
     if (!Directory.Exists(dir)) continue;
-    foreach (var f in Directory.EnumerateFiles(dir, "*.cs").OrderBy(f => f, StringComparer.Ordinal))
+    foreach (var f in TrackedFiles(dir).Where(f => f.EndsWith(".cs", StringComparison.Ordinal)).OrderBy(f => f, StringComparer.Ordinal))
     {
         var lines = File.ReadAllLines(f);
         var ln = -1; var found = false; var cnt = 0;
@@ -360,7 +360,7 @@ static IEnumerable<string> TrackedFiles(string pattern)
 
 static IEnumerable<string> EnumerateSrcCs()
 {
-    return Directory.EnumerateFiles("src", "*.cs", SearchOption.AllDirectories).Select(f => f.Replace('\\', '/'));
+    return TrackedFiles("src").Where(f => f.EndsWith(".cs", StringComparison.Ordinal));
 }
 
 // G12：public static 可写状态（perl -0777 全文匹配两分支，逐支译为 .NET Regex）

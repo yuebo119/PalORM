@@ -77,6 +77,7 @@ static string JoinNonEmpty(params string[] parts)
 }
 
 // grep -rn 形态：递归 + 行号；--include 过滤；--exclude-dir obj/bin（路径任意段目录名相等）
+// F-03（2026-12-20）：输入集合取 git ls-files（已纳管），未跟踪文件不参与。
 string GrepRecursiveEx(string baseDir, string includePattern, Regex pattern)
 {
     List<string> hits = [];
@@ -84,10 +85,13 @@ string GrepRecursiveEx(string baseDir, string includePattern, Regex pattern)
     {
         return "";
     }
-    foreach (var file in Directory.EnumerateFiles(baseDir, includePattern, SearchOption.AllDirectories)
+    string prefix = baseDir.TrimEnd('/') == "." ? "" : baseDir.TrimEnd('/') + "/";
+    string suffix = includePattern.StartsWith('*') ? includePattern[1..] : includePattern;
+    foreach (var file in TrackedFilesUnder(baseDir)
+                 .Where(f => f.EndsWith(suffix, StringComparison.Ordinal))
                  .OrderBy(f => f, StringComparer.Ordinal))
     {
-        var rel = file.Replace('\\', '/');
+        var rel = file;
         if (ExcludedDir(rel))
         {
             continue;
@@ -194,6 +198,28 @@ if (fail == 0)
         : $"PASS 版本残留扫描（旧 {oldVersion}）");
 }
 return fail;
+
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管），未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedFilesUnder(string baseDir)
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", $"ls-files -z -- {baseDir}")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(static f => !f.Contains("obj/") && !f.Contains("bin/"))
+        .Where(File.Exists)];
+}
 
 static string Git(string arguments)
 {

@@ -32,8 +32,8 @@ var staleRegex = new Regex(@"Core (71/71|89/89|92/92|94/94|96/96|104/104)|tests-
 var staleFound = false;
 foreach (var (doc, di) in new[] { ("docs", 0), ("README.md", 1) })
 {
-    var files = di == 0 && Directory.Exists("docs")
-        ? Directory.EnumerateFiles("docs", "*.md", SearchOption.AllDirectories)
+    var files = di == 0
+        ? TrackedFiles("docs").Where(static f => f.EndsWith(".md", StringComparison.Ordinal))
         : (File.Exists("README.md") ? ["README.md"] : Enumerable.Empty<string>());
     foreach (var f in files)
     {
@@ -155,12 +155,7 @@ else if (pkgVersion == toolVersion && pkgVersion == otelVersion) Pass($"D11 生�
 else Fail($"D11 版本不一致：工具 {toolVersion} · OTel {otelVersion} · 包 {pkgVersion}（同步 GeneratedCodeMetadata.cs 与 PalORMMetrics.cs）");
 
 // ── D12: 文档表格声明的调用式 API 必须存在于源码 ──
-List<string> srcFiles = [];
-if (Directory.Exists("src"))
-{
-    srcFiles = [.. Directory.EnumerateFiles("src", "*.cs", SearchOption.AllDirectories)
-        .Where(f => !f.Replace('\\', '/').Contains("obj/") && !f.Replace('\\', '/').Contains("bin/"))];
-}
+List<string> srcFiles = [.. TrackedFiles("src").Where(static f => f.EndsWith(".cs", StringComparison.Ordinal))];
 var srcContent = new Lazy<string>(() => string.Join("\n", srcFiles.Select(File.ReadAllText)));
 var declaredApis = new SortedSet<string>(StringComparer.Ordinal);
 foreach (var line in File.ReadLines("docs/API参考.md"))
@@ -746,10 +741,8 @@ var analyzerIds = new HashSet<string>(StringComparer.Ordinal);
 var generatorIds = new HashSet<string>(StringComparer.Ordinal);
 if (Directory.Exists("src/PalORM.SourceGen"))
 {
-    foreach (var file in Directory.EnumerateFiles("src/PalORM.SourceGen", "*.cs", SearchOption.AllDirectories))
+    foreach (var file in TrackedFiles("src/PalORM.SourceGen").Where(static f => f.EndsWith(".cs", StringComparison.Ordinal)))
     {
-        var rel = file.Replace('\\', '/');
-        if (rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal)) continue;
         foreach (var id in ExtractSourceDiagnosticIds(File.ReadAllText(file)))
         {
             if (Path.GetFileName(file) == "PalORMAnalyzer.cs") analyzerIds.Add(id);
@@ -799,10 +792,9 @@ else
 // docs/API参考.md 曾含 1 个 NUL 字节（file 报 data，Read/Edit 工具无法处理整文件）。
 // 判据：docs/**/*.md 与 README*.md 不含除 \t \n \r 外的 C0 控制字符与 DEL。
 var d18Bad = new List<string>();
-IEnumerable<string> d18Files = Directory.Exists("docs")
-    ? Directory.EnumerateFiles("docs", "*.md", SearchOption.AllDirectories)
-    : [];
-d18Files = d18Files.Concat(Directory.GetFiles(".", "README*.md", SearchOption.TopDirectoryOnly));
+IEnumerable<string> d18Files = TrackedFiles("docs").Where(static f => f.EndsWith(".md", StringComparison.Ordinal));
+d18Files = d18Files.Concat(TrackedFiles(".").Where(static f => f.Count(static c => c == '/') == 0
+    && f.StartsWith("README", StringComparison.Ordinal) && f.EndsWith(".md", StringComparison.Ordinal)));
 foreach (var file in d18Files)
 {
     byte[] bytes = File.ReadAllBytes(file);
@@ -1370,15 +1362,33 @@ static int CountTestMarkers()
     var total = 0;
     foreach (var dir in new[] { "test/PalORM.Core.Tests", "test/PalORM.SourceGen.Tests", "test/PalORM.Integration.Tests" })
     {
-        if (!Directory.Exists(dir)) continue;
-        foreach (var f in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
-        {
-            var rel = f.Replace('\\', '/');
-            if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
+        string prefix = dir + "/";
+        foreach (var f in TrackedFiles(dir).Where(f => f.StartsWith(prefix, StringComparison.Ordinal) && f.EndsWith(".cs", StringComparison.Ordinal)))
             total += File.ReadLines(f).Count(l => l.Contains("[Test]"));
-        }
     }
     return total;
+}
+
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管），未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedFiles(string pattern)
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", $"ls-files -z -- {pattern}")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(static f => !f.Contains("obj/") && !f.Contains("bin/"))
+        .Where(File.Exists)];
 }
 
 static string FindRepoRoot()

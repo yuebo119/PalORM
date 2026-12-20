@@ -73,4 +73,51 @@ public sealed class SqliteConnectionStateTests
             }
         }
     }
+
+    [Test]
+    public async Task ExternallyDisposedHandle_IsRebuiltOnNextCommand()
+    {
+        // F-05（2026-12-20）：外部关闭/释放底层原生句柄而 State 仍报 Open 时，驱动抛
+        // ObjectDisposedException——分类器必须判死并让下一条命令重建物理连接。
+        string dbPath = Path.Combine(Path.GetTempPath(), $"palorm_state_handle_{Guid.NewGuid():N}.db");
+        string connectionString = $"Data Source={dbPath}";
+        try
+        {
+            var options = new DbOptions { ConnectionString = connectionString };
+            await using var session = await DataSession<SqliteProvider>.CreateAsync(options);
+            await session.ExecuteAsync($"CREATE TABLE handle_probe (id INTEGER PRIMARY KEY)");
+
+            var raw = (SqliteConnection)session.GetRawConnection();
+            raw.Handle!.Dispose();
+
+            bool threwOnDeadHandle = false;
+            try
+            {
+                await session.ScalarAsync<long>($"SELECT 1");
+            }
+            catch (ObjectDisposedException)
+            {
+                threwOnDeadHandle = true;
+            }
+
+            long? value = await session.ScalarAsync<long>($"SELECT 1");
+            long? rows = await session.ScalarAsync<long>($"SELECT COUNT(*) FROM handle_probe");
+            await Assert.That(threwOnDeadHandle).IsTrue()
+                .Because("第一次命令在已释放的句柄上失败（ObjectDisposedException）");
+            await Assert.That(value).IsEqualTo(1L)
+                .Because("判死后下一条命令应重建新物理连接并成功");
+            await Assert.That(rows).IsEqualTo(0L)
+                .Because("重建后的连接仍指向同一数据库文件");
+        }
+        finally
+        {
+            using (var pooled = new SqliteConnection(connectionString))
+                SqliteConnection.ClearPool(pooled);
+            foreach (string path in new[] { dbPath, dbPath + "-wal", dbPath + "-shm" }
+                .Where(File.Exists))
+            {
+                File.Delete(path);
+            }
+        }
+    }
 }

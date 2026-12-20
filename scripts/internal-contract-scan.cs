@@ -72,9 +72,7 @@ Regex stringLiteral = new("\"(?:[^\"\\\\]|\\\\.)*\"", RegexOptions.Compiled | Re
 Regex palormType = new(@"PalORM\.([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
 Dictionary<string, int> emitted = new(StringComparer.Ordinal);
-foreach (string file in Directory.GetFiles(sourceGenDir, "*.cs", SearchOption.AllDirectories)
-    .Where(static path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-        && !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+foreach (string file in TrackedFiles("src/PalORM.SourceGen").Where(static path => path.EndsWith(".cs", StringComparison.Ordinal)))
 {
     string source = File.ReadAllText(file);
     foreach (Match literal in stringLiteral.Matches(source))
@@ -121,6 +119,28 @@ foreach ((string name, int count) in emitted.OrderBy(static pair => pair.Key, St
     Console.WriteLine($"  {name,-28} x{count,-3} {category}");
 }
 return 0;
+
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管），未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedFiles(string pattern)
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", $"ls-files -z -- {pattern}")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(static f => !f.Contains("obj/") && !f.Contains("bin/"))
+        .Where(File.Exists)];
+}
 
 static string FindRepoRoot()
 {

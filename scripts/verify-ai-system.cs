@@ -206,7 +206,8 @@ if (!FAST)
         if (code != 0) deadScripts.Add($"{name}(exit={code})");
         else if (!Regex.IsMatch(output, entry.Mark)) deadScripts.Add($"{name}(无完成标记)");
     }
-    var allScripts = Directory.Exists("scripts") ? Directory.GetFiles("scripts", "*.cs").Length : 0;
+    var allScripts = RunCapture("git", "ls-files -- scripts/*.cs")
+        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length;
     var unregistered = allScripts - v14FinishMark.Count;
     var unregisteredNote = unregistered > 0
         ? $"；另有 {unregistered} 个脚本未注册（需入参/耗时/有副作用，见 scripts/README 人工工具）"
@@ -1051,8 +1052,8 @@ void CheckV6()
 
 void CheckV10()
 {
-    var snapCount = Directory.Exists("test/PalORM.SourceGen.Tests/Snapshots")
-        ? Directory.GetFiles("test/PalORM.SourceGen.Tests/Snapshots", "*.snap").Length : 0;
+    var snapCount = RunCapture("git", "ls-files -- test/PalORM.SourceGen.Tests/Snapshots/*.snap")
+        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length;
     if (File.Exists("test/PalORM.SourceGen.Tests/SnapshotTests.cs")
         && File.Exists("test/PalORM.SourceGen.Tests/DialectSymmetryTests.cs") && snapCount >= 10)
         Pass(10, $"机械防线齐全（快照基线 {snapCount} 份 + 对称性测试 + 断言强度门禁）");

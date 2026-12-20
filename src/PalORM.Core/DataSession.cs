@@ -799,6 +799,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         // 旧实现已写入 _options/_commandTimeoutSeconds，留下"新超时+旧执行器"的部分提交。
         // L1（2026-12-03）：复用静态缓存委托 ProviderDelegates.IsTransient，避免每次配置变更分配新委托
         var executor = new ResilienceExecutor(options, ProviderDelegates.IsTransient);
+        // T04：会话内 WithTimeout/WithRetry 只改超时/重试，不改连接串与调优旋钮——
+        // 把旧配置实例的改写计划档案延续给新实例（同一配置快照），避免退回静态缓存。
+        DbOptionsRewritePlanCache.Propagate(_options, options);
         Volatile.Write(ref _options, options);
         _commandTimeoutSeconds = options.CommandTimeoutSeconds;
         Volatile.Write(ref _resilience, executor);
@@ -811,6 +814,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     ///（驻留 + 瞬态复位 + 入队），不关闭连接、不释放复用槽（PL-2/A9/P1-1 槽跨租用存活
     /// 是池化的核心收益）。由 <see cref="DataSessionPool{TProvider}"/> 在创建后立即注入。</summary>
     internal DataSessionPool<TProvider>? _pool;
+    /// <summary>T04 测试观测点：会话当前使用的配置快照（含池档案绑定）。</summary>
+    internal DbOptions OptionsSnapshotForTests => _options;
     /// <summary>Q4（2026-12-15）：租期代际——池化会话每次租出递增（PrepareForRentAsync），
     /// 流水线入队据 builder 捕获的代际拒绝跨租期构建器。</summary>
     private long _rentEpoch;

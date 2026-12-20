@@ -49,6 +49,7 @@ try
     FixtureGateRegistrySelfChecks(repoRoot, tmp);
     FixtureScriptLanguagePolicy(repoRoot);
     FixtureScriptStderrDrain(repoRoot);
+    FixtureTechDebtTrackedInputs(repoRoot);
 
     if (fail == 0)
     {
@@ -545,9 +546,12 @@ void FixtureScriptLanguagePolicy(string root)
     HashSet<string> whitelist = [".githooks/pre-commit"];
     HashSet<string> extensions = [".sh", ".mjs", ".py", ".rb", ".pl"];
     List<string> violations = [];
-    foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+    // F-03（2026-12-20）：政策约束的是入库脚本——输入集合取 git ls-files（已纳管），
+    // 未跟踪的 vendored 源码/本地探针不参与（此前物理枚举被 bench/BenchmarkDotNet 污染）。
+    string[] tracked = GitIn(root, "ls-files -z").Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    foreach (var relRaw in tracked)
     {
-        var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+        var rel = relRaw.Replace('\\', '/');
         if (rel.StartsWith("obj/", StringComparison.Ordinal) || rel.StartsWith("bin/", StringComparison.Ordinal)
             || rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal)
             || rel.StartsWith(".git/", StringComparison.Ordinal) || rel.StartsWith("node_modules/", StringComparison.Ordinal)
@@ -564,7 +568,7 @@ void FixtureScriptLanguagePolicy(string root)
         {
             continue; // 依赖树/本地工具(.ai 不入仓库)/历史文档/scratch 不在政策范围
         }
-        if (extensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase) && !whitelist.Contains(rel, StringComparer.OrdinalIgnoreCase))
+        if (extensions.Contains(Path.GetExtension(rel), StringComparer.OrdinalIgnoreCase) && !whitelist.Contains(rel, StringComparer.OrdinalIgnoreCase))
         {
             violations.Add(rel);
         }
@@ -588,6 +592,68 @@ static string[] SafeReadLines(string file)
     catch (IOException)
     {
         return [];
+    }
+}
+
+// ─── tech-debt-scan 输入边界（F-03，2026-12-20）───
+// 验收：未跟踪 vendored 文件的 TODO 不影响 --ci；已跟踪源码的 TODO 使 --ci 变红；
+// 文件删除后与 git ls-files 一致；--working-tree 人工模式仍包含物理未跟踪文件。
+void FixtureTechDebtTrackedInputs(string repoRoot)
+{
+    Console.WriteLine("─── tech-debt-scan tracked input boundary ───");
+    string untrackedDir = Path.Combine(repoRoot, "bench", "BenchmarkDotNet", "src", "fixture");
+    Directory.CreateDirectory(untrackedDir);
+    string untrackedProbe = Path.Combine(untrackedDir, "TrackedInputProbe.cs");
+    string trackedDir = Path.Combine(repoRoot, "bench", "PalORM.PerfHub");
+    string trackedProbe = Path.Combine(trackedDir, "TrackedInputProbe.cs");
+    bool addedToIndex = false;
+    try
+    {
+        File.WriteAllText(untrackedProbe, "// TODO: untracked pollution probe\n", new UTF8Encoding(false));
+        bool ciOk = RunDotnetFileCapture("scripts/tech-debt-scan.cs", ["--ci"], out string ciLog);
+        if (!ciOk
+            || !ciLog.Contains("PASS  2. TODO/HACK/FIXME 注释 (0 处)", StringComparison.Ordinal)
+            || !ciLog.Contains("输入集合: tracked", StringComparison.Ordinal))
+        {
+            Bail($"FAIL tech-debt --ci 被未跟踪文件污染（exitOk={ciOk}）");
+            return;
+        }
+
+        bool workingTreeOk = RunDotnetFileCapture("scripts/tech-debt-scan.cs", ["--working-tree"], out string workingTreeLog);
+        if (workingTreeOk || !workingTreeLog.Contains("FAIL  2. TODO/HACK/FIXME", StringComparison.Ordinal))
+        {
+            Bail("FAIL tech-debt --working-tree 应包含未跟踪文件的 TODO（人工模式）");
+            return;
+        }
+
+        // 用 git add -N 模拟已跟踪文件（不触碰已有文件）
+        File.WriteAllText(trackedProbe, "// TODO: tracked pollution probe\n", new UTF8Encoding(false));
+        _ = GitIn(repoRoot, "add -N -- bench/PalORM.PerfHub/TrackedInputProbe.cs");
+        addedToIndex = true;
+        bool trackedCiOk = RunDotnetFileCapture("scripts/tech-debt-scan.cs", ["--ci"], out string trackedCiLog);
+        if (trackedCiOk || !trackedCiLog.Contains("FAIL  2. TODO/HACK/FIXME", StringComparison.Ordinal))
+        {
+            Bail("FAIL tech-debt --ci 未检出已跟踪文件的 TODO");
+            return;
+        }
+
+        // 工作树删除已跟踪文件（未暂存）：输入集合过滤不存在文件，与 git ls-files 一致
+        File.Delete(trackedProbe);
+        bool deletedOk = RunDotnetFileCapture("scripts/tech-debt-scan.cs", ["--ci"], out string deletedLog);
+        if (!deletedOk || !deletedLog.Contains("PASS  2. TODO/HACK/FIXME 注释 (0 处)", StringComparison.Ordinal))
+        {
+            Bail("FAIL tech-debt --ci 在已跟踪文件删除后应与工作树一致");
+            return;
+        }
+
+        Console.WriteLine("PASS tech-debt-scan tracked input boundary");
+    }
+    finally
+    {
+        if (addedToIndex)
+            _ = GitIn(repoRoot, "reset -q -- bench/PalORM.PerfHub/TrackedInputProbe.cs");
+        if (File.Exists(trackedProbe)) File.Delete(trackedProbe);
+        if (File.Exists(untrackedProbe)) File.Delete(untrackedProbe);
     }
 }
 
@@ -636,6 +702,8 @@ static string GitIn(string workingDir, string arguments)
         RedirectStandardOutput = true,
         RedirectStandardError = true,
         UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
     };
     using var p = System.Diagnostics.Process.Start(psi)!;
     var outTask = p.StandardOutput.ReadToEndAsync();

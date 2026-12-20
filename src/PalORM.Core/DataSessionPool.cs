@@ -48,8 +48,22 @@ public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>,
         ArgumentNullException.ThrowIfNull(options);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxIdleSize);
         options.Validate();
-        return new DataSessionPool<TProvider>(options, maxIdleSize);
+        // T04（2026-12-20 全量审计）：池专属配置档案——以 options 的不可变副本绑定独立的
+        // 改写计划缓存（ConnectionRewritePlanCache），配置、计划与租期生命周期绑定；原 options
+        // 不被登记（两个池即使由同一 options 创建也互不共享档案）；with 产生的新实例不在弱表中，
+        // 天然不复用旧档案。
+        DbOptions poolOptions = options with { };
+        poolOptions.Validate();
+        DbOptionsRewritePlanCache.Attach(poolOptions, new ConnectionRewritePlanCache());
+        return new DataSessionPool<TProvider>(poolOptions, maxIdleSize);
     }
+
+    /// <summary>T04 测试观测点：池持有的配置档案副本（含绑定的改写计划缓存）。</summary>
+    internal DbOptions PoolOptionsForTests => _options;
+
+    /// <summary>T04 测试观测点：池档案绑定的改写计划缓存；未绑定时为 null。</summary>
+    internal ConnectionRewritePlanCache? RewritePlanCacheForTests
+        => DbOptionsRewritePlanCache.TryGet(_options);
 
     /// <summary>空闲会话数——诊断观测点（瞬时值）。</summary>
     public int IdleCount

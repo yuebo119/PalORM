@@ -55,7 +55,10 @@ else Console.WriteLine("PASS  T4  测试命名规范检查通过（块级扫描�
 Console.WriteLine();
 Console.WriteLine("─── T8: 基准配置注释 ───");
 var benchDir = "bench/PalORM.Benchmarks";
-var benchFiles = Directory.Exists(benchDir) ? Directory.GetFiles(benchDir, "*.cs") : [];
+var benchFiles = TrackedFiles(benchDir)
+    .Where(static f => f.EndsWith(".cs", StringComparison.Ordinal) && f.Count(static c => c == '/') == 2)
+    .OrderBy(static f => f, StringComparer.Ordinal)
+    .ToArray();
 if (benchFiles.Length > 0)
 {
     var jobsWithoutComment = new List<string>();
@@ -163,9 +166,9 @@ Console.WriteLine();
 Console.WriteLine("─── T-DEF-1: scripts/ 语言政策残留 ───");
 // 主仓 scripts/ 已全量 C# 化（file-based app）；.sh/.py 残留即语言政策漂移。
 // 合法豁免：无（.githooks/pre-commit 在 scripts/ 目录之外，由编码规范 §19 白名单管辖）。
-var strayScripts = Directory.Exists("scripts")
-    ? Directory.GetFiles("scripts").Where(f => f.EndsWith(".sh") || f.EndsWith(".py")).ToList()
-    : [];
+var strayScripts = TrackedFiles("scripts")
+    .Where(static f => f.EndsWith(".sh", StringComparison.Ordinal) || f.EndsWith(".py", StringComparison.Ordinal))
+    .ToList();
 if (strayScripts.Count == 0) Console.WriteLine("PASS  T-DEF-1  scripts/ 无 .sh/.py 残留（全量 C# 形态维持）");
 else
 {
@@ -181,10 +184,10 @@ Console.WriteLine();
 Console.WriteLine("─── T-DEF-4: CI job timeout-minutes ───");
 var totalJobs = 0; var timeouts = 0;
 var workflowDir = ".github/workflows";
-var workflowFiles = Directory.Exists(workflowDir)
-    ? Directory.GetFiles(workflowDir, "*.yml").Concat(Directory.GetFiles(workflowDir, "*.yaml"))
-        .OrderBy(f => f, StringComparer.Ordinal).ToList()
-    : new List<string>();
+var workflowFiles = TrackedFiles(workflowDir)
+    .Where(static f => f.EndsWith(".yml", StringComparison.Ordinal) || f.EndsWith(".yaml", StringComparison.Ordinal))
+    .OrderBy(static f => f, StringComparer.Ordinal)
+    .ToList();
 foreach (var wf in workflowFiles)
 {
     var lines = File.ReadAllLines(wf);
@@ -243,9 +246,9 @@ if (File.Exists("bench/baselines/test-counts.json"))
 }
 foreach (var dir in new[] { "test/PalORM.Core.Tests", "test/PalORM.SourceGen.Tests", "test/PalORM.Integration.Tests" })
 {
-    if (!Directory.Exists(dir)) continue;
-    declActual += Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories)
-        .Where(f => !f.Replace('\\', '/').Contains("/obj/", StringComparison.Ordinal) && !f.Replace('\\', '/').Contains("/bin/", StringComparison.Ordinal))
+    string prefix = dir + "/";
+    declActual += TrackedFiles(dir)
+        .Where(f => f.StartsWith(prefix, StringComparison.Ordinal) && f.EndsWith(".cs", StringComparison.Ordinal))
         .Sum(f => File.ReadLines(f).Count(l => l.Contains("[Test]", StringComparison.Ordinal)));
 }
 if (declFloor > 0 && declActual >= declFloor)
@@ -269,12 +272,10 @@ Console.WriteLine();
 Console.WriteLine("─── 版本三方一致（包版本号，工程纪律）───");
 var centralVer = FirstVersion("Directory.Build.props");
 var t12Bad = new List<string>();
-foreach (var csproj in Directory.Exists("src")
-    ? Directory.GetFiles("src", "*.csproj", SearchOption.AllDirectories)
-    : Array.Empty<string>())
+foreach (var csproj in TrackedFiles("src").Where(static f => f.EndsWith(".csproj", StringComparison.Ordinal)))
 {
     var v = FirstVersion(csproj);
-    if (v.Length > 0 && v != centralVer) t12Bad.Add($"{csproj.Replace('\\', '/')}={v}");
+    if (v.Length > 0 && v != centralVer) t12Bad.Add($"{csproj}={v}");
 }
 foreach (var (doc, pattern) in new[]
 {
@@ -308,13 +309,31 @@ return 0;
 
 static IEnumerable<string> EnumerateTestCs()
 {
-    if (!Directory.Exists("test")) yield break;
-    foreach (var f in Directory.EnumerateFiles("test", "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+    return TrackedFiles("test")
+        .Where(static f => f.EndsWith(".cs", StringComparison.Ordinal))
+        .OrderBy(static f => f, StringComparer.Ordinal);
+}
+
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管），未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedFiles(string pattern)
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", $"ls-files -z -- {pattern}")
     {
-        var rel = f.Replace('\\', '/');
-        if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
-        yield return rel;
-    }
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(static f => !f.Contains("obj/") && !f.Contains("bin/"))
+        .Where(File.Exists)];
 }
 
 static int LineOf(string text, int index)
