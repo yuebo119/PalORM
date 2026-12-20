@@ -3,6 +3,22 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [Unreleased]
+
+### 修复
+
+- **连接配置改写缓存跨配置串值**：MySQL/PostgreSQL 的连接串改写缓存键改为 `ConnectionRewriteKey` 强类型完整快照（连接串指纹 + Provider + 策略版本 + 池/预编译默认旋钮 + `ConnectionStringTuning` 全部字段与 null 状态），同连接串先后使用不同调优配置时各自生效；新增键完整性测试（`ConnectionStringTuning` 新增字段漏同步即红）。
+- **改写缓存不再长期持有明文凭据**：缓存值改为结构化改写计划——无敏感键时缓存完整改写串，含敏感键时只保存非敏感键值对与敏感键名，创建连接时从调用方本次传入的原始连接串提取凭据；日志去重键复用完整键，日志只输出字段名与非敏感值。
+- **SQLite `PRAGMA optimize` 失败不再永久抑制重试**：状态机改为成功/可重试失败（BUSY/LOCKED 指数退避）/永久跳过（READONLY）/执行中互斥四态，并暴露执行与失败计数。
+- **SQLite 连接判死不再只依赖英文消息**：以 `SqliteException` 连接级错误码（10/11/14/21/26）与 `ObjectDisposedException` 为主判据，`InvalidOperationException` 消息文本仅作兼容回退并计数。
+- **技术债扫描与源码门禁输入边界**：`scripts/tech-debt-scan.cs` 及源码门禁默认只读取 `git ls-files` 已纳管集合（`--ci`/`--tracked` 默认、`--working-tree` 人工模式），未跟踪 vendored 源码/临时探针不再改变门禁结果。
+- **会话池配置档案生命周期**：`DataSessionPool` 持有池专属配置副本与独立改写计划缓存（弱表绑定 `DbOptions`），`with` 产生的新配置不复用旧档案，会话内 `WithTimeout`/`WithRetry` 延续同连接配置档案。
+
+### 内部
+
+- 新增 `ShapeFields` 完整性防线（12 字段清单 + 同桶逐字段变异）；V17d 新增 `tech-debt#2`/`tech-debt#2-untracked` 探针；实施报告与基线见 `docs/PalORM-全新全量审计与极致性能优化方案-实施报告-2026-12-21.md`、`docs/perf/基线报告-2026-12-21.md`。
+
+
 ## [7.9.0] - 2026-12-19
 
 原生 SQL 按列名映射与构造器物化、参数增强与存储过程输出绑定。

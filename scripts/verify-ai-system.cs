@@ -836,7 +836,7 @@ void V17dPublicBattery()
     var v17dProbes = LoadGateRegistrySection(v17dRegistryPath, "v17dProbes");
     var v17dScripts = v17dProbes.Select(n => n?.GetValue<string>() ?? "")
         .Where(x => x.Length > 0 && File.Exists($"scripts/{x}.cs")).ToList();
-    const int V17dCheckItemProbes = 14;   // D4/D12/D13 + tech-debt#6/#7/#9/#15 + T4/T6/T8/T9/T11 + T-DEF-1/T-DEF-4
+    const int V17dCheckItemProbes = 16;   // D4/D12/D13 + tech-debt#2/#2-untracked/#6/#7/#9/#15 + T4/T6/T8/T9/T11 + T-DEF-1/T-DEF-4
     string RunDc() => RunCapture("dotnet", "run --file scripts/doc-consistency-check.cs");
     string RunTg() => RunCapture("dotnet", "run --file scripts/test-gate.cs");
     string RunTd() => RunCapture("dotnet", "run --file scripts/tech-debt-scan.cs");
@@ -857,6 +857,27 @@ void V17dPublicBattery()
         MutateFile("scripts/README.md", t => t.Replace("stub-check.cs", "stub-chek.cs", StringComparison.Ordinal), touch: touched);
         if (!RunTd().Contains("FAIL  15.")) silent.Add("tech-debt#15");
         Git("checkout -- scripts/README.md");
+
+        // tech-debt #2（F-03，2026-12-20）：已纳管文件的 TODO 必须 FAIL；未跟踪文件（vendored/探针）
+        // 的 TODO 不影响默认/--ci 扫描（tracked 输入集合），--working-tree 人工模式仍能检出。
+        MutateFile("src/PalORM.Core/Annotations.cs",
+            t => t + "\n// TODO: zz v17d tracked input probe\n", touch: touched);
+        if (!RunTd().Contains("FAIL  2.")) silent.Add("tech-debt#2");
+        Git("checkout -- src/PalORM.Core/Annotations.cs");
+        string untrackedProbeDir = Path.Combine("bench", "BenchmarkDotNet", "src", "v17d");
+        Directory.CreateDirectory(untrackedProbeDir);
+        string untrackedProbe = Path.Combine(untrackedProbeDir, "ZZV17dUntrackedProbe.cs");
+        try
+        {
+            File.WriteAllText(untrackedProbe, "// TODO: zz v17d untracked input probe\n", new UTF8Encoding(false));
+            if (RunTd().Contains("FAIL  2.")) silent.Add("tech-debt#2-untracked");
+            if (!RunCapture("dotnet", "run --file scripts/tech-debt-scan.cs -- --working-tree").Contains("FAIL  2."))
+                silent.Add("tech-debt#2-working-tree");
+        }
+        finally
+        {
+            File.Delete(untrackedProbe);
+        }
 
         // T4：多行体例的测试方法名不含下划线
         var t4 = "test/PalORM.Core.Tests/ZZV17dT4Probe.cs";
