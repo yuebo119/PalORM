@@ -26,6 +26,17 @@ public sealed class SqliteProviderInitializationTests
             SqliteProvider.InvalidateConnectionInitialization(connection);
             SqliteProvider.InitializeConnection(connection);
             await Assert.That(connection.State).IsEqualTo(System.Data.ConnectionState.Open);
+            await Assert.That(SqliteProvider.Name).IsEqualTo("SQLite");
+            await Assert.That(SqliteProvider.SupportsSynchronousRowRead).IsTrue();
+            string quote = new string((char)34, 1);
+            await Assert.That(SqliteProvider.QuoteQualifiedIdentifier(null, "tbl")).IsEqualTo(quote + "tbl" + quote);
+            await Assert.That(SqliteProvider.QuoteQualifiedIdentifier("main", "tbl"))
+                .IsEqualTo(quote + "main" + quote + "." + quote + "tbl" + quote);
+            await Assert.That(SqliteProvider.IsConnectionFailure(new ObjectDisposedException("probe"))).IsTrue();
+            await Assert.That(SqliteProvider.IsConnectionFailure(
+                new InvalidOperationException("Execute requires the connection to be open"))).IsFalse();
+            await Assert.That(SqliteProvider.IsConnectionFailure(
+                new InvalidOperationException("ExecuteReader requires an open connection when the connection is open"))).IsTrue();
         }
         finally
         {
