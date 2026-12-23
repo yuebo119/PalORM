@@ -74,7 +74,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
         _sql = sql;
         _mutatesConnectionState = RawSqlClassifier.MayMutateConnectionState(sql);
         _parameterNames = (string[])parameterNames.Clone();
-        _rowFactory = session.GetQueryRowFactory<T>();
+        _rowFactory = DataSession<TProvider>.GetRowFactory<T>();
     }
 
     /// <summary>计划执行的 SQL 文本（逐字）。</summary>
@@ -398,7 +398,8 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
             command, CommandKind.Select,
             new CompiledMaterializeState(
                 _rowFactory, _session.CompiledCapacity<T>(), _session.CompiledSyncRowRead,
-                _session.CompiledValidateColumnOrder && !_session.CompiledMapQueryColumnsByName),
+                _session.CompiledValidateColumnOrder && !_session.CompiledMapQueryColumnsByName,
+                _session.CompiledMapQueryColumnsByName),
             ct).ConfigureAwait(false);
         _session.CompiledRecordCount<T>(list.Count);
         return list;
@@ -406,7 +407,7 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
 
     /// <summary>Q01b：编译计划的列表物化状态（行工厂 + 预分配容量 + 同步逐行开关 + R1 列序校验）。</summary>
     private readonly record struct CompiledMaterializeState(
-        Func<DbDataReader, T> Factory, int Capacity, bool SyncRead, bool ValidateColumnOrder);
+        Func<DbDataReader, T> Factory, int Capacity, bool SyncRead, bool ValidateColumnOrder, bool MapQueryColumnsByName);
 
     /// <summary>Q01b：编译计划的列表物化策略——读取全部行；收尾由执行内核承担。
     /// R1（2026-12-15）：与直查族共用首行列序校验（用户提供的 SQL 不能以"成功生成行工厂"证明列序）。</summary>
@@ -415,12 +416,16 @@ public sealed class CompiledQuery<T, TProvider> : IDisposable, ISessionCompiledQ
     {
         public static ValueTask<List<T>> MaterializeAsync(
             DbDataReader reader, CompiledMaterializeState state, CancellationToken ct)
-            => ResultListReader.ReadAllAsync(
-                reader, state.Factory, state.Capacity, ct,
+        {
+            Func<DbDataReader, T> factory = DataSession<TProvider>.PrepareRowFactory(
+                state.Factory, state.MapQueryColumnsByName);
+            return ResultListReader.ReadAllAsync(
+                reader, factory, state.Capacity, ct,
                 state.ValidateColumnOrder
                     ? static r => ColumnOrderValidator.Validate<T>(r, true)
                     : null,
                 syncRead: state.SyncRead);
+        }
 
         public static int RowCount(List<T> result) => result.Count;
     }

@@ -291,7 +291,11 @@ internal sealed class SessionOperationState
             return default;
 
         // C6 / OPT-2：单条 CAS 原子判定空闲并独占占位（零锁、零 Store-Load 重排窗口）。
-        if (owner is null && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
+        // 空闲态仍须确认当前异步流未携带已结束事务的上下文；该检查放在 CAS 之前，
+        // 避免旧流绕过锁内 ThrowIfEnterBlocked 的归属守卫。
+        if (owner is null
+            && _currentTransactionOwner.Value is null
+            && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
             return CompleteFastEnter();
 
         lock (_sync)
@@ -473,7 +477,9 @@ internal sealed class SessionOperationState
             return default;
 
         // 作用域外、无事务流、空闲时与 Enter() 等价，单 CAS 零锁进入
-        if (owner is null && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
+        if (owner is null
+            && _currentTransactionOwner.Value is null
+            && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
             return CompleteFastEnter();
 
         lock (_sync)
@@ -487,11 +493,11 @@ internal sealed class SessionOperationState
         while (true)
         {
             int current = Volatile.Read(ref _packedState);
+            ThrowIfEnterBlocked(current, ownedOperation: false);
             if (GetParallelScopes(current) == 0)
                 return EnterLocked(owner);
             if (owner is not null && _readLeaseDepth.Value > 0)
                 return default;
-            ObjectDisposedException.ThrowIf(GetLifecycle(current) != LifecycleActive, this);
             if ((current & (ActiveBit | HasTxFlowBit)) != 0 || _transactionOwner is not null)
             {
                 throw new InvalidOperationException(
@@ -505,7 +511,10 @@ internal sealed class SessionOperationState
             if (Interlocked.CompareExchange(ref _packedState, current + ReadLeaseUnit, current) != current)
                 continue;
             _readLeaseDepth.Value = 1;
-            return new SessionOperationLease(this, owner, readOnly: true);
+            // 首次并行读返回非空 owner：外层执行体把该 owner 传给内层重入，
+            // 内层即可凭异步流深度复用同一逻辑租约，不重复占用 MaxParallelReads 名额。
+            object leaseOwner = owner ?? this;
+            return new SessionOperationLease(this, leaseOwner, readOnly: true);
         }
     }
 
@@ -736,6 +745,11 @@ internal sealed class SessionOperationState
                         ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value)
                             ? "DataSession does not support nested transactions."
                             : "The active transaction belongs to another asynchronous flow.");
+                }
+                if (_currentTransactionOwner.Value is not null)
+                {
+                    throw new InvalidOperationException(
+                        "The transaction associated with the current asynchronous flow has already completed.");
                 }
                 if (Interlocked.CompareExchange(ref _packedState, current | HasTxFlowBit, current) != current)
                     continue;

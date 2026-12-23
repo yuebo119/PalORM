@@ -106,4 +106,113 @@ public sealed class MigrationManifestTests
 
         await Assert.That(result.GeneratedSources.ContainsKey(ManifestHint)).IsFalse();
     }
+    [Test]
+    public async Task MissingMigrationFile_ReportsError_AndEmitsNoPartialManifest_ThenRecovers()
+    {
+        const string source = """
+            using PalORM;
+            public static partial class Migrations
+            {
+                [SqlFile("Migrations/0001_first.sql")]
+                public static partial string Up0001();
+                [SqlFile("Migrations/0002_second.sql")]
+                public static partial string Up0002();
+                [SqlFile("Migrations/0003_third.sql")]
+                public static partial string Up0003();
+            }
+            """;
+        var options = new Dictionary<string, string> { ["build_property.ProjectDir"] = ProjectDir };
+        string first = Path.Combine(ProjectDir, "Migrations", "0001_first.sql");
+        string second = Path.Combine(ProjectDir, "Migrations", "0002_second.sql");
+        string third = Path.Combine(ProjectDir, "Migrations", "0003_third.sql");
+
+        GeneratorTestHost.GeneratorResult broken = GeneratorTestHost.RunGenerator(
+            source, "MigMissingConsumer", options,
+            new AdditionalText[]
+            {
+                new TestAdditionalText(first, "CREATE TABLE a(id INTEGER PRIMARY KEY);"),
+                new TestAdditionalText(third, "CREATE TABLE c(id INTEGER PRIMARY KEY);"),
+            });
+
+        var diagnostic = broken.Diagnostics.Single(d => d.Id == "PALORM061");
+        await Assert.That(diagnostic.Severity).IsEqualTo(DiagnosticSeverity.Error);
+        await Assert.That(diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+            .Contains("0002_second.sql");
+        await Assert.That(broken.GeneratedSources.ContainsKey(ManifestHint)).IsFalse()
+            .Because("任一迁移声明解析失败时不得发布残缺清单");
+
+        GeneratorTestHost.GeneratorResult restored = GeneratorTestHost.RunGenerator(
+            source, "MigMissingConsumer", options,
+            new AdditionalText[]
+            {
+                new TestAdditionalText(first, "CREATE TABLE a(id INTEGER PRIMARY KEY);"),
+                new TestAdditionalText(second, "CREATE TABLE b(id INTEGER PRIMARY KEY);"),
+                new TestAdditionalText(third, "CREATE TABLE c(id INTEGER PRIMARY KEY);"),
+            });
+
+        await Assert.That(restored.Diagnostics.Any(d => d.Id == "PALORM061")).IsFalse();
+        string manifest = restored.GeneratedSources[ManifestHint];
+        await Assert.That(manifest).Contains("\"0001_first\"");
+        await Assert.That(manifest).Contains("\"0002_second\"");
+        await Assert.That(manifest).Contains("\"0003_third\"");
+    }
+
+    [Test]
+    public async Task ProviderAliases_NormalizeBothAttributeAndSectionNames()
+    {
+        const string source = """
+            using PalORM;
+            public static partial class Migrations
+            {
+                [SqlFile("Migrations/0004_alias.sql", Provider = "postgresql")]
+                public static partial string Up0004();
+            }
+            """;
+        const string fileContent = """
+            -- @pg
+            CREATE TABLE pg_only(id INT);
+            -- @sq
+            CREATE TABLE sq_only(id INT);
+            """;
+        var options = new Dictionary<string, string> { ["build_property.ProjectDir"] = ProjectDir };
+        var texts = new AdditionalText[]
+        {
+            new TestAdditionalText(Path.Combine(ProjectDir, "Migrations", "0004_alias.sql"), fileContent),
+        };
+
+        GeneratorTestHost.GeneratorResult result = GeneratorTestHost.RunGenerator(
+            source, "MigAliasConsumer", options, texts);
+
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM061")).IsFalse();
+        string manifest = result.GeneratedSources[ManifestHint];
+        await Assert.That(manifest).Contains("CREATE TABLE pg_only(id INT);");
+        await Assert.That(manifest).DoesNotContain("sq_only");
+        await Assert.That(manifest).Contains("\"pg\"");
+    }
+
+    [Test]
+    public async Task InvalidMigrationSql_ReportsSingleError_AndEmitsNoManifest()
+    {
+        const string source = """
+            using PalORM;
+            public static partial class Migrations
+            {
+                [SqlFile("Migrations/0005_bad.sql")]
+                public static partial string Up0005();
+            }
+            """;
+        var options = new Dictionary<string, string> { ["build_property.ProjectDir"] = ProjectDir };
+        var texts = new AdditionalText[]
+        {
+            new TestAdditionalText(Path.Combine(ProjectDir, "Migrations", "0005_bad.sql"), "SELECT 'open"),
+        };
+
+        GeneratorTestHost.GeneratorResult result = GeneratorTestHost.RunGenerator(
+            source, "MigBadSqlConsumer", options, texts);
+
+        var diagnostic = result.Diagnostics.Single(d => d.Id == "PALORM061");
+        await Assert.That(diagnostic.Severity).IsEqualTo(DiagnosticSeverity.Error);
+        await Assert.That(result.GeneratedSources.ContainsKey(ManifestHint)).IsFalse();
+    }
+
 }

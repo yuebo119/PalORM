@@ -47,48 +47,121 @@ internal static class ColumnOrderValidator
     internal static int[] ResolveColumnIndexes<T>(DbDataReader reader, IReadOnlyList<string> expected)
     {
         int fieldCount = reader.FieldCount;
+        int expectedCount = expected.Count;
+        var indexes = new int[expectedCount];
+
+        // 同序等宽结果集是最常见的按名查询：逐列比较一次即可确认无错位，
+        // 且列数相等时多余列不可能在尾部引入重名，无需再扫全表。
+        if (fieldCount == expectedCount && TryFillIdentity(reader, expected, indexes))
+            return indexes;
+
+        // 宽表或列数较多时使用实体代际缓存的名字索引：每个实际列只取一次名、一次查找，
+        // 预期 O(E+F)；小结果集保留紧凑线性比较，避免为两列表引入字典查找。
+        if (expectedCount > 8 || fieldCount > 32)
+        {
+            Dictionary<string, int>? nameIndex = ExpectedColumns<T>.GetNameIndex(expected);
+            if (nameIndex is not null)
+                return ResolveByIndexMap<T>(reader, expected, indexes, nameIndex);
+        }
+        return ResolveByLinearScan<T>(reader, expected, indexes);
+    }
+
+    private static bool TryFillIdentity(
+        DbDataReader reader, IReadOnlyList<string> expected, int[] indexes)
+    {
+        for (int i = 0; i < expected.Count; i++)
+        {
+            if (!string.Equals(reader.GetName(i), expected[i], StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        for (int i = 0; i < indexes.Length; i++)
+            indexes[i] = i;
+        return true;
+    }
+
+    private static int[] ResolveByLinearScan<T>(
+        DbDataReader reader, IReadOnlyList<string> expected, int[] indexes)
+    {
+        int fieldCount = reader.FieldCount;
+        for (int i = 0; i < expected.Count; i++)
+        {
+            string wanted = expected[i];
+            int found = -1;
+            for (int j = 0; j < fieldCount; j++)
+            {
+                if (!string.Equals(reader.GetName(j), wanted, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (found < 0)
+                {
+                    found = j;
+                    continue;
+                }
+                return ResolveWithDiagnostics<T>(reader, expected);
+            }
+            if (found < 0)
+                return ResolveWithDiagnostics<T>(reader, expected);
+            indexes[i] = found;
+        }
+        return indexes;
+    }
+
+    private static int[] ResolveByIndexMap<T>(
+        DbDataReader reader, IReadOnlyList<string> expected, int[] indexes, Dictionary<string, int> nameIndex)
+    {
+        Array.Fill(indexes, -1);
+        int fieldCount = reader.FieldCount;
+        for (int j = 0; j < fieldCount; j++)
+        {
+            if (!nameIndex.TryGetValue(reader.GetName(j), out int expectedIndex))
+                continue;
+            indexes[expectedIndex] = indexes[expectedIndex] == -1 ? j : -2;
+        }
+        for (int i = 0; i < indexes.Length; i++)
+        {
+            if (indexes[i] < 0)
+                return ResolveWithDiagnostics<T>(reader, expected);
+        }
+        return indexes;
+    }
+
+    /// <summary>失败路径：仅在已确认缺失或重名时收集完整诊断文本，成功路径不创建错误对象。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
+        Justification = "失败诊断路径在同一遍内收集缺失与重名位置；拆分不改变热路径，且诊断需完整扫描。")]
+    private static int[] ResolveWithDiagnostics<T>(DbDataReader reader, IReadOnlyList<string> expected)
+    {
+        int fieldCount = reader.FieldCount;
         string[] actual = new string[fieldCount];
         for (int j = 0; j < fieldCount; j++)
             actual[j] = reader.GetName(j);
-        var indexes = new int[expected.Count];
         List<string> missing = [];
         List<string> ambiguous = [];
         for (int i = 0; i < expected.Count; i++)
         {
-            indexes[i] = ResolveOneColumn(actual, expected[i], missing, ambiguous);
-        }
-        ThrowIfUnresolved<T>(missing, ambiguous);
-        return indexes;
-    }
-
-    private static int ResolveOneColumn(
-        string[] actual, string wanted, List<string> missing, List<string> ambiguous)
-    {
-        int found = -1;
-        var positions = new System.Text.StringBuilder();
-        for (int j = 0; j < actual.Length; j++)
-        {
-            if (!string.Equals(actual[j], wanted, StringComparison.OrdinalIgnoreCase))
-                continue;
+            string wanted = expected[i];
+            int found = -1;
+            var positions = new System.Text.StringBuilder();
+            for (int j = 0; j < actual.Length; j++)
+            {
+                if (!string.Equals(actual[j], wanted, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (found < 0)
+                {
+                    found = j;
+                    continue;
+                }
+                if (positions.Length > 0) positions.Append(", ");
+                positions.Append(j.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
             if (found < 0)
             {
-                found = j;
+                missing.Add(wanted);
                 continue;
             }
-            if (positions.Length > 0) positions.Append(", ");
-            positions.Append(j.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (positions.Length > 0)
+                ambiguous.Add($"'{wanted}' at result column positions {positions}");
         }
-        if (found < 0)
-        {
-            missing.Add(wanted);
-            return -1;
-        }
-        if (positions.Length > 0)
-        {
-            ambiguous.Add($"'{wanted}' at result column positions {positions}");
-            return -1;
-        }
-        return found;
+        ThrowIfUnresolved<T>(missing, ambiguous);
+        return [];
     }
 
     private static void ThrowIfUnresolved<T>(List<string> missing, List<string> ambiguous)
@@ -125,6 +198,32 @@ internal static class ColumnOrderValidator
         private static volatile ColumnsEntry? _current;
 
         private sealed record ColumnsEntry(IReadOnlyList<string>? Columns, int Generation);
+
+        private sealed record NameIndexEntry(IReadOnlyList<string> Columns, Dictionary<string, int>? Index);
+
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S2743",
+            Justification = "静态槽按 T 分片正是本缓存的目的（每实体一份名称索引），非跨泛型实例共享事故。")]
+        private static volatile NameIndexEntry? _nameIndex;
+
+        internal static Dictionary<string, int>? GetNameIndex(IReadOnlyList<string> expected)
+        {
+            NameIndexEntry? entry = _nameIndex;
+            if (entry is not null && ReferenceEquals(entry.Columns, expected))
+                return entry.Index;
+            Dictionary<string, int>? map = new(expected.Count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < expected.Count; i++)
+            {
+                if (!map.TryAdd(expected[i], i))
+                {
+                    map = null;
+                    break;
+                }
+            }
+            // 以不可变列名列表引用为代际标识：注册代际切换会换列表引用，自动重建；
+            // 调用方传入自有列表时同样按引用复用，避免每次解析重扫预期列建表。
+            _nameIndex = new NameIndexEntry(expected, map);
+            return map;
+        }
 
         internal static IReadOnlyList<string>? Get()
         {

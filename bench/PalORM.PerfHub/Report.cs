@@ -33,7 +33,7 @@ internal static class Report
             ("Baseline", "数据生成基线（不含 ORM 与数据库）")
         ];
 
-    public static int Build()
+    public static int Build(string? experimentId = null)
     {
         string dir = Path.Combine(FindRepoRoot(), "bench", "perfhub", "results");
         if (!Directory.Exists(dir))
@@ -67,7 +67,7 @@ internal static class Report
             return 1;
         }
 
-        string html = Render(runs);
+        string html = Render(runs, experimentId);
         string outPath = Path.Combine(FindRepoRoot(), "bench", "perfhub", "report.html");
         File.WriteAllText(outPath, html);
         Console.WriteLine($"[PerfHub] 报告已生成: bench/perfhub/report.html（{runs.Count} 次历史运行）");
@@ -82,7 +82,7 @@ internal static class Report
             .Distinct(StringComparer.Ordinal)
             .Count();
 
-    private static string Render(List<PerfRun> runs)
+    private static string Render(List<PerfRun> runs, string? experimentId)
     {
         // 报告主体取「最近的可引用批次」——原用 runs[^1]（文件名排序的最后一个），两个缺口
         // 都实测踩到（2026-10-03）：
@@ -112,7 +112,7 @@ internal static class Report
             sb.Append(VersionCompare(runs));
         }
 
-        string ab = AbCompare(runs);
+        string ab = AbCompare(runs, experimentId);
         if (ab.Length > 0)
         {
             sb.Append(ab);
@@ -554,7 +554,7 @@ internal static class Report
     ///（由 <c>scripts/perfhub-ab.sh</c> 产出，块内两版背靠背）。每个 (方言, 档位, 操作, 实现)
     /// 按轮配对求 HEAD/基线比值，取<b>逐轮中位</b>并展示轮间散布——散布跨 1.0 即判
     /// "不可分辨"，不硬出结论。</para></summary>
-    private static string AbCompare(List<PerfRun> runs)
+    private static string AbCompare(List<PerfRun> runs, string? experimentId = null)
     {
         List<PerfRun> abRuns = [.. runs
             .Where(static r => r.Label.StartsWith("ab/", StringComparison.Ordinal))];
@@ -563,52 +563,93 @@ internal static class Report
             return "";
         }
 
-        var byDialectTier = new Dictionary<(string Dialect, string Tier), List<(int Round, PerfRun Run)>>();
-        foreach (PerfRun run in abRuns)
+        if (string.IsNullOrEmpty(experimentId))
         {
-            string[] parts = run.Label.Split('/');
-            if (parts.Length < 4 || !int.TryParse(parts[1], out int round))
-            {
-                continue;
-            }
+            // 报告必须显式选择实验：旧版 ab 文件无编号、多实验混放时自动挑选都不具备唯一性。
+            return "";
+        }
+        abRuns = [.. abRuns
+            .Where(r => string.Equals(r.ExperimentId, experimentId, StringComparison.Ordinal))
+            .OrderBy(static r => r.Sequence)
+            .ThenBy(static r => r.Timestamp, StringComparer.Ordinal)];
 
-            var key = (parts[2], parts[3]);
-            if (!byDialectTier.TryGetValue(key, out var list))
+        // 角色与提交必须唯一；执行顺序必须交替，否则配对结论不可引用。
+        var roleCommits = new Dictionary<string, string?>(StringComparer.Ordinal);
+        for (int i = 0; i < abRuns.Count; i++)
+        {
+            PerfRun run = abRuns[i];
+            if (string.IsNullOrEmpty(run.Role)) return "";
+            if (roleCommits.TryGetValue(run.Role, out string? priorCommit))
             {
-                list = [];
-                byDialectTier[key] = list;
+                if (!string.Equals(run.Commit, priorCommit, StringComparison.OrdinalIgnoreCase))
+                {
+                    return "";
+                }
             }
-            list.Add((round, run));
+            else
+            {
+                roleCommits[run.Role] = run.Commit;
+            }
+            if (i > 0 && string.Equals(abRuns[i - 1].Role, run.Role, StringComparison.Ordinal))
+            {
+                return "";
+            }
+        }
+        if (roleCommits.Count != 2
+            || !roleCommits.ContainsKey("baseline")
+            || !roleCommits.ContainsKey("candidate"))
+        {
+            return "";
         }
 
         var rows = new List<(string Dialect, string Tier, string Operation, string Impl,
             double Median, double Min, double Max, int Rounds)>();
-        foreach (((string dialect, string tier), List<(int Round, PerfRun Run)> roundRuns) in byDialectTier)
+        foreach (IGrouping<(string Dialect, string Tier), PerfRun> block in
+            abRuns.GroupBy(static r =>
+            {
+                string[] parts = r.Label.Split('/');
+                return (parts.Length >= 4 ? parts[2] : "", parts.Length >= 4 ? parts[3] : "");
+            }))
         {
-            var paired = roundRuns
+            var roundBlocks = new List<(int Round, PerfRun Run)>();
+            foreach (PerfRun run in block)
+            {
+                string[] parts = run.Label.Split('/');
+                if (parts.Length < 4 || !int.TryParse(parts[1], out int round) || round < 1)
+                    return "";
+                if (!int.TryParse(parts[3], out int tier) || tier <= 0) return "";
+                if (run.Measurements.Any(m => m.Rows != tier
+                    || !string.Equals(m.Dialect, parts[2], StringComparison.OrdinalIgnoreCase)))
+                {
+                    return "";
+                }
+                roundBlocks.Add((round, run));
+            }
+            var paired = roundBlocks
                 .SelectMany(static rr => rr.Run.Measurements
                     .Where(static m => !m.Operation.StartsWith("Concurrent", StringComparison.Ordinal))
-                    .Select(m => (rr.Round, rr.Run.Version, m)))
+                    .Select(m => (rr.Round, rr.Run.Role, m)))
                 .GroupBy(static x => (x.m.Operation, x.m.Implementation, x.Round))
-                .Where(static g => g.Select(static x => x.Version).Distinct().Count() == 2)
-                .GroupBy(static g => (g.Key.Operation, g.Key.Implementation));
-            foreach (var opGroup in paired)
+                .ToArray();
+            if (paired.Any(static g => g.Count() != 2
+                || g.Select(static x => x.Role).Distinct().Count() != 2))
+            {
+                continue;
+            }
+            foreach (var opGroup in paired.GroupBy(static g => (g.Key.Operation, g.Key.Implementation)))
             {
                 var ratios = new List<double>();
                 foreach (var roundGroup in opGroup)
                 {
-                    double head = roundGroup.First(static x => x.Version != "v5.5.1").m.MedianNs;
-                    double baseline = roundGroup.First(static x => x.Version == "v5.5.1").m.MedianNs;
-                    if (baseline > 0 && head > 0)
-                    {
-                        ratios.Add(head / baseline);
-                    }
+                    double candidate = roundGroup.First(static x => x.Role == "candidate").m.MedianNs;
+                    double baseline = roundGroup.First(static x => x.Role == "baseline").m.MedianNs;
+                    if (baseline > 0 && candidate > 0)
+                        ratios.Add(candidate / baseline);
                 }
-
                 if (ratios.Count >= 2)
                 {
                     ratios.Sort();
-                    rows.Add((dialect, tier, opGroup.Key.Operation, opGroup.Key.Implementation,
+                    rows.Add((block.Key.Dialect, block.Key.Tier, opGroup.Key.Operation, opGroup.Key.Implementation,
                         ratios[ratios.Count / 2], ratios[0], ratios[^1], ratios.Count));
                 }
             }

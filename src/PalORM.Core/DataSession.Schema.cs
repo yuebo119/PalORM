@@ -200,14 +200,9 @@ public sealed partial class DataSession<TProvider>
         {
             // M1-07（7.8.0）：版本化迁移工具链创建的版本表存在时拒绝实体 DDL 迁移——两套机制
             // 不允许在同一库混用（空库上两者均可启动）。检查在迁移锁内，与 MigrationRunner 同一把锁。
-            if (await MigrationVersionTableExistsAsync(ct).ConfigureAwait(false))
-            {
-                throw new InvalidOperationException(
-                    "Cannot run MigrateAsync: the database contains the '__PalORM_Migrations' version table created by "
-                    + "MigrationRunner. The versioned migration toolchain and MigrateAsync must not be mixed on the same database. "
-                    + "Use MigrationRunner<...>.MigrateUpAsync/MigrateDownAsync instead, or remove the '__PalORM_Migrations' table "
-                    + "only if you intend to switch back to entity DDL migrations.");
-            }
+            // M03：SQLite 无独立迁移锁，检查必须移入承载 DDL 的同一写事务；PG/MySQL 保持锁内预检。
+            if (TProvider.Dialect != SqlDialect.Sqlite)
+                await ThrowIfMigrationVersionTableExistsAsync(ct).ConfigureAwait(false);
             if (TProvider.Dialect == SqlDialect.PostgreSql)
             {
                 missingTables = await GetMissingTableNamesAsync(tableNames, ct).ConfigureAwait(false);
@@ -639,6 +634,8 @@ public sealed partial class DataSession<TProvider>
                 operation.Owner,
                 async (transaction, token) =>
                 {
+                    if (TProvider.Dialect == SqlDialect.Sqlite)
+                        await ThrowIfMigrationVersionTableExistsAsync(token, transaction).ConfigureAwait(false);
                     await ApplyTableDdlAsync(tableDdls, operation, transaction, token)
                         .ConfigureAwait(false);
                     await ApplyIndexDdlGroupsAsync(indexDdlGroups, tableNames, accumulator, transaction, token)
@@ -655,6 +652,18 @@ public sealed partial class DataSession<TProvider>
 
         await ApplyTableDdlAsync(tableDdls, operation, null, ct).ConfigureAwait(false);
         await ApplyIndexDdlGroupsAsync(indexDdlGroups, tableNames, accumulator, null, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask ThrowIfMigrationVersionTableExistsAsync(
+        CancellationToken ct, DbTransaction? transaction = null)
+    {
+        if (!await MigrationVersionTableExistsAsync(ct, transaction).ConfigureAwait(false))
+            return;
+        throw new InvalidOperationException(
+            "Cannot run MigrateAsync: the database contains the '__PalORM_Migrations' version table created by "
+            + "MigrationRunner. The versioned migration toolchain and MigrateAsync must not be mixed on the same database. "
+            + "Use MigrationRunner<...>.MigrateUpAsync/MigrateDownAsync instead, or remove the '__PalORM_Migrations' table "
+            + "only if you intend to switch back to entity DDL migrations.");
     }
 
     /// <summary>迁移控制语句（SAVEPOINT / ROLLBACK TO SAVEPOINT / RELEASE SAVEPOINT）。

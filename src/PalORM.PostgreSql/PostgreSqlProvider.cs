@@ -168,13 +168,6 @@ public sealed class PostgreSqlProvider : IDbProvider
         "Password", "SSL Password", "SSL Certificate", "SSL Key", "Root Certificate", "Passfile",
     };
 
-    /// <summary>F-02：敏感键别名（规范名 → 原始串可能的写法；其余键由扫描器的
-    /// 忽略空白/大小写比较覆盖，如 <c>SslCertificate</c> ≡ <c>SSL Certificate</c>）。</summary>
-    private static readonly Dictionary<string, string[]> PgSensitiveAliases = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["Password"] = ["Pwd"],
-    };
-
     /// <summary>PG-6：连接串旋钮改写的实际逻辑（从 CreateConnection 原样抽出，逻辑零变更）。</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -334,7 +327,8 @@ public sealed class PostgreSqlProvider : IDbProvider
             if (PgSensitiveKeySet.Contains(key)) continue;
             settings.Add(new KeyValuePair<string, object?>(key, builder[key]));
         }
-        return ConnectionRewritePlan.ForRedacted([.. settings], sensitiveKeys);
+        (string template, string[] placeholders) = ConnectionRewriteTemplate.Build(builder, sensitiveKeys);
+        return ConnectionRewritePlan.ForRedacted([.. settings], sensitiveKeys, template, placeholders);
     }
 
     /// <summary>F-02：从结构化计划重建连接串。无敏感键的计划直接返回缓存串；含敏感键的计划
@@ -346,25 +340,21 @@ public sealed class PostgreSqlProvider : IDbProvider
         if (plan.PlainConnectionString is { } plain)
             return plain;
 
-        var builder = new NpgsqlConnectionStringBuilder();
+        // 先由驱动解析本次原始串，保留其引号、空白、转义和别名的完整语义；
+        // 再覆盖已决定的非敏感改写项。敏感字段值只在本次调用的临时 builder 中存在。
+        if (plan.Template is { } template && plan.SensitiveKeys is { } keys
+            && plan.SensitivePlaceholders is { } placeholders
+            && ConnectionRewriteTemplate.TryMaterialize(
+                template, keys, placeholders, originalConnectionString, out string materialized))
+        {
+            return materialized;
+        }
+
+        // 边界输入（引号/转义/别名/重复键等）回退驱动解析，保留完整语义；
+        // 再覆盖已决定的非敏感改写项。敏感字段值只在本次调用的临时 builder 中存在。
+        var builder = new NpgsqlConnectionStringBuilder(originalConnectionString);
         foreach (KeyValuePair<string, object?> setting in plan.Settings!)
             builder[setting.Key] = setting.Value;
-
-        Dictionary<string, string> secrets = ConnectionStringSecretScanner.Extract(
-            originalConnectionString, plan.SensitiveKeys!, PgSensitiveAliases);
-        foreach (string sensitiveKey in plan.SensitiveKeys!)
-        {
-            if (secrets.TryGetValue(sensitiveKey, out string? value))
-            {
-                builder[sensitiveKey] = value;
-            }
-            else
-            {
-                var fallback = new NpgsqlConnectionStringBuilder(originalConnectionString);
-                if (fallback.Keys.Contains(sensitiveKey, StringComparer.OrdinalIgnoreCase))
-                    builder[sensitiveKey] = fallback[sensitiveKey];
-            }
-        }
         return builder.ConnectionString;
     }
 

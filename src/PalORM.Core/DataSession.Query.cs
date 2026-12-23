@@ -408,7 +408,9 @@ public sealed partial class DataSession<TProvider>
             // 取现值避免对已释放快照建命令。与 LINQ 栈同源。
             connectionProvider: () => ((IQuerySessionResilience)this).GetPrimaryConnectionForExecution(),
             rowsExecutor: ExecuteStoredProcRowsAsync,
-            readerExecutor: ExecuteStoredProcReaderAsync);
+            readerExecutor: ExecuteStoredProcReaderAsync,
+            sessionRentEpoch: RentEpoch,
+            rentEpochProvider: () => RentEpoch);
     }
 
     private ValueTask<int> ExecuteStoredProcRowsAsync(DbCommand command, CancellationToken ct)
@@ -450,7 +452,7 @@ public sealed partial class DataSession<TProvider>
         // S04：明确只读的语句不置脏（sql.Format 是模板，首关键字判定不受插值洞影响）。
         MarkConnectionStateUnknownForRawSql(sql: sql.Format);
         // 刀1：工厂走每类型静态缓存（[Projection] 兼容——同 QueryEntryAsync）；刀2：事务单次取用。
-        Func<DbDataReader, T> streamRowFactory = GetQueryRowFactory<T>();
+        Func<DbDataReader, T> streamOrdinalFactory = GetRowFactory<T>();
         DbTransaction? streamTransaction = GetActiveTransaction();
 
         // P1-1（2026-10-12 全量重读）：直查族命令复用（A9 同型，主连接 + 非读路由形态）。
@@ -515,7 +517,7 @@ public sealed partial class DataSession<TProvider>
                 // A1：reader 成功打开即证明连接本轮可用——先标记健康（早终止消费如 First/Single 族
                 // 在首行后 break 属正常路径，池连接照常归还）；读取阶段异常时撤销标记并丢弃。
                 lease.MarkHealthy();
-                var tf = streamRowFactory;
+                Func<DbDataReader, T> tf = streamOrdinalFactory;
                 bool firstRow = true;
                 while (true)
                 {
@@ -538,7 +540,10 @@ public sealed partial class DataSession<TProvider>
                     {
                         try
                         {
-                            ValidateColumnOrder<T>(reader);
+                            if (_options.MapQueryColumnsByName)
+                                tf = NameBoundRowReader<T>.Resolve(reader, streamOrdinalFactory);
+                            else
+                                ValidateColumnOrder<T>(reader);
                         }
                         catch (Exception ex)
                         {
@@ -679,8 +684,9 @@ public sealed partial class DataSession<TProvider>
             // S04：只读形态不置脏。
             MarkConnectionStateUnknownForRawSql(sql: sql.Format);
             // 刀1：工厂走每类型静态缓存（直查族允许 [Projection] 类型——走 RowFactories 视图，
-            // 不走 EntityRuntimeInfo 实体视图）；刀2：事务单次取用。
-            Func<DbDataReader, T> rowFactory = GetQueryRowFactory<T>();
+            // 不走 EntityRuntimeInfo 实体视图）；刀2：事务单次取用。按名映射在每个实际 reader
+            // 首行到达时解析，不能把结果缓存到行循环外跨执行复用。
+            Func<DbDataReader, T> ordinalFactory = GetRowFactory<T>();
             DbTransaction? activeTransaction = GetActiveTransaction();
 
             // P1-1：直查族命令复用（A9 同型，主连接 + 非读路由形态）——reader 由 using 释放，
@@ -701,6 +707,7 @@ public sealed partial class DataSession<TProvider>
                 {
                     try
                     {
+                        Func<DbDataReader, T> rowFactory = PrepareRowFactory(ordinalFactory, _options.MapQueryColumnsByName);
                         reusedList = await ResultListReader.ReadAllAsync(
                             reusedReader, rowFactory, GetMaterializedCapacity<T>(), ct,
                             ValidateQueryColumnOrderEnabled ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
@@ -733,6 +740,8 @@ public sealed partial class DataSession<TProvider>
             {
                 try
                 {
+                    Func<DbDataReader, T> rowFactory = PrepareRowFactory(
+                        ordinalFactory, _options.MapQueryColumnsByName);
                     list = await ResultListReader.ReadAllAsync(
                         reader, rowFactory, GetMaterializedCapacity<T>(), ct,
                         ValidateQueryColumnOrderEnabled ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
@@ -782,7 +791,7 @@ public sealed partial class DataSession<TProvider>
             using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
             // S04：只读形态不置脏（首关键字按模板判定）。
             MarkConnectionStateUnknownForRawSql(sql: sql.Format);
-            Func<DbDataReader, T> rowFactory = GetQueryRowFactory<T>();
+            Func<DbDataReader, T> ordinalFactory = GetRowFactory<T>();
             DbTransaction? activeTransaction = GetActiveTransaction();
             FormattableCommandSql structFormatted = FormatSqlWithParameters(sql);
             string commandText = structFormatted.Sql;
@@ -801,6 +810,7 @@ public sealed partial class DataSession<TProvider>
                 {
                     try
                     {
+                        Func<DbDataReader, T> rowFactory = PrepareRowFactory(ordinalFactory, _options.MapQueryColumnsByName);
                         structRows = await ResultListReader.ReadAllAsync(
                             reusedReader, rowFactory, 16, ct,
                             ValidateQueryColumnOrderEnabled ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
@@ -828,6 +838,8 @@ public sealed partial class DataSession<TProvider>
             {
                 try
                 {
+                    Func<DbDataReader, T> rowFactory = PrepareRowFactory(
+                        ordinalFactory, _options.MapQueryColumnsByName);
                     list = await ResultListReader.ReadAllAsync(
                         reader, rowFactory, 16, ct,
                         ValidateQueryColumnOrderEnabled ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,

@@ -269,43 +269,41 @@ internal static class FormattableSqlFormatter
     /// <summary>B（7.9.0）：带包装类型的格式化单点入口——产出最终 SQL 与同一份绑定计划。
     /// 无包装类型时委托既有缓存入口（<c>Plan</c> 为 null）。方言/空集/超限守卫在
     /// 命令创建之前抛出，错误不落到驱动层。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
+        Justification = "包装参数按类型线性展开并在同一遍确定边界与上限；拆分需重复扫描 FormattableString 参数。")]
     internal static FormattableCommandSql FormatCommandSql(
         FormattableString sql, int baseIndex, SqlDialect dialect, byte clauseMode = ClauseModeNone)
     {
         ArgumentNullException.ThrowIfNull(sql);
         ArgumentOutOfRangeException.ThrowIfNegative(baseIndex);
-        if (!HasWrapperArguments(sql))
-        {
-            return new FormattableCommandSql(
-                sql,
-                FormatClauseCached(sql.Format, baseIndex, sql.ArgumentCount, dialect, clauseMode),
-                null);
-        }
 
         int argumentCount = sql.ArgumentCount;
-        int[] starts = new int[argumentCount];
-        int[] widths = new int[argumentCount];
-        var specs = new List<FormattableParameterSpec>();
-        int next = 0;
+        bool hasWrapper = false;
+        long next = 0;
+        // 预扫只读取包装种类/数组长度/前缀并校验，不读取元素、不构造计划对象：
+        // 超限列表在逐项装箱与 SQL 展开前失败，合法列表一次申请准确长度的计划数组。
         for (int i = 0; i < argumentCount; i++)
         {
             object? argument = sql.GetArgument(i);
-            starts[i] = next;
-            switch (argument)
+            if (argument is not IFormattableSqlArgument wrapper)
             {
-                case IFormattableSqlArgument { Kind: FormattableArgumentKind.InList } inList:
+                next++;
+                continue;
+            }
+            hasWrapper = true;
+            switch (wrapper.Kind)
+            {
+                case FormattableArgumentKind.InList:
                 {
-                    Array values = inList.ValuesArray!;
-                    for (int j = 0; j < values.Length; j++)
+                    if (wrapper.ValuesArray is not { } values)
                     {
-                        specs.Add(new FormattableParameterSpec(
-                            baseIndex + next + j, values.GetValue(j), false, null, null, null));
+                        throw new ArgumentException(
+                            "SqlInValue is not initialized; create it with SqlIn.Values(values).");
                     }
-                    widths[i] = values.Length;
                     next += values.Length;
                     break;
                 }
-                case IFormattableSqlArgument { Kind: FormattableArgumentKind.AnyArray } any:
+                case FormattableArgumentKind.AnyArray:
                 {
                     if (dialect != SqlDialect.PostgreSql)
                     {
@@ -313,49 +311,95 @@ internal static class FormattableSqlFormatter
                             $"SqlAny.Of requires the PostgreSQL dialect (current dialect: {dialect.GetName()}). " +
                             "Use SqlIn.Values(values) for IN (...) expansion on this dialect.");
                     }
-                    Array values = any.ValuesArray!;
+                    if (wrapper.ValuesArray is not { } values)
+                    {
+                        throw new ArgumentException(
+                            "SqlAnyValue is not initialized; create it with SqlAny.Of(values).");
+                    }
                     if (values.Length == 0)
                     {
                         throw new ArgumentException(
                             "SqlAny.Of received an empty collection; handle the empty case explicitly or use " +
                             "SqlIn.Values / QueryBuilder.WhereIn.");
                     }
-                    specs.Add(new FormattableParameterSpec(
-                        baseIndex + next, values, true, any.ElementType, null, null));
-                    widths[i] = 1;
-                    next += 1;
-                    break;
-                }
-                case IFormattableSqlArgument { Kind: FormattableArgumentKind.ParamHint } hinted:
-                {
-                    specs.Add(new FormattableParameterSpec(
-                        baseIndex + next, hinted.Value, false, null, hinted.DbType, hinted.ProviderType));
-                    widths[i] = 1;
-                    next += 1;
+                    next++;
                     break;
                 }
                 default:
-                    specs.Add(new FormattableParameterSpec(
-                        baseIndex + next, argument, false, null, null, null));
-                    widths[i] = 1;
-                    next += 1;
+                    next++;
                     break;
             }
         }
 
-        int total = baseIndex + next;
+        if (!hasWrapper)
+        {
+            return new FormattableCommandSql(
+                sql,
+                FormatClauseCached(sql.Format, baseIndex, argumentCount, dialect, clauseMode),
+                null);
+        }
+
+        long totalLong = baseIndex + next;
         int limit = SqlLimits.MaxBindParametersFor(dialect);
-        if (total > limit)
+        if (totalLong > limit)
         {
             throw new ArgumentException(
-                $"The expanded FormattableString binds {total} parameters (including {baseIndex} existing " +
+                $"The expanded FormattableString binds {totalLong} parameters (including {baseIndex} existing " +
                 $"placeholders), exceeding the {limit} bind-parameter limit for {dialect.GetName()}. " +
                 "On PostgreSQL use SqlAny.Of(values) with = ANY(...); for large key sets use " +
                 "QueryBuilder.WhereIn or a temp table.");
         }
+
+        int total = (int)next;
+        int[] starts = new int[argumentCount];
+        int[] widths = new int[argumentCount];
+        var segments = new FormattableBindSegment[argumentCount];
+        int nextIndex = 0;
+        for (int i = 0; i < argumentCount; i++)
+        {
+            object? argument = sql.GetArgument(i);
+            starts[i] = nextIndex;
+            switch (argument)
+            {
+                case IFormattableSqlArgument { Kind: FormattableArgumentKind.InList } inList:
+                {
+                    Array values = inList.ValuesArray!;
+                    segments[i] = new FormattableBindSegment(
+                        baseIndex + nextIndex, null, values, values.Length, false, null, null, null);
+                    widths[i] = values.Length;
+                    nextIndex += values.Length;
+                    break;
+                }
+                case IFormattableSqlArgument { Kind: FormattableArgumentKind.AnyArray } any:
+                {
+                    Array values = any.ValuesArray!;
+                    segments[i] = new FormattableBindSegment(
+                        baseIndex + nextIndex, values, null, 1, true, any.ElementType, null, null);
+                    widths[i] = 1;
+                    nextIndex += 1;
+                    break;
+                }
+                case IFormattableSqlArgument { Kind: FormattableArgumentKind.ParamHint } hinted:
+                {
+                    segments[i] = new FormattableBindSegment(
+                        baseIndex + nextIndex, hinted.Value, null, 1, false, null,
+                        hinted.DbType, hinted.ProviderType);
+                    widths[i] = 1;
+                    nextIndex += 1;
+                    break;
+                }
+                default:
+                    segments[i] = new FormattableBindSegment(
+                        baseIndex + nextIndex, argument, null, 1, false, null, null, null);
+                    widths[i] = 1;
+                    nextIndex += 1;
+                    break;
+            }
+        }
+
         string expanded = FormatCore(sql.Format, baseIndex, argumentCount, dialect, starts, widths);
         string finalSql = ApplyClauseMode(expanded, clauseMode, dialect);
-        return new FormattableCommandSql(sql, finalSql, new FormattableBindPlan([.. specs]));
+        return new FormattableCommandSql(sql, finalSql, new FormattableBindPlan(segments, total));
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",

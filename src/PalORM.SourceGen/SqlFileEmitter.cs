@@ -64,7 +64,9 @@ internal static class SqlFileEmitter
         EquatableArray<SqlLexicalValidator.SqlIssue> Issues,
         string? SqlFilePath,
         bool ChecksDegraded,
-        SqlFileMigrationModel? Migration = null);
+        SqlFileMigrationModel? Migration = null,
+        string? FailureMessage = null,
+        bool IsMigrationDeclaration = false);
 
     /// <summary>M1（2026-12-17）：迁移脚本清单条目——version 取文件名去扩展名，down 脚本为
     /// <c>{version}.down.sql</c>；checksum 为方言段解析后 SQL 常量的 SHA-256（小写十六进制）。
@@ -180,14 +182,15 @@ internal static class SqlFileEmitter
         string? projectDir,
         bool sqlChecksEnabled)
     {
+        bool isMigration = IsMigrationPath(model.RelativePath);
         if (string.IsNullOrEmpty(model.RelativePath))
-            return Failed(GenerateError(model, "SqlFile 路径不能为空。"));
+            return Failed(model, "SqlFile 路径不能为空。", isMigration);
 
         // 安全: 拒绝绝对路径和路径遍历
         // ITM-584: '..' 按路径段判定——子串判定误拒 `my..queries.sql` 等合法文件名；
         // 真正的遍历（`../x` / `a/../b`）仍被拒绝，且 ITM-545 的解析后前缀校验仍在下游兜底。
         if (Path.IsPathRooted(model.RelativePath) || HasTraversalSegment(model.RelativePath))
-            return Failed(GenerateError(model, $"SqlFile 路径必须为相对路径，不允许 '..' 或绝对路径: {model.RelativePath}"));
+            return Failed(model, $"SqlFile 路径必须为相对路径，不允许 '..' 或绝对路径: {model.RelativePath}", isMigration);
 
         // 无 ProjectDir（非 MSBuild 宿主）时无法解析相对路径——跳过（与原实现同口径）。
         // 模式判空而非 IsNullOrEmpty：netstandard2.0 引用程序集无 [NotNullWhen] 注解，
@@ -196,9 +199,9 @@ internal static class SqlFileEmitter
         // 报 CS8795（缺实现），可定位性差于设计的 CS0619 占位（Obsolete error）。改为发
         // 可检索错误占位，与 not-found 同型。
         if (projectDir is null || projectDir.Length == 0)
-            return Failed(GenerateError(model,
-                $"SqlFile 需要 MSBuild 属性 build_property.ProjectDir（经 PalORM.SourceGen targets " +
-                "或 CompilerVisibleProperty 注入）。自定义 Roslyn 宿主请注入该属性后重试。"));
+            return Failed(model,
+                "SqlFile 需要 MSBuild 属性 build_property.ProjectDir（经 PalORM.SourceGen targets "
+                + "或 CompilerVisibleProperty 注入）。自定义 Roslyn 宿主请注入该属性后重试。", isMigration);
 
         // M14（2026-12-03）：归一化 projectDir（处理含 ".." 或相对段），避免误判合法路径越界
         string normalizedRoot = Path.GetFullPath(projectDir);
@@ -207,14 +210,14 @@ internal static class SqlFileEmitter
         string rootWithSep = normalizedRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
             ? normalizedRoot : normalizedRoot + Path.DirectorySeparatorChar;
         if (!fullPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
-            return Failed(GenerateError(model, $"SqlFile 路径越界: {model.RelativePath}"));
+            return Failed(model, $"SqlFile 路径越界: {model.RelativePath}", isMigration);
 
         SqlFileContent? sqlFile = FindContent(sqlFiles, fullPath);
         if (sqlFile is not { } file)
-            return Failed(GenerateError(model,
+            return Failed(model,
                 $"SQL file not found: {fullPath}. Ensure the file exists and is supplied to the compiler as "
                 + "AdditionalFiles (automatic via the PalORM.SourceGen targets; otherwise add "
-                + "<AdditionalFiles Include=\"**\\*.sql\" /> to your project)."));
+                + "<AdditionalFiles Include=\"**\\*.sql\" /> to your project).", isMigration);
         // 解析用 LF 归一文本（跨平台生成物一致）；诊断偏移按原始行尾回算（CRLF 文件不错位）。
         string normalizedSql = file.Content;
         string sourceText = file.OriginalContent;
@@ -226,21 +229,21 @@ internal static class SqlFileEmitter
         if (resolution.UnrecognizedSection is not null)
             // G05（2026-12-09，P1-19）：未识别段名显式失败——原实现静默切换段落（其后 SQL
             // 全部丢弃，零诊断）。白名单：all, postgresql/pg, mysql/my, sqlite/sq。
-            return Failed(GenerateError(model,
+            return Failed(model,
                 $"SqlFile '{model.RelativePath}' 使用未识别的 provider 段 '-- @{resolution.UnrecognizedSection}'；" +
-                "支持: all, postgresql/pg, mysql/my, sqlite/sq（以 '-- @' 开头的行都会解析为 provider 指令）"));
+                "支持: all, postgresql/pg, mysql/my, sqlite/sq（以 '-- @' 开头的行都会解析为 provider 指令）", isMigration);
         if (resolution.UnrecognizedProvider is not null)
-            return Failed(GenerateError(model,
+            return Failed(model,
                 $"SqlFile Provider '{resolution.UnrecognizedProvider}' 不是有效的 provider 名；" +
-                "支持: postgresql/pg, mysql/my, sqlite/sq"));
+                "支持: postgresql/pg, mysql/my, sqlite/sq", isMigration);
         if (resolution.HasDirectives && string.IsNullOrWhiteSpace(resolution.Resolved))
             // ITM-790(r21)：补"-- @ 即指令"提示——普通注释（如 `-- @author x`）会被当作
             // provider 指令切段，用户无从知道为什么"没有段匹配"。
-            return Failed(GenerateError(model,
+            return Failed(model,
                 $"SqlFile '{model.RelativePath}' 声明了 provider 段但没有任何段匹配 " +
                 $"'{model.TargetProvider ?? "(未指定)"}'（也无 @all 段）；" +
                 "注意：以 '-- @' 开头的行都会被解析为 provider 指令（如 -- @author 会被切段），" +
-                "普通注释请勿以 '-- @' 开头。嵌入整份原文会在运行期执行异方言 SQL，已拒绝"));
+                "普通注释请勿以 '-- @' 开头。嵌入整份原文会在运行期执行异方言 SQL，已拒绝", isMigration);
 
         string sqlContent = resolution.Resolved;
         bool degraded = sqlChecksEnabled && sqlContent.Length > SqlLexicalValidator.LargeFileThreshold;
@@ -263,7 +266,28 @@ internal static class SqlFileEmitter
             issues,
             file.Path,
             degraded,
-            TryBuildMigrationModel(model, sqlContent));
+            TryBuildMigrationModel(model, sqlContent),
+            IsMigrationDeclaration: isMigration);
+    }
+
+    /// <summary>M02：迁移声明路径判定——与清单生成使用同一路径规则；缺失文件/方言解析失败
+    /// 发生在模型构建前，仍需识别其是否属于迁移声明。</summary>
+    private static bool IsMigrationPath(string? relativePath)
+    {
+        if (relativePath is not { Length: > 0 }) return false;
+        string path = relativePath.Replace('\\', '/');
+        const string prefix = "Migrations/";
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+        string relative = path.Substring(prefix.Length).TrimStart('/');
+        if (relative.Length == 0) return false;
+        int slash = relative.LastIndexOf('/');
+        string fileName = slash >= 0 ? relative.Substring(slash + 1) : relative;
+        if (!fileName.EndsWith(".sql", StringComparison.OrdinalIgnoreCase))
+            return false;
+        bool isDown = fileName.EndsWith(".down.sql", StringComparison.OrdinalIgnoreCase);
+        string suffix = isDown ? ".down.sql" : ".sql";
+        return fileName.Length > suffix.Length;
     }
 
     /// <summary>M1：<c>Migrations/</c> 前缀下的 [SqlFile] 方法生成迁移清单条目；其余路径返回 null。
@@ -271,30 +295,16 @@ internal static class SqlFileEmitter
     private static SqlFileMigrationModel? TryBuildMigrationModel(
         SqlFileMethodModel model, string sqlContent)
     {
+        if (!IsMigrationPath(model.RelativePath))
+            return null;
         string path = model.RelativePath.Replace('\\', '/');
-        const string prefix = "Migrations/";
-        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            return null;
-        string relative = path.Substring(prefix.Length).TrimStart('/');
-        if (relative.Length == 0)
-            return null;
-        // 版本名取文件名（去掉目录前缀）；嵌套子目录允许但版本仍取末段文件名。
+        string relative = path.Substring("Migrations/".Length).TrimStart('/');
         int slash = relative.LastIndexOf('/');
         string fileName = slash >= 0 ? relative.Substring(slash + 1) : relative;
-        if (!fileName.EndsWith(".sql", StringComparison.OrdinalIgnoreCase))
-            return null;
         bool isDown = fileName.EndsWith(".down.sql", StringComparison.OrdinalIgnoreCase);
         string suffix = isDown ? ".down.sql" : ".sql";
         string version = fileName.Substring(0, fileName.Length - suffix.Length);
-        if (version.Length == 0)
-            return null;
-        string? provider = model.TargetProvider?.Trim().ToLowerInvariant() switch
-        {
-            "pg" or "postgresql" => "pg",
-            "mysql" or "my" => "mysql",
-            "sqlite" or "sq" => "sqlite",
-            _ => null,
-        };
+        string? provider = SqlLexicalValidator.NormalizeProvider(model.TargetProvider);
         return new SqlFileMigrationModel(
             version, fileName, isDown, provider, ComputeSha256Hex(sqlContent), sqlContent);
     }
@@ -346,9 +356,11 @@ internal static class SqlFileEmitter
     private static string Literal(string value)
         => Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(value, quote: true);
 
-    /// <summary>失败面统一包装：GenerateError 占位 + 空 Issues（没有词法检查对象）。</summary>
-    private static SqlFileRenderResult Failed(string source)
-        => new(source, default, null, false, null);
+    /// <summary>失败面统一包装：GenerateError 占位 + 空 Issues（没有词法检查对象）。
+    /// 迁移声明失败保留失败消息，让生成器输出直接 Error 诊断，而不只依赖调用点 CS0619。</summary>
+    private static SqlFileRenderResult Failed(
+        SqlFileMethodModel model, string message, bool isMigration)
+        => new(GenerateError(model, message), default, null, false, null, message, isMigration);
 
     /// <summary>把词法 Issue 的列位置回算为原始 .sql 内容的绝对偏移（方案 §4.4 行映射）。
     /// SourceLine/SourceColumn 已由词法器按 ResolvedLineToSourceLine 映射为原始行列；
@@ -494,17 +506,16 @@ internal static class SqlFileEmitter
         string? unrecognized = null;
         // G05（2026-12-09，P1-19）：段名白名单——`-- @pgg` 等拼写错误此前静默切换段落
         // （后续 SQL 全被丢弃且零诊断）；未识别段名记录后由调用方报编译错误。
+        // M02：属性值与段名都经同一规范化函数（支持 pg/postgresql、my/mysql、sq/sqlite）。
         string? unrecognizedSection = null;
         string? target = null;
         if (trimmedProvider is { Length: > 0 })
         {
-            target = trimmedProvider.ToLowerInvariant() switch
-            {
-                "postgresql" or "pg" => "pg",
-                "mysql" or "my" => "mysql",
-                "sqlite" or "sq" => "sqlite",
-                var other => Unrecognized(other, ref unrecognized)
-            };
+            string? normalizedProvider = SqlLexicalValidator.NormalizeProvider(trimmedProvider);
+            if (normalizedProvider is null)
+                Unrecognized(trimmedProvider, ref unrecognized);
+            else
+                target = normalizedProvider;
         }
 
         var lines = sql.Split('\n');
@@ -532,11 +543,13 @@ internal static class SqlFileEmitter
                 int space = directive.IndexOf(' ');
                 string sectionName = space > 0 ? directive.Substring(0, space) : directive;
 
-                // 匹配当前 provider 或 @all 段
+                // 匹配当前 provider 或 @all 段；段名先归一化，避免白名单承认的别名被静默丢弃。
+                string? normalizedSection = sectionName == "all"
+                    ? null
+                    : SqlLexicalValidator.NormalizeProvider(sectionName);
                 inSection = sectionName == "all"
-                    || (target is not null && sectionName == target);
-                // G05：段名必须在白名单内（all + 三方言及既有别名）——拼写错误显式失败
-                if (sectionName is not ("all" or "pg" or "postgresql" or "my" or "mysql" or "sq" or "sqlite"))
+                    || (target is not null && normalizedSection == target);
+                if (sectionName != "all" && normalizedSection is null)
                     unrecognizedSection ??= sectionName;
                 continue;
             }

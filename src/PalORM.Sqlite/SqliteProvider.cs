@@ -124,6 +124,9 @@ public sealed class SqliteProvider : IDbProvider
     private sealed class HandleState
     {
         internal volatile bool Dirty;
+        internal ulong LibraryKey;
+        internal bool OptimizeEligible;
+        internal bool OptimizeResolved;
     }
 
     /// <summary>SQL 方言标识:<see cref="SqlDialect.Sqlite"/>。</summary>
@@ -216,7 +219,13 @@ public sealed class SqliteProvider : IDbProvider
         // synchronous/cache_size/mmap_size/secure_delete 等）会跨租期泄漏；完整重跑整组
         // 成本 8.6µs，只在执行过原始 SQL 的句柄上发生一次（MarkConnectionStateUnknown 之后）。
         if (handle is not null && InitializedHandles!.TryGetValue(handle, out HandleState? state) && !state.Dirty)
+        {
+            // 干净句柄可跳过整组 PRAGMA，但库级 optimize 可能仍处于待执行/退避窗口；
+            // 已成功或永久跳过的句柄在稳态直接返回，不重复计算指纹。
+            if (state.OptimizeEligible && !state.OptimizeResolved)
+                TryRunOptimizeOnce(connection, state);
             return;
+        }
 
         using (DbCommand command = connection.CreateCommand())
         {
@@ -231,7 +240,13 @@ public sealed class SqliteProvider : IDbProvider
             TryRunOptimizeOnce(connection);
         if (handle is not null)
         {
-            InitializedHandles!.AddOrUpdate(handle, new HandleState());
+            ulong libraryKey = ConnectionStringFingerprint.Compute(connection.ConnectionString);
+            InitializedHandles!.AddOrUpdate(handle, new HandleState
+            {
+                LibraryKey = libraryKey,
+                OptimizeEligible = !isInMemory && !isReadOnly,
+                OptimizeResolved = !isInMemory && !isReadOnly && IsOptimizeTerminal(libraryKey),
+            });
         }
     }
 
@@ -364,12 +379,47 @@ public sealed class SqliteProvider : IDbProvider
     private static long CurrentOptimizeTimestamp()
         => OptimizeTimestampProviderForTests?.Invoke() ?? Environment.TickCount64;
 
-    private static void TryRunOptimizeOnce(DbConnection connection)
+    private static bool IsOptimizeTerminal(ulong libraryKey)
     {
-        ulong libraryKey = ConnectionStringFingerprint.Compute(connection.ConnectionString);
+        if (OptimizeStates!.TryGetValue(libraryKey, out OptimizeState? state))
+        {
+            lock (state)
+                return state.Status is SqliteOptimizeStatus.Succeeded or SqliteOptimizeStatus.PermanentSkip;
+        }
+        return false;
+    }
+
+    private static void ReleaseOptimize(OptimizeState state)
+    {
+        // 取消/未分类异常只释放执行权并恢复 Pending；不写入 BUSY/LOCKED/READONLY 专用的
+        // 失败计数与退避（原异常由调用方传播，下一次连接可立即重试）。
+        lock (state)
+        {
+            if (state.Status == SqliteOptimizeStatus.InProgress)
+            {
+                state.Status = SqliteOptimizeStatus.Pending;
+                state.NextRetryTimestamp = 0;
+            }
+        }
+    }
+
+    private static void MarkOptimizeResolved(HandleState? handleState, ulong libraryKey)
+    {
+        if (handleState is not null && IsOptimizeTerminal(libraryKey))
+            handleState.OptimizeResolved = true;
+    }
+
+    private static void TryRunOptimizeOnce(DbConnection connection, HandleState? handleState = null)
+    {
+        ulong libraryKey = handleState?.LibraryKey
+            ?? ConnectionStringFingerprint.Compute(connection.ConnectionString);
         if (!TryEnterOptimize(libraryKey, out OptimizeState state))
+        {
+            MarkOptimizeResolved(handleState, libraryKey);
             return;
+        }
         Interlocked.Increment(ref _optimizeAttempts);
+        bool resolved = false;
         try
         {
             using DbCommand opt = connection.CreateCommand();
@@ -379,31 +429,60 @@ public sealed class SqliteProvider : IDbProvider
             else
                 opt.ExecuteNonQuery();
             CompleteOptimizeSuccess(state);
+            resolved = true;
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
         {
             // F-04：BUSY/LOCKED 可重试（有限退避），READONLY 永久跳过；不再永久记忆失败。
             RecordOptimizeFailure(state, ex.SqliteErrorCode);
+            resolved = ex.SqliteErrorCode == 8;
         }
+        catch
+        {
+            // 取消/未分类异常必须释放 InProgress，避免当前库永久失去重试机会；
+            // 原异常继续向调用方传播。
+            ReleaseOptimize(state);
+            throw;
+        }
+        if (handleState is not null)
+            handleState.OptimizeResolved = resolved;
     }
 
-    private static async Task TryRunOptimizeOnceAsync(DbConnection connection, CancellationToken ct)
+    private static async Task TryRunOptimizeOnceAsync(
+        DbConnection connection, CancellationToken ct, HandleState? handleState = null)
     {
-        ulong libraryKey = ConnectionStringFingerprint.Compute(connection.ConnectionString);
+        ulong libraryKey = handleState?.LibraryKey
+            ?? ConnectionStringFingerprint.Compute(connection.ConnectionString);
         if (!TryEnterOptimize(libraryKey, out OptimizeState state))
+        {
+            MarkOptimizeResolved(handleState, libraryKey);
             return;
+        }
         Interlocked.Increment(ref _optimizeAttempts);
+        bool resolved = false;
         try
         {
             await using DbCommand opt = connection.CreateCommand();
             opt.CommandText = PragmaOptimizeOnOpen;
-            await opt.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            if (OptimizeCommandExecutorForTests is { } executor)
+                executor(opt);
+            else
+                await opt.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             CompleteOptimizeSuccess(state);
+            resolved = true;
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
         {
             RecordOptimizeFailure(state, ex.SqliteErrorCode);
+            resolved = ex.SqliteErrorCode == 8;
         }
+        catch
+        {
+            ReleaseOptimize(state);
+            throw;
+        }
+        if (handleState is not null)
+            handleState.OptimizeResolved = resolved;
     }
 
     /// <summary>SQLite 连接初始化：开启 FK 约束 + WAL 模式 + 写入/读取 PRAGMA 调优。
@@ -464,7 +543,11 @@ public sealed class SqliteProvider : IDbProvider
         object? handle = isPooled ? (connection as SqliteConnection)?.Handle : null;
         // H23②（2026-12-06）：干净句柄零往返；新句柄与脏句柄都走完整初始化（理由见同步版）。
         if (handle is not null && InitializedHandles!.TryGetValue(handle, out HandleState? state) && !state.Dirty)
+        {
+            if (state.OptimizeEligible && !state.OptimizeResolved)
+                await TryRunOptimizeOnceAsync(connection, ct, state).ConfigureAwait(false);
             return;
+        }
 
         await using DbCommand command = connection.CreateCommand();
         command.CommandText = isInMemory || isReadOnly ? PragmaNarrow : PragmaFileDb;
@@ -473,7 +556,15 @@ public sealed class SqliteProvider : IDbProvider
             await TryRunOptimizeOnceAsync(connection, ct).ConfigureAwait(false);   // D11：每数据库文件一次
         // 只在整组成功后登记——中途失败的句柄下次仍走完整路径
         if (handle is not null)
-            InitializedHandles!.AddOrUpdate(handle, new HandleState());
+        {
+            ulong libraryKey = ConnectionStringFingerprint.Compute(connection.ConnectionString);
+            InitializedHandles!.AddOrUpdate(handle, new HandleState
+            {
+                LibraryKey = libraryKey,
+                OptimizeEligible = !isInMemory && !isReadOnly,
+                OptimizeResolved = !isInMemory && !isReadOnly && IsOptimizeTerminal(libraryKey),
+            });
+        }
     }
 
     /// <summary>会话执行过可能改写连接态的原生 SQL（含存储过程/批量脚本/DDL/裸连接）——

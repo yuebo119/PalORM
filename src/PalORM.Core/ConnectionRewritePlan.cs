@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
+using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace PalORM;
 
@@ -19,11 +22,15 @@ internal sealed class ConnectionRewritePlan
     private ConnectionRewritePlan(
         string? plainConnectionString,
         KeyValuePair<string, object?>[]? settings,
-        string[]? sensitiveKeys)
+        string[]? sensitiveKeys,
+        string? template,
+        string[]? sensitivePlaceholders)
     {
         PlainConnectionString = plainConnectionString;
         Settings = settings;
         SensitiveKeys = sensitiveKeys;
+        Template = template;
+        SensitivePlaceholders = sensitivePlaceholders;
     }
 
     /// <summary>无敏感键时的完整改写连接串（不含凭据）；含敏感键时为 null。</summary>
@@ -35,14 +42,23 @@ internal sealed class ConnectionRewritePlan
     /// <summary>被剥离的敏感键规范名（值不保存）；无敏感键时为 null。</summary>
     public string[]? SensitiveKeys { get; }
 
+    /// <summary>T23：不含敏感值、仅含占位符的最终连接串模板；无敏感键时为 null。</summary>
+    public string? Template { get; }
+
+    /// <summary>与 <see cref="SensitiveKeys"/> 同序的占位符（仅随机标记，不含凭据）。</summary>
+    public string[]? SensitivePlaceholders { get; }
+
     /// <summary>原始连接串不含敏感键：缓存完整改写串。</summary>
     public static ConnectionRewritePlan ForCredentialFree(string rewrittenConnectionString)
-        => new(rewrittenConnectionString, null, null);
+        => new(rewrittenConnectionString, null, null, null, null);
 
-    /// <summary>原始连接串含敏感键：只缓存非敏感设置与敏感键名。</summary>
+    /// <summary>原始连接串含敏感键：只缓存非敏感设置、敏感键名与无凭据模板。</summary>
     public static ConnectionRewritePlan ForRedacted(
-        KeyValuePair<string, object?>[] settings, string[] sensitiveKeys)
-        => new(null, settings, sensitiveKeys);
+        KeyValuePair<string, object?>[] settings,
+        string[] sensitiveKeys,
+        string? template = null,
+        string[]? sensitivePlaceholders = null)
+        => new(null, settings, sensitiveKeys, template, sensitivePlaceholders);
 }
 
 /// <summary>F-01/F-02：改写计划缓存——按完整 <see cref="ConnectionRewriteKey"/> 键控、有界容量
@@ -82,6 +98,101 @@ internal sealed class ConnectionRewritePlanCache
     public ConnectionRewritePlan[] SnapshotForTests() => [.. _plans.Values];
 }
 
+/// <summary>T23：无凭据连接串模板——改写一次后把敏感值替换为随机占位符驻留；
+/// 命中时只从本次原始串提取简单无引号值并回填，引号/转义/别名等边界输入回退驱动解析。</summary>
+internal static class ConnectionRewriteTemplate
+{
+    internal static (string Template, string[] Placeholders) Build(
+        DbConnectionStringBuilder builder, string[] sensitiveKeys)
+    {
+        var placeholders = new string[sensitiveKeys.Length];
+        string token = "__palorm_secret_" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + "_";
+        for (int i = 0; i < sensitiveKeys.Length; i++)
+        {
+            string placeholder = token + i.ToString(CultureInfo.InvariantCulture) + "__";
+            placeholders[i] = placeholder;
+            builder[sensitiveKeys[i]] = placeholder;
+        }
+        return (builder.ConnectionString, placeholders);
+    }
+
+    internal static bool TryMaterialize(
+        string template,
+        string[] sensitiveKeys,
+        string[] placeholders,
+        string originalConnectionString,
+        out string materialized)
+    {
+        materialized = string.Empty;
+        if (sensitiveKeys.Length != placeholders.Length
+            || !TryExtractSimpleValues(originalConnectionString, sensitiveKeys, out string[] values))
+        {
+            return false;
+        }
+        string result = template;
+        for (int i = 0; i < placeholders.Length; i++)
+        {
+            if (!result.Contains(placeholders[i], StringComparison.Ordinal))
+                return false;
+            result = result.Replace(placeholders[i], values[i], StringComparison.Ordinal);
+        }
+        materialized = result;
+        return true;
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
+        Justification = "边界输入快速判定：单遍扫描连接串并拒绝引号/转义/空白/重复键，拒绝即回退驱动解析。")]
+    private static bool TryExtractSimpleValues(
+        string connectionString, string[] sensitiveKeys, out string[] values)
+    {
+        values = new string[sensitiveKeys.Length];
+        if (connectionString.Length == 0)
+            return false;
+        for (int i = 0; i < connectionString.Length; i++)
+        {
+            char ch = connectionString[i];
+            if (ch == '"' || ch == 39 || ch == 92 || ch < 32)
+                return false;
+        }
+
+        int found = 0;
+        int position = 0;
+        while (position < connectionString.Length)
+        {
+            int separator = connectionString.IndexOf(';', position);
+            int end = separator >= 0 ? separator : connectionString.Length;
+            if (end == position)
+                return false;
+            ReadOnlySpan<char> segment = connectionString.AsSpan(position, end - position);
+            int equals = segment.IndexOf('=');
+            if (equals <= 0)
+                return false;
+            ReadOnlySpan<char> key = segment[..equals].Trim();
+            ReadOnlySpan<char> value = segment[(equals + 1)..].Trim();
+            if (key.IsEmpty || value.IsEmpty)
+                return false;
+            for (int i = 0; i < value.Length; i++)
+            {
+                char ch = value[i];
+                if (ch <= ' ' || ch == '"' || ch == 39 || ch == 92 || ch == ';')
+                    return false;
+            }
+            for (int i = 0; i < sensitiveKeys.Length; i++)
+            {
+                if (!key.Equals(sensitiveKeys[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (values[i] is not null)
+                    return false;
+                values[i] = value.ToString();
+                found++;
+                break;
+            }
+            position = separator < 0 ? connectionString.Length : separator + 1;
+        }
+        return found == sensitiveKeys.Length;
+    }
+}
+
 /// <summary>T04（2026-12-20 全量审计）：配置档案与 <see cref="DbOptions"/> 生命周期的绑定。
 /// <para><b>为什么用弱表</b>：不改变 <see cref="DbOptions"/> 的公共面与 record 相等语义；
 /// 缓存随配置实例存活，弱键在配置被回收后自动消失——不再由 Provider 进程级静态字典承接
@@ -106,148 +217,5 @@ internal static class DbOptionsRewritePlanCache
     {
         if (!Caches.TryGetValue(previous, out ConnectionRewritePlanCache? cache)) return;
         Caches.AddOrUpdate(next, cache);
-    }
-}
-
-/// <summary>F-02：从原始连接串中按连接串词法提取敏感键的值（不保存、不缓存）。
-/// <para><b>为什么不用 provider 的 ConnectionStringBuilder 解析</b>：命中缓存路径上再解析一次
-/// 连接串会吃掉改写缓存消除解析成本的收益。这里做轻量词法扫描：按 <c>;</c> 分段、识别引号
-/// 包裹值与双写引号转义、键名比较忽略空白与大小写（MySqlConnector/Npgsql 的规范键名带空格，
-/// 如 <c>SSL Cert</c>，原始串常写 <c>SslCert</c>）。扫描不到时由 Provider 回退到 builder 解析
-/// （罕见路径，正确性优先）。</para></summary>
-internal static class ConnectionStringSecretScanner
-{
-    /// <summary>提取敏感键值。返回的字典键为 <paramref name="canonicalKeys"/> 中的规范名
-    ///（<see cref="StringComparer.OrdinalIgnoreCase"/>）；<paramref name="aliases"/> 为
-    /// 规范名 → 额外别名（如 Password → Pwd）。</summary>
-    public static Dictionary<string, string> Extract(
-        string connectionString,
-        IReadOnlyList<string> canonicalKeys,
-        IReadOnlyDictionary<string, string[]> aliases)
-    {
-        var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        int index = 0;
-        while (index < connectionString.Length)
-        {
-            SkipSeparators(connectionString, ref index);
-            if (index >= connectionString.Length) break;
-            if (!TryReadKey(connectionString, ref index, out ReadOnlySpan<char> rawKey)) continue;
-            string value = ReadValue(connectionString, ref index);
-            string? canonical = MatchCanonical(rawKey, canonicalKeys, aliases);
-            if (canonical is not null)
-                found[canonical] = value;
-        }
-        return found;
-    }
-
-    private static void SkipSeparators(string connectionString, ref int index)
-    {
-        while (index < connectionString.Length
-            && (connectionString[index] == ';' || char.IsWhiteSpace(connectionString[index])))
-        {
-            index++;
-        }
-    }
-
-    private static bool TryReadKey(string connectionString, ref int index, out ReadOnlySpan<char> key)
-    {
-        int keyStart = index;
-        while (index < connectionString.Length
-            && connectionString[index] != '=' && connectionString[index] != ';')
-        {
-            index++;
-        }
-        if (index >= connectionString.Length || connectionString[index] == ';')
-        {
-            // 没有 '=' 的段：跳过（调用方循环会把分号当分隔符继续）
-            key = default;
-            return false;
-        }
-        key = connectionString.AsSpan(keyStart, index - keyStart).Trim();
-        index++; // skip '='
-        return true;
-    }
-
-    private static string ReadValue(string connectionString, ref int index)
-    {
-        if (index < connectionString.Length
-            && (connectionString[index] == '"' || connectionString[index] == '\''))
-        {
-            return ReadQuotedValue(connectionString, ref index);
-        }
-        int valueStart = index;
-        while (index < connectionString.Length && connectionString[index] != ';')
-            index++;
-        return connectionString.AsSpan(valueStart, index - valueStart).Trim().ToString();
-    }
-
-    private static string ReadQuotedValue(string connectionString, ref int index)
-    {
-        char quote = connectionString[index];
-        index++;
-        var builder = new System.Text.StringBuilder();
-        int chunkStart = index;
-        while (index < connectionString.Length)
-        {
-            if (connectionString[index] != quote)
-            {
-                index++;
-                continue;
-            }
-            builder.Append(connectionString, chunkStart, index - chunkStart);
-            index++;
-            if (index < connectionString.Length && connectionString[index] == quote)
-            {
-                // 双写引号转义（"" / ''）
-                builder.Append(quote);
-                index++;
-                chunkStart = index;
-                continue;
-            }
-            // 闭合引号：跳过到下一个分号
-            while (index < connectionString.Length && connectionString[index] != ';')
-                index++;
-            return builder.ToString();
-        }
-        // 未闭合引号：保守取到串尾（builder 本身也会报错，不在这里猜）
-        builder.Append(connectionString, chunkStart, connectionString.Length - chunkStart);
-        return builder.ToString();
-    }
-
-    private static string? MatchCanonical(
-        ReadOnlySpan<char> rawKey,
-        IReadOnlyList<string> canonicalKeys,
-        IReadOnlyDictionary<string, string[]> aliases)
-    {
-        foreach (string canonical in canonicalKeys)
-        {
-            if (KeyEquals(rawKey, canonical)) return canonical;
-        }
-        foreach (KeyValuePair<string, string[]> pair in aliases)
-        {
-            foreach (string alias in pair.Value)
-            {
-                if (KeyEquals(rawKey, alias)) return pair.Key;
-            }
-        }
-        return null;
-    }
-
-    /// <summary>键名比较：忽略空白与大小写（<c>SslCert</c> 与 <c>SSL Cert</c> 等价）。</summary>
-    private static bool KeyEquals(ReadOnlySpan<char> left, string right)
-    {
-        int li = 0;
-        int ri = 0;
-        while (true)
-        {
-            while (li < left.Length && char.IsWhiteSpace(left[li])) li++;
-            while (ri < right.Length && char.IsWhiteSpace(right[ri])) ri++;
-            if (li >= left.Length || ri >= right.Length)
-                return li >= left.Length && ri >= right.Length;
-            if (char.ToUpperInvariant(left[li]) != char.ToUpperInvariant(right[ri]))
-                return false;
-            li++;
-            ri++;
-        }
     }
 }

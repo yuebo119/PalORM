@@ -43,6 +43,8 @@ public sealed class StoredProcBuilder
     /// <summary>S2b：命令执行委托（会话内核）。null = 无会话直执行（测试/裸构造形态）。</summary>
     private readonly Func<DbCommand, CancellationToken, ValueTask<int>>? _rowsExecutor;
     private readonly Func<DbCommand, CancellationToken, ValueTask<CommandReader>>? _readerExecutor;
+    private readonly long _sessionRentEpoch;
+    private readonly Func<long>? _rentEpochProvider;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S107:Constructor should not have more than 7 parameters",
@@ -57,9 +59,13 @@ public sealed class StoredProcBuilder
         Func<DbConnection>? connectionProvider = null,
         Func<DbCommand, CancellationToken, ValueTask<int>>? rowsExecutor = null,
         Func<DbCommand, CancellationToken, ValueTask<CommandReader>>? readerExecutor = null,
-        bool mapQueryColumnsByName = false)
+        bool mapQueryColumnsByName = false,
+        long sessionRentEpoch = 0,
+        Func<long>? rentEpochProvider = null)
     {
         _validateColumnOrder = validateColumnOrder;
+        _sessionRentEpoch = sessionRentEpoch;
+        _rentEpochProvider = rentEpochProvider;
         _mapQueryColumnsByName = mapQueryColumnsByName;
         _conn = conn;
         _name = ValidateProcedureName(name);
@@ -289,21 +295,30 @@ public sealed class StoredProcBuilder
         return Convert.ChangeType(value, target, System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    private void ThrowIfStaleRental()
+    {
+        if (_rentEpochProvider is { } provider && provider() != _sessionRentEpoch)
+        {
+            throw new InvalidOperationException(
+                "This StoredProcBuilder was created during a previous rental of this pooled DataSession; "
+                + "create a new builder for the current rental.");
+        }
+    }
+
     /// <summary>执行并返回结果集。</summary>
     public async ValueTask<List<T>> QueryAsync<T>(CancellationToken ct = default) where T : class
     {
-        // 先取门禁租约再校验元数据、最后置"已执行"标志（ITM-424/692）：门禁拒绝或
-        // 未注册类型失败都不得永久消耗 single-use builder。
+        // 先取门禁租约再校验租期、元数据，最后置"已执行"标志（ITM-424/692）：
+        // 门禁/租期/未注册类型失败都不得永久消耗 single-use builder。
         using SessionOperationState.SessionOperationLease operation =
             _operationState.Enter();
+        ThrowIfStaleRental();
         // L2（2026-12-06）：优先复用 EntityInfoCache 统一强类型槽（命中零字典查找、零 castclass）；
         // 无会话入口首次调用（缓存未预热）回退注册表字典，行为不变。
         Func<DbDataReader, T> factory = EntityInfoCache.GetTyped<T>()?.RowFactory
             ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
                 ? (Func<DbDataReader, T>)rawFactory
                 : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
-        if (_mapQueryColumnsByName)
-            factory = NameBoundRowReader<T>.Wrap(factory);
         MarkExecuted();
 
         await using DbCommand cmd = CurrentConnection.CreateCommand();
@@ -334,8 +349,11 @@ public sealed class StoredProcBuilder
             try
             {
                 ColumnOrderValidator.Validate<T>(execution.Reader, _validateColumnOrder && !_mapQueryColumnsByName);
+                Func<DbDataReader, T> resolvedFactory = _mapQueryColumnsByName
+                    ? NameBoundRowReader<T>.Wrap(factory)
+                    : factory;
                 rows = await ResultListReader.ReadAllAsync(
-                    execution.Reader, factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+                    execution.Reader, resolvedFactory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
                 execution.Completion.Complete(rows.Count);
             }
             catch (Exception ex)
@@ -356,6 +374,7 @@ public sealed class StoredProcBuilder
     {
         using SessionOperationState.SessionOperationLease operation =
             _operationState.Enter();
+        ThrowIfStaleRental();
         MarkExecuted();
         await using DbCommand cmd = CurrentConnection.CreateCommand();
         cmd.CommandText = _name;

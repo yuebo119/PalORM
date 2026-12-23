@@ -86,6 +86,7 @@ public sealed partial class DataSession<TProvider>
             EnterOperation(operationOwner);
         if (GetActiveTransaction() is not null)
             throw new InvalidOperationException("DataSession does not support nested transactions.");
+        await RebuildConnectionIfNeededAsync(ct).ConfigureAwait(false);
 
         DbTransaction transaction = await _conn.BeginTransactionAsync(
             level ?? _isolationLevel, ct).ConfigureAwait(false);

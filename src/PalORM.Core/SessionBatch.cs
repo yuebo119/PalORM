@@ -26,6 +26,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
     where TProvider : IDbProvider
 {
     private readonly DataSession<TProvider> _session;
+    private readonly long _sessionRentEpoch;
     /// <summary>已追加语句（SQL 文本 + 实参载体）。<b>参数物化延后（step14，2026-10-03）</b>：
     /// 原实现存 <c>DbParameter[]</c>——Append 每条语句建 N 个参数对象，执行时再 <c>CloneParameter</c>
     /// 克隆一遍，同一批参数被分配两次。PerfHub 实测该形态每条语句比 ADO 臂多 1.2KB（SQLite）/
@@ -50,6 +51,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
     internal SessionBatch(DataSession<TProvider> session)
     {
         _session = session;
+        _sessionRentEpoch = session.RentEpoch;
     }
 
     /// <summary>把本批标记为框架内部 DDL 批（迁移建表）：内核按 <see cref="CommandKind.Ddl"/> +
@@ -118,6 +120,13 @@ public sealed class SessionBatch<TProvider> : IDisposable
 
         using SessionOperationState.SessionOperationLease operation =
             _session.EnterBatchOperation(operationOwner);
+        if (_session.RentEpoch != _sessionRentEpoch)
+        {
+            throw new InvalidOperationException(
+                "The session batch was created during a previous rental of this pooled DataSession; "
+                + "create a new batch for the current rental.");
+        }
+        await _session.RebuildConnectionIfNeededAsync(ct).ConfigureAwait(false);
         DbConnection connection = _session.BatchConnection;
         DbTransaction? transaction = _session.GetActiveBatchTransaction();
 

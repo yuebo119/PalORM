@@ -170,6 +170,7 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                 // 诊断只报一次——否则错误列表出现重复条目，构建日志也被放大。
                 var reportedDiagnostics = new HashSet<string>(StringComparer.Ordinal);
                 List<SqlFileEmitter.SqlFileMigrationModel> migrations = [];
+                bool hasMigrationFailure = false;
                 foreach (SqlFileEmitter.SqlFileMethodModel? model in methods)
                 {
                     if (model is null) continue;
@@ -177,7 +178,22 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                         SqlFileEmitter.Render(model, texts, projectDir, sqlChecksEnabled);
                     if (render.Source is not null)
                         spc.AddSource(model.HintName, render.Source);
-                    if (render.Migration is not null)
+                    bool migrationSqlInvalid = render.IsMigrationDeclaration && HasMigrationSqlError(render.Issues);
+                    if (render.IsMigrationDeclaration && (render.Migration is null || migrationSqlInvalid))
+                        hasMigrationFailure = true;
+                    if (render.IsMigrationDeclaration && render.Migration is null)
+                    {
+                        string failure = render.FailureMessage ?? "migration declaration could not be resolved";
+                        string diagnosticKey = "migration-failure|" + model.RelativePath + "|" + failure;
+                        if (reportedDiagnostics.Add(diagnosticKey))
+                        {
+                            spc.ReportDiagnostic(Diagnostic.Create(
+                                SqlFileEmitter.InvalidSqlStructure,
+                                Location.None,
+                                $"SqlFile migration declaration '{model.RelativePath}' could not be resolved: {failure}"));
+                        }
+                    }
+                    if (render.Migration is not null && !migrationSqlInvalid)
                         migrations.Add(render.Migration);
 
                     // 方案 §4.4：诊断定位到 .sql 文件（IDE 可跳转）；GenerateError 路径无
@@ -206,7 +222,8 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                     }
                 }
                 // M1（2026-12-17）：Migrations/ 前缀脚本自动收集为迁移清单（无迁移脚本时不产生此生成物）。
-                if (migrations.Count > 0)
+                // M01：任一迁移声明解析失败时不发布残缺清单——错误已上报，避免部分版本进入生成物。
+                if (migrations.Count > 0 && !hasMigrationFailure)
                 {
                     spc.AddSource(
                         "PalORM_MigrationManifest.g.cs",
@@ -302,6 +319,16 @@ public sealed class PalORMGenerator : IIncrementalGenerator
 
     /// <summary>PALORM061/062 的诊断位置：.sql 文件绝对路径 + 原始偏移与行列（方案 §4.4）。
     /// 无文件快照（GenerateError 路径不应带词法 Issue）时退回 Location.None。</summary>
+    private static bool HasMigrationSqlError(EquatableArray<SqlLexicalValidator.SqlIssue> issues)
+    {
+        foreach (SqlLexicalValidator.SqlIssue issue in issues)
+        {
+            if (issue.Code != "L8")
+                return true;
+        }
+        return false;
+    }
+
     private static Location CreateSqlIssueLocation(string? sqlFilePath, SqlLexicalValidator.SqlIssue issue)
     {
         if (sqlFilePath is null || sqlFilePath.Length == 0)

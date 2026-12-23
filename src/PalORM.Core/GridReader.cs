@@ -97,8 +97,6 @@ public sealed class GridReader : IAsyncDisposable
                 ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
                     ? (Func<DbDataReader, T>)rawFactory
                     : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
-            if (_mapQueryColumnsByName)
-                factory = NameBoundRowReader<T>.Wrap(factory);
             // ITM-748：越界读取明确失败，避免调用方把"无更多结果集"当成"该集合为空"
             if (!_hasResultSet)
                 throw new InvalidOperationException(
@@ -106,6 +104,8 @@ public sealed class GridReader : IAsyncDisposable
                     "sets than read. Check the number and order of ReadAsync calls against the SQL.");
 
             ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder && !_mapQueryColumnsByName);
+            if (_mapQueryColumnsByName)
+                factory = NameBoundRowReader<T>.Wrap(factory);
             List<T> list = await ResultListReader.ReadAllAsync(
                 _reader, factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
             _totalRows += list.Count;   // Q12：收尾回填的行数（多结果集累计）
@@ -140,8 +140,6 @@ public sealed class GridReader : IAsyncDisposable
                 ?? (PalORM_Runtime.RowFactories.TryGetValue(typeof(T), out object? rawFactory)
                     ? (Func<DbDataReader, T>)rawFactory
                     : throw new InvalidOperationException($"Type '{typeof(T).Name}' not registered."));
-            if (_mapQueryColumnsByName)
-                factory = NameBoundRowReader<T>.Wrap(factory);
             // ITM-748：越界读取明确失败（同 ReadAsync）
             if (!_hasResultSet)
                 throw new InvalidOperationException(
@@ -149,7 +147,9 @@ public sealed class GridReader : IAsyncDisposable
                     "sets than read. Check the number and order of ReadFirstAsync calls against the SQL.");
 
             ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder && !_mapQueryColumnsByName);
-            Func<DbDataReader, T> typedFactory = factory;
+            Func<DbDataReader, T> typedFactory = _mapQueryColumnsByName
+                ? NameBoundRowReader<T>.Wrap(factory)
+                : factory;
             // DIG-E6（2026-11-24）：与 ReadAsync 的 syncRead 分流对齐——进程内引擎首行读
             // 同样免除驱动异步外壳开销。
             bool hasRow;

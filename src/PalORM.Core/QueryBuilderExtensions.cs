@@ -2150,7 +2150,7 @@ public static class QueryBuilderExtensions
                 {
                     AddParameters(command, s.UpdateParameters, s.ParamFactory);
                     if (!ownsCommand)
-                        s.QuerySlot?.CaptureParameterTypes(command);
+                        s.QuerySlot?.CaptureParameterTypes(command, HasExplicitHints(s.UpdateParameters));
                 }
                 s.Session?.NormalizeCommandParameters(command);
                 await EnsureReusablePreparedAsync(s.QuerySlot, !ownsCommand, ct)
@@ -2300,6 +2300,16 @@ public static class QueryBuilderExtensions
         }
     }
 
+    private static bool HasExplicitHints(IReadOnlyList<ParameterBinding> parameters)
+    {
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (parameters[i].HasExplicitHint)
+                return true;
+        }
+        return false;
+    }
+
     private static void BindInitialParameters(
         DbCommand command,
         IReadOnlyList<ParameterBinding> parameters,
@@ -2309,7 +2319,7 @@ public static class QueryBuilderExtensions
     {
         AddParameters(command, parameters, factory);
         if (usingReusable)
-            slot?.CaptureParameterTypes(command);
+            slot?.CaptureParameterTypes(command, HasExplicitHints(parameters));
     }
 
     /// <summary>R-UNNESTB + C4（2026-12-03）：复用命令的就地参数赋值——比对槽内持久类型快照
@@ -2320,6 +2330,10 @@ public static class QueryBuilderExtensions
         IReadOnlyList<ParameterBinding> parameters)
     {
         if (command.Parameters.Count != parameters.Count)
+            return false;
+        // Q02：显式类型提示的成员/槽内旧提示都不可与普通绑定证明元数据等价；
+        // 走独立命令路径，普通无提示形状继续享受复用快路。
+        if (slot?.ParameterHasHints == true || HasExplicitHints(parameters))
             return false;
         Type?[]? expectedTypes = slot?.EnsureParameterTypes(command);
         for (int i = 0; i < parameters.Count; i++)

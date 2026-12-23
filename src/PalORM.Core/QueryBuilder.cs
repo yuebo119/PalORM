@@ -175,7 +175,7 @@ public struct QueryBuilder<T> where T : class, new()
     internal readonly IQuerySessionResilience? _session;
 
     /// <summary>Q4（2026-12-15）：创建本 builder 时会话的租期代际（池化会话跨租期防误绑）。</summary>
-    internal readonly long _sessionRentEpoch;
+    internal long _sessionRentEpoch;
     /// <summary>S3b：创建时捕获的弹性配置代际与 options 快照——配置在 From 之后被 With*
     /// 重建时，builder 仍按旧配置自建执行器（原有快照语义）。</summary>
     internal readonly int _resilienceGeneration;
@@ -1198,11 +1198,22 @@ public struct QueryBuilder<T> where T : class, new()
             throw new InvalidOperationException(
                 "This QueryBuilder is uninitialized (default(QueryBuilder<T>)); it has no connection or dialect. "
                 + "Create it with session.From<T>() before executing.");
-        if (_session is { } session && session.SessionIgnoreFilters != _sessionIgnoreFilters)
-            throw new InvalidOperationException(
-                "The session's filter state changed after this QueryBuilder was created: the builder keeps the "
-                + "filter snapshot captured at From<T>() (IgnoreFilters() applies only to builders created after it). "
-                + "Call IgnoreFilters() before From<T>() or rebuild the builder.");
+        if (_session is { } session)
+        {
+            if (session.SessionRentEpoch != _sessionRentEpoch)
+            {
+                throw new InvalidOperationException(
+                    "The query builder was created during a previous rental of this pooled DataSession; "
+                    + "create a new builder with From<T>() for the current rental.");
+            }
+            if (session.SessionIgnoreFilters != _sessionIgnoreFilters)
+            {
+                throw new InvalidOperationException(
+                    "The session's filter state changed after this QueryBuilder was created: the builder keeps the "
+                    + "filter snapshot captured at From<T>() (IgnoreFilters() applies only to builders created after it). "
+                    + "Call IgnoreFilters() before From<T>() or rebuild the builder.");
+            }
+        }
     }
 
     /// <summary>A9（2026-10-01 全 API 逐项轮）：读查询命令的惰性晋升复用（PL-2 泛化）——
@@ -1269,6 +1280,7 @@ public struct QueryBuilder<T> where T : class, new()
             _readConnInvalidator, _readConnReturner, _querySlot,
             MapQueryColumnsByName: _mapQueryColumnsByName))
         {
+            _sessionRentEpoch = _sessionRentEpoch,
             _selectColumns = _selectColumns,
             _take = _take,
             _skip = _skip,
@@ -1304,7 +1316,7 @@ public struct QueryBuilder<T> where T : class, new()
             foreach (ParameterBinding parameter in clause.Parameters)
             {
                 parameters.Add(parameter.Eager is { } eager
-                    ? new ParameterBinding(CloneEager(clone, eager))
+                    ? new ParameterBinding(CloneEager(clone, eager), parameter.HasExplicitHint)
                     : parameter);
             }
             clone._parameterCount += parameters.Count;
@@ -1429,30 +1441,44 @@ public struct QueryBuilder<T> where T : class, new()
         IReadOnlyList<ParameterBinding> parameters = GetParametersForKinds(
             _splitQuery ? QueryClauseKinds.QuerySplit : QueryClauseKinds.Query);
         int limitCount = LimitBindingCount;
-        if (limitCount == 0) return parameters;
+        if (limitCount == 0) return ValidateParameterBudget(parameters);
         if (parameters.Count == 0)
         {
             var limitOnly = new ParameterBinding[limitCount];
             FillLimitBindings(limitOnly);
-            return limitOnly;
+            return ValidateParameterBudget(limitOnly);
         }
         var combined = new ParameterBinding[parameters.Count + limitCount];
         for (int i = 0; i < parameters.Count; i++)
             combined[i] = parameters[i];
         FillLimitBindings(combined.AsSpan(parameters.Count));
-        return combined;
+        return ValidateParameterBudget(combined);
     }
 
     internal IReadOnlyList<ParameterBinding> GetCountParameterBindings()
-        => GetParametersForKinds(_splitQuery ? QueryClauseKinds.CountSplit : QueryClauseKinds.Count);
+        => ValidateParameterBudget(GetParametersForKinds(_splitQuery ? QueryClauseKinds.CountSplit : QueryClauseKinds.Count));
 
     internal IReadOnlyList<ParameterBinding> GetUpdateParameterBindings()
-        => GetParametersForKinds(QueryClauseKinds.Update);
+        => ValidateParameterBudget(GetParametersForKinds(QueryClauseKinds.Update));
 
     /// <summary>DELETE 参数路由：DefaultFilter + Where + Raw（无 Set）。
     /// 与 <see cref="GetUpdateParameterBindings"/> 同源，只在语句类型上不同。</summary>
     internal IReadOnlyList<ParameterBinding> GetDeleteParameterBindings()
-        => GetParametersForKinds(QueryClauseKinds.Delete);
+        => ValidateParameterBudget(GetParametersForKinds(QueryClauseKinds.Delete));
+
+    /// <summary>Q03：最终绑定清单的协议预算校验。早期 WhereIn 守卫可能看不到随后追加的
+    /// LIMIT/OFFSET 或另一子句参数；所有终结入口在发送命令前统一按实际清单计数。</summary>
+    private IReadOnlyList<ParameterBinding> ValidateParameterBudget(IReadOnlyList<ParameterBinding> parameters)
+    {
+        int limit = SqlLimits.MaxBindParametersFor(_dialect);
+        if (parameters.Count > limit)
+        {
+            throw new ArgumentException(
+                $"The query binds {parameters.Count} parameters, exceeding the {limit} bind-parameter limit for " +
+                $"{_dialect.GetName()}. Reduce the parameter count or split the query into batches.");
+        }
+        return parameters;
+    }
 
     /// <summary>物化后的查询参数视图（DryRun/测试/管道等非热路径；执行热路径用 bindings）。</summary>
     internal IReadOnlyList<DbParameter> GetQueryParameters()
@@ -1616,7 +1642,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     internal IReadOnlyList<ParameterBinding> GetAggregateParameterBindings()
-        => GetParametersForKinds(QueryClauseKinds.Aggregate);
+        => ValidateParameterBudget(GetParametersForKinds(QueryClauseKinds.Aggregate));
 
     internal string BuildUpdateSql()
     {
@@ -2084,15 +2110,28 @@ public struct QueryBuilder<T> where T : class, new()
     /// 参数在此一次性建为 Eager DbParameter（Provider 类型信息随克隆经 CopyParameterValue 保留）。</summary>
     private ParameterBinding[] BuildWrappedBindings(FormattableBindPlan plan)
     {
-        FormattableParameterSpec[] specs = plan.Specs;
-        var bindings = new ParameterBinding[specs.Length];
+        var bindings = new ParameterBinding[plan.Count];
         var factory = BuildFormattableFactory();
-        for (int i = 0; i < specs.Length; i++)
+        int index = 0;
+        foreach (FormattableBindSegment segment in plan.Segments)
         {
-            FormattableParameterSpec spec = specs[i];
-            bindings[i] = spec.IsArray || spec.DbType is not null || spec.ProviderType is not null
-                ? new ParameterBinding(FormattableBinding.CreateParameter(spec, factory))
-                : new ParameterBinding(GetParameterName(spec.Index), spec.Value);
+            if (segment.Values is { } values)
+            {
+                for (int j = 0; j < values.Length; j++)
+                {
+                    bindings[index++] = new ParameterBinding(
+                        GetParameterName(segment.Index + j), values.GetValue(j));
+                }
+                continue;
+            }
+            bool explicitHint = segment.DbType is not null || segment.ProviderType is not null;
+            bindings[index++] = segment.IsArray || explicitHint
+                ? new ParameterBinding(
+                    FormattableBinding.CreateParameter(
+                        segment.Index, segment.Value, segment.IsArray, segment.ArrayElementType,
+                        segment.DbType, segment.ProviderType, factory),
+                    explicitHint)
+                : new ParameterBinding(GetParameterName(segment.Index), segment.Value);
         }
         return bindings;
     }

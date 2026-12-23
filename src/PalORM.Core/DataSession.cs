@@ -1411,12 +1411,13 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         return (Func<DbDataReader, T>)factory;
     }
 
-    /// <summary>A-05（7.9.0）：原生 SQL 查询族的行工厂选择——会话开启
-    /// <see cref="DbOptions.MapQueryColumnsByName"/> 时包一层按名解析，否则直返 ordinal 工厂。</summary>
-    internal Func<DbDataReader, T> GetQueryRowFactory<T>()
-        => _options.MapQueryColumnsByName
-            ? NameBoundRowReader<T>.Wrap(GetRowFactory<T>())
-            : GetRowFactory<T>();
+    /// <summary>A-05：原生 SQL 的单结果集行工厂解析。按名模式必须在每个 reader 上重新解析，
+    /// 不可把首次结果带入下一次重试或执行；默认 ordinal 工厂不变。</summary>
+    internal static Func<DbDataReader, T> PrepareRowFactory<T>(
+        Func<DbDataReader, T> ordinalFactory, bool mapQueryColumnsByName)
+        => mapQueryColumnsByName
+            ? NameBoundRowReader<T>.Wrap(ordinalFactory)
+            : ordinalFactory;
 
     /// <summary>A-05：列序校验的有效开关——按名模式下由存在性解析替代顺序断言。</summary>
     private bool ValidateQueryColumnOrderEnabled
@@ -2519,6 +2520,10 @@ internal sealed class ReusableQuerySlot
     /// 封堵 <c>string -&gt; null -&gt; int</c> 经由 DBNull 穿透类型锁。</summary>
     public Type?[]? ParameterTypes;
 
+    /// <summary>Q02：槽内命令是否曾由显式类型提示绑定创建。提示元数据（DbType/方言类型）
+    /// 可能与普通绑定不兼容，兼容性不能只靠 CLR 类型判断。</summary>
+    public bool ParameterHasHints;
+
     /// <summary>晋升时是否请求服务端预编译（由 Provider 能力位决定）。</summary>
     private readonly bool _prepareOnPromotion;
 
@@ -2597,6 +2602,7 @@ internal sealed class ReusableQuerySlot
         Connection = null;
         Sql = null;
         ParameterTypes = null;
+        ParameterHasHints = false;
         if (previous is not null)
         {
             try { previous.Dispose(); }
@@ -2622,7 +2628,7 @@ internal sealed class ReusableQuerySlot
         return promoted;
     }
 
-    internal void CaptureParameterTypes(DbCommand command)
+    internal void CaptureParameterTypes(DbCommand command, bool hasExplicitHints = false)
     {
         int count = command.Parameters.Count;
         var types = new Type?[count];
@@ -2632,6 +2638,7 @@ internal sealed class ReusableQuerySlot
             types[i] = value is not null and not DBNull ? value.GetType() : null;
         }
         ParameterTypes = types;
+        ParameterHasHints = hasExplicitHints;
     }
 
     internal Type?[] EnsureParameterTypes(DbCommand command)

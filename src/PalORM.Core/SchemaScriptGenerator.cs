@@ -29,16 +29,6 @@ public sealed class SchemaScriptGenerator<TProvider>
         => _session.GenerateSchemaScriptsForEntityAsync(typeof(T), ct);
 
     /// <summary>生成全部已注册实体的差异脚本（按表名 Ordinal 排序，逐实体拼接）。</summary>
-    public async ValueTask<IReadOnlyList<string>> GenerateAsync(CancellationToken ct = default)
-    {
-        List<string> scripts = [];
-        foreach (Type entityType in PalORM_Runtime.TableNames.Keys
-            .OrderBy(static type => PalORM_Runtime.TableNames[type], StringComparer.Ordinal))
-        {
-            IReadOnlyList<string> entityScripts =
-                await _session.GenerateSchemaScriptsForEntityAsync(entityType, ct).ConfigureAwait(false);
-            scripts.AddRange(entityScripts);
-        }
-        return scripts;
-    }
+    public ValueTask<IReadOnlyList<string>> GenerateAsync(CancellationToken ct = default)
+        => _session.GenerateAllSchemaScriptsAsync(ct);
 }
