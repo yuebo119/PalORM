@@ -29,22 +29,23 @@ Roslyn 源生成器在编译期产出实体 CRUD 的 SQL、参数绑定、对象
 
 ## ✨ 特性
 
-- **编译期生成**：Roslyn 源生成器为每个 `[Table]` 实体生成 RowFactory、CommandFactory 与三方言 Migration DDL，为 `[Projection]` DTO 生成物化委托，运行时零反射、零 IL Emit。
+- **编译期生成**：Roslyn 源生成器为每个 `[Table]` 实体生成 RowFactory、CommandFactory 与三方言 Migration DDL，为 `[Projection]` DTO 生成物化委托（类投影无公有无参构造时按可匹配构造器物化），运行时零反射、零 IL Emit。
 - **编译期安全网**：58 条 Roslyn 诊断覆盖缺主键、租户列可空绕过隔离、乐观锁基线为 0、循环内 N+1 等形态。缺主键与租户列两项为 Error 级默认阻断，N+1 与乐观锁基线为 Warning 级（本项目开启 `TreatWarningsAsErrors`，构建期同样拦截）；除生成器跳过实体（无位置）与大文件降级提示（只到文件级）2 条外均可定位到声明或 `.sql` 出错行列（PALORM061/062）。
 - **全链路 Native AOT**：SQLite / PostgreSQL / MySQL 三方言 AOT 发布与原生运行全部通过，消费方不需要 TrimmerRootAssembly。
 - **基准级性能**：单行 CRUD 与 ADO.NET 手写基准同量级，批量写按方言自动选择 PG Binary COPY、MySQL LOAD DATA、SQLite 行预编译与 json_each 批删，Web 一请求一会话形态内置会话池。
 - **企业级横切**：多租户列隔离、乐观锁、软删除、审计拦截器、读写分离、咨询锁、弹性重试（重试/退避/超时/总预算）开箱即用。
 - **SQL 资产编译期管理**：`[SqlFile]` 嵌入并校验 .sql，`[SqlTemplate]` 把插值 SQL 常量化，AutoTagging（`PalORMAutoTagging=true` opt-in）自动注入“文件:行号 成员”定位注释。
+- **原生 SQL 增强**：`MapQueryColumnsByName` 按列名映射结果集（默认关闭）；`SqlIn.Values` / `SqlAny.Of` 展开 `IN` 列表与 PG 数组参数；`SqlParam.WithDbType` / `WithProviderType` 指定单参数类型提示；`StoredProcBuilder` 支持 InputOutput 参数与输出完成回调。
 - **运维与可观测**：健康检查、跨方言统一异常族、OpenTelemetry tracing 与 metrics 内置。
 - **方言专属能力**：PG 的 UNNEST、咨询锁、LISTEN/NOTIFY、pgvector 文本边界（`VectorText` + `::vector` cast）与 JSONB 路径查询，MySQL 的 local_infile 降级与 UPDATE JOIN，SQLite 的驱动层 AES-256 静态加密与 PRAGMA 自动调优。
 - **Schema 与种子**：`MigrateAsync` 按外键拓扑序执行三方言幂等 DDL，DDL 与漂移检测期间默认持库级命名锁（PG advisory lock / MySQL `GET_LOCK`，SQLite 自动跳过；并发迁移串行化）；检测到 `__PalORM_Migrations` 版本表时拒绝执行（改用 `MigrationRunner`）；`SeedAsync` 事务内幂等种子，`ValidateSchemaAsync` 对照实体返回缺失列。
-- **版本化迁移工具链**：`MigrationRunner<TProvider>` 读取 `[SqlFile("Migrations/…")]` 编译期嵌入脚本（版本名取文件名，down 脚本为 `{version}.down.sql`），维护 `__PalORM_Migrations` 版本表（version/name/checksum/applied_at）：up 按版本升序、down 按版本倒序，全程复用迁移锁；checksum 在 emit 阶段固化并在运行期比对，篡改或缺失 down 脚本即拒绝并报版本号；`SchemaScriptGenerator<TProvider>` 对照实体与库内结构产出建表/加列/加索引/加唯一约束的三方言 DDL 文本（只产出不执行）；`MigrateAsync` 检测到版本表时与 `MigrationRunner` 互斥。
+- **版本化迁移工具链**：`MigrationRunner<TProvider>` 读取 `[SqlFile("Migrations/…")]` 编译期嵌入脚本（版本名取文件名，down 脚本为 `{version}.down.sql`），维护 `__PalORM_Migrations` 版本表（version/name/checksum/applied_at）：up 按版本升序、down 按版本倒序，全程复用迁移锁；checksum 在 emit 阶段固化并在运行期比对，篡改或缺失 down 脚本即拒绝并报版本号；迁移声明缺失或无法解析在构建期报 `PALORM061` 且不发布残缺清单；`SchemaScriptGenerator<TProvider>` 对照实体与库内结构产出建表/加列/加索引/加唯一约束的三方言 DDL 文本（只产出不执行）；`MigrateAsync` 检测到版本表时与 `MigrationRunner` 互斥。
 - **事务结果双分支**：`WithTransactionResult<T>` 返回 `TransactionResult<T>`（`Value`/`Outcome`/`Error`），`TransactionOutcome` 四态 `Committed` / `CallbackFailed` / `CommitFailed` / `RolledBack` 区分回调失败、提交失败与回滚失败（回调或提交失败后回滚也失败归 `RolledBack`，服务端状态未知）；既有 `WithTransaction` 行为不变。
 - **零依赖核心**：PalORM.Core 无第三方运行时依赖，代码只用 BCL、ADO.NET 抽象与共享框架内的日志抽象；构建期仅 SonarAnalyzer（`PrivateAssets=all`，不进消费方依赖；SourceLink 由 .NET 10 SDK 内置，无显式包引用）。
 
 ## 🆚 与主流 ORM 对比
 
-> 版本（2026-12-19 核对）：PalORM 7.9.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1。
+> 版本（2026-12-24 核对）：PalORM 7.9.0 · Dapper 2.1.100 + Dapper.AOT 1.1.0 · EF Core 10.0.15 · RepoDb 1.17.1。
 
 | 特性                    | **PalORM**                                                      | Dapper                                                               | EF Core                                                         | RepoDb                                       |
 | ----------------------- |:---------------------------------------------------------------:|:--------------------------------------------------------------------:|:---------------------------------------------------------------:|:--------------------------------------------:|
@@ -90,7 +91,7 @@ AOT 选型的核心变量是各库对运行时反射的替代策略：**编译�
 | **AOT 支持程度**     | ✅ **完全支持**：三方言发布通过，零 IL 告警，5 平台 CI 矩阵                        | 🟦 **高**：核心 API 生成实现，须显式启用                                             | 🟨 **中**：常规实体与 LINQ 可用                             | 🟧 **低**：Compiled Model + 预编译查询，实验性       | 🟥 **不支持**：零注解、无 AOT CI，默认发布 9 项中 7 项失败                        |
 | **缺陷与失败模式**   | 多数不支持形态编译期诊断；`BulkUpdateSetBasedAsync`+`[ConcurrencyCheck]` 仅 Warning，`WhereJson` 非 PG 与 SQLite `ForUpdate/ForShare` 等在运行期抛 `NotSupportedException` | 未覆盖 API 回退反射（不安全）；Contrib 与非泛型 `typeof` 不支持；拦截器配错静默失效 | dynamic / Expando 标注不安全；仅 SQLite 冒烟；解释执行降速 | 预编译查询与模型须手写并随模型维护；能力为 JIT 子集 | 须 TrimmerRootAssembly 保根；开分析器 212 条 IL 警告；执行期崩溃（构造函数被裁） |
 | **AOT 下性能**       | AOT 无分层编译与动态 PGO，稳态吞吐与 JIT 存在部署形态差异；跨形态只比同批同形态比值 | 绕开反射，官方定位 AOT 安全                                                         | 单查询高于 JIT                                             | 依赖预编译，无性能承诺                              | 解释降级 + 首次元数据构建成本                                                    |
-| **集成约束**         | `[Table]` / `[Projection]` 注解 + 公共无参构造；生成器随包分发                  | 存量调用零改写；显式 opt-in；TypeHandler 声明式注册                                 | 开箱即用；AOT 下规避动态 API                               | 须预编译查询 + Compiled Model                       | 须 TrimmerRootAssembly + 逐项原生冒烟                                            |
+| **集成约束**         | `[Table]` / `[Projection]` 注解 + 公共无参构造或可匹配构造器；生成器随包分发      | 存量调用零改写；显式 opt-in；TypeHandler 声明式注册                                 | 开箱即用；AOT 下规避动态 API                               | 须预编译查询 + Compiled Model                       | 须 TrimmerRootAssembly + 逐项原生冒烟                                            |
 | **逃生舱与功能边界** | `FormattableString` / `[SqlFile]` 是 AOT 安全出口；无动态实体、无完整 LINQ 翻译 | 未覆盖调用只能改写形态；与主包允许细微行为差异                                      | 无安全出口；JIT 下 API 面宽，22 个 Provider                | 无逃生舱承诺；JIT 功能最全                          | 无逃生舱；功能面最广，AOT 责任在使用方                                           |
 
 > 色标（AOT 下）：✅ 完全支持 · 🟦 高（有缺陷）· 🟨 中 · 🟧 低 · 🟥 不支持
@@ -421,7 +422,7 @@ await db.BulkMergeAsync(users);                  // 多行 UPSERT
 
 ## 🔧 配置
 
-> 三预设起步（Development / Production / Testing），29 项配置按需覆盖；连接串自动调优只补默认。全量项见 [docs/配置参考.md](docs/配置参考.md)。
+> 三预设起步（Development / Production / Testing），30 项配置按需覆盖；连接串自动调优只补默认。全量项见 [docs/配置参考.md](docs/配置参考.md)。
 
 ```csharp
 var dev  = DbOptions.Development(connectionString);            // 开发环境
@@ -448,7 +449,7 @@ var env  = DbOptions.FromEnvironment("PALORM_CONNECTION");    // 环境变量（
 Pal.ORM/
 ├── src/                                  # 产品代码（5 个 NuGet 包 + 共享源）
 │   ├── PalORM.Core/                      # 运行时：会话、查询构建、批量、事务、池
-│   ├── PalORM.SourceGen/                 # 分析器与源生成器（PALORM001-066）
+│   ├── PalORM.SourceGen/                 # 分析器与源生成器（PALORM001-067）
 │   ├── PalORM.Sqlite/                    # 三方言驱动适配
 │   ├── PalORM.PostgreSql/
 │   ├── PalORM.MySql/
