@@ -566,11 +566,20 @@ void V17Batteries()
     var mutFiles = new List<string>();
     try
     {
-        // tech-debt 检查 8 探针
+        // tech-debt 检查 8 探针（F-03 后 tech-debt-scan 只读 git ls-files，探针须先暂存）
         var probeCs = "src/PalORM.Core/ZZV17MutationProbe.cs";
         File.WriteAllText(probeCs, "using System.Diagnostics;\ninternal static class ZZV17MutationProbe\n{\n    [SuppressMessage(\"Reliability\", \"CA2000\")]\n    public static void M() { }\n}\n", new UTF8Encoding(false));
-        var tdOut = RunCapture("dotnet", "run --file scripts/tech-debt-scan.cs");
-        File.Delete(probeCs);
+        Git($"add {probeCs}");
+        string tdOut;
+        try
+        {
+            tdOut = RunCapture("dotnet", "run --file scripts/tech-debt-scan.cs");
+        }
+        finally
+        {
+            Git($"restore --staged {probeCs}");
+            if (File.Exists(probeCs)) File.Delete(probeCs);
+        }
         var tdOk = tdOut.Contains("FAIL  8.");
 
         // A 段：注入电池（git grep/ls-files 族须暂存才计入）
@@ -763,10 +772,13 @@ void V17cBattery()
         if (!RunFastVerify().Contains("FAIL V27")) v17cFail.Add("V27");
         File.Delete(".ai/gate/zzv27_probe.md");
 
-        // D10：植入 [Test] 临时文件 → 实测计数漂移
-        File.WriteAllText("test/PalORM.Core.Tests/ZZV17cD10Probe.cs", "[Test]\n", new UTF8Encoding(false));
+        // D10：植入 [Test] 临时文件 → 实测计数漂移（D10 读取已纳管集合，探针须先暂存）
+        const string d10Probe = "test/PalORM.Core.Tests/ZZV17cD10Probe.cs";
+        File.WriteAllText(d10Probe, "[Test]\n", new UTF8Encoding(false));
+        Git($"add {d10Probe}");
         if (!RunDc().Contains("FAIL D10")) v17cFail.Add("D10");
-        File.Delete("test/PalORM.Core.Tests/ZZV17cD10Probe.cs");
+        Git($"restore --staged {d10Probe}");
+        File.Delete(d10Probe);
 
         // D14：T 级严重度漂移（把 test/prompt.md 的 T6 从「阻断」改成「警告」）——
         // 证明 D14 对账真的能抓到文档与 test-gate 的级别不一致（第二轮审计的实弹场景）
@@ -884,7 +896,9 @@ void V17dPublicBattery()
         File.WriteAllText(t4,
             "using TUnit.Core;\npublic sealed class ZZV17dT4Probe\n{\n    [Test]\n    public async Task BadName()\n    {\n        await Assert.That(1).IsEqualTo(1);\n    }\n}\n",
             new UTF8Encoding(false));
+        Git($"add {t4}");
         if (!RunTg().Contains("WARN  T4")) silent.Add("T4");
+        Git($"restore --staged {t4}");
         File.Delete(t4);
 
         // T6：外部库 DDL 测试体内无 finally
@@ -892,7 +906,9 @@ void V17dPublicBattery()
         File.WriteAllText(t6,
             "using PalORM.MySql;\npublic sealed class ZZV17dT6Probe\n{\n    [Test]\n    public async Task Probe_Cleanup()\n    {\n        await using var db = await DataSession<MySqlProvider>.CreateAsync(new DbOptions());\n        await db.ExecuteAsync($\"DROP TABLE IF EXISTS zz_v17d\");\n    }\n}\n",
             new UTF8Encoding(false));
+        Git($"add {t6}");
         if (!RunTg().Contains("FAIL  T6")) silent.Add("T6");
+        Git($"restore --staged {t6}");
         File.Delete(t6);
 
         // T9：同一概念混用两个 BenchmarkCategory 标签
@@ -900,7 +916,9 @@ void V17dPublicBattery()
         File.WriteAllText(t9,
             "internal static class ZZV17dT9Probe\n{\n    [BenchmarkCategory(\"Bulk\")]\n    internal static void A() { }\n\n    [BenchmarkCategory(\"BulkInsert\")]\n    internal static void B() { }\n}\n",
             new UTF8Encoding(false));
+        Git($"add {t9}");
         if (!RunTg().Contains("WARN  T9")) silent.Add("T9");
+        Git($"restore --staged {t9}");
         File.Delete(t9);
 
         // T11 + tech-debt #9：声明口径地板被抬到不可能通过的数值（两处检查同读该字段，
@@ -927,6 +945,7 @@ void V17dPublicBattery()
             new UTF8Encoding(false));
         var tdef1 = "scripts/zzv17d_residue.sh";
         File.WriteAllText(tdef1, "#!/bin/sh\n", new UTF8Encoding(false));
+        Git($"add {t8} {tdef1}");
         // 行尾容忍 \r?：Windows 检出为 CRLF，无 \r? 的 $/\n 锚永不匹配（V17Batteries
         // 的 CRLF 坑同源，2026-10-17 已登记；此处首次实跑即复现）
         MutateFile(".github/workflows/verify.yml",
@@ -936,6 +955,7 @@ void V17dPublicBattery()
         if (!tg.Contains("FAIL  T-DEF-1")) silent.Add("T-DEF-1");
         if (!tg.Contains("WARN  T-DEF-4")) silent.Add("T-DEF-4");
         Git("checkout -- .github/workflows/verify.yml");
+        Git($"restore --staged {t8} {tdef1}");
         File.Delete(t8);
         File.Delete(tdef1);
 
@@ -1074,7 +1094,8 @@ void CheckV6()
 void CheckV10()
 {
     var snapCount = RunCapture("git", "ls-files -- test/PalORM.SourceGen.Tests/Snapshots/*.snap")
-        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length;
+        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Count(static f => File.Exists(f));
     if (File.Exists("test/PalORM.SourceGen.Tests/SnapshotTests.cs")
         && File.Exists("test/PalORM.SourceGen.Tests/DialectSymmetryTests.cs") && snapCount >= 10)
         Pass(10, $"机械防线齐全（快照基线 {snapCount} 份 + 对称性测试 + 断言强度门禁）");

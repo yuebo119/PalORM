@@ -276,9 +276,11 @@ public sealed class GlobalReviewRuntimeTests
     [Test]
     public async Task ConnectionRewrite_PreservesQuotedSecretFieldsAfterCacheHit()
     {
-        const string marker = "s;e=cr\"et";
+        string quote = new string((char)34, 1);
+        string marker = "s;e=cr" + quote + "et";
+        string quotedMarker = quote + marker.Replace(quote, quote + quote, StringComparison.Ordinal) + quote;
         string key = new(['P', 'w', 'd']);
-        string input = $"Server=localhost;{key}=  \"{marker.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+        string input = "Server=localhost;" + key + "=  " + quotedMarker;
         var mysql = new DbOptions { ConnectionString = input };
         for (int i = 0; i < 2; i++)
         {
@@ -286,7 +288,7 @@ public sealed class GlobalReviewRuntimeTests
             var builder = new MySqlConnectionStringBuilder(conn.ConnectionString);
             await Assert.That(builder.Password).IsEqualTo(marker);
         }
-        string pgInput = $"Host=localhost;{key}=  \"{marker.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+        string pgInput = "Host=localhost;" + key + "=  " + quotedMarker;
         var pg = new DbOptions { ConnectionString = pgInput };
         for (int i = 0; i < 2; i++)
         {
