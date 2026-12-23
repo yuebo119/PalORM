@@ -3,7 +3,7 @@
 
 namespace PalORM.Generated;
 
-[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "7.8.0")]
+[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "7.9.0")]
 internal static class RowFactory_global__FkChildEntity_9e8ce632
 {
     internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, global::FkChildEntity> Read
@@ -15,6 +15,18 @@ internal static class RowFactory_global__FkChildEntity_9e8ce632
             ParentId = r.GetInt64(1),
             RestrictRef = r.GetInt64(2),
             SetNullRef = r.IsDBNull(3) ? null : r.GetInt64(3),
+        };
+    };
+
+    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, int[], global::FkChildEntity> ReadByName
+        = static (global::System.Data.Common.DbDataReader r, int[] index) =>
+    {
+        return new global::FkChildEntity
+        {
+            Id = r.GetInt64(index[0]),
+            ParentId = r.GetInt64(index[1]),
+            RestrictRef = r.GetInt64(index[2]),
+            SetNullRef = r.IsDBNull(index[3]) ? null : r.GetInt64(index[3]),
         };
     };
 }

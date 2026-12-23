@@ -1107,8 +1107,10 @@ internal sealed class AdoNetImpl(DialectInfo dialect) : IPerfImplementation
 
     public async Task<int> DeleteWhereAsync(DbConnection conn, string name, CancellationToken ct)
     {
+        // G01：三臂统一为 SoftRow 的软删语义（按名称更新未删除行），不再混用物理 DELETE。
         await using DbCommand cmd = conn.CreateCommand();
-        cmd.CommandText = $"DELETE FROM {ST} WHERE name = {Dataset.P(0)}";
+        cmd.CommandText = $"UPDATE {ST} SET deleted_at = CURRENT_TIMESTAMP "
+            + $"WHERE name = {Dataset.P(0)} AND deleted_at IS NULL";
         DbParameter p = cmd.CreateParameter();
         p.ParameterName = $"{Dataset.P(0)}";
         p.Value = name;
@@ -2087,7 +2089,9 @@ internal sealed class DapperImpl(DialectInfo dialect) : IPerfImplementation
         => await conn.ExecuteScalarAsync<long?>($"SELECT 1 FROM {T} LIMIT 1").ConfigureAwait(false) is not null;
 
     public async Task<int> DeleteWhereAsync(DbConnection conn, string name, CancellationToken ct)
-        => await conn.ExecuteAsync($"DELETE FROM {ST} WHERE name = @name", new { name }).ConfigureAwait(false);
+        => await conn.ExecuteAsync(
+            $"UPDATE {ST} SET deleted_at = CURRENT_TIMESTAMP WHERE name = @name AND deleted_at IS NULL",
+            new { name }).ConfigureAwait(false);
 
     public async Task<int> SoftDeleteAsync(DbConnection conn, long id, CancellationToken ct)
         => await conn.ExecuteAsync(

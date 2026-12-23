@@ -136,11 +136,9 @@ void ScanFile(string rel, string text, List<string> weakNotnull, List<string> ze
     }
 }
 
-foreach (var path in Directory.EnumerateFiles("test", "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+foreach (var path in TrackedFiles("test").Where(static f => f.EndsWith(".cs", StringComparison.Ordinal)).OrderBy(static f => f, StringComparer.Ordinal))
 {
-    var rel = path.Replace('\\', '/');
-    if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
-    ScanFile(rel, string.Join("\n", File.ReadAllLines(path)), weakNotnull, zeroAssert);
+    ScanFile(path, string.Join("\n", File.ReadAllLines(path)), weakNotnull, zeroAssert);
 }
 
 // [Test] 与其后第一个方法声明配对；中间出现成员边界（'{' / '}' / ';'）即视为不配对。
@@ -314,6 +312,28 @@ static int BlockEnd(string text, int openBrace)
         }
     }
     return text.Length - 1;
+}
+
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管），未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedFiles(string pattern)
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", $"ls-files -z -- {pattern}")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(static f => !f.Contains("obj/") && !f.Contains("bin/"))
+        .Where(File.Exists)];
 }
 
 static string FindRepoRoot()

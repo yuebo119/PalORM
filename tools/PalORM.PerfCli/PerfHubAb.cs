@@ -12,6 +12,11 @@ namespace PalORM.PerfCli;
 
 internal static class PerfHubAb
 {
+    private readonly record struct RunContext(
+        string ExperimentId, string Role, int Sequence, List<string> ForwardArgs);
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
+        Justification = "A/B 编排顺序（轮内交替、基线拷回与参数校验）是顺序流程，拆分会把实验编号与角色绑定拆散。")]
     public static int Run(string[] args)
     {
         var root = Perf.RepoRoot();
@@ -21,13 +26,21 @@ internal static class PerfHubAb
             return 1;
         }
         var baselineDir = args[0];
-        if (!int.TryParse(args[1], out var rounds))
+        if (!int.TryParse(args[1], out var rounds) || rounds < 1)
         {
-            Perf.Err("缺少轮数");
+            Perf.Err("轮数必须为 ≥1 的整数");
             return 1;
         }
         var extraArgs = args.Skip(2).ToArray();
         var work = Path.Combine(root, "bench", "perfhub", "results");
+        string experimentId = "ab-" + DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)
+            + "-" + Guid.NewGuid().ToString("N")[..8];
+        string baselineResults = Path.Combine(baselineDir, "bench", "perfhub", "results");
+        HashSet<string> baselineBefore = Directory.Exists(baselineResults)
+            ? [.. Directory.GetFiles(baselineResults, "history-*.json")
+                .Select(static f => Path.GetFileName(f) ?? string.Empty)]
+            : [];
+        int sequence = 0;
 
         // 选项默认值（环境变量可作缺省，EXTRA_ARGS 显式覆盖优先）
         var (dialects, tiers) = ResolveDialectsAndTiers(extraArgs);
@@ -55,26 +68,26 @@ internal static class PerfHubAb
                     // 轮内交替起跑顺序：奇数轮 HEAD 先、偶数轮基线先——连起跑顺序的系统性偏差也抵消
                     if (round % 2 == 1)
                     {
-                        RunOne(root, "HEAD", round, dialect, tier, forwardArgs);
-                        RunOne(baselineDir, "v5.5.1", round, dialect, tier, forwardArgs);
+                        RunOne(root, "HEAD", round, dialect, tier, new RunContext(experimentId, "candidate", ++sequence, forwardArgs));
+                        RunOne(baselineDir, "v5.5.1", round, dialect, tier, new RunContext(experimentId, "baseline", ++sequence, forwardArgs));
                     }
                     else
                     {
-                        RunOne(baselineDir, "v5.5.1", round, dialect, tier, forwardArgs);
-                        RunOne(root, "HEAD", round, dialect, tier, forwardArgs);
+                        RunOne(baselineDir, "v5.5.1", round, dialect, tier, new RunContext(experimentId, "baseline", ++sequence, forwardArgs));
+                        RunOne(root, "HEAD", round, dialect, tier, new RunContext(experimentId, "candidate", ++sequence, forwardArgs));
                     }
                 }
             }
         }
 
-        // 基线的 history JSON 拷回主仓（报告按 label 聚合，两版数据须同目录）
-        var copied = CopyBackHistories(baselineDir, work);
+        // 基线的 history JSON 拷回主仓（只拷本次实验生成的文件，历史旧文件不参与配对）
+        var copied = CopyBackHistories(baselineDir, work, baselineBefore);
         Perf.Out("");
-        Perf.Out($"[A/B] 完成：拷回基线历史 {copied} 份。生成报告：dotnet run --project bench/PalORM.PerfHub -- report");
+        Perf.Out($"[A/B] 实验={experimentId} 完成：拷回本次基线历史 {copied} 份。生成报告：dotnet run --project bench/PalORM.PerfHub -- report --experiment {experimentId}");
         return 0;
     }
 
-    private static int CopyBackHistories(string baselineDir, string work)
+    private static int CopyBackHistories(string baselineDir, string work, HashSet<string> before)
     {
         var copied = 0;
         var baselineResultsDir = Path.Combine(baselineDir, "bench", "perfhub", "results");
@@ -85,7 +98,7 @@ internal static class PerfHubAb
         foreach (var f in Directory.GetFiles(baselineResultsDir, "history-*.json"))
         {
             var baseName = Path.GetFileName(f);
-            if (File.Exists(Path.Combine(work, baseName)))
+            if (before.Contains(baseName) || File.Exists(Path.Combine(work, baseName)))
             {
                 continue;
             }
@@ -114,7 +127,8 @@ internal static class PerfHubAb
         return (dialects, tiers);
     }
 
-    private static void RunOne(string projectDir, string version, int round, string dialect, string tier, List<string> forwardArgs)
+    private static void RunOne(
+        string projectDir, string version, int round, string dialect, string tier, RunContext context)
     {
         Perf.Out($"── {DateTime.Now:HH:mm:ss} [{version}] r{round} {dialect}/{tier} ──");
         // 等价 .sh 的子 shell 内 (cd $dir && dotnet run ...)：切工作目录后以相对项目路径跑
@@ -122,11 +136,12 @@ internal static class PerfHubAb
         Environment.CurrentDirectory = projectDir;
         try
         {
-            var fwd = forwardArgs.Count > 0 ? " " + string.Join(' ', forwardArgs) : "";
+            var fwd = context.ForwardArgs.Count > 0 ? " " + string.Join(' ', context.ForwardArgs) : "";
             var (exitCode, output) = Perf.RunCapture("dotnet",
                 $"run --project bench/PalORM.PerfHub -c Release -- " +
                 $"run --dialects \"{dialect}\" --tiers \"{tier}\" --version \"{version}\" " +
-                $"--label \"ab/{round}/{dialect}/{tier}\"{fwd}");
+                $"--label \"ab/{round}/{dialect}/{tier}\" --experiment \"{context.ExperimentId}\" " +
+                $"--role \"{context.Role}\" --sequence {context.Sequence}{fwd}");
             if (exitCode != 0)
             {
                 Console.Error.Write(output);

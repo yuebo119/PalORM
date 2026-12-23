@@ -23,6 +23,7 @@ public sealed partial class DataSession<TProvider>
         // + FilterForms 三次查找）；刀2：事务单次取用贯穿复用分支与 lease 路径。
         EntityRuntimeInfo info = GetEntityInfo<T>();
         DbTransaction? activeTransaction = GetActiveTransaction();
+        FormattableCommandSql formattedWhereCommand = where is not null ? FormatSqlWithParameters(where) : default;
         // G4（2026-10-13 五轮微项包）：基底与组合句走闭式泛型静态槽（F6b 同型，原
         // CountBaseSqlCache/CountComposedSqlCache 元组键字典）；wherePrefix 保持惰性
         //（既有修正语义：无 where 的 Empty 形态直出基底，不付 " WHERE (" 拼接）。
@@ -41,13 +42,13 @@ public sealed partial class DataSession<TProvider>
             string prefix = filterSlot == 0
                 ? baseSql + " WHERE ("
                 : (SqlSlots<T>.CountComposed[filterSlot] ??= BuildCountComposed<T>(info, baseSql)).WherePrefix;
-            string formattedWhere = FormatSqlWithParameters(where);
-            sql = prefix + formattedWhere + QueryBuilder<T>.CloseParenthesisSuffix(formattedWhere, TProvider.Dialect);
+            string formattedWhereText = formattedWhereCommand.Sql;
+            sql = prefix + formattedWhereText + QueryBuilder<T>.CloseParenthesisSuffix(formattedWhereText, TProvider.Dialect);
         }
         // P1-1（2026-10-12 全量重读）：直查族命令复用（A9 同型，主连接 + 非并行读形态）——
         // 满批 COUNT 的 SQL 文本经组合句缓存恒稳定，晋升后每次调用省命令创建/释放与参数
         // 集合重建。租户槽值随 WithTenant 刷新；就地写失败（形状/类型漂移）回退下方新建路径。
-        (bool countHandled, long reusedCountValue) = await TryCountViaReusableCommandAsync(sql, where, info, activeTransaction, ct)
+        (bool countHandled, long reusedCountValue) = await TryCountViaReusableCommandAsync(sql, formattedWhereCommand, info, activeTransaction, ct)
             .ConfigureAwait(false);
         if (countHandled)
             return reusedCountValue;
@@ -56,7 +57,7 @@ public sealed partial class DataSession<TProvider>
         DbCommand cmd = lease.Command;
         cmd.CommandText = sql;
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        if (where is not null) BindFormattableParameters(cmd, where);
+        if (formattedWhereCommand.Source is not null) BindFormattableParameters(cmd, formattedWhereCommand);
         BindDefaultFilterParameters(cmd, info.Features);
         // v5.4 弹性接入：COUNT 为无事务只读路径时经会话弹性策略。
         // A2（2026-10-01 全 API 逐项轮）：直调重载消调用点 async lambda 的闭包与状态机
@@ -75,15 +76,15 @@ public sealed partial class DataSession<TProvider>
     /// 调用方回退新建命令路径。租户槽（@__tenant0）随命令持久存在，值每次就地刷新。
     /// 刀1：features 经合并视图传入；刀2：事务传入（守卫式重设）。</summary>
     private async ValueTask<(bool Handled, long Count)> TryCountViaReusableCommandAsync(
-        string sql, FormattableString? where, EntityRuntimeInfo info,
+        string sql, FormattableCommandSql formattedWhere, EntityRuntimeInfo info,
         DbTransaction? activeTransaction, CancellationToken ct)
     {
         int tenantSlots = HasTenantFilter(info.Features) ? 1 : 0;
-        DbCommand? reused = TryAcquireReusableDirectCommand(sql);
+        DbCommand? reused = TryAcquireReusableDirectCommand(sql, formattedWhere);
         if (reused is null)
             return default;
-        EnsureReusableDirectParameters(reused, where, info.Features);
-        if (!TryBindFormattableValuesInPlace(reused, where, tenantSlots))
+        EnsureReusableDirectParameters(reused, formattedWhere, info.Features);
+        if (!TryBindFormattableValuesInPlace(reused, formattedWhere, tenantSlots))
             return default;
         ApplyReusableCommandState(reused, activeTransaction, sql);
         if (_querySlot is { } countSlot)
@@ -128,6 +129,7 @@ public sealed partial class DataSession<TProvider>
         using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
         EntityRuntimeInfo info = GetEntityInfo<T>();
         DbTransaction? activeTransaction = GetActiveTransaction();
+        FormattableCommandSql formattedWhereCommand = where is not null ? FormatSqlWithParameters(where) : default;
         int filterSlot = FilterSlotBits(info.Features);
         string baseSql = SqlSlots<T>.AnyBaseOrBuilt(SqlSlots<T>.QuotedTableNameOrBuilt(info.TableName));
         string sql;
@@ -143,11 +145,11 @@ public sealed partial class DataSession<TProvider>
             string prefix = filterSlot == 0
                 ? baseSql + " WHERE ("
                 : (SqlSlots<T>.AnyComposed[filterSlot] ??= BuildAnyComposed<T>(info, baseSql)).WherePrefix;
-            string formattedWhere = FormatSqlWithParameters(where);
-            sql = prefix + formattedWhere + QueryBuilder<T>.CloseParenthesisSuffix(formattedWhere, TProvider.Dialect) + " LIMIT 1";
+            string formattedWhereText = formattedWhereCommand.Sql;
+            sql = prefix + formattedWhereText + QueryBuilder<T>.CloseParenthesisSuffix(formattedWhereText, TProvider.Dialect) + " LIMIT 1";
         }
         (bool anyHandled, bool reusedAny) = await TryAnyViaReusableCommandAsync(
-            sql, where, info, activeTransaction, ct).ConfigureAwait(false);
+            sql, formattedWhereCommand, info, activeTransaction, ct).ConfigureAwait(false);
         if (anyHandled)
             return reusedAny;
 
@@ -156,7 +158,7 @@ public sealed partial class DataSession<TProvider>
         DbCommand cmd = lease.Command;
         cmd.CommandText = sql;
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        if (where is not null) BindFormattableParameters(cmd, where);
+        if (formattedWhereCommand.Source is not null) BindFormattableParameters(cmd, formattedWhereCommand);
         BindDefaultFilterParameters(cmd, info.Features);
         object? scalar = await ExecuteReadScalarAsync(cmd, ct).ConfigureAwait(false);
         lease.MarkHealthy();
@@ -167,15 +169,15 @@ public sealed partial class DataSession<TProvider>
     /// 槽命中且就地绑定成功时执行并返回 (true, 是否存在)；未命中或绑定失败返回 default，
     /// 调用方回退新建命令路径。租户槽值随 WithTenant 刷新。</summary>
     private async ValueTask<(bool Handled, bool Exists)> TryAnyViaReusableCommandAsync(
-        string sql, FormattableString? where, EntityRuntimeInfo info,
+        string sql, FormattableCommandSql formattedWhere, EntityRuntimeInfo info,
         DbTransaction? activeTransaction, CancellationToken ct)
     {
         int tenantSlots = HasTenantFilter(info.Features) ? 1 : 0;
-        DbCommand? reused = TryAcquireReusableDirectCommand(sql);
+        DbCommand? reused = TryAcquireReusableDirectCommand(sql, formattedWhere);
         if (reused is null)
             return default;
-        EnsureReusableDirectParameters(reused, where, info.Features);
-        if (!TryBindFormattableValuesInPlace(reused, where, tenantSlots))
+        EnsureReusableDirectParameters(reused, formattedWhere, info.Features);
+        if (!TryBindFormattableValuesInPlace(reused, formattedWhere, tenantSlots))
             return default;
         ApplyReusableCommandState(reused, activeTransaction, sql);
         if (_querySlot is { } anySlot)
@@ -223,9 +225,10 @@ public sealed partial class DataSession<TProvider>
             : SqlSlots<T>.AggregateFilteredSuffixOrBuilt(
                 aggregateSlot, quotedTable,
                 GetDefaultFilterForms<T>(info.Features).WhereClause);
+        FormattableCommandSql formattedExpression = FormatSqlWithParameters(expression);
         return await ExecuteScalarAsync(
-            $"SELECT {function}(" + FormatSqlWithParameters(expression) + suffix,
-            expression, info, activeTransaction, ct).ConfigureAwait(false);
+            $"SELECT {function}(" + formattedExpression.Sql + suffix,
+            formattedExpression, info, activeTransaction, ct).ConfigureAwait(false);
     }
 
     /// <summary>SUM 聚合。空表/全过滤时 SUM 返回 NULL——与 Max/Min 一致返回 0（ITM-408）。</summary>
@@ -287,17 +290,17 @@ public sealed partial class DataSession<TProvider>
     /// "already has an active database operation"（SoftDelete 聚合测试实证）。
     /// v5.4 弹性接入：无事务只读标量经会话弹性策略（重试/超时）。
     /// 刀1：features 经合并视图；刀2：事务传入。</summary>
-    private async ValueTask<object?> ExecuteScalarAsync(string sql, FormattableString original,
+    private async ValueTask<object?> ExecuteScalarAsync(string sql, FormattableCommandSql formattedExpression,
         EntityRuntimeInfo info, DbTransaction? activeTransaction, CancellationToken ct)
     {
         // P1-1：直查族命令复用（A9 同型）——聚合全句由缓存片段拼接恒稳定（值相等）；
         // 租户槽随命令持久，值就地刷新。就地写失败回退下方新建路径。
         int aggregateTenantSlots = HasTenantFilter(info.Features) ? 1 : 0;
-        DbCommand? reusedAggregate = TryAcquireReusableDirectCommand(sql);
+        DbCommand? reusedAggregate = TryAcquireReusableDirectCommand(sql, formattedExpression);
         if (reusedAggregate is not null)
-            EnsureReusableDirectParameters(reusedAggregate, original, info.Features);
+            EnsureReusableDirectParameters(reusedAggregate, formattedExpression, info.Features);
         if (reusedAggregate is not null
-            && TryBindFormattableValuesInPlace(reusedAggregate, original, aggregateTenantSlots))
+            && TryBindFormattableValuesInPlace(reusedAggregate, formattedExpression, aggregateTenantSlots))
         {
             ApplyReusableCommandState(reusedAggregate, activeTransaction, sql);
             if (_querySlot is { } aggregateSlot)
@@ -311,7 +314,7 @@ public sealed partial class DataSession<TProvider>
         DbCommand cmd = lease.Command;
         cmd.CommandText = sql;
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        BindFormattableParameters(cmd, original);
+        BindFormattableParameters(cmd, formattedExpression);
         BindDefaultFilterParameters(cmd, info.Features);
         // A2（2026-10-01 全 API 逐项轮）：直调重载覆盖 Sum/Max/Min/Avg 四个聚合入口
         // （CountAsync 同点改）。
@@ -399,12 +402,15 @@ public sealed partial class DataSession<TProvider>
             _conn, name, _options.CommandTimeout, TProvider.CreateParameter,
             _operationState, _options.ValidateQueryColumnOrder,
             syncIo: TProvider.PreferSynchronousIo, syncRowRead: PreferSynchronousRowRead,
+            mapQueryColumnsByName: _options.MapQueryColumnsByName,
             connectionFailureHandler: MarkConnectionPoisoned,
             // FLT-5 同族（E9-01）：builder 构造与执行可跨操作，其间会话若判死重建会整体换 _conn；
             // 取现值避免对已释放快照建命令。与 LINQ 栈同源。
             connectionProvider: () => ((IQuerySessionResilience)this).GetPrimaryConnectionForExecution(),
             rowsExecutor: ExecuteStoredProcRowsAsync,
-            readerExecutor: ExecuteStoredProcReaderAsync);
+            readerExecutor: ExecuteStoredProcReaderAsync,
+            sessionRentEpoch: RentEpoch,
+            rentEpochProvider: () => RentEpoch);
     }
 
     private ValueTask<int> ExecuteStoredProcRowsAsync(DbCommand command, CancellationToken ct)
@@ -425,7 +431,7 @@ public sealed partial class DataSession<TProvider>
         FormattableString sql,
         bool readFromReplica = false,
         CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(sql);
         return QueryAsyncEnumerableCore<T>(sql, readFromReplica, ct);
@@ -439,24 +445,25 @@ public sealed partial class DataSession<TProvider>
         FormattableString sql,
         bool readFromReplica,
         [EnumeratorCancellation] CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
         // 原生 SQL 可能改写连接态（PRAGMA/会话设置）——通知 Provider 标脏，池化/下一会话复位。
         // S04：明确只读的语句不置脏（sql.Format 是模板，首关键字判定不受插值洞影响）。
         MarkConnectionStateUnknownForRawSql(sql: sql.Format);
         // 刀1：工厂走每类型静态缓存（[Projection] 兼容——同 QueryEntryAsync）；刀2：事务单次取用。
-        Func<DbDataReader, T> streamRowFactory = GetRowFactory<T>();
+        Func<DbDataReader, T> streamOrdinalFactory = GetRowFactory<T>();
         DbTransaction? streamTransaction = GetActiveTransaction();
 
         // P1-1（2026-10-12 全量重读）：直查族命令复用（A9 同型，主连接 + 非读路由形态）。
         // 流式枚举下 reader 在枚举期间持有，命令归槽所有不释放；单活动操作门禁保证槽命令
         // 不被并发使用。就地写失败回退下方新建路径。
-        string streamCommandText = FormatSqlWithParameters(sql);
-        DbCommand? reusedStream = readFromReplica ? null : TryAcquireReusableDirectCommand(streamCommandText);
+        FormattableCommandSql streamFormatted = FormatSqlWithParameters(sql);
+        string streamCommandText = streamFormatted.Sql;
+        DbCommand? reusedStream = readFromReplica ? null : TryAcquireReusableDirectCommand(streamCommandText, streamFormatted);
         if (reusedStream is not null)
-            EnsureReusableDirectParameters(reusedStream, sql);
-        bool streamInPlace = reusedStream is not null && TryBindFormattableValuesInPlace(reusedStream, sql);
+            EnsureReusableDirectParameters(reusedStream, streamFormatted);
+        bool streamInPlace = reusedStream is not null && TryBindFormattableValuesInPlace(reusedStream, streamFormatted);
         // F7：租约改 struct——default 形态（复用命令分支）的 MarkHealthy/MarkFailed/DisposeAsync
         // 均为空安全空操作，调用点保持无分支形态（Nullable<T>.Value 是只读属性，经它调用
         // 变异方法会作用在临时拷贝上，故不用 Nullable 形态）。
@@ -482,7 +489,7 @@ public sealed partial class DataSession<TProvider>
                 cmd = lease.Command;
                 cmd.CommandText = streamCommandText;
                 cmd.CommandTimeout = _commandTimeoutSeconds;
-                BindFormattableParameters(cmd, sql);
+                BindFormattableParameters(cmd, streamFormatted);
             }
 
             // FLT-5 同族（2026-11-24 补）：打开阶段的异常原先直接从 generator 穿出——
@@ -510,7 +517,7 @@ public sealed partial class DataSession<TProvider>
                 // A1：reader 成功打开即证明连接本轮可用——先标记健康（早终止消费如 First/Single 族
                 // 在首行后 break 属正常路径，池连接照常归还）；读取阶段异常时撤销标记并丢弃。
                 lease.MarkHealthy();
-                var tf = streamRowFactory;
+                Func<DbDataReader, T> tf = streamOrdinalFactory;
                 bool firstRow = true;
                 while (true)
                 {
@@ -533,7 +540,10 @@ public sealed partial class DataSession<TProvider>
                     {
                         try
                         {
-                            ValidateColumnOrder<T>(reader);
+                            if (_options.MapQueryColumnsByName)
+                                tf = NameBoundRowReader<T>.Resolve(reader, streamOrdinalFactory);
+                            else
+                                ValidateColumnOrder<T>(reader);
                         }
                         catch (Exception ex)
                         {
@@ -657,7 +667,7 @@ public sealed partial class DataSession<TProvider>
     /// 避免 <c>SELECT *</c>（依赖物理表列序）——请显式 <c>SELECT col1, col2, ...</c> 按实体声明序列出，
     /// 或使用列序由编译期保证的 <c>From&lt;T&gt;()</c> 查询。见 ADR-A。</para></summary>
     public ValueTask<List<T>> QueryAsync<T>(FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(sql);
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold) _operationState.PrewarmCurrentOperationOwner();
@@ -665,7 +675,7 @@ public sealed partial class DataSession<TProvider>
     }
 
     private async ValueTask<List<T>> QueryEntryAsync<T>(FormattableString sql, bool readFromReplica, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         try
         {
@@ -674,17 +684,19 @@ public sealed partial class DataSession<TProvider>
             // S04：只读形态不置脏。
             MarkConnectionStateUnknownForRawSql(sql: sql.Format);
             // 刀1：工厂走每类型静态缓存（直查族允许 [Projection] 类型——走 RowFactories 视图，
-            // 不走 EntityRuntimeInfo 实体视图）；刀2：事务单次取用。
-            Func<DbDataReader, T> rowFactory = GetRowFactory<T>();
+            // 不走 EntityRuntimeInfo 实体视图）；刀2：事务单次取用。按名映射在每个实际 reader
+            // 首行到达时解析，不能把结果缓存到行循环外跨执行复用。
+            Func<DbDataReader, T> ordinalFactory = GetRowFactory<T>();
             DbTransaction? activeTransaction = GetActiveTransaction();
 
             // P1-1：直查族命令复用（A9 同型，主连接 + 非读路由形态）——reader 由 using 释放，
             // 命令归槽所有不释放（下一次同形状查询的就地写值前提）；就地写失败回退新建路径。
-            string queryCommandText = FormatSqlWithParameters(sql);
-            DbCommand? reusedQuery = readFromReplica ? null : TryAcquireReusableDirectCommand(queryCommandText);
+            FormattableCommandSql queryFormatted = FormatSqlWithParameters(sql);
+            string queryCommandText = queryFormatted.Sql;
+            DbCommand? reusedQuery = readFromReplica ? null : TryAcquireReusableDirectCommand(queryCommandText, queryFormatted);
             if (reusedQuery is not null)
-                EnsureReusableDirectParameters(reusedQuery, sql);
-            if (reusedQuery is not null && TryBindFormattableValuesInPlace(reusedQuery, sql))
+                EnsureReusableDirectParameters(reusedQuery, queryFormatted);
+            if (reusedQuery is not null && TryBindFormattableValuesInPlace(reusedQuery, queryFormatted))
             {
                 ApplyReusableCommandState(reusedQuery, activeTransaction, queryCommandText);
                 if (_querySlot is { } querySlot)
@@ -695,9 +707,10 @@ public sealed partial class DataSession<TProvider>
                 {
                     try
                     {
+                        Func<DbDataReader, T> rowFactory = PrepareRowFactory(ordinalFactory, _options.MapQueryColumnsByName);
                         reusedList = await ResultListReader.ReadAllAsync(
                             reusedReader, rowFactory, GetMaterializedCapacity<T>(), ct,
-                            _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                            ValidateQueryColumnOrderEnabled ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
                             PreferSynchronousRowRead)
                             .ConfigureAwait(false);
                     }
@@ -717,7 +730,7 @@ public sealed partial class DataSession<TProvider>
             DbCommand cmd = lease.Command;
             cmd.CommandText = queryCommandText;
             cmd.CommandTimeout = _commandTimeoutSeconds;
-            BindFormattableParameters(cmd, sql);
+            BindFormattableParameters(cmd, queryFormatted);
 
             CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, ct).ConfigureAwait(false);
             // ADR-A 首行列序校验经 onFirstRow 保持"仅在有首行时执行一次"；关闭校验时传 null
@@ -727,9 +740,11 @@ public sealed partial class DataSession<TProvider>
             {
                 try
                 {
+                    Func<DbDataReader, T> rowFactory = PrepareRowFactory(
+                        ordinalFactory, _options.MapQueryColumnsByName);
                     list = await ResultListReader.ReadAllAsync(
                         reader, rowFactory, GetMaterializedCapacity<T>(), ct,
-                        _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                        ValidateQueryColumnOrderEnabled ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
                         PreferSynchronousRowRead)
                         .ConfigureAwait(false);
                 }
@@ -776,14 +791,15 @@ public sealed partial class DataSession<TProvider>
             using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
             // S04：只读形态不置脏（首关键字按模板判定）。
             MarkConnectionStateUnknownForRawSql(sql: sql.Format);
-            Func<DbDataReader, T> rowFactory = GetRowFactory<T>();
+            Func<DbDataReader, T> ordinalFactory = GetRowFactory<T>();
             DbTransaction? activeTransaction = GetActiveTransaction();
-            string commandText = FormatSqlWithParameters(sql);
+            FormattableCommandSql structFormatted = FormatSqlWithParameters(sql);
+            string commandText = structFormatted.Sql;
 
-            DbCommand? reused = readFromReplica ? null : TryAcquireReusableDirectCommand(commandText);
+            DbCommand? reused = readFromReplica ? null : TryAcquireReusableDirectCommand(commandText, structFormatted);
             if (reused is not null)
-                EnsureReusableDirectParameters(reused, sql);
-            if (reused is not null && TryBindFormattableValuesInPlace(reused, sql))
+                EnsureReusableDirectParameters(reused, structFormatted);
+            if (reused is not null && TryBindFormattableValuesInPlace(reused, structFormatted))
             {
                 ApplyReusableCommandState(reused, activeTransaction, commandText);
                 if (_querySlot is { } structSlot)
@@ -794,9 +810,10 @@ public sealed partial class DataSession<TProvider>
                 {
                     try
                     {
+                        Func<DbDataReader, T> rowFactory = PrepareRowFactory(ordinalFactory, _options.MapQueryColumnsByName);
                         structRows = await ResultListReader.ReadAllAsync(
                             reusedReader, rowFactory, 16, ct,
-                            _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                            ValidateQueryColumnOrderEnabled ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
                             PreferSynchronousRowRead).ConfigureAwait(false);
                     }
                     catch (Exception ex)
@@ -814,16 +831,18 @@ public sealed partial class DataSession<TProvider>
             DbCommand cmd = lease.Command;
             cmd.CommandText = commandText;
             cmd.CommandTimeout = _commandTimeoutSeconds;
-            BindFormattableParameters(cmd, sql);
+            BindFormattableParameters(cmd, structFormatted);
             CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, ct).ConfigureAwait(false);
             List<T> list;
             await using (DbDataReader reader = execution.Reader)
             {
                 try
                 {
+                    Func<DbDataReader, T> rowFactory = PrepareRowFactory(
+                        ordinalFactory, _options.MapQueryColumnsByName);
                     list = await ResultListReader.ReadAllAsync(
                         reader, rowFactory, 16, ct,
-                        _options.ValidateQueryColumnOrder ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                        ValidateQueryColumnOrderEnabled ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
                         PreferSynchronousRowRead).ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -846,8 +865,8 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>ADR-A 首行列名校验：结果列名与实体声明序列名不匹配即抛异常，
     /// 把"同型列静默交换数据"变为明确失败。仅首行执行，热路径零开销。</summary>
-    private void ValidateColumnOrder<T>(DbDataReader reader) where T : class, new()
-        => ColumnOrderValidator.Validate<T>(reader, _options.ValidateQueryColumnOrder);
+    private void ValidateColumnOrder<T>(DbDataReader reader) where T : class
+        => ColumnOrderValidator.Validate<T>(reader, ValidateQueryColumnOrderEnabled);
 
     /// <summary>R2：失败归类——仅当调用方取消令牌已置位才记 cancelled（与内核 CommandOutcome 同口径）。</summary>
     private static bool IsCancelled(Exception exception, CancellationToken ct)
@@ -858,7 +877,7 @@ public sealed partial class DataSession<TProvider>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Bugprone", "S1751",
         Justification = "「循环内 return」是有意为之的流式首行模式——取首行后立即跳出并释放 reader。")]
     public async ValueTask<T> QueryFirstAsync<T>(FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         await foreach (T row in QueryAsyncEnumerable<T>(sql, readFromReplica, ct).ConfigureAwait(false))
             return row;
@@ -871,7 +890,7 @@ public sealed partial class DataSession<TProvider>
     /// 多于 1 行时报告 "at least 2" 而非精确总数。</para>
     /// <para><b>ITM-700 警告</b>：原始 SQL 入口，默认过滤（[SoftDelete]/[TenantAware]）不适用（同 QueryAsync 契约）。</para></summary>
     public async ValueTask<T> QuerySingleAsync<T>(FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         int count = 0;
         T single = default!;
@@ -914,11 +933,12 @@ public sealed partial class DataSession<TProvider>
             // 刀2：事务单次取用（刀1 不适用：Scalar 的 T 是标量类型而非实体，无注册表查找）。
             DbTransaction? scalarTransaction = GetActiveTransaction();
             // P1-1：直查族命令复用（A9 同型，主连接 + 非读路由形态）——就地写失败回退下方新建路径
-            string scalarCommandText = FormatSqlWithParameters(sql);
-            DbCommand? reusedScalar = readFromReplica ? null : TryAcquireReusableDirectCommand(scalarCommandText);
+            FormattableCommandSql scalarFormatted = FormatSqlWithParameters(sql);
+            string scalarCommandText = scalarFormatted.Sql;
+            DbCommand? reusedScalar = readFromReplica ? null : TryAcquireReusableDirectCommand(scalarCommandText, scalarFormatted);
             if (reusedScalar is not null)
-                EnsureReusableDirectParameters(reusedScalar, sql);
-            if (reusedScalar is not null && TryBindFormattableValuesInPlace(reusedScalar, sql))
+                EnsureReusableDirectParameters(reusedScalar, scalarFormatted);
+            if (reusedScalar is not null && TryBindFormattableValuesInPlace(reusedScalar, scalarFormatted))
             {
                 ApplyReusableCommandState(reusedScalar, scalarTransaction, scalarCommandText);
                 if (_querySlot is { } scalarSlot)
@@ -932,7 +952,7 @@ public sealed partial class DataSession<TProvider>
             DbCommand cmd = lease.Command;
             cmd.CommandText = scalarCommandText;
             cmd.CommandTimeout = _commandTimeoutSeconds;
-            BindFormattableParameters(cmd, sql);
+            BindFormattableParameters(cmd, scalarFormatted);
             object? result = await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Select, ct).ConfigureAwait(false);
             lease.MarkHealthy();
             return CommandTimeoutNormalizer.Complete(
@@ -949,6 +969,26 @@ public sealed partial class DataSession<TProvider>
             // 连接判死（FLT-4）：ScalarEntryAsync 直接调 ExecuteScalarCoreAsync，不经
             // ExecuteReadScalarAsync 包装，所以在这里补一次判定
             MarkConnectionPoisoned(ex);
+            throw;
+        }
+    }
+
+    /// <summary>B（7.9.0）：ExecuteAsync 的新建命令路径——建命令并绑定参数；绑定失败（包装类型
+    /// 守卫/Provider 提示拒绝）时释放命令后再抛出，避免命令泄漏。</summary>
+    private async ValueTask<DbCommand> CreateExecuteCommandAsync(
+        string commandText, DbTransaction? transaction, FormattableCommandSql formatted)
+    {
+        DbCommand command = CreateCommand(transaction);
+        command.CommandText = commandText;
+        command.CommandTimeout = _commandTimeoutSeconds;
+        try
+        {
+            BindFormattableParameters(command, formatted);
+            return command;
+        }
+        catch
+        {
+            await command.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -976,13 +1016,14 @@ public sealed partial class DataSession<TProvider>
         // 新建路径。复用命令归槽所有（ownsCommand=false，不得释放），事务/超时每次重设。
         // 刀2：事务单次取用。
         DbTransaction? executeTransaction = GetActiveTransaction();
-        string executeCommandText = FormatSqlWithParameters(sql);
-        DbCommand? reusedExecute = TryAcquireReusableDirectCommand(executeCommandText);
+        FormattableCommandSql executeFormatted = FormatSqlWithParameters(sql);
+        string executeCommandText = executeFormatted.Sql;
+        DbCommand? reusedExecute = TryAcquireReusableDirectCommand(executeCommandText, executeFormatted);
         DbCommand cmd;
         bool ownsCommand;
         if (reusedExecute is not null)
-            EnsureReusableDirectParameters(reusedExecute, sql);
-        if (reusedExecute is not null && TryBindFormattableValuesInPlace(reusedExecute, sql))
+            EnsureReusableDirectParameters(reusedExecute, executeFormatted);
+        if (reusedExecute is not null && TryBindFormattableValuesInPlace(reusedExecute, executeFormatted))
         {
             ApplyReusableCommandState(reusedExecute, executeTransaction, executeCommandText);
             if (_querySlot is { } executeSlot)
@@ -992,10 +1033,8 @@ public sealed partial class DataSession<TProvider>
         }
         else
         {
-            cmd = CreateCommand(executeTransaction);
-            cmd.CommandText = executeCommandText;
-            cmd.CommandTimeout = _commandTimeoutSeconds;
-            BindFormattableParameters(cmd, sql);
+            cmd = await CreateExecuteCommandAsync(executeCommandText, executeTransaction, executeFormatted)
+                .ConfigureAwait(false);
             ownsCommand = true;
         }
         try

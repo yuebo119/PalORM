@@ -26,19 +26,24 @@ internal readonly struct ParameterBinding
     internal readonly string Name;
     internal readonly object? Value;
     internal readonly DbParameter? Eager;
+    /// <summary>Q02：该绑定显式携带 DbType 或 Provider 类型提示。提示绑定不进入
+    /// 普通参数复用槽，避免上一形状的驱动类型元数据污染下一次执行。</summary>
+    internal readonly bool HasExplicitHint;
 
     internal ParameterBinding(string name, object? value)
     {
         Name = name;
         Value = value;
         Eager = null;
+        HasExplicitHint = false;
     }
 
-    internal ParameterBinding(DbParameter eager)
+    internal ParameterBinding(DbParameter eager, bool hasExplicitHint = false)
     {
         Name = eager.ParameterName;
         Value = eager.Value;
         Eager = eager;
+        HasExplicitHint = hasExplicitHint;
     }
 }
 

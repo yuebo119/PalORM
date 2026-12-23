@@ -3,6 +3,59 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [7.9.0] - 2026-12-24
+
+原生 SQL 按列名映射与参数增强，会话租期与迁移边界收紧。
+
+### 破坏性/行为变更
+
+- **旧 builder/批/管道/存储过程跨租期复用被拒**：这些对象只在创建它们的租期有效，跨租期（含池化归还后再租出）执行抛 `InvalidOperationException`，克隆也不重新授权。升级动作：每个租期重新创建 `From<T>()`/`CreateBatch()`/`CreatePipeline()`/`StoredProcBuilder`，不要跨租期缓存；原实现会直接在新租期连接上执行，可能越过租户与过滤边界。
+- **已完成事务的派生任务被拒**：事务回调内派生的任务在事务结束后再使用会话抛 `InvalidOperationException`，事务结束后原调用方仍可正常使用会话。升级动作：在事务回调内等待派生任务完成；原实现可在会话空闲时绕过事务自动提交写入。
+- **参数预算与未初始化包装值显式拒绝**：最终语句绑定参数数超方言上限时一律抛 `ArgumentException`（`WhereIn` 与 `Take`/`Skip` 的调用顺序不再影响判定），`default(SqlInValue<T>)`/`default(SqlAnyValue<T>)` 同样抛 `ArgumentException`。升级动作：确保包装值已初始化，最终语句参数数不超过方言预算（SQLite 999）；原实现可构造超限语句或抛 `NullReferenceException`。
+- **迁移声明无法解析改为编译期 Error**：`Migrations/` 前缀下声明缺失、SQL 无法解析或声明无效时直接报 `PALORM061` Error，且不再发布残缺迁移清单。升级动作：补齐或修正迁移声明与文件后再构建；原实现可静默跳过缺失文件并继续登记后续版本。
+- **迁移方言段名归一化改变既有正文**：`-- @pg`/`@postgresql`、`-- @my`/`@mysql`、`-- @sq`/`@sqlite` 与 `Provider` 属性共用归一化规则（`@all` 单独保留），此前被忽略的别名段现在会选中对应正文。升级动作：已部署版本先用旧版产物、版本表与实际表结构三方核对，需向前修复版本而非覆盖旧记录或跳过 checksum；只改已选段时 SQL 与校验和随之变化。
+- **差异脚本生成需会话空闲**：`SchemaScriptGenerator` 的单实体与全量入口现在取得会话操作租约，存在未释放的 reader 或活动操作时抛 `InvalidOperationException`。升级动作：释放 reader 或结束活动操作后再生成差异脚本。
+
+### 新功能
+
+- **原生 SQL 按列名映射（A）**：`DbOptions.MapQueryColumnsByName`（默认 false）让原生 SQL 与存储过程结果集按映射列名（`OrdinalIgnoreCase`）解析下标，任意列序/别名可用；缺失列与重名列抛 `InvalidOperationException`（消息含类型与列名），多余列忽略，空结果集不解析，解析结果为 `0..N-1` 时复用 ordinal 快路径；覆盖 `QueryAsync`/`QueryFirstAsync`/`QuerySingleAsync`/`QueryAsyncEnumerable`/`QueryStructsAsync`/`QueryMultiple`/`GridReader`/`StoredProc`/`Compile`/`QueryPipeline.QueryStructs`，`From<T>()` 生成 SQL 始终 ordinal。开启后列序断言由按名存在性检查替代。
+- **`[Projection]` 构造器物化**：无公有无参构造的类投影按唯一可用公有构造器物化（参数按映射列名匹配、类型一致、覆盖全部映射列），支持位置 `record class` 与只读构造类；无可用/歧义构造器编译期报 `PALORM067`（Error）；`record struct` 路径不变。raw SQL 查询族泛型约束 `where T : class, new()` 放宽为 `where T : class`。
+- **原生 SQL 参数增强（B）**：`SqlIn.Values(ids)` 展开 `IN (@p0, @p1, …)`（三方言，空集/超方言参数上限在格式化阶段抛 `ArgumentException`）；`SqlAny.Of(ids)`（仅 PG）生成单个 `= ANY(@p0)` 数组参数；`SqlParam.WithDbType` / `SqlParam.WithProviderType` 单参数类型提示；PG 支持 jsonb/json/uuid/bytea/text/timestamptz 并提供 `PgSql.Jsonb` 等辅助；`IDbProvider` 新增默认抛 `NotSupportedException` 的静态虚方法 `ApplyParameterTypeHint`。含包装类型的 SQL 不进入 4096 形状缓存且不走复用命令槽，默认路径零变化。
+- **存储过程输出绑定（D）**：`StoredProcBuilder.WithInputOutputParam<T>(name, value)` 与 `WithOutputParam<T>(name, Action<T?>)` 完成回调（命令成功且读取器释放后调用一次，`DBNull` 转 `default(T)`，回调异常传播；`QueryAsync<T>` 与 `ExecuteAsync` 均触发）。
+
+### 修复
+
+- **连接配置改写缓存跨配置串值**：MySQL/PostgreSQL 的连接串改写缓存键改为 `ConnectionRewriteKey` 强类型完整快照（连接串指纹 + Provider + 策略版本 + 池/预编译默认旋钮 + `ConnectionStringTuning` 全部字段与 null 状态），同连接串先后使用不同调优配置时各自生效；新增键完整性测试（`ConnectionStringTuning` 新增字段漏同步即红）。
+- **改写缓存不再长期持有明文凭据**：缓存值改为结构化改写计划——无敏感键时缓存完整改写串，含敏感键时只保存非敏感键值对与敏感键名，创建连接时从调用方本次传入的原始连接串提取凭据；日志去重键复用完整键，日志只输出字段名与非敏感值。
+- **连接字段改写在缓存命中后保持保真**：MySQL/PostgreSQL 改写计划以驱动解析结果为真源，保留引号、空白、转义、别名与重复键等边界输入；简单敏感值从本次输入回填无凭据模板快路径。原实现等号后带空格再跟带分隔符的引号值会在缓存命中后变值。
+- **SQLite `PRAGMA optimize` 五态状态机**：句柄初始化与库级优化调度分离为 `Pending`/`InProgress`/`Succeeded`/`RetryableFailure`/`PermanentSkip` 五态，BUSY/LOCKED 指数退避后重试、READONLY 永久跳过、并发首开互斥、取消与未分类异常释放执行权并原样传播；暴露执行与失败计数。原实现失败后可能停留在执行中状态且干净句柄不再检查退避。
+- **SQLite 连接判死不再只依赖英文消息**：以 `SqliteException` 连接级错误码（10/11/14/21/26）与 `ObjectDisposedException` 为主判据，`InvalidOperationException` 消息文本仅作兼容回退并计数。
+- **会话池配置档案生命周期**：`DataSessionPool` 持有池专属配置副本与独立改写计划缓存（弱表绑定 `DbOptions`），`with` 产生的新配置不复用旧档案，会话内 `WithTimeout`/`WithRetry` 延续同连接配置档案。
+- **并行读逻辑操作只占一次名额**：`ForParallelReads` 已有 7 个持有中的流式读时，普通查询与第 8 个流式读均可成功，第 9 个并发逻辑操作抛 `InvalidOperationException`，取消与回调异常不泄漏名额。原实现普通查询因重复占用名额被提前拒绝。
+- **判死连接在事务与批入口前重建**：连接被判死后，下一次事务开始、批执行与查询管道执行前按需重建主连接，活动事务不换连接，提交结果未知不自动重放。原实现标量入口可恢复而事务入口继续抛 `ObjectDisposedException`。
+- **查询结果按名映射逐 reader 首行解析**：编译查询与按名映射入口改为每个结果集在首行惰性解析列映射，空结果集不解析，同一 `Compile` 计划换列序后重新解析，不再沿用旧列序导致字段静默交换。
+- **参数类型提示不污染后续复用**：参数绑定的提示来源（`HasExplicitHint`）纳入命令复用判定，带 `SqlParam.WithDbType`/`WithProviderType` 提示的绑定使用独立命令槽，普通与提示双向切换的实际绑定与新建命令一致。原实现提示会留在复用命令里影响后续普通查询。
+- **SQLite 实体迁移互斥检查移入写事务**：`MigrateAsync` 的版本表存在性判定移入承载实体 DDL 的同一 `BEGIN IMMEDIATE` 写事务，并发版本化迁移与实体迁移不再绕过互斥；另两方言继续使用迁移锁。
+- **列定义拆分保留默认值分隔符**：`SchemaScriptGenerator` 解析既有列定义时识别单引号字符串及其双写转义，保留默认表达式中的逗号与括号（如 `DEFAULT 'a,b'`）。脚本执行后默认值正确且二次生成幂等，原实现会截断带分隔符的默认值。
+
+### 性能
+
+- **原生 SQL 集合展开减少分配**：`SqlIn.Values` 等集合展开先按实参数量与数组长度预扫、再一次性定宽分配；仓库外 Release 探针实测 `FormatCommandSql` n=999 分配 159,888→14,008 B（−91.2%）、`ScalarAsync<int>` n=999 344,093→222,182 B（−35.4%），超限拒绝路径恒定 1,144 B（非正式性能批，仅作量级记录）。
+- **按名映射首行解析降低分配**：按名解析成功路径不再创建缺失/重名错误列表与逐列 `StringBuilder`，宽列集改用按实体列名列表缓存的索引；探针实测 128 列解析 14,960→536 B（−96.4%），同序与逆序一致（非正式性能批）。
+- **含敏感字段建连减少重复解析**：连接改写计划缓存不含凭据的最终串模板，简单敏感值从本次输入回填；探针实测 MySQL 含敏感字段建连 3,400→648 B（−80.9%）、PostgreSQL 8,384→736 B（−91.2%），无敏感字段路径不变（非正式性能批）。
+
+### 内部
+
+- **源码门禁输入边界**：`scripts/tech-debt-scan.cs` 及源码门禁默认只读取 `git ls-files` 已纳管集合（`--ci`/`--tracked` 默认、`--working-tree` 人工模式），未跟踪 vendored 源码/临时探针不再改变门禁结果。〔内部〕
+- **形状缓存完整性防线**：`ShapeFieldsCompletenessTests`（12 字段属性清单 + 同桶逐字段变异）；V17d 新增 `tech-debt#2`/`tech-debt#2-untracked` 探针。〔内部〕
+- **性能门禁与测量工具**：PerfHub 三臂 `DeleteWhere` 统一为软删语义并增加写效果预检；`PerfResultEnvelope` 增加矩阵版本/运行编号/状态，正式批次过滤由 `PerfResultMatrix` 统一供索引与报告；`PerfCli compare` 与 A/B 报告强制唯一实验与逐轮配对；D16c 只读取已纳管完整批次。〔内部〕
+- **实施报告与基线**：`docs/PalORM-全新全量审计与极致性能优化方案-实施报告-2026-12-21.md`、`docs/perf/基线报告-2026-12-21.md`、`docs/PalORM-全局复审与极致性能优化方案-实施报告-2026-12-23.md`。〔内部〕
+
+### 文档与门禁
+
+- **SemVer 与发布口径**：本版按 MINOR 发布，新增 API 与默认关闭选项为主，同版行为变更见「破坏性/行为变更」段；无破坏性 API 移除、不登记 SemVer 例外，发版前 `PackageValidationBaselineVersion` 保持 7.8.0。
+- **诊断与基线同步**：诊断计数 58 条（53 分析器 + 5 生成器，新增 `PALORM067`）；公共 API 基线、内部契约名单、测试计数与文档同步。
+
 ## [7.8.0] - 2026-12-17
 
 移除熔断与查询结果缓存（破坏性 API 移除，MINOR→MAJOR 例外登记），新增迁移工具链与事务结果双分支。

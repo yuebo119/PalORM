@@ -13,11 +13,12 @@ Environment.CurrentDirectory = FindRepoRoot();
 var excludeRegex = new Regex(@"/obj/|/bin/|/Generated/|\.g\.cs", RegexOptions.Compiled);
 
 // 预读全部源文件一次（.sh 版每项 grep 全仓 ×17 次——C# 版单遍装载，计数语义等价）
+// F-03（2026-12-20）：输入集合取 git ls-files（已纳管），未跟踪文件不参与。
 var srcLines = new List<(string File, string Line)>();
-foreach (var f in Directory.EnumerateFiles("src", "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+foreach (var f in TrackedFiles("src").Where(static f => f.EndsWith(".cs", StringComparison.Ordinal)).OrderBy(static f => f, StringComparer.Ordinal))
 {
-    if (excludeRegex.IsMatch(f.Replace('\\', '/'))) continue;
-    foreach (var line in File.ReadAllLines(f)) srcLines.Add((f.Replace('\\', '/'), line));
+    if (excludeRegex.IsMatch(f)) continue;
+    foreach (var line in File.ReadAllLines(f)) srcLines.Add((f, line));
 }
 
 Console.WriteLine("═══════ 精炼扫描（27 项操作矩阵）═══════");
@@ -89,6 +90,28 @@ int Hits(string pattern)
 {
     var regex = new Regex(pattern, RegexOptions.Compiled);
     return srcLines.Count(x => regex.IsMatch(x.Line));
+}
+
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管），未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedFiles(string pattern)
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", $"ls-files -z -- {pattern}")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(static f => !f.Contains("obj/") && !f.Contains("bin/"))
+        .Where(File.Exists)];
 }
 
 static string FindRepoRoot()

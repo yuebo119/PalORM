@@ -124,7 +124,9 @@ public sealed class StoredProcIntegrationTests
         await AssertUnregisteredTypeKeepsBuilderAsync(fixture.Session);
     }
 
-    private sealed class UnregisteredSpEntity;
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812",
+    Justification = "Negative-test fixture: passed only as a type argument (unregistered type path); never instantiated by design.")]
+private sealed class UnregisteredSpEntity;
 }
 
 /// <summary>存储过程返回行集的映射实体（列序与过程 SELECT 一致）。</summary>

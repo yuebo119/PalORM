@@ -119,46 +119,51 @@ public sealed class MySqlProvider : IDbProvider
         // V03（2026-12-10）：null 连接串此前落到指纹计算才失败（NRE 而非参数异常）
         ArgumentNullException.ThrowIfNull(connectionString);
         ArgumentNullException.ThrowIfNull(options);
-        // MySQL-6（2026-09-27，PG-6 同构移植）：改写结果按全部输入缓存——本方法输入只有
-        // (连接串, 4 个 options 池参数字段)（旋钮清单只读 MaxPoolSize/MinPoolSize/
-        // PoolIdleTimeoutSeconds/PoolLifetimeMinutes，其余为常量/驱动默认比对）。探针十四实测
+        // MySQL-6（2026-09-27，PG-6 同构移植）：改写结果按全部输入缓存——探针十四实测
         // 单次成本 = MySqlConnectionStringBuilder 解析 4.00µs + 9× Keys LINQ 扫描 3.46µs ≈ 7.5µs；
         // PerfHub 夹具用共享连接不经过，但每操作自建会话用法（DataSession.CreateAsync per op）
-        // 全额支付。缓存命中后只剩字典查询 + new MySqlConnection（0.04µs）。逻辑零变更。
-        // MySQL-6/D21（2026-10-12 审读修复）：多租户逐租户连接串使键空间不再"个位数"——
-        // 上限封顶 + 满清自愈（PG-6 同构，值含凭据副本常驻量随之封顶）。工厂失败不缓存。
-        var cacheKey = (ConnectionStringFingerprint.Compute(connectionString), options.MaxPoolSize, options.MinPoolSize,
-            options.PoolIdleTimeoutSeconds, options.PoolLifetimeMinutes);
+        // 全额支付。缓存命中后只剩字典查询 + new MySqlConnection（0.04µs）。
+        // F-01（2026-12-20 全量审计）：缓存键改由 ConnectionRewriteKey 强类型承载全部输入
+        //（连接串指纹 + Provider + 策略版本 + 池/预编译默认旋钮 + ConnectionStringTuning 全字段快照），
+        // 不再手工维护 tuple 字段清单——旧键漏 tuning 字段导致同串跨配置串值。
+        // F-02：缓存值改为结构化改写计划（不含凭据明文）；会话池绑定的档案缓存优先。
+        ConnectionRewriteKey cacheKey = ConnectionRewriteKey.Create(
+            ConnectionRewriteProvider.MySql, connectionString, options);
+        ConnectionRewritePlanCache cache = DbOptionsRewritePlanCache.TryGet(options) ?? StaticRewritePlanCache;
         // OPT-3（2026-12-03）：无锁 TryGetValue 快路径，仅未命中时检查容量，消除每次建连的 Count 全桶锁
-        if (!RewrittenConnectionStringCache.TryGetValue(cacheKey, out string? rewritten))
+        if (!cache.TryGet(cacheKey, out ConnectionRewritePlan plan))
         {
-            rewritten = RewriteConnectionString(connectionString, options);
-            if (RewrittenConnectionStringCache.Count >= RewrittenCacheCapacity)
-                RewrittenConnectionStringCache.Clear();
-            RewrittenConnectionStringCache.TryAdd(cacheKey, rewritten);
+            plan = RewriteConnectionString(connectionString, options, cacheKey);
+            cache.Add(cacheKey, plan);
         }
-        return new MySqlConnection(rewritten);
+        return new MySqlConnection(MaterializeConnectionString(plan, connectionString));
     }
 
-    /// <summary>MySQL-6：改写结果缓存——键 = 本方法全部输入（连接串 + 4 个 options 池参数字段）。
-    /// 键空间上限 = 连接串变体数 × 池参数组合数（应用内通常个位数），与
-    /// PostgreSqlProvider 的同名缓存同族设计（跨程序集不可 cref）。工厂失败
-    /// （非法连接串）不缓存，异常照旧传播。</summary>
+    /// <summary>MySQL-6：改写计划缓存——键 = <see cref="ConnectionRewriteKey"/> 承载的全部改写输入
+    ///（F-01 起含 <see cref="ConnectionStringTuning"/> 全部字段与 null 状态）。
+    /// F-02 起值为结构化改写计划（原始串含敏感键时不保存凭据值）。
+    /// 键空间上限 = 连接串变体数 × 配置组合数；工厂失败（非法连接串）不缓存，异常照旧传播。</summary>
     /// <remarks>F19（2026-12-04，P1-15）：键用连接串指纹而非明文（含密码的连接串不得常驻堆，P0 凭据红线）。
     /// 碰撞只表现为共享改写结果（纯函数），不产生错误连接串。</remarks>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (ulong ConnectionStringFingerprint, int MaxPoolSize, int MinPoolSize, int PoolIdleTimeoutSeconds, int PoolLifetimeMinutes), string>
-        RewrittenConnectionStringCache = new();
+    private static readonly ConnectionRewritePlanCache StaticRewritePlanCache = new();
 
-    /// <summary>MySQL-6/D21：改写缓存容量上限（与 PostgreSqlProvider 同构纪律）。</summary>
-    private const int RewrittenCacheCapacity = 256;
+    /// <summary>F-01/F-02 测试观测点：进程级静态改写计划缓存。</summary>
+    internal static ConnectionRewritePlanCache RewritePlanCacheForTests => StaticRewritePlanCache;
+
+    /// <summary>F-02：敏感键规范名（<c>builder.Keys</c> 的规范化输出）。值不入计划缓存。</summary>
+    private static readonly HashSet<string> MySqlSensitiveKeySet = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Password", "SSL Cert", "SSL Key", "SSL CA",
+        "Certificate File", "Certificate Password", "Server RSA Public Key File",
+    };
 
     /// <summary>MySQL-6：连接串旋钮改写的实际逻辑（从 CreateConnection 原样抽出，逻辑零变更）。</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
         Justification = "MySQL-6：连接串调优旋钮改写（原 CreateConnection 主体原样抽出）——线性旋钮清单，"
             + "复杂度来自旋钮数量而非嵌套；拆分会打散 ITM-612 的'单点覆盖口径'。")]
-    private static string RewriteConnectionString(string connectionString, DbOptions options)
+    private static ConnectionRewritePlan RewriteConnectionString(
+        string connectionString, DbOptions options, ConnectionRewriteKey cacheKey)
     {
         var builder = new MySqlConnectionStringBuilder(connectionString);
         // S01（2026-12-12 全量重读审计缺陷 2）：改写清单收集（仅配置 LoggerFactory 时分配），
@@ -282,18 +287,64 @@ public sealed class MySqlProvider : IDbProvider
         }
 
         string rewritten = builder.ConnectionString;
-        LogTuningOnce(options, connectionString, changes);
-        return rewritten;
+        LogTuningOnce(options, cacheKey, changes);
+        return BuildRewritePlan(builder, rewritten);
     }
 
-    /// <summary>S01：实际改写的旋钮清单打印一次（按连接串指纹去重，上限 256 与改写缓存同纪律；
-    /// 只在配置 LoggerFactory 且确有改写时发生）。</summary>
-    private static void LogTuningOnce(DbOptions options, string connectionString, List<string>? changes)
+    /// <summary>F-02：把改写后的 builder 收敛为结构化计划——原始串含敏感键时剥离其值，
+    /// 只保留非敏感键值对与敏感键名；不含敏感键时直接保存完整改写串（无凭据）。</summary>
+    private static ConnectionRewritePlan BuildRewritePlan(
+        MySqlConnectionStringBuilder builder, string rewrittenConnectionString)
+    {
+        string[] sensitiveKeys = [.. builder.Keys.Cast<string>().Where(static key => MySqlSensitiveKeySet.Contains(key))];
+        if (sensitiveKeys.Length == 0)
+            return ConnectionRewritePlan.ForCredentialFree(rewrittenConnectionString);
+
+        var settings = new List<KeyValuePair<string, object?>>(builder.Keys.Count - sensitiveKeys.Length);
+        foreach (string key in builder.Keys)
+        {
+            if (MySqlSensitiveKeySet.Contains(key)) continue;
+            settings.Add(new KeyValuePair<string, object?>(key, builder[key]));
+        }
+        (string template, string[] placeholders) = ConnectionRewriteTemplate.Build(builder, sensitiveKeys);
+        return ConnectionRewritePlan.ForRedacted([.. settings], sensitiveKeys, template, placeholders);
+    }
+
+    /// <summary>F-02：从结构化计划重建连接串。无敏感键的计划直接返回缓存串；含敏感键的计划
+    /// 用调用方本次传入的原始连接串提取凭据值（不驻留缓存）后重新组合。扫描器未命中的敏感键
+    /// 回退到 builder 解析原始串（罕见路径，正确性优先）。</summary>
+    private static string MaterializeConnectionString(
+        ConnectionRewritePlan plan, string originalConnectionString)
+    {
+        if (plan.PlainConnectionString is { } plain)
+            return plain;
+
+        // 先由驱动解析本次原始串，保留其引号、空白、转义和别名的完整语义；
+        // 再覆盖已决定的非敏感改写项。敏感字段值只在本次调用的临时 builder 中存在。
+        if (plan.Template is { } template && plan.SensitiveKeys is { } keys
+            && plan.SensitivePlaceholders is { } placeholders
+            && ConnectionRewriteTemplate.TryMaterialize(
+                template, keys, placeholders, originalConnectionString, out string materialized))
+        {
+            return materialized;
+        }
+
+        // 边界输入（引号/转义/别名/重复键等）回退驱动解析，保留完整语义；
+        // 再覆盖已决定的非敏感改写项。敏感字段值只在本次调用的临时 builder 中存在。
+        var builder = new MySqlConnectionStringBuilder(originalConnectionString);
+        foreach (KeyValuePair<string, object?> setting in plan.Settings!)
+            builder[setting.Key] = setting.Value;
+        return builder.ConnectionString;
+    }
+
+    /// <summary>S01：实际改写的旋钮清单打印一次（F-06 起去重键复用完整 <see cref="ConnectionRewriteKey"/>
+    /// ——同连接串不同调优配置各自留下对应记录；上限 256 与改写缓存同纪律；只在配置 LoggerFactory
+    /// 且确有改写时发生）。日志只含字段名与非敏感值，禁止输出连接串。</summary>
+    private static void LogTuningOnce(DbOptions options, ConnectionRewriteKey cacheKey, List<string>? changes)
     {
         if (changes is not { Count: > 0 } || options.LoggerFactory is null) return;
-        ulong fingerprint = ConnectionStringFingerprint.Compute(connectionString);
         if (TuningLogged.Count >= 256) TuningLogged.Clear();
-        if (!TuningLogged.TryAdd(fingerprint, 0)) return;
+        if (!TuningLogged.TryAdd(cacheKey, 0)) return;
         LogTuningApplied(
             options.LoggerFactory.CreateLogger("PalORM.MySqlProvider"),
             string.Join("; ", changes), null);
@@ -303,7 +354,7 @@ public sealed class MySqlProvider : IDbProvider
         LoggerMessage.Define<string>(LogLevel.Information, new EventId(1, "ConnectionStringTuning"),
             "MySQL connection string tuning applied: {Changes}");
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, byte> TuningLogged = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ConnectionRewriteKey, byte> TuningLogged = new();
 
     /// <summary>连接串是否显式给出某键（PROV-001，2026-09-23）。
     /// <b>不用</b> <c>ContainsKey</c>：MySqlConnector 2.6.2 的 ContainsKey 实测行为正确
@@ -490,6 +541,15 @@ public sealed class MySqlProvider : IDbProvider
                     or MySqlErrorCode.DuplicateEntryWithKeyName
             };
 
+    /// <summary>B（7.9.0）：MySQL 不支持 Provider 私有参数类型名——明确拒绝并建议通用 DbType 提示。</summary>
+    public static void ApplyParameterTypeHint(DbParameter parameter, string providerType)
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        throw new NotSupportedException(
+            $"The MySQL provider does not support provider-specific parameter type hints (requested '{providerType}'). " +
+            "Use SqlParam.WithDbType(value, dbType) for generic DbType hints.");
+    }
+
     /// <summary>用 SHOW COLUMNS 查询列信息(表名/库名经反引号引用内联),列名位于结果集序号 0。</summary>
     public static int ConfigureSchemaCommand(DbCommand command, string tableName, string? schema = null)
     {
@@ -600,7 +660,7 @@ public sealed class MySqlProvider : IDbProvider
         {
             allowed = false;
         }
-        if (ClientLocalInfileAllowedCache.Count >= RewrittenCacheCapacity)
+        if (ClientLocalInfileAllowedCache.Count >= ConnectionRewritePlanCache.Capacity)
             ClientLocalInfileAllowedCache.Clear();
         ClientLocalInfileAllowedCache.TryAdd(fingerprint, allowed);
         return allowed;

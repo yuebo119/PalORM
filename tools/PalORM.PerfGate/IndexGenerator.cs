@@ -116,20 +116,18 @@ internal static class IndexGenerator
     {
         md.AppendLine("## 各夹具最近一批（可引用）");
         md.AppendLine();
-        md.AppendLine("> 子集批次（label 带 `quick`/`filtered`/`gate-set`/`workload`/`memory`/`stability`）不在此表，"
-            + "它们不是该夹具的完整矩阵；全部批次见下一节。");
-        md.AppendLine("> 取**最近一批非子集批次**，完整性由行内两列披露：`方言范围`（缺哪几个方言）与"
-            + "`失败登记`（方言级/单项失败的条数）。不自动跳过带失败的批次——"
-            + "实测（2026-09-23 全量）386 项、只缺 MySQL 的批次会被\"优先选无失败批次\"的规则跳过，"
-            + "于是表里显示的是前一天 152 项的旧批次，把最新最全的数据藏了起来。");
+        md.AppendLine("> 仅**正式批次**（`IsFormalBatch`：非子集、矩阵完整、状态完成且无失败登记）进入此表；"
+            + "子集、缺键、失败或旧版本矩阵批次见下一节与失败登记。");
+        md.AppendLine("> 取**最近一批正式批次**，完整性由行内两列披露：`方言范围`（缺哪几个方言）与"
+            + "`失败登记`（方言级/单项失败的条数）。");
         md.AppendLine();
         md.AppendLine("| 夹具 | 时间 | 提交 | 版本 | 标签 | 方言范围 | 连接配置口径 | 会话口径 | 健康度 | 项数 | 失败登记 | 明细 |");
         md.AppendLine("|---|---|---|---|---|---|---|---|---|---:|---:|---|");
         foreach (IGrouping<string, PerfResultEnvelope> group in runs.GroupBy(static r => r.Harness))
         {
-            // 候选 = 非子集批次；优先无失败登记的那一批（宁缺勿误导）
+            // 候选 = 正式批次（G02）：矩阵完整、状态完成且无失败登记；旧批次按同一完整性规则兼容。
             List<PerfResultEnvelope> candidates =
-                [.. group.Where(static x => !PerfResultWriter.IsSubsetLabel(x.Label))];
+                [.. group.Where(static x => PerfResultWriter.IsFormalBatch(x))];
             if (candidates.Count == 0) continue;
             PerfResultEnvelope r = SelectQuotable(candidates);
             int failures = FailureSections(r).Count;
@@ -155,7 +153,7 @@ internal static class IndexGenerator
             // 只报"可引用批次"（= 最近一批非子集批次）自己的失败——与上一张表同一批次，
             // 两表对齐读者才不会误以为在说两个不同的批次。
             List<PerfResultEnvelope> candidates =
-                [.. group.Where(static x => !PerfResultWriter.IsSubsetLabel(x.Label))];
+                [.. group.Where(static x => PerfResultWriter.IsFormalBatch(x))];
             if (candidates.Count == 0) continue;
             PerfResultEnvelope r = SelectQuotable(candidates);
             rows.AddRange(FailureSections(r).Select(s => (r.Harness, r.Timestamp, s)));
@@ -257,7 +255,7 @@ internal static class IndexGenerator
             // 用 group.First() 会取到最新的**子集**批次（如一次方言全失败的探测批次只剩 1 项），
             // 读者会把残缺矩阵当成该夹具的能力矩阵。
             List<PerfResultEnvelope> candidates =
-                [.. group.Where(static x => !PerfResultWriter.IsSubsetLabel(x.Label))];
+                [.. group.Where(static x => PerfResultWriter.IsFormalBatch(x))];
             if (candidates.Count == 0) continue;
             PerfResultEnvelope r = SelectQuotable(candidates);
             List<PerfResultItem> palorm = [.. r.Items.Where(static i =>

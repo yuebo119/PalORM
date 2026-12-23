@@ -736,7 +736,7 @@ internal static class IndexGate
     private static List<string> OutlierWarnings(List<PerfResultEnvelope> batchesDesc)
     {
         PerfResultEnvelope? newest = batchesDesc.FirstOrDefault(static b =>
-            b.Harness == "perfhub" && !PerfResultWriter.IsSubsetLabel(b.Label));
+            b.Harness == "perfhub" && PerfResultWriter.IsFormalBatch(b));
         if (newest is null)
         {
             return [];
@@ -762,7 +762,7 @@ internal static class IndexGate
         var history = new Dictionary<string, List<double>>(StringComparer.Ordinal);
         foreach (PerfResultEnvelope run in batchesDesc.Skip(1))
         {
-            if (run.Harness != "perfhub" || PerfResultWriter.IsSubsetLabel(run.Label)) continue;
+            if (run.Harness != "perfhub" || !PerfResultWriter.IsFormalBatch(run)) continue;
             foreach (PerfResultItem item in run.Items)
             {
                 if (item.MedianUs <= 0) continue;
@@ -839,7 +839,7 @@ internal static class IndexGate
     {
         var notes = new Dictionary<string, AnchorLine>(StringComparer.Ordinal);
         PerfResultEnvelope? newest = batchesDesc.FirstOrDefault(static b =>
-            b.Harness == "perfhub" && !PerfResultWriter.IsSubsetLabel(b.Label));
+            b.Harness == "perfhub" && PerfResultWriter.IsFormalBatch(b));
         if (newest is null)
         {
             return notes;
@@ -932,7 +932,7 @@ internal static class IndexGate
                 continue;
             }
 
-            if (run.Harness != "perfhub" || PerfResultWriter.IsSubsetLabel(run.Label))
+            if (run.Harness != "perfhub" || !PerfResultWriter.IsFormalBatch(run))
             {
                 continue;
             }
@@ -1045,7 +1045,7 @@ internal static class IndexGate
         var map = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (PerfResultEnvelope run in batches)
         {
-            if (!includeSubsets && PerfResultWriter.IsSubsetLabel(run.Label))
+            if (!includeSubsets && !PerfResultWriter.IsFormalBatch(run))
             {
                 continue;
             }
@@ -1169,7 +1169,7 @@ internal static class IndexGate
     private static List<string> ContributingLabels(List<PerfResultEnvelope> batches, int window)
         => [.. batches
             .Where(static r => r.Harness == "perfhub")
-            .Where(static r => !PerfResultWriter.IsSubsetLabel(r.Label))
+            .Where(static r => PerfResultWriter.IsFormalBatch(r))
             .Take(window)
             .Select(static r => r.Timestamp)];
 
@@ -1260,7 +1260,7 @@ internal static class IndexGate
         // 故只在提交不同或超过 7 天时告警；同提交的几分钟差属于同一轮测量。
         PerfResultEnvelope? newestPerfHub = latest
             .Where(static r => r.Harness.Equals("perfhub", StringComparison.OrdinalIgnoreCase)
-                && !PerfResultWriter.IsSubsetLabel(r.Label))
+                && PerfResultWriter.IsFormalBatch(r))
             .OrderByDescending(static r => r.Timestamp, StringComparer.Ordinal)
             .FirstOrDefault();
         bool olderThanNewest = newestPerfHub is not null
@@ -1307,7 +1307,7 @@ internal static class IndexGate
         {
             // 只有 PerfHub 的 PalORM 臂进基线：微基准由 BDN 门禁覆盖，DapperSuite 只作哨兵
             if (run.Harness != "perfhub") continue;
-            if (!includeSubsets && PerfResultWriter.IsSubsetLabel(run.Label))
+            if (!includeSubsets && !PerfResultWriter.IsFormalBatch(run))
             {
                 Console.Error.WriteLine($"[PerfGate] 跳过子集批次（label={run.Label}）: {run.Timestamp}");
                 continue;
@@ -1333,7 +1333,7 @@ internal static class IndexGate
     /// 少限定子集会指向 ab 块（被跳过、零贡献）。都不满足时退回最新批。</summary>
     private static PerfResultEnvelope NewestContributing(List<PerfResultEnvelope> batches)
         => batches.FirstOrDefault(static r =>
-            r.Harness == "perfhub" && !PerfResultWriter.IsSubsetLabel(r.Label)) ?? batches[0];
+            r.Harness == "perfhub" && PerfResultWriter.IsFormalBatch(r)) ?? batches[0];
 
     /// <summary>环境一句话——写进基线的 environment 字段。
     /// 条目是**逐键取窗口内中位数**合并自多个非子集批次的，故这里列出真正贡献的批次时间戳，
@@ -1405,7 +1405,7 @@ internal static class IndexGate
         // ② 回归锁定：45% 退化在当批 2% 噪声下必须 FAIL；误用窗口 60% 会退化为 WithinNoise。
         IndexBaselineItem expected = new()
         {
-            Harness = "perfhub",
+            Harness = "benchmarks",
             Name = "PooledInsert",
             Dialect = "SQLite",
             Tier = 2000,
@@ -1478,7 +1478,7 @@ internal static class IndexGate
     /// <summary>自检用最小信封：单键 PooledInsert，噪声与比值由参数给定。</summary>
     private static PerfResultEnvelope NoiseBatch(string timestamp, double errorRatio, double ratio = 0) => new()
     {
-        Harness = "perfhub",
+        Harness = "benchmarks",
         Timestamp = timestamp,
         Items =
         [

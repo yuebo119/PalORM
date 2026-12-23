@@ -100,7 +100,7 @@ internal static partial class ReportGenerator
         foreach (IGrouping<string, PerfResultEnvelope> group in runs.GroupBy(static r => r.Harness))
         {
             List<PerfResultEnvelope> candidates =
-                [.. group.Where(static x => !PerfResultWriter.IsSubsetLabel(x.Label))];
+                [.. group.Where(static x => PerfResultWriter.IsFormalBatch(x))];
             if (candidates.Count == 0)
             {
                 continue;
@@ -334,8 +334,7 @@ internal static partial class ReportGenerator
     private static PerfResultEnvelope? LatestFull(List<PerfResultEnvelope> runs, string harness)
         => runs.FirstOrDefault(r =>
             r.Harness.Equals(harness, StringComparison.OrdinalIgnoreCase)
-            && !PerfResultWriter.IsSubsetLabel(r.Label)
-            && !r.Sections.Any(static s => s.Kind.Contains("failure", StringComparison.OrdinalIgnoreCase)));
+            && PerfResultWriter.IsFormalBatch(r));
 
     private static string Metric(PerfResultSection section, string key)
         => section.Metrics.TryGetValue(key, out double value)
@@ -400,7 +399,7 @@ internal static partial class ReportGenerator
     private static PerfResultEnvironment? CurrentEnvironment(List<PerfResultEnvelope> runs)
     {
         PerfResultEnvelope? full = runs.FirstOrDefault(static r =>
-            !PerfResultWriter.IsSubsetLabel(r.Label) && !string.IsNullOrEmpty(r.Environment.Runtime));
+            PerfResultWriter.IsFormalBatch(r) && !string.IsNullOrEmpty(r.Environment.Runtime));
         return full?.Environment
             ?? runs.FirstOrDefault(static r => !string.IsNullOrEmpty(r.Environment.Runtime))?.Environment;
     }

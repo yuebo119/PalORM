@@ -3,7 +3,7 @@
 
 namespace PalORM.Generated;
 
-[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "7.8.0")]
+[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "7.9.0")]
 internal static class RowFactory_global__InheritedEntity_3f5411cb
 {
     internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, global::InheritedEntity> Read
@@ -15,6 +15,18 @@ internal static class RowFactory_global__InheritedEntity_3f5411cb
             Name = r.GetString(1),
             CreatedBy = r.GetString(2),
             CreatedAt = r.GetFieldValue<global::System.DateTimeOffset>(3),
+        };
+    };
+
+    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, int[], global::InheritedEntity> ReadByName
+        = static (global::System.Data.Common.DbDataReader r, int[] index) =>
+    {
+        return new global::InheritedEntity
+        {
+            Id = r.GetInt64(index[0]),
+            Name = r.GetString(index[1]),
+            CreatedBy = r.GetString(index[2]),
+            CreatedAt = r.GetFieldValue<global::System.DateTimeOffset>(index[3]),
         };
     };
 }

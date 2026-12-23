@@ -3,7 +3,7 @@
 
 namespace PalORM.Generated;
 
-[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "7.8.0")]
+[global::System.CodeDom.Compiler.GeneratedCode("PalORM.SourceGen", "7.9.0")]
 internal static class RowFactory_global__FullFeatureEntity_4964faa8
 {
     private static readonly global::UlidConverter _conv_ExternalId = new global::UlidConverter();
@@ -30,6 +30,31 @@ internal static class RowFactory_global__FullFeatureEntity_4964faa8
             DeletedAt = r.IsDBNull(14) ? null : r.GetString(14),
             TenantId = r.GetString(15),
             SensitiveValue = r.GetString(16),
+        };
+    };
+
+    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, int[], global::FullFeatureEntity> ReadByName
+        = static (global::System.Data.Common.DbDataReader r, int[] index) =>
+    {
+        return new global::FullFeatureEntity
+        {
+            Id = r.GetInt64(index[0]),
+            Code = r.GetString(index[1]),
+            Kind = r.GetString(index[2]),
+            ExternalId = _conv_ExternalId!.FromProvider(r.GetString(index[3])),
+            Payload = global::System.Text.Json.JsonSerializer.Deserialize(r.GetString(index[4]), CommandFactory_global__FullFeatureEntity_4964faa8.JsonTypeInfo_Payload)!,
+            RawJson = r.GetString(index[5]),
+            UniqueToken = r.GetString(index[6]),
+            Tier = r.GetString(index[7]),
+            Sku = r.GetString(index[8]),
+            Weight = r.GetDecimal(index[9]),
+            Version = r.GetInt32(index[10]),
+            RawKind = r.GetString(index[11]),
+            RowUpdatedAt = r.GetDateTime(index[12]),
+            TotalDisplay = r.GetString(index[13]),
+            DeletedAt = r.IsDBNull(index[14]) ? null : r.GetString(index[14]),
+            TenantId = r.GetString(index[15]),
+            SensitiveValue = r.GetString(index[16]),
         };
     };
 }

@@ -295,6 +295,12 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         "PALORM050", "[OwnedJson] is not supported on [Projection] types",
         "Property '{0}' on projection type '{1}' has [OwnedJson]; object OwnedJson materialization depends on the entity CommandFactory's JsonTypeInfo, which projections do not generate. Use a string property to receive the raw JSON instead.", "PalORM", DiagnosticSeverity.Error, true);
 
+    // PALORM067（A-04，7.9.0）：[Projection] 无公有参数less构造时的构造器映射不可用——
+    // 无可用构造器、多构造器歧义或参数未覆盖全部映射列。生成器侧防御性跳过并由 PALORM045 兜底。
+    public static readonly DiagnosticDescriptor ProjectionConstructorInvalid = new(
+        "PALORM067", "[Projection] constructor mapping is invalid",
+        "Projection type '{0}' cannot be materialized without a public parameterless constructor: {1}", "PalORM", DiagnosticSeverity.Error, true);
+
     // PALORM051：[Column] 架构参数值域与适用面（R3，v6.0）——负 Length/Precision、负 Scale、
     // Scale>Precision、空白 TypeName 会生成非法 DDL，编译期拦截（0 视为未设置，不报）；
     // Length 用于非 string/char 列、Precision/Scale 用于非 decimal 列时静默无效
@@ -424,7 +430,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
          IndexNameTooLong, StoreAsMisuse, KeyPreventIdReuseWithoutAutoIncrement,
          MySqlIndexColumnTooLong, ComputedAutoIncrementConflict, MySqlIndexColumnMissingLength,
          ChainedResultDiscarded, SelectPreviewOnly, CompileSqlLiteralInvalid, UnknownForeignKeyColumn,
-         EnumColumnMissingStoreAs];
+         EnumColumnMissingStoreAs, ProjectionConstructorInvalid];
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -1792,6 +1798,26 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             ctx.ReportDiagnostic(Diagnostic.Create(ProjectionOwnedJsonUnsupported,
                 property.Locations.FirstOrDefault() ?? location,
                 property.Name, type.Name));
+        }
+        // A-04（7.9.0）：无公有参数less构造的类投影校验构造器映射（PALORM067）。
+        if (type.TypeKind == TypeKind.Class
+            && !type.IsGenericType && type.ContainingType is null && !type.IsAbstract && !type.IsStatic
+            && !type.IsFileLocal)
+        {
+            List<IPropertySymbol> properties = SourceGenerationValidation
+                .EnumerateMappedProperties(type).ToList();
+            string[] columnNames = properties
+                .Select(static p => p.GetAttributes().FirstOrDefault(a =>
+                    SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Column))?
+                    .ConstructorArguments.FirstOrDefault().Value as string ?? p.Name)
+                .ToArray();
+            SourceGenerationValidation.ProjectionConstructorPlan? plan =
+                SourceGenerationValidation.ResolveProjectionConstructor(type, properties, columnNames);
+            if (plan is { Error: { } error })
+            {
+                ctx.ReportDiagnostic(Diagnostic.Create(ProjectionConstructorInvalid,
+                    location, type.Name, error));
+            }
         }
     }
 

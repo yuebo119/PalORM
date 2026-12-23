@@ -5,6 +5,7 @@
 // 不存在时（fresh clone / CI）跳过 AI 段、仍回归仓库内防线
 //（stub-check / SDK pin / secret-guard / 语言门禁四段）。
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 // 输出统一 UTF-8 无 BOM（对齐家族 bash 输出；行尾平台默认）
@@ -49,6 +50,8 @@ try
     FixtureGateRegistrySelfChecks(repoRoot, tmp);
     FixtureScriptLanguagePolicy(repoRoot);
     FixtureScriptStderrDrain(repoRoot);
+    FixtureTechDebtTrackedInputs(repoRoot);
+    FixtureD16cInputBoundary(tmp);
 
     if (fail == 0)
     {
@@ -388,7 +391,7 @@ void FixtureGateCheckG12(string aiScripts, string tmpDir)
     })!.WaitForExit();
     GitIn(gateRoot, "add .");
     // G33 工作树脏检查：临时仓库必须 commit 干净，否则 gate-check 的 G33 必然 FAIL（预存断裂根因）。
-    var commitOut = GitIn(gateRoot, "-c user.name=fixture -c user.email=fixture@test.local commit -qm \"fixture init\"");
+    var commitOut = GitIn(gateRoot, "-c user.name=fixture -c user.email=fixture@test.local commit -qm \"测试：夹具初始化\"");
     var status = GitIn(gateRoot, "status --porcelain");
     if (status.Length > 0)
     {
@@ -545,9 +548,12 @@ void FixtureScriptLanguagePolicy(string root)
     HashSet<string> whitelist = [".githooks/pre-commit"];
     HashSet<string> extensions = [".sh", ".mjs", ".py", ".rb", ".pl"];
     List<string> violations = [];
-    foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+    // F-03（2026-12-20）：政策约束的是入库脚本——输入集合取 git ls-files（已纳管），
+    // 未跟踪的 vendored 源码/本地探针不参与（此前物理枚举被 bench/BenchmarkDotNet 污染）。
+    string[] tracked = GitIn(root, "ls-files -z").Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    foreach (var relRaw in tracked)
     {
-        var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+        var rel = relRaw.Replace('\\', '/');
         if (rel.StartsWith("obj/", StringComparison.Ordinal) || rel.StartsWith("bin/", StringComparison.Ordinal)
             || rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal)
             || rel.StartsWith(".git/", StringComparison.Ordinal) || rel.StartsWith("node_modules/", StringComparison.Ordinal)
@@ -564,7 +570,7 @@ void FixtureScriptLanguagePolicy(string root)
         {
             continue; // 依赖树/本地工具(.ai 不入仓库)/历史文档/scratch 不在政策范围
         }
-        if (extensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase) && !whitelist.Contains(rel, StringComparer.OrdinalIgnoreCase))
+        if (extensions.Contains(Path.GetExtension(rel), StringComparer.OrdinalIgnoreCase) && !whitelist.Contains(rel, StringComparer.OrdinalIgnoreCase))
         {
             violations.Add(rel);
         }
@@ -589,6 +595,165 @@ static string[] SafeReadLines(string file)
     {
         return [];
     }
+}
+
+// ─── tech-debt-scan 输入边界（F-03，2026-12-20）───
+// 验收：未跟踪 vendored 文件的 TODO 不影响 --ci；已跟踪源码的 TODO 使 --ci 变红；
+// 文件删除后与 git ls-files 一致；--working-tree 人工模式仍包含物理未跟踪文件。
+void FixtureTechDebtTrackedInputs(string repoRoot)
+{
+    Console.WriteLine("─── tech-debt-scan tracked input boundary ───");
+    string untrackedDir = Path.Combine(repoRoot, "bench", "BenchmarkDotNet", "src", "fixture");
+    Directory.CreateDirectory(untrackedDir);
+    string untrackedProbe = Path.Combine(untrackedDir, "TrackedInputProbe.cs");
+    string trackedDir = Path.Combine(repoRoot, "bench", "PalORM.PerfHub");
+    string trackedProbe = Path.Combine(trackedDir, "TrackedInputProbe.cs");
+    bool addedToIndex = false;
+    try
+    {
+        File.WriteAllText(untrackedProbe, "// TODO: untracked pollution probe\n", new UTF8Encoding(false));
+        bool ciOk = RunDotnetFileCapture("scripts/tech-debt-scan.cs", ["--ci"], out string ciLog);
+        if (!ciOk
+            || !ciLog.Contains("PASS  2. TODO/HACK/FIXME 注释 (0 处)", StringComparison.Ordinal)
+            || !ciLog.Contains("输入集合: tracked", StringComparison.Ordinal))
+        {
+            Bail($"FAIL tech-debt --ci 被未跟踪文件污染（exitOk={ciOk}）");
+            return;
+        }
+
+        bool workingTreeOk = RunDotnetFileCapture("scripts/tech-debt-scan.cs", ["--working-tree"], out string workingTreeLog);
+        if (workingTreeOk || !workingTreeLog.Contains("FAIL  2. TODO/HACK/FIXME", StringComparison.Ordinal))
+        {
+            Bail("FAIL tech-debt --working-tree 应包含未跟踪文件的 TODO（人工模式）");
+            return;
+        }
+
+        // 用 git add -N 模拟已跟踪文件（不触碰已有文件）
+        File.WriteAllText(trackedProbe, "// TODO: tracked pollution probe\n", new UTF8Encoding(false));
+        _ = GitIn(repoRoot, "add -N -- bench/PalORM.PerfHub/TrackedInputProbe.cs");
+        addedToIndex = true;
+        bool trackedCiOk = RunDotnetFileCapture("scripts/tech-debt-scan.cs", ["--ci"], out string trackedCiLog);
+        if (trackedCiOk || !trackedCiLog.Contains("FAIL  2. TODO/HACK/FIXME", StringComparison.Ordinal))
+        {
+            Bail("FAIL tech-debt --ci 未检出已跟踪文件的 TODO");
+            return;
+        }
+
+        // 工作树删除已跟踪文件（未暂存）：输入集合过滤不存在文件，与 git ls-files 一致
+        File.Delete(trackedProbe);
+        bool deletedOk = RunDotnetFileCapture("scripts/tech-debt-scan.cs", ["--ci"], out string deletedLog);
+        if (!deletedOk || !deletedLog.Contains("PASS  2. TODO/HACK/FIXME 注释 (0 处)", StringComparison.Ordinal))
+        {
+            Bail("FAIL tech-debt --ci 在已跟踪文件删除后应与工作树一致");
+            return;
+        }
+
+        Console.WriteLine("PASS tech-debt-scan tracked input boundary");
+    }
+    finally
+    {
+        if (addedToIndex)
+            _ = GitIn(repoRoot, "reset -q -- bench/PalORM.PerfHub/TrackedInputProbe.cs");
+        if (File.Exists(trackedProbe)) File.Delete(trackedProbe);
+        if (File.Exists(untrackedProbe)) File.Delete(untrackedProbe);
+    }
+}
+
+void FixtureD16cInputBoundary(string tmpDir)
+{
+    Console.WriteLine();
+    Console.WriteLine("─── doc-consistency D16c input boundary ───");
+    string repo = Path.Combine(tmpDir, "d16c");
+    string results = Path.Combine(repo, "bench", "perfhub", "results");
+    Directory.CreateDirectory(results);
+    File.WriteAllText(Path.Combine(repo, "PalORM.slnx"), "", new UTF8Encoding(false));
+    string history = Path.Combine(results, "history-20260101-000000.json");
+    string untracked = Path.Combine(results, "history-20260102-000000.json");
+    const string readme = """
+        # fixture
+        ### 调用形态对照
+        | 方言 | per-op | 长会话 | 池化 |
+        |---|---|---|---|
+        | SQLite | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB |
+        | MySQL | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB |
+        | PostgreSQL | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB |
+
+        | 方言 | Insert | Insert 池化 | Update | Update 池化 | BulkInsert | BulkInsert 池化 |
+        |---|---|---|---|---|---|---|
+        | SQLite | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB |
+        | MySQL | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB |
+        | PostgreSQL | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB | 1 µs / 1KB |
+        ### 下一节
+        """;
+    File.WriteAllText(Path.Combine(repo, "README.md"), readme, new UTF8Encoding(false));
+
+    string BuildJson(int count, bool duplicate)
+    {
+        var measurements = new List<Dictionary<string, object?>>();
+        string[] dialects = ["SQLite", "MySQL", "PostgreSQL"];
+        string[] readOps = ["GetByKey", "GetByKeySession", "PooledGetByKey"];
+        string[] writeOps = ["Insert", "PooledInsert", "Update", "PooledUpdate", "BulkInsert", "PooledBulkInsert"];
+        foreach (string dialect in dialects)
+        {
+            foreach (string op in readOps.Concat(writeOps))
+            {
+                if (measurements.Count >= count) break;
+                bool divided = op.Contains("Session", StringComparison.Ordinal) || op == "PooledGetByKey";
+                measurements.Add(new Dictionary<string, object?>
+                {
+                    ["Implementation"] = "PalORM",
+                    ["Rows"] = 2000,
+                    ["Operation"] = op,
+                    ["Dialect"] = dialect,
+                    ["MedianNs"] = divided ? 32000d : 1000d,
+                    ["AllocatedBytesPerOp"] = divided ? 32768d : 1024d,
+                });
+            }
+        }
+        if (duplicate && measurements.Count > 0)
+            measurements.Add(new Dictionary<string, object?>(measurements[0]));
+        return JsonSerializer.Serialize(new Dictionary<string, object?> { ["Measurements"] = measurements });
+    }
+
+    File.WriteAllText(history, BuildJson(27, duplicate: false), new UTF8Encoding(false));
+    GitIn(repo, "init -q");
+    GitIn(repo, "add .");
+    string script = Path.Combine(repoRoot, "scripts", "doc-consistency-check.cs");
+
+    bool fullOk = RunDotnetFileCapture(script, ["--d16c-only"], out string fullLog, repo);
+    if (!fullOk || !fullLog.Contains("PASS D16c", StringComparison.Ordinal)
+        || !fullLog.Contains("54 个数值", StringComparison.Ordinal))
+    {
+        Bail($"FAIL D16c 完整 54 项夹具未通过（exitOk={fullOk}）");
+        return;
+    }
+
+    // 未跟踪残留不得改变门禁结果
+    File.WriteAllText(untracked, BuildJson(26, duplicate: false), new UTF8Encoding(false));
+    bool untrackedOk = RunDotnetFileCapture(script, ["--d16c-only"], out string untrackedLog, repo);
+    if (!untrackedOk || !untrackedLog.Contains("PASS D16c", StringComparison.Ordinal))
+    {
+        Bail("FAIL D16c 被未跟踪历史文件污染");
+        return;
+    }
+    File.Delete(untracked);
+
+    // 52 项（缺键）与重复键都必须报错
+    File.WriteAllText(history, BuildJson(26, duplicate: false), new UTF8Encoding(false));
+    bool missingOk = RunDotnetFileCapture(script, ["--d16c-only"], out string missingLog, repo);
+    if (missingOk || !missingLog.Contains("FAIL D16c", StringComparison.Ordinal))
+    {
+        Bail("FAIL D16c 缺键批次未报错");
+        return;
+    }
+    File.WriteAllText(history, BuildJson(27, duplicate: true), new UTF8Encoding(false));
+    bool duplicateOk = RunDotnetFileCapture(script, ["--d16c-only"], out string duplicateLog, repo);
+    if (duplicateOk || !duplicateLog.Contains("FAIL D16c", StringComparison.Ordinal))
+    {
+        Bail("FAIL D16c 重复键批次未报错");
+        return;
+    }
+    Console.WriteLine("PASS doc-consistency D16c input boundary");
 }
 
 bool RunDotnetFileCapture(string scriptFile, string[] args, out string output, string? workingDir = null)
@@ -636,6 +801,8 @@ static string GitIn(string workingDir, string arguments)
         RedirectStandardOutput = true,
         RedirectStandardError = true,
         UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
     };
     using var p = System.Diagnostics.Process.Start(psi)!;
     var outTask = p.StandardOutput.ReadToEndAsync();

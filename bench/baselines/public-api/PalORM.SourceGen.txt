@@ -33,6 +33,7 @@ F:PalORM.SourceGen.PalORMAnalyzer|NoInsertableColumns|Microsoft.CodeAnalysis.Dia
 F:PalORM.SourceGen.PalORMAnalyzer|NoUpdatableColumns|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|NotMappedConflict|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|NullableContextDisabled|Microsoft.CodeAnalysis.DiagnosticDescriptor
+F:PalORM.SourceGen.PalORMAnalyzer|ProjectionConstructorInvalid|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|ProjectionOwnedJsonUnsupported|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|ProjectionTableConflict|Microsoft.CodeAnalysis.DiagnosticDescriptor
 F:PalORM.SourceGen.PalORMAnalyzer|RequiredWithNullableAnnotation|Microsoft.CodeAnalysis.DiagnosticDescriptor

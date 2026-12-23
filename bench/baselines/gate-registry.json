@@ -33,6 +33,7 @@
   ],
   "v17dProbes": [
     "D4", "D12", "D13",
+    "tech-debt#2", "tech-debt#2-untracked",
     "tech-debt#6", "tech-debt#7", "tech-debt#9", "tech-debt#15",
     "T4", "T6", "T8", "T9", "T11",
     "T-DEF-1", "T-DEF-4",

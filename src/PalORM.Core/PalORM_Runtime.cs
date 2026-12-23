@@ -69,6 +69,12 @@ public sealed class RegistryFragment
     /// <summary>类型 → 行读取工厂委托（装箱为 object，调用方按实体类型还原泛型）。</summary>
     public required IReadOnlyDictionary<Type, object> RowFactories { get; init; }
 
+    /// <summary>A-03（7.9.0）：类型 → name-bound 行工厂委托（<c>Func&lt;DbDataReader, int[], T&gt;</c> 装箱）。
+    /// 可选键集：与 <see cref="RowFactories"/> 同键集（实体 + 投影）；旧生成器片段缺省为空，
+    /// 仅开启 <c>DbOptions.MapQueryColumnsByName</c> 时按需读取。</summary>
+    public IReadOnlyDictionary<Type, object> NameBoundRowFactories { get; init; }
+        = FrozenDictionary<Type, object>.Empty;
+
     /// <summary>类型 → 数据库表名。其键集是片段的实体全集，其余字典的键以此校验。</summary>
     public required IReadOnlyDictionary<Type, string> TableNames { get; init; }
 
@@ -289,6 +295,10 @@ public static class PalORM_Runtime
 
     /// <summary>类型 → 行读取工厂委托（装箱为 object，调用方按实体类型还原泛型）。</summary>
     public static FrozenDictionary<Type, object> RowFactories => Volatile.Read(ref _state)._rowFactories;
+
+    /// <summary>A-03（7.9.0）：类型 → name-bound 行工厂委托（<c>Func&lt;DbDataReader, int[], T&gt;</c> 装箱）。</summary>
+    public static FrozenDictionary<Type, object> NameBoundRowFactories
+        => Volatile.Read(ref _state)._nameBoundRowFactories;
 
     /// <summary>类型 → 数据库表名。</summary>
     public static FrozenDictionary<Type, string> TableNames => Volatile.Read(ref _state)._tableNames;
@@ -528,6 +538,7 @@ public static class PalORM_Runtime
             var next = new RuntimeRegistryState
             {
                 _rowFactories = Merge(current._rowFactories, fragment.RowFactories),
+                _nameBoundRowFactories = Merge(current._nameBoundRowFactories, fragment.NameBoundRowFactories),
                 _tableNames = Merge(current._tableNames, fragment.TableNames),
                 _commandSqlsByDialect = Merge(
                     current._commandSqlsByDialect, fragment.CommandSqlsByDialect),
@@ -668,6 +679,7 @@ public static class PalORM_Runtime
 
         // 字段名加 _ 前缀：避免与外部类 PalORM_Runtime 的同名 public 属性构成 Sonar S3218 遮蔽。
         internal FrozenDictionary<Type, object> _rowFactories { get; init; } = FrozenDictionary<Type, object>.Empty;
+        internal FrozenDictionary<Type, object> _nameBoundRowFactories { get; init; } = FrozenDictionary<Type, object>.Empty;
         internal FrozenDictionary<Type, string> _tableNames { get; init; } = FrozenDictionary<Type, string>.Empty;
         internal FrozenDictionary<Type, CommandSqlByDialect> _commandSqlsByDialect { get; init; } = FrozenDictionary<Type, CommandSqlByDialect>.Empty;
         internal FrozenDictionary<Type, Action<DbCommand, object, int>> _bindInsert { get; init; } = FrozenDictionary<Type, Action<DbCommand, object, int>>.Empty;

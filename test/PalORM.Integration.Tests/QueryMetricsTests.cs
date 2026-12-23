@@ -200,5 +200,7 @@ public sealed class QueryMetricsTests
     }
 
     // 无 RowFactory 的读取目标：触发 ReadAsync 的"未注册类型"错误路径（观测应记 error）
-    private sealed class UnregisteredResult;
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812",
+    Justification = "Negative-test fixture: passed only as a type argument (unregistered type path); never instantiated by design.")]
+private sealed class UnregisteredResult;
 }

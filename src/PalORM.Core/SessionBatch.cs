@@ -26,6 +26,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
     where TProvider : IDbProvider
 {
     private readonly DataSession<TProvider> _session;
+    private readonly long _sessionRentEpoch;
     /// <summary>已追加语句（SQL 文本 + 实参载体）。<b>参数物化延后（step14，2026-10-03）</b>：
     /// 原实现存 <c>DbParameter[]</c>——Append 每条语句建 N 个参数对象，执行时再 <c>CloneParameter</c>
     /// 克隆一遍，同一批参数被分配两次。PerfHub 实测该形态每条语句比 ADO 臂多 1.2KB（SQLite）/
@@ -33,7 +34,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
     /// <see cref="FormattableString"/>（本就已分配，零额外开销），参数在执行期一次物化。
     /// <para>值语义不变：FormattableString 是纯值载体（Append 后调用方无法改动其内容），
     /// 重复执行每次重建参数，与"每执行克隆一份"逐位等价。</para></summary>
-    private readonly List<(string Sql, FormattableString? Values)> _statements = [];
+    private readonly List<(string Sql, FormattableString? Values, FormattableBindPlan? Plan)> _statements = [];
     /// <summary>Append 与执行期快照的互斥门（OPS-002，2026-09-22）——门内只做 List 增删与拷贝，
     /// 不做 await（本仓库"lock 内无 await"纪律）。</summary>
     private readonly Lock _gate = new();
@@ -50,6 +51,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
     internal SessionBatch(DataSession<TProvider> session)
     {
         _session = session;
+        _sessionRentEpoch = session.RentEpoch;
     }
 
     /// <summary>把本批标记为框架内部 DDL 批（迁移建表）：内核按 <see cref="CommandKind.Ddl"/> +
@@ -67,14 +69,16 @@ public sealed class SessionBatch<TProvider> : IDisposable
     {
         ArgumentNullException.ThrowIfNull(sql);
         ObjectDisposedException.ThrowIf(_disposed, this);
-        // 每条语句参数从 @p0 起命名（批量内每条命令的参数集合独立），复用格式化纯函数缓存
-        string formatted = QueryBuilder<object>.FormatFormattableSql(sql, 0, TProvider.Dialect);
+        // 每条语句参数从 @p0 起命名（批量内每条命令的参数集合独立）；B（7.9.0）含包装类型时
+        // 同一份描述符产出展开 SQL 与绑定计划（计划快照随语句保存，执行期重复物化参数）。
+        FormattableCommandSql formattedCommand = FormattableSqlFormatter.FormatCommandSql(sql, 0, TProvider.Dialect);
+        string formatted = formattedCommand.Sql;
         if (string.IsNullOrWhiteSpace(formatted))
             throw new ArgumentException(
                 "Batch statement must not be empty or whitespace; an empty statement produces invalid SQL.",
                 nameof(sql));
         // step14：只存 SQL 文本与实参载体，参数对象留到执行期物化（见 _statements 注释）
-        lock (_gate) _statements.Add((formatted, sql));
+        lock (_gate) _statements.Add((formatted, formattedCommand.Plan is null ? sql : null, formattedCommand.Plan));
         return this;
     }
 
@@ -88,7 +92,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
             throw new ArgumentException(
                 "Batch statement must not be empty or whitespace; an empty statement produces invalid SQL.",
                 nameof(sql));
-        lock (_gate) _statements.Add((sql, null));
+        lock (_gate) _statements.Add((sql, null, null));
         return this;
     }
 
@@ -107,7 +111,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
         // 此前直接迭代 _statements：与并发 Append 竞争会结构性损坏 List，或抛
         // "Collection was modified"——后者在批量执行中途让整批事务回滚。
         // 快照语义：执行期间新追加的语句由下一次 Execute 执行。
-        List<(string Sql, FormattableString? Values)> statements;
+        List<(string Sql, FormattableString? Values, FormattableBindPlan? Plan)> statements;
         lock (_gate)
         {
             statements = [.. _statements];
@@ -116,6 +120,13 @@ public sealed class SessionBatch<TProvider> : IDisposable
 
         using SessionOperationState.SessionOperationLease operation =
             _session.EnterBatchOperation(operationOwner);
+        if (_session.RentEpoch != _sessionRentEpoch)
+        {
+            throw new InvalidOperationException(
+                "The session batch was created during a previous rental of this pooled DataSession; "
+                + "create a new batch for the current rental.");
+        }
+        await _session.RebuildConnectionIfNeededAsync(ct).ConfigureAwait(false);
         DbConnection connection = _session.BatchConnection;
         DbTransaction? transaction = _session.GetActiveBatchTransaction();
 
@@ -136,13 +147,13 @@ public sealed class SessionBatch<TProvider> : IDisposable
                 // 时 DbBatch 原形态永不 Dispose；try/finally 保证批对象释放不受赋值影响。
                 batch.Timeout = _session.BatchCommandTimeoutSeconds;
                 // 慢 DDL 场景（大表 CREATE INDEX）不应走批——MigrateAsync 的索引 DDL 保持逐条。
-                foreach ((string sql, FormattableString? values) in statements)
+                foreach ((string sql, FormattableString? values, FormattableBindPlan? plan) in statements)
                 {
                     DbBatchCommand command = batch.CreateBatchCommand();
                     // P0-1：MySQL 下批命令文本加尾随空格——保持驱动的单包拼接路径
                     //（见 BatchCommandText），参数集合与执行语义不受影响。
                     command.CommandText = BatchCommandText.For(TProvider.Dialect, sql);
-                    AddParameters(command.Parameters, values);
+                    AddParameters(command.Parameters, values, plan);
                     batch.BatchCommands.Add(command);
                 }
                 return await _session.ExecuteBatchWithPoisonAsync(batch, _kind, ct, isInternal: _isInternal).ConfigureAwait(false);
@@ -177,7 +188,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
     /// 契约保持，N 次往返压成 1 次。带参语句不合并（参数集合跨语句无归属）；混合形态与未知
     /// 方言保持逐条路径（多语句支持面未验证）。不可合并返回 null。</summary>
     private async ValueTask<int?> TryExecuteMergedParameterlessAsync(
-        List<(string Sql, FormattableString? Values)> statements,
+        List<(string Sql, FormattableString? Values, FormattableBindPlan? Plan)> statements,
         DbConnection connection, DbTransaction? transaction, CancellationToken ct)
     {
         if (TProvider.Dialect != SqlDialect.Sqlite || statements.Count <= 1)
@@ -185,8 +196,8 @@ public sealed class SessionBatch<TProvider> : IDisposable
 
         // M7（2026-12-03）：无参 FormattableString（ArgumentCount == 0）也允许合并；
         // 且语句末尾可能含 -- 行注释，先补 \n 再加 ; 防止分号被注释吞掉。
-        foreach ((string _, FormattableString? values) in statements)
-            if (values is not null && values.ArgumentCount > 0)
+        foreach ((string _, FormattableString? values, FormattableBindPlan? plan) in statements)
+            if (plan is not null || (values is not null && values.ArgumentCount > 0))
                 return null;
 
         var mergedSql = new System.Text.StringBuilder();
@@ -208,7 +219,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
     /// 新建/释放是回退路径的主要固定开销；驱动语句缓存按命令实例生效且 CommandText 同值
     /// setter 短路（项15 探针实测），同文本语句免重编译。Clear + 克隆重加与逐条新建逐位等价。</para></summary>
     private async ValueTask<int> ExecuteSequentiallyAsync(
-        List<(string Sql, FormattableString? Values)> statements,
+        List<(string Sql, FormattableString? Values, FormattableBindPlan? Plan)> statements,
         DbConnection connection, DbTransaction? transaction, CancellationToken ct)
     {
         // 命令复用仅限 SQLite（L37 优化的适用面）：本回退路径对已知方言只有 SQLite 可达；
@@ -221,7 +232,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
         try
         {
             int total = 0;
-            foreach ((string sql, FormattableString? values) in statements)
+            foreach ((string sql, FormattableString? values, FormattableBindPlan? plan) in statements)
             {
                 // ITM-887（r24）：循环内不再 await using——SQLite 复用路径（shared 非 null）下
                 // 每迭代末的 Dispose 会释放 shared（次迭代起用已释放命令，违反 DbCommand 契约且
@@ -237,7 +248,7 @@ public sealed class SessionBatch<TProvider> : IDisposable
                     // PARAM-REUSE-OK[nodbbatch] shared 仅 SQLite 方言可达（无 auto-prepare 行为）；
                     // 非 SQLite 走逐条新建命令（cmd 每条新实例，无复用面）
                     cmd.Parameters.Clear();
-                    AddParameters(cmd.Parameters, values);
+                    AddParameters(cmd.Parameters, values, plan);
                     total += await _session.ExecuteRowsWithPoisonAsync(cmd, _kind, ct, isInternal: _isInternal).ConfigureAwait(false);
                 }
                 finally
@@ -306,8 +317,15 @@ public sealed class SessionBatch<TProvider> : IDisposable
     /// 与单条路径不一致。统一到 Provider 工厂后，两条路径的参数类型与值语义同源。</para>
     /// <para>命名与单条路径同纪律（@p0 起、值只进 @pN）。</para>
     /// <para><paramref name="values"/> 为 null 表示无参语句（<see cref="AppendRaw"/>）。</para></summary>
-    private static void AddParameters(DbParameterCollection target, FormattableString? values)
+    private static void AddParameters(
+        DbParameterCollection target, FormattableString? values, FormattableBindPlan? plan)
     {
+        if (plan is not null)
+        {
+            FormattableBinding.AddParameters(target, plan, new FormattableParameterFactory(
+                TProvider.CreateParameter, TProvider.CreateTypedArrayParameter, TProvider.ApplyParameterTypeHint));
+            return;
+        }
         if (values is null)
             return;
         for (int i = 0; i < values.ArgumentCount; i++)

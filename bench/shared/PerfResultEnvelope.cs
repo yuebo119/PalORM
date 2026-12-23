@@ -30,6 +30,24 @@ internal sealed class PerfResultEnvelope
     /// <summary>批次标签（如 <c>ab/2/pg/2000</c>）；无则空串。</summary>
     public string Label { get; set; } = "";
 
+    /// <summary>G02：采集端固定的矩阵版本；正式批次必须与当前矩阵一致。</summary>
+    public string MatrixVersion { get; set; } = "";
+
+    /// <summary>G02：一次运行/实验的唯一标识（用于来源追踪和 A/B 配对）。</summary>
+    public string RunId { get; set; } = "";
+
+    /// <summary>G02：批次用途（formal / diagnostic / experiment）；空值按旧格式兼容处理。</summary>
+    public string Purpose { get; set; } = "";
+
+    /// <summary>G02：采集时构建配置（Debug / Release）。</summary>
+    public string BuildConfiguration { get; set; } = "";
+
+    /// <summary>G02：批次完成状态（complete / incomplete / failed）；空值按旧格式兼容处理。</summary>
+    public string Status { get; set; } = "";
+
+    /// <summary>G02：未完成或缺失原因（非空时不得进入正式门禁窗口）。</summary>
+    public List<string> MissingReasons { get; set; } = [];
+
     public double ElapsedSeconds { get; set; }
 
     /// <summary>明细产物路径（相对仓库根）；无则空串。</summary>
@@ -175,7 +193,8 @@ internal static class PerfResultWriter
             //（ab/ → gate-set → verify-），每次都是"跑了单方言却没声明成子集"。信封侧与
             // PerfHub 原始侧是**两个写入点**——B86 那次只修一侧的教训，必须两侧同真源。
             string? coverageReason = hasData ? DetectCoverageRegression(latestTarget, envelope) : null;
-            if (!IsSubsetLabel(envelope.Label) && hasData && coverageReason is null)
+            if (!IsSubsetLabel(envelope.Label) && hasData && coverageReason is null
+                && IsFormalBatch(envelope))
             {
                 File.WriteAllText(latestTarget, json);
             }
@@ -216,6 +235,38 @@ internal static class PerfResultWriter
         || label.StartsWith("ab/", StringComparison.OrdinalIgnoreCase)
         || label.StartsWith("verify-", StringComparison.OrdinalIgnoreCase)
         || label is "gate-set" or "workload" or "memory" or "stability" or "pool" or "versioned-update";
+
+    /// <summary>G02：正式门禁样本的判定。元数据齐全的新批必须声明 complete/formal；
+    /// 旧批没有元数据时仍做矩阵完整性校验，防止单方言/缺键批次借空标签进入窗口。</summary>
+    public static bool IsFormalBatch(PerfResultEnvelope envelope)
+    {
+        if (IsSubsetLabel(envelope.Label))
+            return false;
+        if (!string.IsNullOrEmpty(envelope.Purpose)
+            && !string.Equals(envelope.Purpose, "formal", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!string.IsNullOrEmpty(envelope.Status)
+            && !string.Equals(envelope.Status, "complete", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (envelope.MissingReasons.Count > 0)
+            return false;
+        if (envelope.Sections.Any(static s => s.Kind is "dialect-failure" or "item-failure"))
+            return false;
+        if (envelope.Harness.Equals("perfhub", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrEmpty(envelope.MatrixVersion)
+                && !string.Equals(envelope.MatrixVersion, PerfResultMatrix.PerfHubVersion, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            return PerfResultMatrix.IsCompletePerfHubBatch(envelope.Items);
+        }
+        return envelope.Items.Count > 0 || envelope.Sections.Count > 0;
+    }
 
     /// <summary>覆盖面回退检测（信封侧）：本批次的方言集是否为上一个可引用信封的**真子集**。
     /// <para>与 PerfHub 原始侧的 <c>DetectCoverageRegression</c> 同一判据、同一动机——
@@ -349,6 +400,95 @@ internal static class PerfResultWriter
             GcMode = System.Runtime.GCSettings.IsServerGC ? "Server" : "Workstation",
             Tool = tool
         };
+}
+
+/// <summary>G02：PerfHub 正式矩阵的唯一版本化定义。门禁只承认完整的三方言 × 三臂矩阵；
+/// 新批次在信封中固化矩阵版本，历史批次按同一完整性规则兼容读取，不用旧文件补齐缺项。</summary>
+internal static class PerfResultMatrix
+{
+    public const string PerfHubVersion = "perfhub-full-v2";
+
+    public static readonly string[] PerfHubDialects = ["SQLite", "MySQL", "PostgreSQL"];
+    public static readonly int[] PerfHubTiers = [2000, 20000];
+    public static readonly string[] PerfHubArms = ["ADO_NET", "Dapper", "PalORM"];
+
+    public static readonly string[] PerfHubOperations =
+    [
+        "NewSession",
+        "BuildGetByKeySql", "BuildComplexQuerySql",
+        "GetByKey", "GetByKeySession", "QueryAll", "StreamAll", "Insert", "Update",
+        "BulkInsert", "BulkUpdate", "BulkDelete",
+        "KeysetPage", "WhereIn", "Count",
+        "UpsertBatch", "InsertReturningId", "WideQueryAll", "IncludeJoin",
+        "TxSingleInsert", "TxHundredInserts", "TxBulkInsert", "TxRollback",
+        "TenantCount", "TenantCountWhere", "TenantGetAll", "OwnedJsonQuery", "SessionBatchInserts",
+        "EnumInserts", "GetAllAsync", "PooledGetByKey", "PerRequestGetByKey",
+        "PooledInsert", "PooledUpdate", "PooledBulkInsert",
+        "Any", "DeleteWhere", "SoftDelete", "Restore", "HardDelete"
+    ];
+
+    public static readonly string[] PerfHubSingleTierOperations =
+    [
+        "BuildGetByKeySql", "BuildComplexQuerySql", "InsertReturningId", "IncludeJoin",
+        "TxSingleInsert", "TxHundredInserts", "TxRollback", "TxBulkInsert", "OwnedJsonQuery",
+        "SessionBatchInserts", "Insert", "Update", "KeysetPage", "WhereIn", "GetByKeySession",
+        "PooledGetByKey", "PerRequestGetByKey", "PooledInsert", "PooledUpdate", "EnumInserts",
+        "NewSession"
+    ];
+
+    public static readonly string[] PerfHubConcurrencyNames =
+    [
+        "Concurrent_Mixed80_20 (t1)", "Concurrent_Mixed80_20 (t4)", "Concurrent_Mixed80_20 (t8)"
+    ];
+
+    public static bool IsRowCountSensitive(string operation)
+        => Array.IndexOf(PerfHubSingleTierOperations, operation) < 0;
+
+    private static string Key(string name, string dialect, string arm, int tier)
+        => string.Create(CultureInfo.InvariantCulture, $"{name}|{dialect}|{arm}|{tier}");
+
+    public static bool IsCompletePerfHubBatch(List<PerfResultItem> items)
+    {
+        if (items.Count == 0) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (items.Any(item =>
+            (item.MedianUs <= 0 && !IsDataGenerationRow(item))
+            || !seen.Add(Key(item.Name, item.Dialect, item.Arm, item.Tier))))
+        {
+            return false;
+        }
+        return RequiredPerfHubKeys().All(seen.Contains);
+    }
+
+    /// <summary>DataGen 的 GenerateRows 是数据生成计时基线，不测执行耗时（MedianUs=0 合法）。</summary>
+    private static bool IsDataGenerationRow(PerfResultItem item)
+        => item.Name == "GenerateRows" && item.Arm == "DataGen";
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
+        Justification = "矩阵笛卡尔积的显式展开（方言×臂×操作×档位）是完整性校验的声明式枚举。")]
+    private static HashSet<string> RequiredPerfHubKeys()
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string dialect in PerfHubDialects)
+        {
+            foreach (string arm in PerfHubArms)
+            {
+                foreach (string operation in PerfHubOperations)
+                {
+                    foreach (int tier in PerfHubTiers)
+                    {
+                        if (tier == PerfHubTiers[0] || IsRowCountSensitive(operation))
+                            keys.Add(Key(operation, dialect, arm, tier));
+                    }
+                }
+                foreach (string concurrent in PerfHubConcurrencyNames)
+                    keys.Add(Key(concurrent, dialect, arm, PerfHubTiers[^1]));
+            }
+        }
+        foreach (int tier in PerfHubTiers)
+            keys.Add(Key("GenerateRows", "—", "DataGen", tier));
+        return keys;
+    }
 }
 
 [JsonSerializable(typeof(PerfResultEnvelope))]

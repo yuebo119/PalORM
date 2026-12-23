@@ -16,7 +16,11 @@ internal static class ProjectionEmitter
             IsSoftDelete: false, IsTenantAware: false,
             model.Columns,
             new EquatableArray<IndexModel>(System.Array.Empty<IndexModel>()),
-            new EquatableArray<ForeignKeyModel>(System.Array.Empty<ForeignKeyModel>())));
+            new EquatableArray<ForeignKeyModel>(System.Array.Empty<ForeignKeyModel>()),
+            // A-04（7.9.0）：构造器物化的投影按构造参数序读取（Columns 已按该顺序重排）。
+            ConstructorColumnOrder: model.UsesConstructor
+                ? new EquatableArray<int>(System.Linq.Enumerable.Range(0, model.Columns.AsSpan().Length).ToArray())
+                : null));
 
     internal static string GenerateRegistry(EquatableArray<ProjectionModel> models)
     {
@@ -44,6 +48,13 @@ internal static class ProjectionEmitter
         foreach (ProjectionModel model in models.AsSpan().ToArray()
                      .OrderBy(static m => m.EntityTypeName, StringComparer.Ordinal))
             sb.AppendLine($"                [typeof({model.EntityTypeName})] = RowFactory_{model.GeneratedTypeSuffix}.Read,");
+        sb.AppendLine("            },");
+        // A-03（7.9.0）：name-bound 行工厂（按列名解析下标数组读取）——与 RowFactories 同键集。
+        sb.AppendLine("            NameBoundRowFactories = new global::System.Collections.Generic.Dictionary<global::System.Type, object>");
+        sb.AppendLine("            {");
+        foreach (ProjectionModel model in models.AsSpan().ToArray()
+                     .OrderBy(static m => m.EntityTypeName, StringComparer.Ordinal))
+            sb.AppendLine($"                [typeof({model.EntityTypeName})] = RowFactory_{model.GeneratedTypeSuffix}.ReadByName,");
         sb.AppendLine("            },");
         // 空集用 FrozenDictionary.Empty（生成物消费端为 net11；比逐字典 new Dictionary 短且零分配）。
         // required 字段类型对齐 RegistryFragment 声明（ColumnNames 值为 string[]、SetIdDelegates 不可缺）。

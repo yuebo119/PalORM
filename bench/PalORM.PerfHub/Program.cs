@@ -56,7 +56,7 @@ internal static class Program
                 {
                     "RUN" => await RunAsync(args[1..]).ConfigureAwait(false),
                     "PREFLIGHT" => await PreflightCommandAsync(args[1..]).ConfigureAwait(false),
-                    "REPORT" => Report.Build(),
+                    "REPORT" => Report.Build(args.Length >= 3 && args[1] == "--experiment" ? args[2] : null),
                     _ => Fail($"未知命令 '{args[0]}'")
                 };
             }
@@ -148,6 +148,9 @@ internal static class Program
         double scale = 1.0;
         string label = "";
         string version = "HEAD";
+        string experimentId = "";
+        string role = "";
+        int sequence = 0;
 
         int i = 0;
         while (i < args.Length)
@@ -179,6 +182,15 @@ internal static class Program
                     break;
                 case "--version":
                     version = args[++i];
+                    break;
+                case "--experiment":
+                    experimentId = args[++i];
+                    break;
+                case "--role":
+                    role = args[++i];
+                    break;
+                case "--sequence":
+                    sequence = int.Parse(args[++i], CultureInfo.InvariantCulture);
                     break;
                 // ── 并行探针/并行执行隔离（阶段 4，作战卡 §6.2 前置条件 1/3）──
                 // 每方言一个进程时：结果目录必须独立（否则 history-<秒级时间戳> 会撞名）、
@@ -323,13 +335,14 @@ internal static class Program
             + $"（{swTotal.Elapsed.TotalMinutes:F1} 分钟）");
 
         var saveSw = System.Diagnostics.Stopwatch.StartNew();
-        Save(results, label, version, swTotal.Elapsed, dialectFailures, itemFailures);
+        Save(results, label, version, swTotal.Elapsed, dialectFailures, itemFailures,
+            experimentId, role, sequence);
         saveSw.Stop();
         double reportSeconds = 0;
         if (!_skipReport)
         {
             var reportSw = System.Diagnostics.Stopwatch.StartNew();
-            Report.Build();
+            Report.Build(experimentId.Length > 0 ? experimentId : null);
             reportSw.Stop();
             reportSeconds = reportSw.Elapsed.TotalSeconds;
         }
@@ -987,10 +1000,32 @@ internal static class Program
                     $"SessionBatchInserts 增行 {tenantAfter - tenantBefore}，期望 {Dataset.SessionBatchRows}");
             }
 
+            // G01：DeleteWhere 三臂必须保持相同物理/可见/删除时间状态；首次命中、重复执行
+            // 与未命中样本均验证，全部在计时外进行。
+            await Dataset.SeedSoftAsync(conn, dialect, rows, deleted: false, ct).ConfigureAwait(false);
+            int firstDelete = await arm.DeleteWhereAsync(conn, "soft-1", ct).ConfigureAwait(false);
+            int repeatDelete = await arm.DeleteWhereAsync(conn, "soft-1", ct).ConfigureAwait(false);
+            int missDelete = await arm.DeleteWhereAsync(conn, "soft-missing", ct).ConfigureAwait(false);
+            string softTable = Dataset.SoftTable(dialect);
+            long physicalRows = await ScalarAsync(conn, $"SELECT COUNT(*) FROM {softTable}", ct).ConfigureAwait(false);
+            long deletedRows = await ScalarAsync(
+                conn, $"SELECT COUNT(*) FROM {softTable} WHERE deleted_at IS NOT NULL", ct).ConfigureAwait(false);
+            long targetDeleted = await ScalarAsync(
+                conn, $"SELECT COUNT(*) FROM {softTable} WHERE name = 'soft-1' AND deleted_at IS NOT NULL", ct)
+                .ConfigureAwait(false);
+            if (firstDelete != 1 || repeatDelete != 0 || missDelete != 0
+                || physicalRows != rows || deletedRows != 1 || targetDeleted != 1)
+            {
+                problems.Add(
+                    $"DeleteWhere 软删状态不符：first={firstDelete}, repeat={repeatDelete}, miss={missDelete}, " +
+                    $"physical={physicalRows}, deleted={deletedRows}, target={targetDeleted}, expected=1/0/0/{rows}/1/1");
+            }
+            await Dataset.SeedSoftAsync(conn, dialect, rows, deleted: false, ct).ConfigureAwait(false);
+
             if (problems.Count == 0)
             {
                 Console.WriteLine(
-                    $"    {arm.Name,-9} 写效果校验 OK（13 个写操作：行数/键集/回滚/枚举列/自增/租户批入）");
+                    $"    {arm.Name,-9} 写效果校验 OK（13 个写操作：行数/键集/回滚/枚举列/自增/租户批入/软删状态）");
             }
             else
             {
@@ -1162,9 +1197,9 @@ internal static class Program
                 _ = await im.BulkDeleteAsync(c, batch, ct).ConfigureAwait(false);
             }, ct).ConfigureAwait(false);
 
-        // DeleteWhere：单语句条件删除（DELETE … WHERE name = @p），与 BulkDelete 的主键集合
-        // 形态互补（2026-11-06 新增 ExecuteDeleteAsync 的对照面）。每轮删一个不同 name，
-        // 避开"已删空再删"的空操作轮；条件列取 perf_soft 的小写 name。
+        // DeleteWhere：单语句条件软删（UPDATE … deleted_at WHERE name = @p），与 BulkDelete 的
+        // 主键集合形态互补。G01：三臂必须执行同一软删语义；每轮处理一个不同 name，避开
+        // "已删空再删"的空操作轮；条件列取 perf_soft 的小写 name。
         await MeasAsync(info, impl, "DeleteWhere", "CRUD", rows, conn, results, scale, softDeleteReset,
             async (im, c, i) => _ = await im.DeleteWhereAsync(c, $"soft-{i % rows}", ct).ConfigureAwait(false),
             ct).ConfigureAwait(false);
@@ -1539,21 +1574,7 @@ internal static class Program
     /// 也移入本表（省第二档墙钟 0.51 分钟、45 个测量）。
     /// <b>GetByKey 例外保留两档</b>：其 2000 档 P/ADO 稳定 0.73~0.79×、20000 档 1.04×，
     /// 第二档正是暴露该异常的参照，查清前不撤（用户 2026-10-03 决定）。</para></summary>
-    private static bool RowCountSensitive(string operation) => operation is not (
-        "BuildGetByKeySql" or "BuildComplexQuerySql" or "InsertReturningId" or "IncludeJoin"
-        or "TxSingleInsert" or "TxHundredInserts" or "TxRollback" or "TxBulkInsert"
-        or "OwnedJsonQuery" or "SessionBatchInserts"
-        or "Insert" or "Update" or "KeysetPage" or "WhereIn" or "GetByKeySession"
-        // PooledGetByKey：固定 32 键循环（同 GetByKeySession 判据——行数不进测量）
-        or "PooledGetByKey"
-        // PerRequestGetByKey：固定 32 键循环（M05 每请求建会话项，同判据）
-        or "PerRequestGetByKey"
-        // PooledInsert / PooledUpdate：每轮固定 1 行（同 Insert/Update 判据）
-        or "PooledInsert" or "PooledUpdate"
-        // EnumInserts：事务内固定 100 行/轮（与 TxHundredInserts 同判据——行数不进测量）
-        or "EnumInserts"
-        // NewSession：夹具自检（只建会话/命令，不碰库），行数不进测量
-        or "NewSession");
+    private static bool RowCountSensitive(string operation) => PerfResultMatrix.IsRowCountSensitive(operation);
 
     /// <summary>该项是否在给定档位测量。</summary>
     private static bool RunsAtTier(string operation, int rows)
@@ -1562,21 +1583,7 @@ internal static class Program
     /// <summary>本轮的测试项名——只用于算进度条的分母，**与各 MeasAsync 调用点一一对应**。
     /// 结束时会把实际测量数与计划数对账，不一致就打警告（进度条说谎比没有进度条更糟）。
     /// 新增或删除测试项时必须同步这里，否则分母失真。</summary>
-    private static readonly string[] OperationNames =
-    [
-        "NewSession",
-        "BuildGetByKeySql", "BuildComplexQuerySql",
-        "GetByKey", "GetByKeySession", "QueryAll", "StreamAll", "Insert", "Update",
-        "BulkInsert", "BulkUpdate", "BulkDelete",
-        "KeysetPage", "WhereIn", "Count",
-        "UpsertBatch", "InsertReturningId", "WideQueryAll", "IncludeJoin",
-        "TxSingleInsert", "TxHundredInserts", "TxBulkInsert", "TxRollback",
-        "TenantCount", "TenantCountWhere", "TenantGetAll", "OwnedJsonQuery", "SessionBatchInserts",
-        "EnumInserts", "GetAllAsync", "PooledGetByKey", "PerRequestGetByKey",
-        "PooledInsert", "PooledUpdate", "PooledBulkInsert",
-        // 2026-11-06：生命周期与存在性四项 API 的对照面
-        "Any", "DeleteWhere", "SoftDelete", "Restore", "HardDelete"
-    ];
+    private static readonly string[] OperationNames = PerfResultMatrix.PerfHubOperations;
 
     /// <summary>PL-4：比值不计比的项。地板这两项直接返回插值字面量（见
     /// <c>AdoNetImpl.BuildGetByKeySql</c>/<c>BuildComplexQuerySql</c>），不做任何 SQL 构造，
@@ -1748,10 +1755,18 @@ internal static class Program
     private static List<T> ParseList<T>(string csv, Func<string, T> parse)
         => [.. csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(parse)];
 
+    private static string BuildConfiguration =>
+#if DEBUG
+        "Debug";
+#else
+        "Release";
+#endif
+
     private static void Save(
         List<Measurement> results, string label, string version, TimeSpan elapsed,
         List<(string Dialect, string Reason)> dialectFailures,
-        List<(string Dialect, int Rows, string Context, string Cause)> itemFailures)
+        List<(string Dialect, int Rows, string Context, string Cause)> itemFailures,
+        string experimentId, string role, int sequence)
     {
         string dir = _resultDirOverride is null
             ? Path.Combine(FindRepoRoot(), "bench", "perfhub", "results")
@@ -1763,6 +1778,12 @@ internal static class Program
             Schema = 3,
             Version = version,
             Label = label,
+            Commit = PerfResultWriter.GitCommit(),
+            ExperimentId = experimentId,
+            Role = role,
+            Sequence = sequence,
+            MatrixVersion = PerfResultMatrix.PerfHubVersion,
+            BuildConfiguration = BuildConfiguration,
             Timestamp = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"),
             ElapsedSeconds = elapsed.TotalSeconds,
             Environment = new PerfEnvironment
@@ -1815,7 +1836,8 @@ internal static class Program
             return;
         }
         WriteEnvelope(results, label, version, elapsed,
-            Path.Combine("bench", "perfhub", "results", $"history-{stamp}.json"), dialectFailures, itemFailures);
+            Path.Combine("bench", "perfhub", "results", $"history-{stamp}.json"),
+            dialectFailures, itemFailures, experimentId);
     }
 
     /// <summary>覆盖面回退检测：本批次的方言集是否为上一个可引用批次的**真子集**。
@@ -1896,7 +1918,8 @@ internal static class Program
     private static void WriteEnvelope(
         List<Measurement> results, string label, string version, TimeSpan elapsed, string detailPath,
         List<(string Dialect, string Reason)> dialectFailures,
-        List<(string Dialect, int Rows, string Context, string Cause)> itemFailures)
+        List<(string Dialect, int Rows, string Context, string Cause)> itemFailures,
+        string experimentId)
     {
         var spreads = new List<double>();
         foreach (Measurement m in results)
@@ -1917,6 +1940,10 @@ internal static class Program
             Harness = "perfhub",
             Version = version,
             Label = label,
+            MatrixVersion = PerfResultMatrix.PerfHubVersion,
+            RunId = experimentId,
+            Purpose = label.Length == 0 ? "formal" : "diagnostic",
+            BuildConfiguration = BuildConfiguration,
             ElapsedSeconds = elapsed.TotalSeconds,
             DetailPath = detailPath.Replace('\\', '/'),
             Environment = PerfResultWriter.CaptureEnvironment("PerfHub " + version),
@@ -1985,6 +2012,7 @@ internal static class Program
                 Label = "connect/open",
                 Note = reason
             });
+            envelope.MissingReasons.Add($"{dialect}: {reason}");
         }
 
         foreach ((string dialect, int rows, string context, string cause) in itemFailures)
@@ -2000,7 +2028,14 @@ internal static class Program
                     ["rows"] = rows
                 }
             });
+            envelope.MissingReasons.Add($"{dialect}/{rows}: {context}");
         }
+        if (envelope.MissingReasons.Count == 0
+            && !PerfResultMatrix.IsCompletePerfHubBatch(envelope.Items))
+        {
+            envelope.MissingReasons.Add("PerfHub matrix incomplete: missing or duplicate required keys");
+        }
+        envelope.Status = envelope.MissingReasons.Count == 0 ? "complete" : "incomplete";
 
         // 地板唯一性自检（2026-11-01）：ADO 臂的比值除以的就是它自己，必须恒为 1——
         // 任何偏离都说明地板查找用错了行（实测缺陷：并发地板键漏掉线程档，t4/t8 除以 t1 地板，
@@ -2089,6 +2124,12 @@ internal sealed class PerfRun
     /// <summary>被测版本标识（如 v5.5.1 / HEAD）——版本对比与增长曲线的横轴。</summary>
     public string Version { get; set; } = "";
     public string Label { get; set; } = "";
+    public string Commit { get; set; } = "";
+    public string ExperimentId { get; set; } = "";
+    public string Role { get; set; } = "";
+    public int Sequence { get; set; }
+    public string MatrixVersion { get; set; } = "";
+    public string BuildConfiguration { get; set; } = "";
     public string Timestamp { get; set; } = "";
     public double ElapsedSeconds { get; set; }
     public PerfEnvironment Environment { get; set; } = new();

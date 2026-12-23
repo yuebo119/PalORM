@@ -291,7 +291,11 @@ internal sealed class SessionOperationState
             return default;
 
         // C6 / OPT-2：单条 CAS 原子判定空闲并独占占位（零锁、零 Store-Load 重排窗口）。
-        if (owner is null && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
+        // 空闲态仍须确认当前异步流未携带已结束事务的上下文；该检查放在 CAS 之前，
+        // 避免旧流绕过锁内 ThrowIfEnterBlocked 的归属守卫。
+        if (owner is null
+            && _currentTransactionOwner.Value is null
+            && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
             return CompleteFastEnter();
 
         lock (_sync)
@@ -473,7 +477,9 @@ internal sealed class SessionOperationState
             return default;
 
         // 作用域外、无事务流、空闲时与 Enter() 等价，单 CAS 零锁进入
-        if (owner is null && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
+        if (owner is null
+            && _currentTransactionOwner.Value is null
+            && Interlocked.CompareExchange(ref _packedState, ActiveBit, 0) == 0)
             return CompleteFastEnter();
 
         lock (_sync)
@@ -487,11 +493,11 @@ internal sealed class SessionOperationState
         while (true)
         {
             int current = Volatile.Read(ref _packedState);
+            ThrowIfEnterBlocked(current, ownedOperation: false);
             if (GetParallelScopes(current) == 0)
                 return EnterLocked(owner);
             if (owner is not null && _readLeaseDepth.Value > 0)
                 return default;
-            ObjectDisposedException.ThrowIf(GetLifecycle(current) != LifecycleActive, this);
             if ((current & (ActiveBit | HasTxFlowBit)) != 0 || _transactionOwner is not null)
             {
                 throw new InvalidOperationException(
@@ -505,7 +511,10 @@ internal sealed class SessionOperationState
             if (Interlocked.CompareExchange(ref _packedState, current + ReadLeaseUnit, current) != current)
                 continue;
             _readLeaseDepth.Value = 1;
-            return new SessionOperationLease(this, owner, readOnly: true);
+            // 首次并行读返回非空 owner：外层执行体把该 owner 传给内层重入，
+            // 内层即可凭异步流深度复用同一逻辑租约，不重复占用 MaxParallelReads 名额。
+            object leaseOwner = owner ?? this;
+            return new SessionOperationLease(this, leaseOwner, readOnly: true);
         }
     }
 
@@ -640,13 +649,13 @@ internal sealed class SessionOperationState
 
     /// <summary>P1（2026-12-15）：列表终结方式共用的无分配容量决策——存在明确 Take 上界时
     /// 按 min(take, 4096) 预分配（与普通列表路径一致）；无确切上界时才读取会话历史提示。</summary>
-    internal int ResolveMaterializedCapacity<T>(int? take) where T : class, new()
+    internal int ResolveMaterializedCapacity<T>(int? take) where T : class
         => take is { } bound
             ? Math.Min(bound, SqlLimits.MaxMaterializedCapacityHint)
             : GetMaterializedCapacity<T>();
 
     /// <summary>取会话内上次同实体物化行数（无记录 16）。</summary>
-    internal int GetMaterializedCapacity<T>() where T : class, new()
+    internal int GetMaterializedCapacity<T>() where T : class
     {
         System.Collections.Concurrent.ConcurrentDictionary<Type, int>? dict = _materializedCapacity;
         if (dict is not null && dict.TryGetValue(typeof(T), out int cap))
@@ -660,7 +669,7 @@ internal sealed class SessionOperationState
     /// 重复查询每次付一条字典写。内联槽路径零分配：先写值再发布类型，读侧先读类型。
     /// <para>下调规则见 <see cref="NextCapacityHint"/>；首次记录时与默认取值（16）相同的规模
     /// 不占内联槽，保持「小查询零写入」的既有成本。</para></summary>
-    internal void RecordMaterializedCount<T>(int count) where T : class, new()
+    internal void RecordMaterializedCount<T>(int count) where T : class
     {
         int target = Math.Clamp(count, MinCapacityHint, SqlLimits.MaxMaterializedCapacityHint);
         Type type = typeof(T);
@@ -736,6 +745,11 @@ internal sealed class SessionOperationState
                         ReferenceEquals(_transactionOwner, _currentTransactionOwner.Value)
                             ? "DataSession does not support nested transactions."
                             : "The active transaction belongs to another asynchronous flow.");
+                }
+                if (_currentTransactionOwner.Value is not null)
+                {
+                    throw new InvalidOperationException(
+                        "The transaction associated with the current asynchronous flow has already completed.");
                 }
                 if (Interlocked.CompareExchange(ref _packedState, current | HasTxFlowBit, current) != current)
                     continue;

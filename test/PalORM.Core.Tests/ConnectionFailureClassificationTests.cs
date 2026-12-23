@@ -51,4 +51,54 @@ public sealed class ConnectionFailureClassificationTests
         await Assert.That(PalORM.Sqlite.SqliteProvider.IsConnectionFailure(
             new InvalidOperationException("ExecuteReader can only be called when the connection is open."))).IsTrue();
     }
+
+    // ─── F-05（2026-12-20）：SQLite 判死以错误码/异常类型为主判据，消息文本仅兼容回退 ───
+
+    [Test]
+    public async Task Sqlite_ConnectionErrorCodes_AreConnectionFailures_RegardlessOfMessage()
+    {
+        // 消息文本完全改写（本地化/驱动文案变化）时，连接级错误码仍是主判据。
+        foreach (int code in (int[])[10, 11, 14, 21, 26])
+        {
+            var exception = new Microsoft.Data.Sqlite.SqliteException("localized message text", code, code);
+            await Assert.That(PalORM.Sqlite.SqliteProvider.IsConnectionFailure(exception)).IsTrue()
+                .Because($"SQLite 连接级错误码 {code} 必须判为连接故障");
+        }
+    }
+
+    [Test]
+    public async Task Sqlite_ObjectDisposedException_IsConnectionFailure_RegardlessOfMessage()
+    {
+        // 实测形态：底层原生句柄被外部关闭/释放后 State 仍报 Open，驱动抛 ObjectDisposedException。
+        var exception = new ObjectDisposedException("SqliteConnection", "different message text");
+        await Assert.That(PalORM.Sqlite.SqliteProvider.IsConnectionFailure(exception)).IsTrue();
+    }
+
+    [Test]
+    public async Task Sqlite_ConstraintAndTransientErrors_AreNotConnectionFailures()
+    {
+        var unique = new Microsoft.Data.Sqlite.SqliteException("UNIQUE constraint failed", 19, 2067);
+        await Assert.That(PalORM.Sqlite.SqliteProvider.IsConnectionFailure(unique)).IsFalse()
+            .Because("约束错误不是连接故障");
+        var busy = new Microsoft.Data.Sqlite.SqliteException("busy", 5, 5);
+        await Assert.That(PalORM.Sqlite.SqliteProvider.IsConnectionFailure(busy)).IsFalse()
+            .Because("BUSY 是瞬时故障（IsTransient），不是连接判死");
+        await Assert.That(PalORM.Sqlite.SqliteProvider.IsTransient(busy)).IsTrue();
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task Sqlite_MessageFallback_IsCountedForObservability()
+    {
+        PalORM.Sqlite.SqliteProvider.ResetMessageFallbackHitsForTests();
+        var fallback = new InvalidOperationException(
+            "ExecuteReader can only be called when the connection is open.");
+        await Assert.That(PalORM.Sqlite.SqliteProvider.IsConnectionFailure(fallback)).IsTrue();
+        await Assert.That(PalORM.Sqlite.SqliteProvider.MessageFallbackHitsForTests).IsEqualTo(1)
+            .Because("消息回退命中必须计数，驱动文案漂移可观测");
+        // 主判据（错误码/异常类型）不增加回退计数
+        await Assert.That(PalORM.Sqlite.SqliteProvider.IsConnectionFailure(
+            new Microsoft.Data.Sqlite.SqliteException("misuse", 21, 21))).IsTrue();
+        await Assert.That(PalORM.Sqlite.SqliteProvider.MessageFallbackHitsForTests).IsEqualTo(1);
+    }
 }

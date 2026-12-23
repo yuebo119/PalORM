@@ -80,13 +80,16 @@ public sealed partial class DataSession<TProvider>
 
     internal bool CompiledSyncRowRead => PreferSynchronousRowRead;
 
-    internal int CompiledCapacity<T>() where T : class, new() => GetMaterializedCapacity<T>();
+    internal int CompiledCapacity<T>() where T : class => GetMaterializedCapacity<T>();
 
     /// <summary>R1（2026-12-15）：编译计划首行列序校验开关（与直查族共享同一 DbOptions）。</summary>
     internal bool CompiledValidateColumnOrder => _options.ValidateQueryColumnOrder;
 
+    /// <summary>A-05（7.9.0）：编译计划按列名映射开关。</summary>
+    internal bool CompiledMapQueryColumnsByName => _options.MapQueryColumnsByName;
+
     /// <summary>当前是否处于并行读作用域——编译计划的并发守卫（契约 ⑤，2026-11-24）。</summary>
     internal bool CompiledParallelReadsActive => _operationState.ParallelReadsEnabled;
 
-    internal void CompiledRecordCount<T>(int count) where T : class, new() => RecordMaterializedCount<T>(count);
+    internal void CompiledRecordCount<T>(int count) where T : class => RecordMaterializedCount<T>(count);
 }

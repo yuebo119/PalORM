@@ -151,6 +151,8 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>r5-S2：会话隔离级别（WithIsolationLevel 透传，null=驱动默认）。</summary>
     internal readonly System.Data.IsolationLevel? _isolationLevel;
     internal readonly bool _validateColumnOrder;
+    /// <summary>A-05（7.9.0）：按列名映射开关（From&lt;T&gt;() 从会话 DbOptions 快照；仅 QueryMultiple/GridReader 消费）。</summary>
+    internal readonly bool _mapQueryColumnsByName;
     internal readonly Func<string, string> _quoteIdentifier;
     // v3.1: 字段类型 IRowFactory<T> → Func<DbDataReader, T>——消除接口虚分发，每行调用直接 invoke 委托。
     internal readonly Func<DbDataReader, T> _factory;
@@ -173,7 +175,7 @@ public struct QueryBuilder<T> where T : class, new()
     internal readonly IQuerySessionResilience? _session;
 
     /// <summary>Q4（2026-12-15）：创建本 builder 时会话的租期代际（池化会话跨租期防误绑）。</summary>
-    internal readonly long _sessionRentEpoch;
+    internal long _sessionRentEpoch;
     /// <summary>S3b：创建时捕获的弹性配置代际与 options 快照——配置在 From 之后被 With*
     /// 重建时，builder 仍按旧配置自建执行器（原有快照语义）。</summary>
     internal readonly int _resilienceGeneration;
@@ -241,6 +243,10 @@ public struct QueryBuilder<T> where T : class, new()
     /// <summary>P0-2（2026-10-12 全量重读）：数组参数委托（UNNEST 族同源的 Provider 能力面）
     /// ——WhereIn/WhereNotIn 的 PG 数组形态用；null（MySQL/SQLite 接口默认）时回退占位符。</summary>
     internal readonly Func<string, Array, DbParameter?>? _createArrayParameter;
+    /// <summary>B（7.9.0）：类型化数组参数委托（SqlAny.Of 的显式元素类型绑定）。</summary>
+    internal readonly Func<string, Array, Type, DbParameter?>? _createTypedArrayParameter;
+    /// <summary>B（7.9.0）：Provider 私有参数类型提示钩子（SqlParam.WithProviderType）。</summary>
+    internal readonly Action<DbParameter, string>? _applyTypeHint;
     /// <summary>原生/状态改写 SQL 的宿主通知器（Raw/Set/裸执行）——Provider 实现把连接标脏。</summary>
     internal readonly Action<DbConnection>? _markStateUnknown;
     /// <summary>全量物化逐行读是否走同步叶子（会话 <see cref="DbOptions.UseSynchronousRowRead"/>
@@ -254,6 +260,7 @@ public struct QueryBuilder<T> where T : class, new()
     internal QueryBuilder(QueryBuilderContext<T> ctx)
     {
         _validateColumnOrder = ctx.ValidateColumnOrder;
+        _mapQueryColumnsByName = ctx.MapQueryColumnsByName;
         _conn = ctx.Connection;
         _readConnProvider = ctx.ReadConnProvider;
         _readConnInvalidator = ctx.ReadConnInvalidator;
@@ -301,6 +308,8 @@ public struct QueryBuilder<T> where T : class, new()
         _joinTenantFilter = false;
         _querySlot = ctx.QuerySlot;
         _createArrayParameter = ctx.Services.CreateArrayParameter;
+        _createTypedArrayParameter = ctx.Services.CreateTypedArrayParameter;
+        _applyTypeHint = ctx.Services.ApplyTypeHint;
         _markStateUnknown = ctx.Services.MarkConnectionStateUnknown;
         _syncRowRead = ctx.Services.SyncRowRead;
         _syncIo = ctx.Services.SyncIo;
@@ -1189,11 +1198,22 @@ public struct QueryBuilder<T> where T : class, new()
             throw new InvalidOperationException(
                 "This QueryBuilder is uninitialized (default(QueryBuilder<T>)); it has no connection or dialect. "
                 + "Create it with session.From<T>() before executing.");
-        if (_session is { } session && session.SessionIgnoreFilters != _sessionIgnoreFilters)
-            throw new InvalidOperationException(
-                "The session's filter state changed after this QueryBuilder was created: the builder keeps the "
-                + "filter snapshot captured at From<T>() (IgnoreFilters() applies only to builders created after it). "
-                + "Call IgnoreFilters() before From<T>() or rebuild the builder.");
+        if (_session is { } session)
+        {
+            if (session.SessionRentEpoch != _sessionRentEpoch)
+            {
+                throw new InvalidOperationException(
+                    "The query builder was created during a previous rental of this pooled DataSession; "
+                    + "create a new builder with From<T>() for the current rental.");
+            }
+            if (session.SessionIgnoreFilters != _sessionIgnoreFilters)
+            {
+                throw new InvalidOperationException(
+                    "The session's filter state changed after this QueryBuilder was created: the builder keeps the "
+                    + "filter snapshot captured at From<T>() (IgnoreFilters() applies only to builders created after it). "
+                    + "Call IgnoreFilters() before From<T>() or rebuild the builder.");
+            }
+        }
     }
 
     /// <summary>A9（2026-10-01 全 API 逐项轮）：读查询命令的惰性晋升复用（PL-2 泛化）——
@@ -1253,10 +1273,14 @@ public struct QueryBuilder<T> where T : class, new()
                 MarkConnectionStateUnknown: _markStateUnknown,
                 SyncRowRead: _syncRowRead,  // S3b：克隆透传会话引用与配置快照
                 SyncIo: _syncIo,
-                CopyParameter: _copyParameter),
+                CopyParameter: _copyParameter,
+                CreateTypedArrayParameter: _createTypedArrayParameter,
+                ApplyTypeHint: _applyTypeHint),
             _tableName, _columnNames, _readConnProvider, _validateColumnOrder,
-            _readConnInvalidator, _readConnReturner, _querySlot))
+            _readConnInvalidator, _readConnReturner, _querySlot,
+            MapQueryColumnsByName: _mapQueryColumnsByName))
         {
+            _sessionRentEpoch = _sessionRentEpoch,
             _selectColumns = _selectColumns,
             _take = _take,
             _skip = _skip,
@@ -1292,7 +1316,7 @@ public struct QueryBuilder<T> where T : class, new()
             foreach (ParameterBinding parameter in clause.Parameters)
             {
                 parameters.Add(parameter.Eager is { } eager
-                    ? new ParameterBinding(CloneEager(clone, eager))
+                    ? new ParameterBinding(CloneEager(clone, eager), parameter.HasExplicitHint)
                     : parameter);
             }
             clone._parameterCount += parameters.Count;
@@ -1417,30 +1441,44 @@ public struct QueryBuilder<T> where T : class, new()
         IReadOnlyList<ParameterBinding> parameters = GetParametersForKinds(
             _splitQuery ? QueryClauseKinds.QuerySplit : QueryClauseKinds.Query);
         int limitCount = LimitBindingCount;
-        if (limitCount == 0) return parameters;
+        if (limitCount == 0) return ValidateParameterBudget(parameters);
         if (parameters.Count == 0)
         {
             var limitOnly = new ParameterBinding[limitCount];
             FillLimitBindings(limitOnly);
-            return limitOnly;
+            return ValidateParameterBudget(limitOnly);
         }
         var combined = new ParameterBinding[parameters.Count + limitCount];
         for (int i = 0; i < parameters.Count; i++)
             combined[i] = parameters[i];
         FillLimitBindings(combined.AsSpan(parameters.Count));
-        return combined;
+        return ValidateParameterBudget(combined);
     }
 
     internal IReadOnlyList<ParameterBinding> GetCountParameterBindings()
-        => GetParametersForKinds(_splitQuery ? QueryClauseKinds.CountSplit : QueryClauseKinds.Count);
+        => ValidateParameterBudget(GetParametersForKinds(_splitQuery ? QueryClauseKinds.CountSplit : QueryClauseKinds.Count));
 
     internal IReadOnlyList<ParameterBinding> GetUpdateParameterBindings()
-        => GetParametersForKinds(QueryClauseKinds.Update);
+        => ValidateParameterBudget(GetParametersForKinds(QueryClauseKinds.Update));
 
     /// <summary>DELETE 参数路由：DefaultFilter + Where + Raw（无 Set）。
     /// 与 <see cref="GetUpdateParameterBindings"/> 同源，只在语句类型上不同。</summary>
     internal IReadOnlyList<ParameterBinding> GetDeleteParameterBindings()
-        => GetParametersForKinds(QueryClauseKinds.Delete);
+        => ValidateParameterBudget(GetParametersForKinds(QueryClauseKinds.Delete));
+
+    /// <summary>Q03：最终绑定清单的协议预算校验。早期 WhereIn 守卫可能看不到随后追加的
+    /// LIMIT/OFFSET 或另一子句参数；所有终结入口在发送命令前统一按实际清单计数。</summary>
+    private IReadOnlyList<ParameterBinding> ValidateParameterBudget(IReadOnlyList<ParameterBinding> parameters)
+    {
+        int limit = SqlLimits.MaxBindParametersFor(_dialect);
+        if (parameters.Count > limit)
+        {
+            throw new ArgumentException(
+                $"The query binds {parameters.Count} parameters, exceeding the {limit} bind-parameter limit for " +
+                $"{_dialect.GetName()}. Reduce the parameter count or split the query into batches.");
+        }
+        return parameters;
+    }
 
     /// <summary>物化后的查询参数视图（DryRun/测试/管道等非热路径；执行热路径用 bindings）。</summary>
     internal IReadOnlyList<DbParameter> GetQueryParameters()
@@ -1604,7 +1642,7 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     internal IReadOnlyList<ParameterBinding> GetAggregateParameterBindings()
-        => GetParametersForKinds(QueryClauseKinds.Aggregate);
+        => ValidateParameterBudget(GetParametersForKinds(QueryClauseKinds.Aggregate));
 
     internal string BuildUpdateSql()
     {
@@ -2012,6 +2050,11 @@ public struct QueryBuilder<T> where T : class, new()
         FormattableString sql, byte clauseMode)
     {
         int baseIndex = _parameterCount;
+        if (FormattableSqlFormatter.HasWrapperArguments(sql))
+        {
+            FormattableCommandSql wrapped = FormattableSqlFormatter.FormatCommandSql(sql, baseIndex, _dialect, clauseMode);
+            return (wrapped.Sql, BuildWrappedBindings(wrapped.Plan!));
+        }
         string formatted = FormattableSqlFormatter.FormatClauseCached(
             sql.Format, baseIndex, sql.ArgumentCount, _dialect, clauseMode);
         if (sql.ArgumentCount == 0)
@@ -2033,6 +2076,15 @@ public struct QueryBuilder<T> where T : class, new()
     private void AddFormattableClauseWithMode(QueryClauseKind kind, FormattableString clause, byte clauseMode)
     {
         int baseIndex = _parameterCount;
+        if (FormattableSqlFormatter.HasWrapperArguments(clause))
+        {
+            FormattableCommandSql wrapped = FormattableSqlFormatter.FormatCommandSql(clause, baseIndex, _dialect, clauseMode);
+            if (wrapped.Sql.Length == 0)
+                throw new ArgumentException(
+                    "Query clause must not be empty or whitespace; an empty clause produces invalid SQL.", nameof(clause));
+            AddClause(kind, wrapped.Sql, BuildWrappedBindings(wrapped.Plan!));
+            return;
+        }
         string clauseText = FormattableSqlFormatter.FormatClauseCached(
             clause.Format, baseIndex, clause.ArgumentCount, _dialect, clauseMode);
         if (clauseText.Length == 0)
@@ -2052,6 +2104,56 @@ public struct QueryBuilder<T> where T : class, new()
         for (int i = 0; i < clause.ArgumentCount; i++)
             parameters[i] = new ParameterBinding(GetParameterName(baseIndex + i), clause.GetArgument(i));
         AddClause(kind, clauseText, parameters);
+    }
+
+    /// <summary>B（7.9.0）：把含包装类型的绑定计划转为 QueryBuilder 的参数绑定列表；数组/类型提示
+    /// 参数在此一次性建为 Eager DbParameter（Provider 类型信息随克隆经 CopyParameterValue 保留）。</summary>
+    private ParameterBinding[] BuildWrappedBindings(FormattableBindPlan plan)
+    {
+        var bindings = new ParameterBinding[plan.Count];
+        var factory = BuildFormattableFactory();
+        int index = 0;
+        foreach (FormattableBindSegment segment in plan.Segments)
+        {
+            if (segment.Values is { } values)
+            {
+                for (int j = 0; j < values.Length; j++)
+                {
+                    bindings[index++] = new ParameterBinding(
+                        GetParameterName(segment.Index + j), values.GetValue(j));
+                }
+                continue;
+            }
+            bool explicitHint = segment.DbType is not null || segment.ProviderType is not null;
+            bindings[index++] = segment.IsArray || explicitHint
+                ? new ParameterBinding(
+                    FormattableBinding.CreateParameter(
+                        segment.Index, segment.Value, segment.IsArray, segment.ArrayElementType,
+                        segment.DbType, segment.ProviderType, factory),
+                    explicitHint)
+                : new ParameterBinding(GetParameterName(segment.Index), segment.Value);
+        }
+        return bindings;
+    }
+
+    private FormattableParameterFactory BuildFormattableFactory()
+        => new(_paramFactory, _createTypedArrayParameter, _applyTypeHint);
+
+    /// <summary>B（7.9.0）：多结果集入口的格式化/绑定助手（与 Where 子句共用同一描述符单点）。</summary>
+    internal FormattableCommandSql FormatFormattableCommand(FormattableString sql, int baseIndex = 0)
+        => FormattableSqlFormatter.FormatCommandSql(sql, baseIndex, _dialect);
+
+    /// <summary>B（7.9.0）：把格式化结果绑定到命令（含包装类型走统一绑定计划）。</summary>
+    internal void BindFormattableParameters(DbCommand command, in FormattableCommandSql formatted)
+    {
+        if (formatted.Plan is { } plan)
+        {
+            FormattableBinding.AddParameters(command.Parameters, plan, BuildFormattableFactory());
+            return;
+        }
+        FormattableString source = formatted.Source;
+        for (int i = 0; i < source.ArgumentCount; i++)
+            command.Parameters.Add(_paramFactory(GetParameterName(i), source.GetArgument(i)));
     }
 
     private void AddFormattableClause(QueryClauseKind kind, string prefix, FormattableString formattable)
@@ -2722,7 +2824,9 @@ internal readonly record struct QueryBuilderServices<T>(
     Action<DbConnection>? MarkConnectionStateUnknown = null,
     bool SyncRowRead = false,
     bool SyncIo = false,
-    Action<DbParameter, DbParameter>? CopyParameter = null)
+    Action<DbParameter, DbParameter>? CopyParameter = null,
+    Func<string, Array, Type, DbParameter?>? CreateTypedArrayParameter = null,
+    Action<DbParameter, string>? ApplyTypeHint = null)
     where T : class, new();
 
 /// <summary>QueryBuilder 构造上下文——把 Services + 连接 + 表元数据 + 读路由全部聚合。
@@ -2738,7 +2842,8 @@ internal readonly record struct QueryBuilderContext<T>(
     bool ValidateColumnOrder = false,
     Func<ValueTask>? ReadConnInvalidator = null,
     Func<DbConnection, bool, ValueTask>? ReadConnReturner = null,
-    ReusableQuerySlot? QuerySlot = null) where T : class, new();
+    ReusableQuerySlot? QuerySlot = null,
+    bool MapQueryColumnsByName = false) where T : class, new();
 
 /// <summary>F2a（2026-11-06）：BuildSql 命中必走的「表名限定列清单」缓存；F2a 之前由
 /// 会话级 <c>DataSessionCache</c> 内按 (Type, SqlDialect) 键的 ConcurrentDictionary 承载。

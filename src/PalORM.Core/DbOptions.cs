@@ -46,6 +46,7 @@ public sealed record DbOptions
         EnableCommandTracing = original.EnableCommandTracing;
         EnableCommandMetrics = original.EnableCommandMetrics;
         ValidateQueryColumnOrder = original.ValidateQueryColumnOrder;
+        MapQueryColumnsByName = original.MapQueryColumnsByName;
         ValidateMigrationDrift = original.ValidateMigrationDrift;
         IgnoreSoftDeleteOnUpdate = original.IgnoreSoftDeleteOnUpdate;
         UseSynchronousRowRead = original.UseSynchronousRowRead;
@@ -181,6 +182,16 @@ public sealed record DbOptions
     /// GetName 比较（亚微秒级，远低于一次数据库往返），不是严格零开销。
     /// 使用列别名/表达式列的查询需关闭此项并自行保证列序。</summary>
     public bool ValidateQueryColumnOrder { get; init; } = true;
+
+    /// <summary>A（7.9.0）：原生 SQL 与存储过程结果集按列名映射（默认 false，显式开启）。
+    /// <para>开启后不要求结果列序与实体/投影声明顺序一致：每个结果集首行前按
+    /// <c>OrdinalIgnoreCase</c> 解析列名到下标，缺失列或重名列抛 <see cref="InvalidOperationException"/>，
+    /// 多余列忽略；解析结果恰为 <c>0..N-1</c> 时复用既有 ordinal 快速路径。开启按名模式后列序校验
+    /// 由按名存在性检查替代（<see cref="ValidateQueryColumnOrder"/> 的顺序断言不再执行）。</para>
+    /// <para>仅作用于用户提供的原生 SQL（QueryAsync/QueryFirst/QuerySingle/QueryAsyncEnumerable/
+    /// QueryStructsAsync/QueryMultiple/GridReader/StoredProc/CompiledQuery/QueryPipeline.QueryStructs）；
+    /// 实体 CRUD 与 <c>From&lt;T&gt;()</c> 生成 SQL 始终走 ordinal 快路径。默认关闭时行为与旧版逐位一致。</para></summary>
+    public bool MapQueryColumnsByName { get; init; }
 
     /// <summary>迁移后检测 schema 漂移（默认开启）。开启时
     /// <c>MigrateWithResultAsync</c> 比对实体声明列与库内实际列，把"实体已加列、库里没有"的

@@ -40,12 +40,11 @@ Console.WriteLine();
 Console.WriteLine("─── 项目结构 ───");
 foreach (var d in new[] { "src", "test" })
 {
-    foreach (var f in Directory.EnumerateFiles(d, "*.csproj", SearchOption.AllDirectories)
-                 .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}")
-                          && !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"))
+    foreach (var f in Git($"ls-files -- {d}")
+                 .Where(f => f.EndsWith(".csproj", StringComparison.Ordinal))
                  .OrderBy(f => f, StringComparer.Ordinal))
     {
-        Console.WriteLine(f.Replace('\\', '/'));
+        Console.WriteLine(f);
     }
 }
 

@@ -311,10 +311,32 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>M1-06：生成单实体的差异脚本（建表 / ADD COLUMN / CREATE INDEX / CREATE UNIQUE INDEX）。
     /// 只产出文本、不执行（调用方审核后落入 Migrations/*.sql 脚本）。</summary>
+    internal async ValueTask<IReadOnlyList<string>> GenerateSchemaScriptsForEntityAsync(
+        Type entityType, CancellationToken ct)
+    {
+        using SessionOperationState.SessionOperationLease operation = EnterOperation();
+        return await GenerateSchemaScriptsForEntityCoreAsync(entityType, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>全量差异生成：一次独占操作租约覆盖全部实体的元数据读取，内部不重入公开入口。</summary>
+    internal async ValueTask<IReadOnlyList<string>> GenerateAllSchemaScriptsAsync(CancellationToken ct)
+    {
+        using SessionOperationState.SessionOperationLease operation = EnterOperation();
+        List<string> scripts = [];
+        foreach (Type entityType in PalORM_Runtime.TableNames.Keys
+            .OrderBy(static type => PalORM_Runtime.TableNames[type], StringComparer.Ordinal))
+        {
+            IReadOnlyList<string> entityScripts =
+                await GenerateSchemaScriptsForEntityCoreAsync(entityType, ct).ConfigureAwait(false);
+            scripts.AddRange(entityScripts);
+        }
+        return scripts;
+    }
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
         Justification = "差异生成是顺序四段（元数据校验 / 建表缺失 / 加列 / 加索引），每段的"
             + "条件与输出顺序即契约；拆分会把脚本顺序与元数据取用分散到多处。")]
-    internal async ValueTask<IReadOnlyList<string>> GenerateSchemaScriptsForEntityAsync(
+    private async ValueTask<IReadOnlyList<string>> GenerateSchemaScriptsForEntityCoreAsync(
         Type entityType, CancellationToken ct)
     {
         if (!PalORM_Runtime.TableNames.TryGetValue(entityType, out string? tableName))
@@ -443,7 +465,7 @@ public sealed partial class DataSession<TProvider>
                 }
                 continue;
             }
-            if (c is '"' or '`')
+            if (c is '"' or '`' or '\'')
             {
                 quote = c;
                 continue;

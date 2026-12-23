@@ -27,6 +27,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     where TProvider : IDbProvider
 {
     private readonly DataSession<TProvider> _session;
+    private readonly long _sessionRentEpoch;
     private readonly List<PipelineItem> _items = [];
     private object?[] _results = [];
     private long[] _scalarResults = [];
@@ -43,7 +44,11 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     /// 逐项掩码仍经 <see cref="QueryContext"/> 精确传递）。</summary>
     private Dictionary<string, string>? _sensitiveMasks;
 
-    internal QueryPipeline(DataSession<TProvider> session) => _session = session;
+    internal QueryPipeline(DataSession<TProvider> session)
+    {
+        _session = session;
+        _sessionRentEpoch = session.RentEpoch;
+    }
 
     /// <summary>入队一条返回实体列表的查询。</summary>
     /// <typeparam name="T">实体或投影类型。</typeparam>
@@ -96,15 +101,27 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         // S04：按语句首关键字分类——只读查询入队不置脏。
         if (RawSqlClassifier.MayMutateConnectionState(sql.Format))
             _session.MarkConnectionStateUnknownForRawSql(null);
-        string text = FormattableSqlFormatter.FormatCached(sql.Format, 0, sql.ArgumentCount, TProvider.Dialect);
-        var parameters = new DbParameter[sql.ArgumentCount];
-        for (int i = 0; i < sql.ArgumentCount; i++)
-            parameters[i] = TProvider.CreateParameter(
-                ParameterNameCache.GetName(i), sql.GetArgument(i));
+        FormattableCommandSql formattedPipelineSql = FormattableSqlFormatter.FormatCommandSql(sql, 0, TProvider.Dialect);
+        string text = formattedPipelineSql.Sql;
+        DbParameter[] parameters;
+        if (formattedPipelineSql.Plan is { } bindPlan)
+        {
+            parameters = FormattableBinding.Materialize(bindPlan, new FormattableParameterFactory(
+                TProvider.CreateParameter, TProvider.CreateTypedArrayParameter, TProvider.ApplyParameterTypeHint));
+        }
+        else
+        {
+            parameters = new DbParameter[sql.ArgumentCount];
+            for (int i = 0; i < sql.ArgumentCount; i++)
+                parameters[i] = TProvider.CreateParameter(
+                    ParameterNameCache.GetName(i), sql.GetArgument(i));
+        }
         List<IQueryInterceptor> interceptors = _session.PipelineInterceptors;
+        Func<DbDataReader, T> structFactory = DataSession<TProvider>.GetRowFactory<T>();
         var item = new PipelineStructList<T>(
-            DataSession<TProvider>.GetRowFactory<T>(), _session.PreferSynchronousRowRead,
-            _session.PipelineValidateColumnOrder)
+            structFactory, _session.PreferSynchronousRowRead,
+            _session.PipelineValidateColumnOrder && !_session.PipelineMapQueryColumnsByName,
+            _session.PipelineMapQueryColumnsByName)
         {
             Sql = text,
             Parameters = parameters,
@@ -135,17 +152,30 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         if (_session.PipelineParallelReadScopeActive)
             throw new InvalidOperationException(
                 "A query pipeline cannot run inside a parallel-read scope; complete that scope first.");
+        if (_session.RentEpoch != _sessionRentEpoch)
+        {
+            throw new InvalidOperationException(
+                "The query pipeline was created during a previous rental of this pooled DataSession; "
+                + "create a new pipeline for the current rental.");
+        }
 
         // L-8（2026-12-05）：_executed 在租约获取之后置位——EnterPipelineRead 可能因
         // 并行读作用域/活动操作直接抛出（前置检查只覆盖作用域，门禁还有其它拒绝面），
         // 原顺序会让一次失败的启动消耗掉管道的一次性语义。
         using SessionOperationState.SessionOperationLease lease = _session.EnterPipelineRead();
+        if (_session.RentEpoch != _sessionRentEpoch)
+        {
+            throw new InvalidOperationException(
+                "The query pipeline was created during a previous rental of this pooled DataSession; "
+                + "create a new pipeline for the current rental.");
+        }
         _executed = true;
+        await _session.RebuildConnectionIfNeededAsync(ct).ConfigureAwait(false);
         DbTransaction? transaction = _session.PipelineTransaction;
         _results = new object?[_items.Count];
         _scalarResults = new long[_items.Count];
         if (TProvider.SupportsQueryPipeline)
-            await ExecuteBatchedAsync(transaction, ct).ConfigureAwait(false);
+            await ExecuteBatchedAsync(_session.PipelineConnection, transaction, ct).ConfigureAwait(false);
         else
         {
             await ExecuteSequentialAsync(transaction, ct).ConfigureAwait(false);
@@ -272,13 +302,12 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     }
 
     private async ValueTask ExecuteBatchedAsync(
-        DbTransaction? transaction, CancellationToken ct)
+        DbConnection connection, DbTransaction? transaction, CancellationToken ct)
     {
         int beforeNotified = 0;
         var state = new PipelineBatchState(_items, _results, _scalarResults);
         try
         {
-        DbConnection connection = _session.PipelineConnection;
         await using DbBatch batch = connection.CreateBatch();
         batch.Transaction = transaction;
         batch.Timeout = DbOptions.ToCommandTimeoutSeconds(ResolveBatchTimeout());
@@ -477,14 +506,18 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         }
     }
 
-    private sealed class PipelineStructList<T>(Func<DbDataReader, T> factory, bool syncRead, bool validate = false) : PipelineItem
+    private sealed class PipelineStructList<T>(
+        Func<DbDataReader, T> factory, bool syncRead, bool validate = false, bool mapByName = false) : PipelineItem
         where T : struct
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
         {
+            Func<DbDataReader, T> resolvedFactory = mapByName
+                ? NameBoundRowReader<T>.Wrap(factory)
+                : factory;
             List<T> list = await ResultListReader.ReadAllAsync(
-                reader, factory, 16, ct,
+                reader, resolvedFactory, 16, ct,
                 validate ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
                 syncRead: syncRead).ConfigureAwait(false);
             return new PipelineMaterialization(list, list.Count);

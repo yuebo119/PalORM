@@ -296,6 +296,27 @@ static string BumpOf(string from, string to)
     return "BACKWARDS";
 }
 
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管），未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedFilesUnder(string baseDir)
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", $"ls-files -z -- {baseDir}")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = System.Text.Encoding.UTF8,
+        StandardErrorEncoding = System.Text.Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(File.Exists)];
+}
+
 static List<string> FindSuppressions()
 {
     var hits = new List<string>();
@@ -303,7 +324,7 @@ static List<string> FindSuppressions()
     {
         return hits;
     }
-    foreach (var file in Directory.GetFiles("src", "CompatibilitySuppressions.xml", SearchOption.AllDirectories))
+    foreach (var file in TrackedFilesUnder("src").Where(static f => f.EndsWith("/CompatibilitySuppressions.xml", StringComparison.Ordinal)))
     {
         var rel = file.Replace('\\', '/');
         foreach (var line in File.ReadAllLines(file))

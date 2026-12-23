@@ -47,6 +47,19 @@
 | 快照类改动 | 先 `PALORM_UPDATE_SNAPSHOTS=1 dotnet run` 确认基线 |
 | 改生成器 emit / 升版 | 清 `obj`/`bin` 后重建并重录全部快照（复用旧 emit 会 NRE，B8） |
 | 最终提交前 | `dotnet build --no-incremental` |
+| 集成测试（PG/MySQL 真库） | 测试容器可能已停止：先自动拉起再运行 `dotnet run --project test/PalORM.Integration.Tests -c Debug` |
+
+集成测试容器（本机 `wslc`：`pg186` / `mysql84`）默认可为 `Exited`。需要真库验证时不要因连接失败跳过测试——先自动拉起（无需询问），确认 `Up` 后再运行；测试后按需停止释放资源：
+
+```bash
+wslc start $(wslc ps -a | awk '$NF=="pg186"{print $1}')
+wslc start $(wslc ps -a | awk '$NF=="mysql84"{print $1}')
+wslc ps  # 确认 127.0.0.1:5432 / 3306 均为 Up
+# ...运行测试，如 dotnet run --project test/PalORM.Integration.Tests -c Debug
+# 需要释放资源时：
+wslc stop $(wslc ps -a | awk '$NF=="pg186"{print $1}')
+wslc stop $(wslc ps -a | awk '$NF=="mysql84"{print $1}')
+```
 
 ## 性能跑测
 

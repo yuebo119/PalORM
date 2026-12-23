@@ -27,7 +27,7 @@ if (!Directory.Exists(coreDir))
 
 var violations = new List<string>();
 int scanned = 0;
-foreach (string path in Directory.EnumerateFiles(coreDir, "*.cs", SearchOption.TopDirectoryOnly))
+foreach (string path in TrackedCoreFiles())
 {
     string name = Path.GetFileName(path);
     scanned++;
@@ -115,6 +115,31 @@ static List<(int Line, string Text)> DirectExecuteCalls(string source)
             hits.Add((i + 1, code.Trim()));
     }
     return hits;
+}
+
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管）的 src/PalORM.Core 顶层 .cs，
+/// 未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedCoreFiles()
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", "ls-files -z -- src/PalORM.Core")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(static f => f.StartsWith("src/PalORM.Core/", StringComparison.Ordinal)
+            && f.EndsWith(".cs", StringComparison.Ordinal)
+            && f.Count(static c => c == '/') == 2
+            && File.Exists(f))];
 }
 
 static string FindRepoRoot()

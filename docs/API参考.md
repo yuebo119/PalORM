@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.8.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2411 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2536 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -31,7 +31,7 @@
 | `generator.GenerateAsync<T>(ct?)` / `GenerateAsync(ct?)` | 对照实体元数据与库内列/索引，产出建表、`ALTER TABLE … ADD COLUMN …`、`CREATE INDEX`、`CREATE UNIQUE INDEX` 文本；表结构与库内一致时返回空列表 |
 | `MigrateAsync` 互斥 | 检测到 `__PalORM_Migrations` 版本表时 `MigrateAsync` 抛 `InvalidOperationException`（消息含表名与 `MigrationRunner` 替代入口）；空库上两者均可启动，两套机制不混用 |
 
-### 编译时验证 — 57 条 PALORM 诊断（52 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
+### 编译时验证 — 58 条 PALORM 诊断（53 条分析器 + 5 条生成器：PALORM041/045/046/061/062）
 > P3-18 边界说明：`PalORM.SourceGen` 的公开 `DiagnosticDescriptor` 构成公开面（规则 ID 与
 > 描述文本供测试、抑制配置与 IDE 引用），但生成器/分析器类型本身不承诺 API 兼容；诊断 ID 永不复用。
 > PALORM006/007 已删除（006 由 SqlFileEmitter Obsolete-error 机制承担，007 占位移除）；
@@ -63,7 +63,7 @@
 > 下表按五组展示（实体建模 / 列映射 / 查询调用 / SQL 资产 / 生成器契约），组内按编号升序；
 > 修复列给出可直接执行的下一步，由文档门禁 D20 机械校验 ID 集合、区间展开、动作词与分组覆盖。
 
-#### 实体建模（30 条）
+#### 实体建模（31 条）
 
 | 规则 | 说明 | 层级 | 修复 |
 |------|------|------|------|
@@ -94,6 +94,7 @@
 | PALORM042 | [Timestamp]+[Computed] 同标（GENERATED 列不得带 DEFAULT） | P0 | 二选一：删除 `[Computed]`，或删除 `[Timestamp]` |
 | PALORM049 | [Projection] 与 [Table] 同标 | P0 | 删除其中一个特性：实体用 `[Table]`，只读投影用 `[Projection]` |
 | PALORM050 | [Projection] 属性带 [OwnedJson] | P0 | 投影属性改为 `string` 接收原始 JSON，或移除 `[OwnedJson]` |
+| PALORM067 | [Projection] 构造器映射不可用（无公有参数less构造且无可用构造器、多可用构造器歧义或参数未覆盖全部映射列） | P0 | 补公有参数less构造；或让唯一公有构造器的参数按名称/类型覆盖全部映射列（`[Column]` 映射名） |
 | PALORM054 | SaveAsync 对 [ConcurrencyCheck] 实体必抛（UPSERT 无法遵守乐观锁） | P1 | 改用 `InsertAsync` 或 `UpdateAsync` |
 | PALORM055 | [Key(PreventIdReuse = true)] 与 AutoIncrement = false 并存 | P1 | 删除 `PreventIdReuse = true`，或把 `AutoIncrement` 改为 true |
 | PALORM057 | [Computed] 与自增 [Key] 同标 | P0 | 删除 `[Computed]`，或把主键改为 `AutoIncrement = false` |
@@ -220,6 +221,21 @@
 | `RestoreAsync<T>(object key)` | 软删行恢复：`UPDATE deleted_at = NULL WHERE pk = @p0 AND deleted_at IS NOT NULL`；仅 `[SoftDelete]` 实体（否则抛 `NotSupportedException`）；重复恢复返回 0 |
 | `SaveAsync<T>(T)` | UPSERT（默认键 Insert / 非默认键 Upsert）；冲突更新不改 tenant_id。**三方言差异（7.6.1）**：实体带非主键唯一索引时，MySQL 的 `ON DUPLICATE KEY UPDATE` 对任意唯一键冲突生效（可能更新主键不同的既有行），PG/SQLite 只处理主键冲突并抛唯一约束异常；分析器报 PALORM065 |
 | `ExecuteAsync(FormattableString)` → `int` | DDL/DML 直执 |
+
+### 原生 SQL 参数增强（7.9.0）
+
+| API | 实现 |
+|------|------|
+| `SqlIn.Values(IEnumerable<T>)` | 插值洞内展开为 `@p0, @p1, …` 占位符列表（三方言）；调用时快照为类型化数组；空集合抛 `ArgumentException`，展开后参数总量超方言上限在格式化阶段抛；不进入 4096 形状缓存、不走复用命令槽 |
+| `SqlAny.Of(IEnumerable<T>)` | 仅 PostgreSQL：生成单个 `@pN` 并绑定类型化数组（`= ANY(@p0)`），SQL 文本与列表长度无关；非 PG 抛 `NotSupportedException`，元素类型不在 Provider 数组白名单时抛 `NotSupportedException` |
+| `SqlParam.WithDbType<T>(value, DbType)` | 单参数显式设置通用 `DbType`（三方言） |
+| `SqlParam.WithProviderType<T>(value, providerType)` | 单参数 Provider 私有类型提示：PG 支持 `jsonb`/`json`/`uuid`/`bytea`/`text`/`timestamptz`（未知名称抛 `ArgumentException` 并列出支持项）；MySQL/SQLite 抛带方言提示的 `NotSupportedException` |
+| `StoredProcBuilder.WithInputOutputParam<T>(name, value)` | 绑定 `ParameterDirection.InputOutput`，执行后经 `GetOutputValue<T>` 读取 |
+| `StoredProcBuilder.WithOutputParam<T>(name, Action<T?>)` | 输出参数完成回调：命令成功且读取器释放后调用一次，`DBNull` 转 `default(T)`，回调异常向上传播；`QueryAsync<T>` 与 `ExecuteAsync` 均触发 |
+| `DbOptions.MapQueryColumnsByName` | 默认 `false`；开启后原生 SQL/存储过程结果集按映射列名（`OrdinalIgnoreCase`）解析下标（任意列序/别名；缺列与重名列抛 `InvalidOperationException`；多余列忽略；空结果集不解析） |
+| `[Projection]` 构造器物化 | 无公有参数less构造的类投影按唯一可用公有构造器物化（参数按映射列名匹配、类型一致、覆盖全部映射列）；位置 `record class` 与只读构造类可用 |
+
+> 包装类型不参与敏感列掩码登记：`SqlIn` / `SqlAny` / `SqlParam` 的实参按手写 SQL 实参处理，不进入 `QueryContext.SensitiveParameterMasks`（该表仅登记 builder `Set(member, value)` 与批量写路径的 `[SensitiveData]` 列）。
 
 ### 写入 / 批量
 
@@ -413,6 +429,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `EnableCommandTracing` / `EnableCommandMetrics` | 命令级 Activity / Meter 观测（默认 false；builder 的 WithTracing/WithMetrics 是逐查询开关）。订阅源名用 `PalORMMetrics.ActivitySourceName` / `PalORMMetrics.MeterName`（均为 `"PalORM"`） |
 | `LoggerFactory` | `ILoggerFactory?` |
 | `ValidateQueryColumnOrder` | ADR-A 列序契约 |
+| `MapQueryColumnsByName` | 7.9.0 原生 SQL 按列名映射（默认 false）：不要求列序与声明一致，首行前按 `OrdinalIgnoreCase` 解析；开启后由存在性检查替代列序校验（缺失/重名列抛 `InvalidOperationException`，多余列忽略，空结果集不解析）。仅作用于原生 SQL/存储过程，`From<T>()` 始终 ordinal |
 | `ValidateMigrationDrift` | 迁移后 schema 漂移检测（默认 **true**，ADR-W）。`MigrateWithResultAsync` 比对实体声明列与库内实际列，结果写入 `MigrationResult.SchemaDrift` 并记 Warning。PostgreSQL/MySQL 一次 `information_schema` 查询，SQLite 逐表 `PRAGMA table_xinfo`；不需要的部署可显式关闭 |
 | `IgnoreSoftDeleteOnUpdate` | 允许 `UpdateAsync`/`UpdateColumnsAsync`/`SaveAsync`/批量 UPSERT 改写已软删行（默认 **false**）。默认追加 `deleted_at IS NULL`（PG/SQLite UPSERT 冲突更新追加 WHERE，MySQL 逐赋值项 `IF(...)`）；逃生口只放行更新、不恢复行，恢复用 `RestoreAsync`。参与 UPDATE SQL 形状缓存键 |
 | `EnableMigrationLock` | 迁移锁（默认 **true**）：`MigrateAsync` 在 DDL 期间持有数据库级命名锁，防并发迁移元数据锁死锁（PG 两级 advisory lock / MySQL `GET_LOCK`；SQLite 无原语自动跳过）。覆盖建表/索引 DDL 与漂移检测，`ANALYZE`/`PRAGMA optimize` 在锁外；手工 DDL 不受保护。连接断开时锁由服务端回收 |
@@ -499,6 +516,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | API | 说明 |
 |------|------|
 | `WhereJson(column, path, value)` | `PostgreSqlExtensions` 扩展：JSONB 路径条件 `"col"->>@p0 = @p1` |
+| `PgSql.Jsonb/Json/Uuid/Bytea/Text/Timestamptz(value)` | 7.9.0 PostgreSQL 参数类型提示强类型辅助，返回 `SqlParamValue<T>`（内部 `SqlParam.WithProviderType`，Core 不引用 Npgsql 类型） |
 | `PgNotificationListener` | NOTIFY/LISTEN 异步监听（自动重连 + `SELECT 1` 心跳探针 + 订阅者隔离）。7.5.0 起 `StartAsync(ct)` 的 `ct` 只取消启动等待、不管理监听生命周期（停止用 `StopAsync` / `DisposeAsync`）；断线重连成功触发 `Reconnected` 事件（重连窗口内到达的 NOTIFY 会丢失，业务据此对账补偿；首次连接不触发；回调异常被吞掉，不终止监听） |
 | `PgNotificationListener.OnNotification` → `PgNotificationEventArgs` | 收到 NOTIFY：`Channel`（channel 名）/ `Payload`（未指定时为空白字符串） |
 | `PgNotificationListener.OnError` → `PgNotificationErrorEventArgs` | 后台监听因非取消异常终止：`Exception`；未订阅时经 `Logger` 记录。`LastError` 属性暴露最近一次失败（成功启动后清零） |
@@ -520,6 +538,7 @@ PalORM 的两类读入口在**默认过滤**上行为不同：实体入口自动
 | `QuoteIdentifier(id)` / `QuoteQualifiedIdentifier(schema, id)` | static abstract | 标识符引用 |
 | `GetParameterPlaceholder(index)` | static virtual | `@p{N}`（默认实现） |
 | `CreateParameter(name, value)` | static abstract | DbParameter 创建 |
+| `ApplyParameterTypeHint(parameter, providerType)` | static virtual | 7.9.0 Provider 私有参数类型提示钩子（默认抛 `NotSupportedException`，不破坏第三方 Provider 编译；PG 支持 jsonb/json/uuid/bytea/text/timestamptz；MySQL/SQLite 覆写为带方言提示的拒绝） |
 | `SupportsReturningClause` | static abstract | PG/SQLite true / MySQL false |
 | `CurrentTimestampExpression` | static abstract | `CURRENT_TIMESTAMP` |
 | `IsTransient(exception)` | static virtual | 瞬时故障判定 |
@@ -630,7 +649,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 无（查询结果缓存已于 7.8.0 整体移除，见 ADR-AA） | 全局可变状态（ADR-C）；且静态入口读共享单桶，与连接分桶**不共享存储** |
 | `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
 | `ScopedQueryCache`（public 形态） | 无（查询结果缓存已于 7.8.0 整体移除，见 ADR-AA） | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
-| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 57 = 52 + 5） |
+| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 58 = 53 + 5） |
 | `PalORM_Runtime.CommandSqls` / `CreateTableSql`（公共只读视图） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` | API-26：运行时内部字段保留，旧生成物注册兼容不受影响 |
 | `CrudMetadata.Sqls` 与 legacy 6 参构造（内部契约） | 方言 SQL（`CommandSqlsByDialect`） | 契约协议版本升至 2；旧模型程序集与新 Core 混用由版本握手拦为可读异常 |
 

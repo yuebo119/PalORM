@@ -150,22 +150,26 @@ internal static class FormattableSqlFormatter
     /// <summary>PT-4：格式化与子句模式包装的纯函数体（缓存未命中与满员拒写路径共用）。</summary>
     private static string BuildClauseValue(
         (string Format, int BaseIndex, int ArgumentCount, SqlDialect Dialect, byte ClauseMode) k)
+        => ApplyClauseMode(Format(k.Format, k.BaseIndex, k.ArgumentCount, k.Dialect), k.ClauseMode, k.Dialect);
+
+    /// <summary>B（7.9.0）：子句模式包装（括号/AND/OR/HAVING 前缀与尾注释换行）——缓存路径与
+    /// 含包装类型的描述符路径共用同一实现。</summary>
+    internal static string ApplyClauseMode(string formatted, byte clauseMode, SqlDialect dialect)
     {
-        string formatted = Format(k.Format, k.BaseIndex, k.ArgumentCount, k.Dialect);
-        if (k.ClauseMode == ClauseModeNone)
+        if (clauseMode == ClauseModeNone)
             return formatted;
         if (string.IsNullOrWhiteSpace(formatted))
             return string.Empty;
         ThrowIfLeadingClauseKeyword(formatted);
-        return k.ClauseMode switch
+        return clauseMode switch
         {
-            ClauseModeParen => string.Concat("(", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
-            ClauseModeAndParen => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
-            ClauseModeOrParen => string.Concat("OR (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeParen => string.Concat("(", formatted, CloseParenthesisSuffix(formatted, dialect)),
+            ClauseModeAndParen => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, dialect)),
+            ClauseModeOrParen => string.Concat("OR (", formatted, CloseParenthesisSuffix(formatted, dialect)),
             // Q2（2026-12-15）：单次 Having 谓词为一个整体——与 Where 同款加括号，
             // 多次 Having 的 AND 组合才符合 "(A OR B) AND C" 的布尔优先级。
-            ClauseModeHaving => string.Concat("HAVING (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
-            ClauseModeHavingAnd => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, k.Dialect)),
+            ClauseModeHaving => string.Concat("HAVING (", formatted, CloseParenthesisSuffix(formatted, dialect)),
+            ClauseModeHavingAnd => string.Concat("AND (", formatted, CloseParenthesisSuffix(formatted, dialect)),
             _ => formatted,
         };
     }
@@ -247,6 +251,157 @@ internal static class FormattableSqlFormatter
     /// <summary>把复合格式串格式化为参数化 SQL——<b>纯函数</b>：输出仅由
     /// （<paramref name="format"/>，<paramref name="baseIndex"/>，<paramref name="argumentCount"/>）决定，
     /// 与参数值无关（值只进 @pN 占位）。纯函数性是 QueryBuilder 形状缓存（T1）的正确性前提。</summary>
+    internal static string Format(string format, int baseIndex, int argumentCount, SqlDialect dialect = SqlDialect.Sqlite)
+        => FormatCore(format, baseIndex, argumentCount, dialect, starts: null, widths: null);
+
+    /// <summary>B（7.9.0）：是否含任意包装类型实参（SqlIn/SqlAny/SqlParam）。无包装时调用方走
+    /// 既有缓存/绑定路径，保持默认零回归。</summary>
+    internal static bool HasWrapperArguments(FormattableString sql)
+    {
+        for (int i = 0; i < sql.ArgumentCount; i++)
+        {
+            if (sql.GetArgument(i) is IFormattableSqlArgument)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>B（7.9.0）：带包装类型的格式化单点入口——产出最终 SQL 与同一份绑定计划。
+    /// 无包装类型时委托既有缓存入口（<c>Plan</c> 为 null）。方言/空集/超限守卫在
+    /// 命令创建之前抛出，错误不落到驱动层。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S3776:CognitiveComplexity",
+        Justification = "包装参数按类型线性展开并在同一遍确定边界与上限；拆分需重复扫描 FormattableString 参数。")]
+    internal static FormattableCommandSql FormatCommandSql(
+        FormattableString sql, int baseIndex, SqlDialect dialect, byte clauseMode = ClauseModeNone)
+    {
+        ArgumentNullException.ThrowIfNull(sql);
+        ArgumentOutOfRangeException.ThrowIfNegative(baseIndex);
+
+        int argumentCount = sql.ArgumentCount;
+        bool hasWrapper = false;
+        long next = 0;
+        // 预扫只读取包装种类/数组长度/前缀并校验，不读取元素、不构造计划对象：
+        // 超限列表在逐项装箱与 SQL 展开前失败，合法列表一次申请准确长度的计划数组。
+        for (int i = 0; i < argumentCount; i++)
+        {
+            object? argument = sql.GetArgument(i);
+            if (argument is not IFormattableSqlArgument wrapper)
+            {
+                next++;
+                continue;
+            }
+            hasWrapper = true;
+            switch (wrapper.Kind)
+            {
+                case FormattableArgumentKind.InList:
+                {
+                    if (wrapper.ValuesArray is not { } values)
+                    {
+                        throw new ArgumentException(
+                            "SqlInValue is not initialized; create it with SqlIn.Values(values).");
+                    }
+                    next += values.Length;
+                    break;
+                }
+                case FormattableArgumentKind.AnyArray:
+                {
+                    if (dialect != SqlDialect.PostgreSql)
+                    {
+                        throw new NotSupportedException(
+                            $"SqlAny.Of requires the PostgreSQL dialect (current dialect: {dialect.GetName()}). " +
+                            "Use SqlIn.Values(values) for IN (...) expansion on this dialect.");
+                    }
+                    if (wrapper.ValuesArray is not { } values)
+                    {
+                        throw new ArgumentException(
+                            "SqlAnyValue is not initialized; create it with SqlAny.Of(values).");
+                    }
+                    if (values.Length == 0)
+                    {
+                        throw new ArgumentException(
+                            "SqlAny.Of received an empty collection; handle the empty case explicitly or use " +
+                            "SqlIn.Values / QueryBuilder.WhereIn.");
+                    }
+                    next++;
+                    break;
+                }
+                default:
+                    next++;
+                    break;
+            }
+        }
+
+        if (!hasWrapper)
+        {
+            return new FormattableCommandSql(
+                sql,
+                FormatClauseCached(sql.Format, baseIndex, argumentCount, dialect, clauseMode),
+                null);
+        }
+
+        long totalLong = baseIndex + next;
+        int limit = SqlLimits.MaxBindParametersFor(dialect);
+        if (totalLong > limit)
+        {
+            throw new ArgumentException(
+                $"The expanded FormattableString binds {totalLong} parameters (including {baseIndex} existing " +
+                $"placeholders), exceeding the {limit} bind-parameter limit for {dialect.GetName()}. " +
+                "On PostgreSQL use SqlAny.Of(values) with = ANY(...); for large key sets use " +
+                "QueryBuilder.WhereIn or a temp table.");
+        }
+
+        int total = (int)next;
+        int[] starts = new int[argumentCount];
+        int[] widths = new int[argumentCount];
+        var segments = new FormattableBindSegment[argumentCount];
+        int nextIndex = 0;
+        for (int i = 0; i < argumentCount; i++)
+        {
+            object? argument = sql.GetArgument(i);
+            starts[i] = nextIndex;
+            switch (argument)
+            {
+                case IFormattableSqlArgument { Kind: FormattableArgumentKind.InList } inList:
+                {
+                    Array values = inList.ValuesArray!;
+                    segments[i] = new FormattableBindSegment(
+                        baseIndex + nextIndex, null, values, values.Length, false, null, null, null);
+                    widths[i] = values.Length;
+                    nextIndex += values.Length;
+                    break;
+                }
+                case IFormattableSqlArgument { Kind: FormattableArgumentKind.AnyArray } any:
+                {
+                    Array values = any.ValuesArray!;
+                    segments[i] = new FormattableBindSegment(
+                        baseIndex + nextIndex, values, null, 1, true, any.ElementType, null, null);
+                    widths[i] = 1;
+                    nextIndex += 1;
+                    break;
+                }
+                case IFormattableSqlArgument { Kind: FormattableArgumentKind.ParamHint } hinted:
+                {
+                    segments[i] = new FormattableBindSegment(
+                        baseIndex + nextIndex, hinted.Value, null, 1, false, null,
+                        hinted.DbType, hinted.ProviderType);
+                    widths[i] = 1;
+                    nextIndex += 1;
+                    break;
+                }
+                default:
+                    segments[i] = new FormattableBindSegment(
+                        baseIndex + nextIndex, argument, null, 1, false, null, null, null);
+                    widths[i] = 1;
+                    nextIndex += 1;
+                    break;
+            }
+        }
+
+        string expanded = FormatCore(sql.Format, baseIndex, argumentCount, dialect, starts, widths);
+        string finalSql = ApplyClauseMode(expanded, clauseMode, dialect);
+        return new FormattableCommandSql(sql, finalSql, new FormattableBindPlan(segments, total));
+    }
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S127:DoNotUpdateLoopVariableInLoopBody",
         Justification = "Composite format scan requires cursor adjustment for escapes and placeholders.")]
@@ -256,7 +411,9 @@ internal static class FormattableSqlFormatter
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
         Justification = "Single-pass composite format scan - three branches (escape/placeholder/literal) + validation.")]
-    internal static string Format(string format, int baseIndex, int argumentCount, SqlDialect dialect = SqlDialect.Sqlite)
+    private static string FormatCore(
+        string format, int baseIndex, int argumentCount, SqlDialect dialect,
+        int[]? starts, int[]? widths)
     {
         ArgumentNullException.ThrowIfNull(format);
         ArgumentOutOfRangeException.ThrowIfNegative(baseIndex);
@@ -473,7 +630,20 @@ internal static class FormattableSqlFormatter
                 }
 
                 // v4.6：用 ParameterNameCache.GetName 替代 @p + int.ToString（零分配索引取用）
-                sb.Append(ParameterNameCache.GetName(baseIndex + parsedIndex));
+                // B（7.9.0）：含包装类型时按预计算的 [start, width) 段连续编号（SqlIn 展开多个占位符）。
+                if (widths is null)
+                {
+                    sb.Append(ParameterNameCache.GetName(baseIndex + parsedIndex));
+                }
+                else
+                {
+                    int first = baseIndex + starts![parsedIndex];
+                    for (int offset = 0; offset < widths[parsedIndex]; offset++)
+                    {
+                        if (offset > 0) sb.Append(", ");
+                        sb.Append(ParameterNameCache.GetName(first + offset));
+                    }
+                }
                 index = close;
             }
 

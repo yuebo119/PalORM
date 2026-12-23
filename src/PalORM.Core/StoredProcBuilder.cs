@@ -20,8 +20,12 @@ public sealed class StoredProcBuilder
     private readonly SessionOperationState _operationState;
     private readonly List<DbParameter> _parameters = [];
     private readonly List<DbParameter> _outputParams = [];
+    /// <summary>D（7.9.0）：输出参数完成回调表（参数引用 + 回调委托）。仅在显式使用
+    /// <c>WithOutputParam(name, onCompleted)</c> 重载时分配；无回调时零开销。</summary>
+    private List<(DbParameter Parameter, Action<object?> Callback)>? _outputCallbacks;
     private bool _executed;
     private readonly bool _validateColumnOrder;
+    private readonly bool _mapQueryColumnsByName;
     /// <summary>M4.2（2026-10-31）：reader 打开与逐行读的同步叶子门——进程内引擎每查询/每行
     /// 免驱动异步外壳（网络 Provider 保持真异步）。</summary>
     private readonly bool _syncIo;
@@ -39,6 +43,8 @@ public sealed class StoredProcBuilder
     /// <summary>S2b：命令执行委托（会话内核）。null = 无会话直执行（测试/裸构造形态）。</summary>
     private readonly Func<DbCommand, CancellationToken, ValueTask<int>>? _rowsExecutor;
     private readonly Func<DbCommand, CancellationToken, ValueTask<CommandReader>>? _readerExecutor;
+    private readonly long _sessionRentEpoch;
+    private readonly Func<long>? _rentEpochProvider;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S107:Constructor should not have more than 7 parameters",
@@ -52,9 +58,15 @@ public sealed class StoredProcBuilder
         Action<Exception>? connectionFailureHandler = null,
         Func<DbConnection>? connectionProvider = null,
         Func<DbCommand, CancellationToken, ValueTask<int>>? rowsExecutor = null,
-        Func<DbCommand, CancellationToken, ValueTask<CommandReader>>? readerExecutor = null)
+        Func<DbCommand, CancellationToken, ValueTask<CommandReader>>? readerExecutor = null,
+        bool mapQueryColumnsByName = false,
+        long sessionRentEpoch = 0,
+        Func<long>? rentEpochProvider = null)
     {
         _validateColumnOrder = validateColumnOrder;
+        _sessionRentEpoch = sessionRentEpoch;
+        _rentEpochProvider = rentEpochProvider;
+        _mapQueryColumnsByName = mapQueryColumnsByName;
         _conn = conn;
         _name = ValidateProcedureName(name);
         _timeout = timeout;
@@ -110,6 +122,52 @@ public sealed class StoredProcBuilder
     [MustUseReturnValue]
     public StoredProcBuilder WithOutputParam<T>(string name)
     {
+        AddOutputParameter<T>(name, out _);
+        return this;
+    }
+
+    /// <summary>D（7.9.0）：声明输出参数并在命令成功完成、读取器释放后调用一次回调。
+    /// <para><paramref name="onCompleted"/> 收到输出值（<see cref="DBNull"/> 转为 <c>default(T)</c>，
+    /// 与 <see cref="GetOutputValue{T}"/> 同口径）；回调抛出的异常向上传播（数据库已提交事实不变）。
+    /// <c>QueryAsync&lt;T&gt;</c> 在读取器释放、结果物化完成后触发，<c>ExecuteAsync</c> 在执行成功后触发；
+    /// 命令失败时不触发。支持的 <typeparamref name="T"/>：ADO.NET 基础类型、可空变体、<see cref="Guid"/>、
+    /// <see cref="DateTimeOffset"/>、<see cref="DateOnly"/>、<see cref="TimeOnly"/>、<c>byte[]</c> 与枚举。</para></summary>
+    [MustUseReturnValue]
+    public StoredProcBuilder WithOutputParam<T>(string name, Action<T?> onCompleted)
+    {
+        ArgumentNullException.ThrowIfNull(onCompleted);
+        Type effectiveType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+        if (!OutputDbTypes.ContainsKey(effectiveType) && !effectiveType.IsEnum)
+        {
+            throw new ArgumentException(
+                $"Output callback parameter type '{typeof(T).Name}' is not supported. Supported types: " +
+                "primitives, string, decimal, DateTime/DateTimeOffset, DateOnly/TimeOnly, Guid, byte[], and enums.",
+                nameof(onCompleted));
+        }
+        AddOutputParameter<T>(name, out DbParameter parameter);
+        (_outputCallbacks ??= []).Add((parameter, raw => onCompleted(ConvertOutputValueTo<T>(raw))));
+        return this;
+    }
+
+    /// <summary>D（7.9.0）：声明输入输出参数（<see cref="ParameterDirection.InputOutput"/>）——
+    /// 初始值为 <paramref name="value"/>，执行后可经 <see cref="GetOutputValue{T}"/> 读取回填值。
+    /// 类型配置与 <see cref="WithOutputParam{T}(string)"/> 复用同一张 <c>DbType</c> 表。</summary>
+    [MustUseReturnValue]
+    public StoredProcBuilder WithInputOutputParam<T>(string name, T value)
+    {
+        object? boxed = value;
+        DbParameter p = _paramFactory(name, boxed ?? DBNull.Value);
+        p.Direction = ParameterDirection.InputOutput;
+        Type effectiveType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+        ConfigureOutputParamType(p, effectiveType);
+        _outputParams.Add(p);
+        _parameters.Add(p);
+        return this;
+    }
+
+    /// <summary>声明输出参数的共同体：创建参数、设置 Output 方向与 DbType、登记到参数与输出表。</summary>
+    private void AddOutputParameter<T>(string name, out DbParameter parameter)
+    {
         DbParameter p = _paramFactory(name, DBNull.Value);
         p.Direction = ParameterDirection.Output;
         // 设置输出参数类型以帮助 ADO.NET provider 正确推断。
@@ -121,7 +179,29 @@ public sealed class StoredProcBuilder
         ConfigureOutputParamType(p, effectiveType);
         _outputParams.Add(p);
         _parameters.Add(p);
-        return this;
+        parameter = p;
+    }
+
+    /// <summary>D（7.9.0）：执行成功后按登记序调用输出回调。回调异常直接向上传播；命令失败路径不调用。</summary>
+    private void InvokeOutputCallbacks()
+    {
+        if (_outputCallbacks is null)
+            return;
+        for (int i = 0; i < _outputCallbacks.Count; i++)
+        {
+            (DbParameter parameter, Action<object?> callback) = _outputCallbacks[i];
+            callback(parameter.Value);
+        }
+    }
+
+    /// <summary>输出参数值到 <typeparamref name="T"/> 的宽容转换（<see cref="GetOutputValue{T}"/> 与
+    /// 回调共用）：<see cref="DBNull"/> → <c>default(T)</c>，类型不匹配经 <see cref="ConvertOutputValue"/>。</summary>
+    private static T? ConvertOutputValueTo<T>(object? value)
+    {
+        if (value is null or DBNull) return default;
+        if (value is T t) return t;
+        Type target = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+        return (T?)ConvertOutputValue(value, target);
     }
 
     private static readonly Dictionary<Type, DbType> OutputDbTypes = new()
@@ -179,10 +259,7 @@ public sealed class StoredProcBuilder
             throw new InvalidOperationException($"Output parameter '{name}' not found.");
         // ITM-540: 宽容拆箱，参照 ScalarAsync——provider 返回的装箱类型可能与 T 不完全一致
         // （如 int 输出参数回填 long/decimal），直接 (T?) 强转会抛 InvalidCastException。
-        if (p.Value is null or DBNull) return default;
-        if (p.Value is T t) return t;
-        Type target = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
-        return (T?)ConvertOutputValue(p.Value, target);
+        return ConvertOutputValueTo<T>(p.Value);
     }
 
     private static object ConvertOutputValue(object value, Type target)
@@ -218,13 +295,24 @@ public sealed class StoredProcBuilder
         return Convert.ChangeType(value, target, System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    /// <summary>执行并返回结果集。</summary>
-    public async ValueTask<List<T>> QueryAsync<T>(CancellationToken ct = default) where T : class, new()
+    private void ThrowIfStaleRental()
     {
-        // 先取门禁租约再校验元数据、最后置"已执行"标志（ITM-424/692）：门禁拒绝或
-        // 未注册类型失败都不得永久消耗 single-use builder。
+        if (_rentEpochProvider is { } provider && provider() != _sessionRentEpoch)
+        {
+            throw new InvalidOperationException(
+                "This StoredProcBuilder was created during a previous rental of this pooled DataSession; "
+                + "create a new builder for the current rental.");
+        }
+    }
+
+    /// <summary>执行并返回结果集。</summary>
+    public async ValueTask<List<T>> QueryAsync<T>(CancellationToken ct = default) where T : class
+    {
+        // 先取门禁租约再校验租期、元数据，最后置"已执行"标志（ITM-424/692）：
+        // 门禁/租期/未注册类型失败都不得永久消耗 single-use builder。
         using SessionOperationState.SessionOperationLease operation =
             _operationState.Enter();
+        ThrowIfStaleRental();
         // L2（2026-12-06）：优先复用 EntityInfoCache 统一强类型槽（命中零字典查找、零 castclass）；
         // 无会话入口首次调用（缓存未预热）回退注册表字典，行为不变。
         Func<DbDataReader, T> factory = EntityInfoCache.GetTyped<T>()?.RowFactory
@@ -255,15 +343,18 @@ public sealed class StoredProcBuilder
             try { execution = new CommandReader { Reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false) }; }
             catch (Exception ex) { _connectionFailureHandler?.Invoke(ex); throw; }
         }
+        List<T> rows;
         await using (execution.Reader)
         {
             try
             {
-                ColumnOrderValidator.Validate<T>(execution.Reader, _validateColumnOrder);
-                List<T> list = await ResultListReader.ReadAllAsync(
-                    execution.Reader, factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
-                execution.Completion.Complete(list.Count);
-                return list;
+                ColumnOrderValidator.Validate<T>(execution.Reader, _validateColumnOrder && !_mapQueryColumnsByName);
+                Func<DbDataReader, T> resolvedFactory = _mapQueryColumnsByName
+                    ? NameBoundRowReader<T>.Wrap(factory)
+                    : factory;
+                rows = await ResultListReader.ReadAllAsync(
+                    execution.Reader, resolvedFactory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+                execution.Completion.Complete(rows.Count);
             }
             catch (Exception ex)
             {
@@ -273,6 +364,9 @@ public sealed class StoredProcBuilder
                 throw;
             }
         }
+        // D（7.9.0）：输出回调在读取器释放、结果物化完成后触发一次。
+        InvokeOutputCallbacks();
+        return rows;
     }
 
     /// <summary>执行不返回结果集。</summary>
@@ -280,6 +374,7 @@ public sealed class StoredProcBuilder
     {
         using SessionOperationState.SessionOperationLease operation =
             _operationState.Enter();
+        ThrowIfStaleRental();
         MarkExecuted();
         await using DbCommand cmd = CurrentConnection.CreateCommand();
         cmd.CommandText = _name;
@@ -295,6 +390,8 @@ public sealed class StoredProcBuilder
                 : await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         catch (Exception ex) { _connectionFailureHandler?.Invoke(ex); throw; }
+        // D（7.9.0）：ExecuteAsync 路径同样在命令完成后触发输出回调。
+        InvokeOutputCallbacks();
         return result;
     }
 

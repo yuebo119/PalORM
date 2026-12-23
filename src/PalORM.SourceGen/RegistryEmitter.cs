@@ -188,6 +188,7 @@ internal static class RegistryEmitter
     private static void AppendEntityPayload(StringBuilder sb, TableModel m, DialectSelection dialects)
     {
         sb.AppendLine($"        draft.RowFactories[typeof({m.EntityTypeName})] = RowFactory_{m.GeneratedTypeSuffix}.Read;");
+        sb.AppendLine($"        draft.NameBoundRowFactories[typeof({m.EntityTypeName})] = RowFactory_{m.GeneratedTypeSuffix}.ReadByName;");
         sb.AppendLine($"        draft.TableNames[typeof({m.EntityTypeName})] = {MigrationEmitter.ToCSharpLiteral(m.TableName)};");
         // ADR-B 限制④：建表拓扑序——Add 顺序即 Generate 的拓扑排序结果（分块保持原序）
         sb.AppendLine($"        draft.TableMigrationOrder.Add(typeof({m.EntityTypeName}));");
@@ -489,6 +490,7 @@ internal static class RegistryEmitter
         // 而不是在 ValidateRequiredKeys 处 NRE 或模块初始化期 MissingMethodException。
         sb.AppendLine($"            ApiVersion = {GeneratorContract.ApiVersion},");
         sb.AppendLine("            RowFactories = draft.RowFactories,");
+        sb.AppendLine("            NameBoundRowFactories = draft.NameBoundRowFactories,");
         sb.AppendLine("            TableNames = draft.TableNames,");
         sb.AppendLine("            CommandSqlsByDialect = draft.CommandSqlsByDialect,");
         sb.AppendLine("            BindInsert = draft.BindInsert,");
@@ -527,6 +529,7 @@ internal static class RegistryEmitter
         sb.AppendLine("    private sealed class RegistryDraft");
         sb.AppendLine("    {");
         sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, object> RowFactories = new();");
+        sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, object> NameBoundRowFactories = new();");
         sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, string> TableNames = new();");
         sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::PalORM.CommandSqlByDialect> CommandSqlsByDialect = new();");
         sb.AppendLine("        internal readonly global::System.Collections.Generic.Dictionary<global::System.Type, global::System.Action<global::System.Data.Common.DbCommand, object, int>> BindInsert = new();");
