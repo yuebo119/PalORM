@@ -24,6 +24,8 @@ Thumbs.db
 
 ## Build artifacts
 BenchmarkDotNet.Artifacts/
+## 本地 BenchmarkDotNet fork 克隆（fork 已退役，目录按用户决定保留本地）
+bench/BenchmarkDotNet/
 nupkgs/
 ## BDN 生成的本地工程目录（CsProjBuilder.ProjectLocalFolderName = ".bdn"），跑测残留
 **/.bdn/
