@@ -210,4 +210,7 @@ internal readonly struct CommandReader
     /// <summary>F08（2026-12-25）：读内核本次尝试的超时计时起点（0 = 未启用 D7 耗时判定），
     /// 供物化阶段 catch 与内核使用同一窗口归一。</summary>
     internal long TimeoutStartTimestamp { get; init; }
+    /// <summary>F08：本次尝试的有效超时秒数（取自命令 CommandTimeout / 批 Timeout，与驱动
+    /// 实际门槛同源；物化阶段归一沿用它，不能用会话默认值覆盖 builder 的覆盖值）。</summary>
+    internal int TimeoutSeconds { get; init; }
 }

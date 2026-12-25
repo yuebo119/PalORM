@@ -1,3 +1,4 @@
+using MySqlConnector;
 using PalORM.MySql;
 using PalORM.PostgreSql;
 using PalORM.Sqlite;
@@ -72,7 +73,9 @@ public sealed class ConnectionStateLeakTests
     {
         // F04（2026-12-25）：SELECT GET_LOCK 与用户变量赋值 @x := 均属会话态改写，
         // 池租出复位（CloseAndReopen）必须清掉锁与变量。
-        string connectionString = TestEnvironment.ResolveMySqlConnectionString();
+        // 用户变量赋值 @x := 需连接串开启 Allow User Variables（驱动默认拒绝）。
+        string connectionString = new MySqlConnectionStringBuilder(
+            TestEnvironment.ResolveMySqlConnectionString()) { AllowUserVariables = true }.ConnectionString;
         string lockName = $"palorm_f04_{Guid.NewGuid():N}";
         await using var pool = DataSessionPool<MySqlProvider>.Create(
             new DbOptions { ConnectionString = connectionString });

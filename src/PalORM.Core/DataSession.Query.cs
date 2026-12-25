@@ -499,6 +499,7 @@ public sealed partial class DataSession<TProvider>
                 throw;
             }
             timeoutStart = execution.TimeoutStartTimestamp;
+            int timeoutSeconds = execution.TimeoutSeconds;
 
             // R2（2026-12-15）：一个打开成功的读取器只产生一个终态——读取/列序校验/转换/取消
             // 失败走 Fail；正常读完与提前 break（枚举器 DisposeAsync）按已交付行数走 Complete。
@@ -588,7 +589,7 @@ public sealed partial class DataSession<TProvider>
                     // F08（2026-12-25）：读取/物化阶段异常先做超时归一（D4/D7），OnFailed 与
                     // 调用方看到同一归一异常。
                     Exception finalFailure = CommandTimeoutNormalizer.NormalizeOnce(
-                        failure, timeoutStart, _commandTimeoutSeconds) ?? failure;
+                        failure, timeoutStart, timeoutSeconds) ?? failure;
                     completion.Fail(finalFailure, cancelled: IsCancelled(finalFailure, ct));
                     // 主异常来自正文捕获时由它继续向上传播；仅清理失败或发生归一时在此抛出。
                     bool normalized = !ReferenceEquals(finalFailure, failure);
@@ -874,10 +875,10 @@ public sealed partial class DataSession<TProvider>
     /// 做超时归一（D4 解包 / MySQL D7 越线），回填 <see cref="CommandCompletion.Fail"/>，
     /// 再以原栈抛出最终异常（避免调用方看到驱动原生异常）。</summary>
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
-    private void FailRawReadCommand(Exception exception, in CommandReader execution, CancellationToken ct)
+    private static void FailRawReadCommand(Exception exception, in CommandReader execution, CancellationToken ct)
     {
         Exception finalException = CommandTimeoutNormalizer.NormalizeOnce(
-            exception, execution.TimeoutStartTimestamp, _commandTimeoutSeconds) ?? exception;
+            exception, execution.TimeoutStartTimestamp, execution.TimeoutSeconds) ?? exception;
         execution.Completion.Fail(finalException, cancelled: IsCancelled(finalException, ct));
         RethrowPreservingStack(finalException);
     }

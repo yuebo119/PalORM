@@ -2372,30 +2372,19 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // FLT4-2（2026-11-09）：原实现只包 ValueTask 构造不 await，异步异常（如连接判死）
     // 落在返回的 ValueTask 里、根本进不了 catch——写路径的连接判死标记从未置位。
     // 改 async + await 后异步异常可被 MarkConnectionPoisoned 捕获。
-    private async ValueTask<int> ExecuteWriteRowsAsync(
+    private ValueTask<int> ExecuteWriteRowsAsync(
         DbCommand command, DbTransaction? activeTransaction, CommandKind kind, CancellationToken ct)
     {
         // A01（2026-12-04，P2-01，§7.3 裁决）：写路径成功路径不租 CTS——原实现（W3 前置判定后
         // 非直通配置仍走执行器）每写操作租一次 CTS 并包一层状态机。写命令不重试；
         // 驱动的 CommandTimeout 已提供超时保证，<paramref name="ct"/> 仍透传给驱动（取消能力保留）。
         // 代价是失去"驱动超时前由 PalORM 主动中断"，需整体截止线时用 ExecuteWithResilience。
-        // 超时归一是异常路径行为：D4 解包 + 驱动超时内层 + MySQL 耗时判定统一在 catch。
-        long startTimestamp = CommandTimeoutNormalizer.Begin(
-            CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
+        // F08（2026-12-25）：超时归一（D4 解包 / D7 耗时判定）与判死已收口在 ExecuteRowsCoreAsync
+        // 内核（按命令自身的 CommandTimeout 取窗口，builder 覆盖值同样生效）；此处不再二次包装。
         // S2b：事务句柄只用于调用方可读性（命令的 Transaction 属性由调用方设置）。
         _ = activeTransaction;
-        try
-        {
-            return await ExecuteRowsCoreAsync(
-                command, CreateCommandContext(command, kind), ct).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            MarkConnectionPoisoned(ex);
-            if (CommandTimeoutNormalizer.NormalizeOnce(ex, startTimestamp, _commandTimeoutSeconds) is { } mapped)
-                throw mapped;
-            throw;
-        }
+        return ExecuteRowsCoreAsync(
+            command, CreateCommandContext(command, kind), ct);
     }
 
     /// <summary>逐行读取叶子——同步/异步按 Provider 能力分流。</summary>
