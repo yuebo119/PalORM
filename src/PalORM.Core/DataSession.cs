@@ -1932,11 +1932,33 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 无状态、确定性的修法；代价仅是下一次直查重建一条命令。</para></summary>
     private void ReleaseReusableQuerySlot()
     {
-        if (_querySlot?.Command is not { } command) return;
-        try { command.Dispose(); } catch { /* 单槽失败不阻塞调用方 */ }
-        _querySlot.Command = null;
-        _querySlot.Connection = null;
-        _querySlot.ParameterTypes = null;
+        if (_querySlot?.Command is { } command)
+        {
+            try { command.Dispose(); } catch { /* 单槽失败不阻塞调用方 */ }
+            _querySlot.Command = null;
+            _querySlot.Connection = null;
+            _querySlot.ParameterTypes = null;
+        }
+        // P01（2026-12-25）：租户切换同样失效全部 CRUD 复用槽（槽内末位 @__tenant0 参数的
+        // 类型快照在晋升绑定时捕获，切换租户/租户类型变化后旧参数不可再用）。
+        ReleaseReusableCrudSlots();
+    }
+
+    /// <summary>P01（2026-12-25）：Dispose 并清空全部 6 个 CRUD 复用槽——由租户切换与连接
+    /// 重建共用（WithTenant → ReleaseReusableQuerySlot → 此处）。单条 Dispose 失败不阻塞其余清空。</summary>
+    private void ReleaseReusableCrudSlots()
+    {
+        var drained = new List<ReusableCrudCommand>(12);
+        _reusableInsert.Drain(drained);
+        _reusableUpdate.Drain(drained);
+        _reusableGetByKey.Drain(drained);
+        _reusableDelete.Drain(drained);
+        _reusableUpsert.Drain(drained);
+        _reusableSoftDelete.Drain(drained);
+        foreach (ReusableCrudCommand slot in drained)
+        {
+            try { slot.Command.Dispose(); } catch { /* 单条失败不阻塞其余清空 */ }
+        }
     }
 
     /// <summary>执行失败时判定是否连接判死（<see cref="IDbProvider.IsConnectionFailure"/>）。
@@ -2093,12 +2115,6 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     internal bool PreferSynchronousRowRead
         => TProvider.PreferSynchronousIo
             || (_options.UseSynchronousRowRead && TProvider.SupportsSynchronousRowRead);
-
-    /// <summary>单行读叶子（GetByKey/首行族）——按 <see cref="PreferSynchronousRowRead"/> 分流。</summary>
-    private ValueTask<bool> ReadRowAsync(DbDataReader reader, CancellationToken ct)
-        => PreferSynchronousRowRead
-            ? new ValueTask<bool>(ReadSync(reader, ct))
-            : ReadAsync(reader, ct);
 
     /// <summary>刀3（2026-10-13 二轮）：复用命令的状态守卫式重设——Transaction/CommandTimeout
     /// 同值不重设（SqliteCommand.Transaction setter 含连接归属验证，长会话循环里同值重设是
@@ -2287,7 +2303,10 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// QueryAsyncEnumerable）每次读原先为租约本身付一个堆对象（约 48B），而主连接 + 非并行读
     /// 形态下它只包一层命令引用。struct 经 await using 的<b>模式化</b> DisposeAsync 释放
     /// （不实现 IAsyncDisposable 接口——接口形态对 struct 按接口调用会装箱，模式化直调不装箱）；
-    /// MarkHealthy/MarkFailed 只在局部变量上调用（值语义，变异作用于调用方持有的实例）。</summary>
+    /// MarkHealthy/MarkFailed 只在局部变量上调用（值语义，变异作用于调用方持有的实例）。
+    /// F06（2026-12-25）：async 方法不能带 ref/out 参数（CS1988），禁止把 lease 作为形参
+    /// 传入子方法标记状态（子方法改的是栈副本，调用方仍为未健康而丢弃池连接）；需要跨方法
+    /// 标记时由持有 lease 的调用方在 await 成功后调用 <c>lease.MarkHealthy()</c>。</summary>
     private struct ReadCommandLease
     {
         private readonly DataSession<TProvider> _session;

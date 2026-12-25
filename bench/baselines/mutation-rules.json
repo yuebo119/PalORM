@@ -328,8 +328,8 @@
     {
       "id": "R-C21",
       "file": "src/PalORM.Core/DataSession.Crud.cs",
-      "original": "                    return entity;\n                }\n                return TProvider.SupportsReturningClause",
-      "mutated": "                    return new T();\n                }\n                return TProvider.SupportsReturningClause",
+      "original": "                if (plainInsert)\n                    return await ExecutePlainInsertAsync(cmd, entity, ct).ConfigureAwait(false);",
+      "mutated": "                if (plainInsert)\n                    return new T();",
       "filter": "/*/*/DialectCapabilityContractTests/Sqlite_Contract_Holds",
       "note": "显式主键插入不再返回调用方实例（返回新物化对象）",
       "expectedContracts": [

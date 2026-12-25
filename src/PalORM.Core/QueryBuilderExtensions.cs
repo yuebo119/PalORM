@@ -151,25 +151,6 @@ public static class QueryBuilderExtensions
             ? session.GetPrimaryConnectionForExecutionAsync(token)
             : ValueTask.FromResult(state.PrimaryConnection);
 
-    /// <summary>D7：单次尝试的 MySQL 命令超时判定（与 <see cref="CommandTimeoutNormalizer"/> 同口径）。
-    /// <para><b>为什么挂在每次尝试内而不是整条管线外</b>：重试后成功的操作不应因累计耗时被判超时——
-    /// 判定窗口只覆盖本尝试。窗口含连接获取，与 DataSession 三个入口（GetAsync/GetAllAsync/
-    /// ScalarAsync）的计时宽度一致。</para>
-    /// <para><b>计时起点由调用方在启动尝试之前取</b>（2026-11-01 修 D7 边界漏判）：实参从左到右
-    /// 求值，若在本方法内取，进入方法的同步段（含连接获取）会被排除在窗口外，判定宽度短于真实
-    /// 耗时，边界上漏判（实测 MySQL SELECT SLEEP(5)/1s 在 1004~1021 ms 返回）。startTimestamp
-    /// 为 0 表示未启用判定（非 MySQL 或未设超时），原样返回同一 Task：无状态机、无分配。</para></summary>
-    private static Task<TResult> WithCommandTimeoutCheck<TResult>(
-        Task<TResult> attempt, long startTimestamp, int timeoutSeconds, bool unwrapOnly = false)
-    {
-        if (startTimestamp != 0L)
-            return CommandTimeoutNormalizer.RunAsync(attempt, startTimestamp, timeoutSeconds);
-        // Q04：只做 D4 解包（startTimestamp = 0 时 NormalizeOnce 的 D7 分支恒不触发）。
-        return unwrapOnly
-            ? CommandTimeoutNormalizer.RunAsync(attempt, 0L, timeoutSeconds)
-            : attempt;
-    }
-
     /// <summary>S4：ToList 单次尝试内核——复用命令、物化、缓存写入、连接归还。
     /// <para>S01：内核与策略类型分离（S3398 豁免）——内核保留在类上便于与迁移前实现逐行对照，
     /// 策略 struct 只做 static abstract 分派薄壳。</para></summary>
@@ -543,15 +524,8 @@ public static class QueryBuilderExtensions
             => ExecuteWithResilienceAsync(
                 s.Resilience,
                 static (inner, token) =>
-                {
-                    long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(inner.State.Dialect, inner.State.CommandTimeoutSeconds));
-                    return WithCommandTimeoutCheck(
-                        ExecuteForEachCoreAsync(inner.State, inner.Action, inner.CallbackFailure, token),
-                        startTimestamp, inner.State.CommandTimeoutSeconds,
-                        CommandTimeoutNormalizer.RequiresReadUnwrapCheck(
-                            inner.State.Dialect, inner.State.CommandTimeoutSeconds));
-                },
+                    // F08（2026-12-25）：超时归一由执行内核在单次尝试边界承担（原 WithCommandTimeoutCheck 删除）。
+                    ExecuteForEachCoreAsync(inner.State, inner.Action, inner.CallbackFailure, token),
                 s,
                 s.State.BoundTransaction,
                 ct);
@@ -630,15 +604,8 @@ public static class QueryBuilderExtensions
             => ExecuteWithResilienceAsync(
                 s.Resilience,
                 static (inner, token) =>
-                {
-                    long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(inner.Dialect, inner.CommandTimeoutSeconds));
-                    return WithCommandTimeoutCheck(
-                        ExecuteListCoreAsync(inner, token),
-                        startTimestamp, inner.CommandTimeoutSeconds,
-                        CommandTimeoutNormalizer.RequiresReadUnwrapCheck(
-                            inner.Dialect, inner.CommandTimeoutSeconds));
-                },
+                    // F08（2026-12-25）：超时归一由执行内核在单次尝试边界承担。
+                    ExecuteListCoreAsync(inner, token),
                 s.State,
                 s.State.BoundTransaction,
                 ct);
@@ -829,15 +796,8 @@ public static class QueryBuilderExtensions
             => ExecuteWithResilienceAsync(
                 s.Resilience,
                 static (inner, token) =>
-                {
-                    long startTimestamp = CommandTimeoutNormalizer.Begin(
-                        CommandTimeoutNormalizer.RequiresElapsedCheck(inner.State.Dialect, inner.State.CommandTimeoutSeconds));
-                    return WithCommandTimeoutCheck(
-                        ExecuteRowsCoreAsync(inner.State, inner.MaxRows, token),
-                        startTimestamp, inner.State.CommandTimeoutSeconds,
-                        CommandTimeoutNormalizer.RequiresReadUnwrapCheck(
-                            inner.State.Dialect, inner.State.CommandTimeoutSeconds));
-                },
+                    // F08（2026-12-25）：超时归一由执行内核在单次尝试边界承担。
+                    ExecuteRowsCoreAsync(inner.State, inner.MaxRows, token),
                 s,
                 s.State.BoundTransaction,
                 ct);
@@ -1277,15 +1237,10 @@ public static class QueryBuilderExtensions
                 paged.AddOrderBy(pageOrderByColumn, order.Descending);
                 if (pageTieColumn is not null)
                     paged.AddOrderBy(pageTieColumn, order.Descending);
-                int pageTimeoutSeconds = DbOptions.ToCommandTimeoutSeconds(paged._commandTimeout);
-                long pageStartTimestamp = CommandTimeoutNormalizer.Begin(
-                    CommandTimeoutNormalizer.RequiresElapsedCheck(paged._dialect, pageTimeoutSeconds));
-                (rows, total) = await WithCommandTimeoutCheck(
-                    ExecuteBatchedPageCoreAsync(
+                // F08（2026-12-25）：超时归一由批读内核承担（原 WithCommandTimeoutCheck 删除）。
+                (rows, total) = await ExecuteBatchedPageCoreAsync(
                         paged, pageSize, countSql, countParameters,
-                        paged.BuildSql(), paged.GetQueryParameters(), transaction, ct),
-                    pageStartTimestamp, pageTimeoutSeconds,
-                    CommandTimeoutNormalizer.RequiresReadUnwrapCheck(paged._dialect, pageTimeoutSeconds))
+                        paged.BuildSql(), paged.GetQueryParameters(), transaction, ct)
                     .ConfigureAwait(false);
             }
             else
@@ -1434,35 +1389,22 @@ public static class QueryBuilderExtensions
         IReadOnlyList<DbParameter> pageParameters = paged.GetQueryParameters();
 
         ResilienceExecutor resilience = paged.GetResilience();
-        int pagedTimeoutSeconds = DbOptions.ToCommandTimeoutSeconds(paged._commandTimeout);
-        long pagedStartTimestamp = CommandTimeoutNormalizer.Begin(
-            CommandTimeoutNormalizer.RequiresElapsedCheck(paged._dialect, pagedTimeoutSeconds));
         if (resilience.IsPassThrough)
-            return await WithCommandTimeoutCheck(
-                ExecuteBatchedPageCoreAsync<T>(
+            return await ExecuteBatchedPageCoreAsync<T>(
                     paged, pageSize, countSql, countParameters, pageSql, pageParameters,
-                    transaction: null, ct),
-                pagedStartTimestamp, pagedTimeoutSeconds,
-                CommandTimeoutNormalizer.RequiresReadUnwrapCheck(paged._dialect, pagedTimeoutSeconds))
+                    transaction: null, ct)
                 .ConfigureAwait(false);
         // F3（2026-10-13 全量重读微项包）：R4-λ 清扫的漏网点——原形态捕获 6 个局部变量的闭包
         // 在非直通（默认）配置下每分页查询分配一个 display class。static lambda 按调用点缓存，
         // 值元组状态按值传递，语义逐位一致。
+        // F08（2026-12-25）：超时归一由批读内核承担（原 WithCommandTimeoutCheck 删除）。
         return await resilience.ExecuteAsync(
             static (state, token) =>
-            {
-                long startTimestamp = CommandTimeoutNormalizer.Begin(
-                    CommandTimeoutNormalizer.RequiresElapsedCheck(state.Dialect, state.TimeoutSeconds));
-                return WithCommandTimeoutCheck(
-                    ExecuteBatchedPageCoreAsync<T>(
-                        state.Paged, state.PageSize, state.CountSql, state.CountParameters,
-                        state.PageSql, state.PageParameters, transaction: null, token),
-                    startTimestamp, state.TimeoutSeconds,
-                    CommandTimeoutNormalizer.RequiresReadUnwrapCheck(state.Dialect, state.TimeoutSeconds));
-            },
+                ExecuteBatchedPageCoreAsync<T>(
+                    state.Paged, state.PageSize, state.CountSql, state.CountParameters,
+                    state.PageSql, state.PageParameters, transaction: null, token),
             (Paged: paged, PageSize: pageSize, CountSql: countSql, CountParameters: countParameters,
-             PageSql: pageSql, PageParameters: pageParameters,
-             Dialect: paged._dialect, TimeoutSeconds: DbOptions.ToCommandTimeoutSeconds(paged._commandTimeout)),
+             PageSql: pageSql, PageParameters: pageParameters),
             ct).ConfigureAwait(false);
     }
 
@@ -1793,8 +1735,6 @@ public static class QueryBuilderExtensions
     public static async ValueTask<long> CountAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default)
         where T : class, new()
     {
-        builder.ThrowIfUninitialized();
-        builder.ThrowIfUninitialized();
         builder.ThrowIfUninitialized();
         // Count 走 BuildCountSql（ToPage 的通用内核支持 GroupBy），但聚合终结符与 session
         // Count 语义对齐——分组/排序等子句在此显式拒绝。

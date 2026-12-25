@@ -2007,7 +2007,7 @@ public struct QueryBuilder<T> where T : class, new()
         bool tenant = (features & EntityFeatures.TenantAware) != 0 && _sessionTenantId is not null;
         ThrowIfRightJoinWithDefaultFilters(joinType, softDelete, tenant);
         if (!softDelete && !tenant) return onSql;
-        return AppendJoinedFilterConditions(onSql, joinTable, softDelete, tenant);
+        return AppendJoinedFilterConditions<TJoin>(onSql, joinTable, softDelete, tenant);
     }
 
     /// <summary>J02：RIGHT JOIN 守卫——保留侧是被连接表，ON 无法过滤保留行。任一侧存在
@@ -2025,16 +2025,19 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>J02：把被连接实体的软删/租户条件追加到 ON 表达式（列名限定到 JOIN 表）。
     /// 用户 ON 片段尾部若有行注释，条件前必须换行——否则条件被注释吞掉（同
-    /// <see cref="CloseParenthesisSuffix"/> 判据）。</summary>
-    private string AppendJoinedFilterConditions(string onSql, string joinTable, bool softDelete, bool tenant)
+    /// <see cref="CloseParenthesisSuffix"/> 判据）。
+    /// F10（2026-12-25）：列名取 <typeparamref name="TJoin"/> 自身映射（原用主表 T 的
+    /// SoftDeleteColumnOrDefault/TenantColumnOrDefault，被连接表列名大小写/写法不同时错指主表列）。</summary>
+    private string AppendJoinedFilterConditions<TJoin>(string onSql, string joinTable, bool softDelete, bool tenant)
+        where TJoin : class
     {
         string quotedTable = _quoteIdentifier(joinTable);
         string? condition = null;
         if (softDelete)
-            condition = quotedTable + "." + _quoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T))) + " IS NULL";
+            condition = quotedTable + "." + _quoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(TJoin))) + " IS NULL";
         if (tenant)
         {
-            string tenantCondition = quotedTable + "." + _quoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)))
+            string tenantCondition = quotedTable + "." + _quoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(TJoin)))
                 + " = " + QueryBuilderShared.TenantFilterParameterName;
             condition = condition is null ? tenantCondition : condition + " AND " + tenantCondition;
             _joinTenantFilter = true;
@@ -2689,6 +2692,7 @@ public struct QueryBuilder<T> where T : class, new()
         => $"{_quoteIdentifier(_cteName ?? _tableName)}.{_quoteIdentifier(MemberResolver.GetColumnName<T>(propertyName))}";
 
     private static string GetColumnName<TEntity, TKey>(Expression<Func<TEntity, TKey>> member)
+        where TEntity : class
         => MemberResolver.GetColumnName(member);
 }
 

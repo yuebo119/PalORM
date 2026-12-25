@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using PalORM.Core.Tests.TestSupport.FaultInjection;
 
 namespace PalORM.Core.Tests;
@@ -49,5 +50,54 @@ internal sealed class PoolPrepareFailureCoverageTests
         long value = await second.ScalarAsync<long>($"SELECT 7");
         await second.DisposeAsync();
         await Assert.That(value).IsEqualTo(7L);
+    }
+
+    /// <summary>F10（2026-12-25）：准备失败后的清理失败（TearDownFromPoolAsync 抛）必须经
+    /// LogCleanupFailed 记录——原 RentAfterPrepareFailureAsync 的 catch 静默吞掉，与
+    /// FinishRentedPrepareAsync 的 C12 裁决不对称。</summary>
+    [Test]
+    public async Task Rent_PrepareFailure_CleanupFailure_LogsWarning()
+    {
+        RebuildTestProvider.Reset();
+        var loggerFactory = new PoolCapturingLoggerFactory();
+        DbOptions options = Options() with { LoggerFactory = loggerFactory };
+        await using var pool = DataSessionPool<RebuildTestProvider>.Create(options, maxIdleSize: 4);
+
+        DataSession<RebuildTestProvider> first = await pool.RentAsync();
+        await first.DisposeAsync();
+        RebuildTestProvider.FailInitialize(syncOrdinal: RebuildTestProvider._initializeCalls + 1);
+        RebuildTestProvider.FailCleanup(new InvalidOperationException("pool cleanup boom (test)"));
+
+        DataSession<RebuildTestProvider> second = await pool.RentAsync();
+        RebuildTestProvider.FailCleanup(null);
+
+        long value = await second.ScalarAsync<long>($"SELECT 42");
+        await second.DisposeAsync();
+        await Assert.That(value).IsEqualTo(42L);
+        await Assert.That(loggerFactory.Messages.Any(
+            static message => message.Contains("DataSessionPool cleanup failed", StringComparison.Ordinal))).IsTrue()
+            .Because("F10：池清理失败不得静默（LogCleanupFailed 记录 Warning）");
+    }
+
+    private sealed class PoolCapturingLoggerFactory : ILoggerFactory
+    {
+        public List<string> Messages { get; } = [];
+
+        public void AddProvider(ILoggerProvider provider) { }
+
+        public ILogger CreateLogger(string categoryName) => new PoolCapturingLogger(Messages);
+
+        public void Dispose() { }
+    }
+
+    private sealed class PoolCapturingLogger(List<string> messages) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => messages.Add(formatter(state, exception));
     }
 }

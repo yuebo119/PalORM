@@ -323,6 +323,40 @@ public sealed class PostgreSqlIntegrationTests
         await Assert.That(ex!.Message).Contains("requires an active transaction");
     }
 
+    /// <summary>F02（2026-12-25）：编译查询缓存的泛型参数复用——首次传非 null 建出
+    /// NpgsqlParameter&lt;string&gt; 后，第二次传 null 必须正常落 SQL NULL（修复前写
+    /// DBNull.Value 抛 InvalidCastException），第三次再传非 null 仍命中。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task PG_Compile_NullableParam_NonNullThenNullThenNonNull_RoundTripsCorrectly()
+    {
+        await using var db = await DataSession<PostgreSqlProvider>.CreateAsync(Opts);
+        try
+        {
+            await db.MigrateAsync();
+            await db.ExecuteAsync($"DELETE FROM pg_compiled_nullable_probe");
+            await db.InsertAsync(new PgCompiledNullableProbe { Note = "seed" });
+
+            using var plan = db.Compile<PgCompiledNullableProbe>(
+                "SELECT * FROM pg_compiled_nullable_probe WHERE note = @p0", "@p0");
+
+            List<PgCompiledNullableProbe> first = await plan.ExecuteAsync<string?>("seed");
+            await Assert.That(first.Count).IsEqualTo(1);
+            await Assert.That(first[0].Note).IsEqualTo("seed");
+
+            List<PgCompiledNullableProbe> none = await plan.ExecuteAsync<string?>(null);
+            await Assert.That(none.Count).IsEqualTo(0);
+
+            List<PgCompiledNullableProbe> again = await plan.ExecuteAsync<string?>("seed");
+            await Assert.That(again.Count).IsEqualTo(1);
+            await Assert.That(again[0].Note).IsEqualTo("seed");
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS pg_compiled_nullable_probe");
+        }
+    }
+
 }
 
 [Table("pg_bulkmerge_int")]
@@ -344,4 +378,11 @@ internal sealed partial class BulkMergeDescPosRow
 {
     [Key] [Column("id")] public long Id { get; set; }
     [Column("name")] public string Name { get; set; } = "";
+}
+
+[Table("pg_compiled_nullable_probe")]
+internal sealed partial class PgCompiledNullableProbe
+{
+    [Key] [Column("id")] public long Id { get; set; }
+    [Column("note")] public string? Note { get; set; }
 }

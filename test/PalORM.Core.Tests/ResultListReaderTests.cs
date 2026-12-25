@@ -67,6 +67,19 @@ public sealed class ResultListReaderTests
             .WithMessage("row 150", StringComparison.Ordinal);
     }
 
+    /// <summary>P05（2026-12-25）：异步溢出循环入口必须显式检查取消——读取器忽略 ct 时
+    /// （真实驱动取消可能被吞）也要在溢出循环前抛出 OperationCanceledException。</summary>
+    [Test]
+    public async Task ResultListReader_AsyncOverflow_ThrowsOnCancelledToken()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await using var reader = new InfiniteRowReader();
+
+        await Assert.That(async () => await ResultListReader.ReadAllAsync(reader, Map, 16, cts.Token))
+            .Throws<OperationCanceledException>();
+    }
+
     private static async Task<SqliteConnection> OpenAsync()
     {
         var conn = new SqliteConnection("Data Source=:memory:");
@@ -85,4 +98,47 @@ public sealed class ResultListReaderTests
         cmd.Parameters.Add(n);
         return await cmd.ExecuteReaderAsync();
     }
+}
+
+/// <summary>P05 测试用读取器：忽略 CancellationToken 恒返回有行，用于验证溢出循环入口的显式取消检查。</summary>
+internal sealed class InfiniteRowReader : DbDataReader
+{
+    private long _value;
+
+    public override int FieldCount => 1;
+    public override bool HasRows => true;
+    public override bool IsClosed => false;
+    public override int RecordsAffected => 0;
+    public override int Depth => 0;
+    public override object this[int ordinal] => _value;
+    public override object this[string name] => _value;
+
+    public override bool Read() => true;
+    public override Task<bool> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+    public override bool NextResult() => false;
+    public override Task<bool> NextResultAsync(CancellationToken cancellationToken) => Task.FromResult(false);
+    public override bool GetBoolean(int ordinal) => throw new NotSupportedException();
+    public override byte GetByte(int ordinal) => throw new NotSupportedException();
+    public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length)
+        => throw new NotSupportedException();
+    public override char GetChar(int ordinal) => throw new NotSupportedException();
+    public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length)
+        => throw new NotSupportedException();
+    public override string GetDataTypeName(int ordinal) => "INTEGER";
+    public override DateTime GetDateTime(int ordinal) => throw new NotSupportedException();
+    public override decimal GetDecimal(int ordinal) => throw new NotSupportedException();
+    public override double GetDouble(int ordinal) => throw new NotSupportedException();
+    public override System.Collections.IEnumerator GetEnumerator() => throw new NotSupportedException();
+    public override Type GetFieldType(int ordinal) => typeof(long);
+    public override float GetFloat(int ordinal) => throw new NotSupportedException();
+    public override Guid GetGuid(int ordinal) => throw new NotSupportedException();
+    public override short GetInt16(int ordinal) => throw new NotSupportedException();
+    public override int GetInt32(int ordinal) => checked((int)_value);
+    public override long GetInt64(int ordinal) => ++_value;
+    public override string GetName(int ordinal) => "i";
+    public override int GetOrdinal(string name) => 0;
+    public override string GetString(int ordinal) => _value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    public override object GetValue(int ordinal) => ++_value;
+    public override int GetValues(object[] values) => 0;
+    public override bool IsDBNull(int ordinal) => false;
 }

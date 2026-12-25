@@ -88,6 +88,27 @@ internal sealed class KeyPreventIdReuseTests
         await Assert.That(diagnostics.Any(static d => d.Id == "PALORM055")).IsFalse();
     }
 
+    [Test]
+    public async Task KeyPreventIdReuseWithoutAutoIncrement_NonIntegerKey_ReportsPALORM055()
+    {
+        // F03（2026-12-25）：非 int/long 主键本身不是自增候选键，PreventIdReuse 静默无效。
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key(PreventIdReuse = true)] public System.Guid Id { get; set; }
+                [Column("name")] public string Name { get; set; } = "";
+            }
+            """;
+
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzerDiagnosticsTests.AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Any(static d => d.Id == "PALORM055")).IsTrue();
+        await Assert.That(diagnostics.Single(static d => d.Id == "PALORM055").Severity)
+            .IsEqualTo(DiagnosticSeverity.Error);
+    }
+
     /// <summary>取该实体生成的 Migration 源（单实体源只有一个 Migration 文件，含三方言 DDL）。</summary>
     private static string MigrationSourceFor(string source)
     {

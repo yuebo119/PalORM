@@ -171,10 +171,74 @@ internal sealed class ParallelReadLeaseTests
         // 作用域退出后的门禁回退由 OutsideScope_ReadOnlyLeaseFallsBackToExclusiveSemantics 确定性覆盖
         // （此处不做重叠断言：SQLite 本地查询太快，无法稳定制造在飞操作）。
     }
+    [Test]
+    public async Task GetByKeyManyAsync_InParallelReads_ReturnsConnectionToPoolForReuse()
+    {
+        // F06（2026-12-25）：ReadCommandLease 按值传入子方法时子方法内 MarkHealthy 只作用于栈副本，
+        // 调用方 lease 保持 _healthy=false → 归还时把健康连接丢弃。修复后每次调用都把连接还池并复用。
+        await using DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
+            new DbOptions { ConnectionString = $"Data Source=par_many_{Guid.NewGuid():N};Mode=Memory;Cache=Shared" });
+        await session.ExecuteAsync(
+            $"CREATE TABLE parallel_many_rows (Id INTEGER PRIMARY KEY, v TEXT NOT NULL)");
+        await session.ExecuteAsync(
+            $"INSERT INTO parallel_many_rows (Id, v) VALUES (1, 'a'), (2, 'b')");
+
+        await using (session.ForParallelReads())
+        {
+            List<ParallelManyRow> first = await session.GetByKeyManyAsync<ParallelManyRow>(
+                new object[] { 1L, 2L });
+            int idleAfterFirst = IdleParallelReadCount(session);
+
+            List<ParallelManyRow> second = await session.GetByKeyManyAsync<ParallelManyRow>(
+                new object[] { 1L, 2L });
+            int idleAfterSecond = IdleParallelReadCount(session);
+            int registered = ParallelReadConnectionCount(session);
+
+            await Assert.That(first.Count).IsEqualTo(2);
+            await Assert.That(second.Count).IsEqualTo(2);
+            await Assert.That(idleAfterFirst).IsEqualTo(1)
+                .Because("F06：多键读成功后的连接必须归还并行读池，而非因 lease 副本未标健康被丢弃");
+            await Assert.That(idleAfterSecond).IsEqualTo(1)
+                .Because("F06：第二次多键读复用同一条池连接，池内空闲数保持 1");
+            await Assert.That(registered).IsEqualTo(1)
+                .Because("F06：两次多键读不得各自新建物理连接并销毁（池登记总数恒为 1）");
+        }
+    }
+
+    /// <summary>并行读池内空闲连接数（internal 字段；读取只作断言，不改状态）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S3011",
+        Justification = "只读反射读取并行读池计数做断言，不修改会话状态。")]
+    private static int IdleParallelReadCount(DataSession<SqliteProvider> session)
+    {
+        object? stack = typeof(DataSession<SqliteProvider>)
+            .GetField("_idleParallelReadConnections",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(session);
+        return stack is System.Collections.ICollection collection ? collection.Count : 0;
+    }
+
+    /// <summary>并行读池登记连接总数（internal 字段；只读断言）。</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S3011",
+        Justification = "只读反射读取并行读池登记做断言，不修改会话状态。")]
+    private static int ParallelReadConnectionCount(DataSession<SqliteProvider> session)
+    {
+        object? connections = typeof(DataSession<SqliteProvider>)
+            .GetField("_parallelReadConnections",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(session);
+        return connections is System.Collections.ICollection collection ? collection.Count : 0;
+    }
 }
 
 [Table("parallel_rows")]
 internal sealed partial class ParallelRow
+{
+    [Key] public long Id { get; set; }
+    [Column("v")] public string V { get; set; } = "";
+}
+
+[Table("parallel_many_rows")]
+internal sealed partial class ParallelManyRow
 {
     [Key] public long Id { get; set; }
     [Column("v")] public string V { get; set; } = "";

@@ -1,3 +1,5 @@
+using PalORM.Sqlite;
+
 namespace PalORM.Core.Tests;
 
 public sealed class DbOptionsTests
@@ -258,16 +260,16 @@ public sealed class DbOptionsTests
         await Assert.That(text).Contains("ReadConnectionString = null");
     }
 
-    // F2b（2026-11-06）：_validated 短路 + 显式 copy ctor 的双面契约。
-    // ① 先验证一个合法实例（置位），with 改出非法值后仍须抛——若 copy ctor 被删/漏写，
-    //    with 会复制 _validated=true 而短路跳过校验，ITM-517 守护静默失效（本用例红）。
-    // ② with 新实例必须保留全部 init 属性——显式 copy ctor 漏复制任一属性都会静默丢值，
-    //    这里逐属性锁定（新增 init 属性时须同步 copy ctor 与本用例）。
+    // F01（2026-12-25）：with 表达式复制全部 init 属性，且 Validate 为无状态纯函数。
+    // ① 先验证一个合法实例，with 改出非法值后仍须抛（不依赖任何「已校验」缓存）。
+    // ② with 新实例必须保留全部 init 属性——迁移锁两属性（EnableMigrationLock/MigrationLockTimeout）
+    //    显式赋与默认相反的非默认值，锁定 with 不再丢它们。
     [Test]
     public async Task ValidatedOptions_WithExpression_ResetsFlag_AndPreservesAllProperties()
     {
         var interceptors = Array.Empty<IQueryInterceptor>();
         Func<int, TimeSpan> backoff = static _ => TimeSpan.Zero;
+        var tuning = new ConnectionStringTuning { MaxPoolSize = 9 };
 
         var validated = new DbOptions
         {
@@ -289,24 +291,30 @@ public sealed class DbOptionsTests
             EnableCommandTracing = true,
             EnableCommandMetrics = true,
             ValidateQueryColumnOrder = false,
+            MapQueryColumnsByName = true,
             ValidateMigrationDrift = false,
+            EnableMigrationLock = false,
+            MigrationLockTimeout = TimeSpan.FromSeconds(7),
             IgnoreSoftDeleteOnUpdate = true,
             UseSynchronousRowRead = true,
             PrepareCacheSize = 66,
             PrepareThreshold = 7,
+            ConnectionStringTuning = tuning,
             SessionSetupSql = "SET x=1",
             ReadSessionSetupSql = "SET y=2",
             LoggerFactory = null
         };
-        validated.Validate(); // F2b：置位，后续 with 的新实例必须重新校验
+        validated.Validate(); // 校验一次：此前存在「已校验」缓存，此处先过校验再 with 才暴露漏复制
 
-        // ① 非法配置仍抛（copy ctor 把标志归零的证据）
+        // ① 非法配置仍抛（纯函数校验始终生效，与调用历史无关）
         await Assert.That(() => (validated with { MinPoolSize = -1 }).Validate())
             .Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => (validated with { CommandTimeout = TimeSpan.FromSeconds(-1) }).Validate())
             .Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => (validated with { MaxRetries = 11 }).Validate())
+            .Throws<ArgumentOutOfRangeException>();
 
-        // ② with 改一个属性，其余属性逐位保留（防 copy ctor 漏复制）
+        // ② with 改一个属性，其余属性逐位保留
         var copy = validated with { MaxRetries = 8 };
         await Assert.That(copy.ConnectionString).IsEqualTo("dsn-primary");
         await Assert.That(copy.ReadConnectionString).IsEqualTo("dsn-replica");
@@ -326,17 +334,61 @@ public sealed class DbOptionsTests
         await Assert.That(copy.EnableCommandTracing).IsTrue();
         await Assert.That(copy.EnableCommandMetrics).IsTrue();
         await Assert.That(copy.ValidateQueryColumnOrder).IsFalse();
+        await Assert.That(copy.MapQueryColumnsByName).IsTrue();
         await Assert.That(copy.ValidateMigrationDrift).IsFalse();
+        await Assert.That(copy.EnableMigrationLock).IsFalse();
+        await Assert.That(copy.MigrationLockTimeout).IsEqualTo(TimeSpan.FromSeconds(7));
         await Assert.That(copy.IgnoreSoftDeleteOnUpdate).IsTrue();
         await Assert.That(copy.UseSynchronousRowRead).IsTrue();
         await Assert.That(copy.PrepareCacheSize).IsEqualTo(66);
         await Assert.That(copy.PrepareThreshold).IsEqualTo(7);
+        await Assert.That(ReferenceEquals(copy.ConnectionStringTuning, tuning)).IsTrue();
         await Assert.That(copy.SessionSetupSql).IsEqualTo("SET x=1");
         await Assert.That(copy.ReadSessionSetupSql).IsEqualTo("SET y=2");
         await Assert.That(copy.LoggerFactory).IsNull();
 
-        // ③ 同一实例重复 Validate 不再抛（短路生效）；新实例仍可正常通过
+        // ③ 同一实例重复 Validate 与新实例校验均通过（纯函数）
         validated.Validate();
         copy.Validate();
+    }
+
+    [Test]
+    public async Task WithExpression_OnlyChangesSpecifiedProperty_PreservesMigrationLockDefaults()
+    {
+        // 生产触发面：DataSessionPool.Create 的 `options with { }`、WithTimeout/WithRetry、
+        // FromEnvironment 都走 with——迁移锁两默认值不得丢失。
+        var defaults = new DbOptions { ConnectionString = "dsn" };
+        var copy = defaults with { CommandTimeout = TimeSpan.FromSeconds(10) };
+
+        await Assert.That(copy.EnableMigrationLock).IsTrue();
+        await Assert.That(copy.MigrationLockTimeout).IsEqualTo(TimeSpan.FromSeconds(30));
+    }
+
+    [Test]
+    public async Task DbOptions_ValidateBeforeVsAfterHash_EqualHashAndEquals()
+    {
+        // F01：record 相等性只覆盖配置属性；Validate 前后（旧实现带 _validated 字段）哈希与相等不变。
+        var unvalidated = new DbOptions { ConnectionString = "dsn-eq" };
+        var validated = new DbOptions { ConnectionString = "dsn-eq" };
+        validated.Validate();
+
+        await Assert.That(unvalidated.GetHashCode()).IsEqualTo(validated.GetHashCode());
+        await Assert.That(unvalidated.Equals(validated)).IsTrue();
+
+        var set = new HashSet<DbOptions> { unvalidated };
+        validated.Validate();
+        await Assert.That(set.Contains(validated)).IsTrue();
+    }
+
+    [Test]
+    public async Task DataSessionPool_Create_FromOptions_PreservesMigrationLockEnabled()
+    {
+        // DataSessionPool.Create 以 `options with { }` 存池档案——修复前该副本的
+        // EnableMigrationLock 静默变 false、MigrationLockTimeout 归零。
+        await using var pool = DataSessionPool<SqliteProvider>.Create(
+            new DbOptions { ConnectionString = "Data Source=:memory:" });
+
+        await Assert.That(pool.PoolOptionsForTests.EnableMigrationLock).IsTrue();
+        await Assert.That(pool.PoolOptionsForTests.MigrationLockTimeout).IsEqualTo(TimeSpan.FromSeconds(30));
     }
 }

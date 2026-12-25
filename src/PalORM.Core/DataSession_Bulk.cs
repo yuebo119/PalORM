@@ -1966,13 +1966,23 @@ public sealed partial class DataSession<TProvider>
             quotedSoftDeleteColumn: ctx.QuotedSoftDeleteColumn,
                     quotedTenantColumn: ctx.QuotedTenantColumn);
 
-        // 参数对象建一次（每列一个），批间只换 Value
+        // P04（2026-12-25）：参数对象建一次（每列一个），直接用 CreateTypedArrayParameter 建
+        // 持久参数——NpgsqlDbType = Array | element 一次设好并始终保留在命令的参数集合上；
+        // 不再每批每列构造临时参数再只拷 .Value（原实现丢类型提示且白分配）。
+        // 版本令牌列占最后一槽（fullVersionArray 已建）。
         var parameters = new DbParameter[parameterCount];
-        for (int c = 0; c < parameterCount; c++)
+        for (int c = 0; c < columnCount; c++)
         {
-            parameters[c] = TProvider.CreateParameter(
-                BatchUpdateSqlBuilder.UnnestColumnParameterName(c), DBNull.Value);
+            parameters[c] = RequireTypedArrayParameter(
+                c, fullArrays[c], arrayElementTypes[c], fullBatchLen);
             cmd.Parameters.Add(parameters[c]);
+        }
+        if (version is { } versionSlotForCreate)
+        {
+            parameters[columnCount] = RequireTypedArrayParameter(
+                columnCount, fullVersionArray!, versionSlotForCreate.ElementType,
+                fullBatchLen, "concurrency token");
+            cmd.Parameters.Add(parameters[columnCount]);
         }
         BindDefaultFilterParameters<T>(cmd);
 
@@ -1983,19 +1993,12 @@ public sealed partial class DataSession<TProvider>
             int batchLen = Math.Min(batchSize, entities.Count - start);
             Array[] columns = batchLen == fullBatchLen ? fullArrays : shortArrays;
             fillArrays(entities, start, batchLen, columns, 0);
-            for (int c = 0; c < columnCount; c++)
-            {
-                // ITM-894：能力检测与执行不一致（探测非 null 而满批 null）时给显式诊断，
-                // 对齐 BulkDelete BuildArrayParameter 的消息形态（原 null 断言直接 NRE 无信息）
-                parameters[c].Value = RequireTypedArrayParameter(
-                    c, columns[c], arrayElementTypes[c], batchLen).Value;
-            }
+            AssignBatchArrayParameters(parameters, columns, arrayElementTypes, batchLen);
             if (version is { } slotForBatch)
             {
                 Array versionArray = batchLen == fullBatchLen ? fullVersionArray! : shortVersionArray!;
                 slotForBatch.FillArray(entities, start, batchLen, versionArray);
-                parameters[columnCount].Value = RequireTypedArrayParameter(
-                    columnCount, versionArray, slotForBatch.ElementType, batchLen, "concurrency token").Value;
+                parameters[columnCount].Value = versionArray;
             }
 
             int affectedRows = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkUpdate, ct).ConfigureAwait(false);
@@ -2303,6 +2306,31 @@ public sealed partial class DataSession<TProvider>
         throw new InvalidOperationException(
             $"Provider '{TProvider.Name}' returned a null typed array parameter for {subject}; "
             + "the capability probe and the execution path disagree.");
+    }
+
+    /// <summary>P04（2026-12-25）：数组元素是否为 byte/byte?——PG 线类型 SMALLINT 要求每批
+    /// 拓宽为 short[]（<c>WidenByteElements</c>），其余类型批量直接引用赋值。</summary>
+    private static bool IsByteArrayElement(Type elementType)
+        => (Nullable.GetUnderlyingType(elementType) ?? elementType) == typeof(byte);
+
+    /// <summary>P04（2026-12-25）：把本批已填充的数组列写入持久参数——非 byte 列直接引用
+    /// 赋值（零值拷贝、零临时参数）；byte/byte? 列因 PG SMALLINT 线类型要求每批把值拓宽为
+    /// short[]（WidenByteElements），保留每批拓宽临时参数（仅该列），持久参数对象与类型提示不变。</summary>
+    private static void AssignBatchArrayParameters(
+        DbParameter[] parameters, Array[] columns, IReadOnlyList<Type> arrayElementTypes, int batchLen)
+    {
+        for (int c = 0; c < columns.Length; c++)
+        {
+            if (IsByteArrayElement(arrayElementTypes[c]))
+            {
+                parameters[c].Value = RequireTypedArrayParameter(
+                    c, columns[c], arrayElementTypes[c], batchLen).Value;
+            }
+            else
+            {
+                parameters[c].Value = columns[c];
+            }
+        }
     }
 
     /// <summary>批量 UPDATE 上下文（避免方法参数过多 S107）。
@@ -3299,11 +3327,13 @@ public sealed partial class DataSession<TProvider>
         sql.Append(')').Append(shape.ConflictClause);
         cmd.CommandText = sql.ToString();
 
+        // P04（2026-12-25）：同 UPDATE 侧——循环外直接用 CreateTypedArrayParameter 建持久
+        // 参数（Array | element 类型提示一次设好），循环内非 byte 列引用赋值、byte 列每批拓宽。
         var parameters = new DbParameter[columnCount];
         for (int c = 0; c < columnCount; c++)
         {
-            parameters[c] = TProvider.CreateParameter(
-                BatchUpdateSqlBuilder.UnnestColumnParameterName(c), DBNull.Value);
+            parameters[c] = RequireTypedArrayParameter(
+                c, fullArrays[c], arrayElementTypes[c], fullBatchLen);
             cmd.Parameters.Add(parameters[c]);
         }
         // 租户护栏：守卫 SQL 已在 shape 层施加，此处只补 @__tenant0 绑定
@@ -3316,12 +3346,7 @@ public sealed partial class DataSession<TProvider>
             int batchLen = Math.Min(batchSize, entities.Count - start);
             Array[] columns = batchLen == fullBatchLen ? fullArrays : shortArrays;
             fillArrays(entities, start, batchLen, columns, 0);
-            for (int c = 0; c < columnCount; c++)
-            {
-                // ITM-894：同 Update 执行体——null 时显式诊断（对齐 BuildArrayParameter）
-                parameters[c].Value = RequireTypedArrayParameter(
-                    c, columns[c], arrayElementTypes[c], batchLen).Value;
-            }
+            AssignBatchArrayParameters(parameters, columns, arrayElementTypes, batchLen);
             // S-04（2026-12-04）：累加驱动受影响行数，租户守卫跳到冲突更新的行不计成功。
             processed += await ExecuteRowsWithPoisonAsync(cmd, CommandKind.BulkMerge, ct).ConfigureAwait(false);
         }

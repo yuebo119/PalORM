@@ -4,6 +4,102 @@ using System.Globalization;
 
 namespace PalORM;
 
+/// <summary>F09（2026-12-25）：迁移版本字符串的自然序比较器——ASCII 数字段按数值比较
+/// （<c>1_init</c> &lt; <c>2_add</c> &lt; <c>10_idx</c>），非数字段按 Ordinal；数字段数值相等时
+/// 按原长度稳定排序（<c>1</c> 先于 <c>01</c>）。仅用于版本排序与 target 过滤；版本表已应用
+/// 记录仍按版本名 Ordinal 精确匹配，未补零历史库的已应用行不受影响。</summary>
+internal sealed class MigrationVersionComparer : IComparer<string>
+{
+    internal static readonly MigrationVersionComparer Instance = new();
+
+    private MigrationVersionComparer() { }
+
+    public int Compare(string? x, string? y)
+    {
+        if (ReferenceEquals(x, y)) return 0;
+        if (x is null) return -1;
+        if (y is null) return 1;
+        int i = 0;
+        int j = 0;
+        while (i < x.Length && j < y.Length)
+        {
+            int cmp = CompareNextSegment(x, ref i, y, ref j);
+            if (cmp != 0) return cmp;
+        }
+        return (x.Length - i).CompareTo(y.Length - j);
+    }
+
+    /// <summary>比较当前位置的下一段（数字段或非数字段）并推进索引；段相等返回 0。</summary>
+    private static int CompareNextSegment(string x, ref int i, string y, ref int j)
+    {
+        bool xDigit = IsAsciiDigit(x[i]);
+        bool yDigit = IsAsciiDigit(y[j]);
+        if (xDigit != yDigit)
+            return x[i] < y[j] ? -1 : 1;
+        return xDigit
+            ? CompareNumericSegment(x, ref i, y, ref j)
+            : CompareNonDigitSegment(x, ref i, y, ref j);
+    }
+
+    private static int CompareNumericSegment(string x, ref int i, string y, ref int j)
+    {
+        int xEnd = EndOfDigitRun(x, i);
+        int yEnd = EndOfDigitRun(y, j);
+        int cmp = CompareNumericRuns(x.AsSpan(i, xEnd - i), y.AsSpan(j, yEnd - j));
+        i = xEnd;
+        j = yEnd;
+        return cmp;
+    }
+
+    private static int CompareNonDigitSegment(string x, ref int i, string y, ref int j)
+    {
+        int xStart = i;
+        int yStart = j;
+        i = EndOfNonDigitRun(x, i);
+        j = EndOfNonDigitRun(y, j);
+        int segment = x.AsSpan(xStart, i - xStart).SequenceCompareTo(y.AsSpan(yStart, j - yStart));
+        if (segment == 0) return 0;
+        return segment > 0 ? 1 : -1;
+    }
+
+    private static int EndOfDigitRun(string s, int start)
+    {
+        int end = start;
+        while (end < s.Length && IsAsciiDigit(s[end])) end++;
+        return end;
+    }
+
+    private static int EndOfNonDigitRun(string s, int start)
+    {
+        int end = start;
+        while (end < s.Length && !IsAsciiDigit(s[end])) end++;
+        return end;
+    }
+
+    private static int CompareNumericRuns(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
+    {
+        ReadOnlySpan<char> aTrim = TrimLeadingZeros(a);
+        ReadOnlySpan<char> bTrim = TrimLeadingZeros(b);
+        if (aTrim.Length != bTrim.Length)
+            return aTrim.Length.CompareTo(bTrim.Length);
+        if (aTrim.Length > 0)
+        {
+            int cmp = aTrim.SequenceCompareTo(bTrim);
+            if (cmp != 0) return cmp > 0 ? 1 : -1;
+        }
+        return a.Length.CompareTo(b.Length);
+    }
+
+    private static ReadOnlySpan<char> TrimLeadingZeros(ReadOnlySpan<char> digits)
+    {
+        int start = 0;
+        while (start < digits.Length && digits[start] == '0') start++;
+        return digits[start..];
+    }
+
+    private static bool IsAsciiDigit(char c) => c is >= '0' and <= '9';
+}
+
 public sealed partial class DataSession<TProvider>
     where TProvider : IDbProvider
 {
@@ -138,6 +234,18 @@ public sealed partial class DataSession<TProvider>
                     + $"('{existing.Name}' vs '{script.Name}').");
             }
         }
+        // F09（2026-12-25）：仅大小写不同的版本名（如 V1_a 与 v1_a）在 MySQL 版本表（默认不区分
+        // 大小写 collation 主键）必然撞主键，且与 PG/SQLite 行为分裂——执行任何脚本前统一拒绝
+        //（不按方言分支，保证迁移脚本跨方言可移植）。
+        foreach (IGrouping<string, string> group in selected.Keys
+            .GroupBy(static version => version, StringComparer.OrdinalIgnoreCase))
+        {
+            if (group.Count() <= 1) continue;
+            throw new InvalidOperationException(
+                $"Migration versions conflict case-insensitively: {string.Join(", ", group)}. "
+                + "Version names differing only by letter case cannot coexist (the migration version table "
+                + "primary key is case-insensitive on MySQL); rename one of them.");
+        }
         return selected;
     }
 
@@ -223,8 +331,9 @@ public sealed partial class DataSession<TProvider>
         if (!string.IsNullOrEmpty(targetVersion))
         {
             string target = targetVersion;
+            // F09：target 过滤用自然序（未补零数字前缀 1 < 2 < 10，Ordinal 会把 10 错判为 <= 2）。
             up = up
-                .Where(pair => string.CompareOrdinal(pair.Key, target) <= 0)
+                .Where(pair => MigrationVersionComparer.Instance.Compare(pair.Key, target) <= 0)
                 .ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
         }
         if (up.Count == 0)
@@ -238,7 +347,8 @@ public sealed partial class DataSession<TProvider>
                 Dictionary<string, string> applied =
                     await ReadAppliedMigrationsAsync(transaction, token).ConfigureAwait(false);
                 List<string> appliedNow = [];
-                foreach (string version in up.Keys.OrderBy(static v => v, StringComparer.Ordinal))
+                // F09：执行次序用自然序（1_init < 2_add < 10_idx）。
+                foreach (string version in up.Keys.OrderBy(static v => v, MigrationVersionComparer.Instance))
                 {
                     MigrationRegistry.MigrationScript script = up[version];
                     if (applied.TryGetValue(version, out string? recordedChecksum))
@@ -283,9 +393,10 @@ public sealed partial class DataSession<TProvider>
                     return reverted;
                 Dictionary<string, string> applied =
                     await ReadAppliedMigrationsAsync(transaction, token).ConfigureAwait(false);
+                // F09：回退过滤与倒序用自然序（与 up 对称）。
                 List<string> toRevert = [.. applied.Keys
-                    .Where(version => string.CompareOrdinal(version, target) > 0)
-                    .OrderByDescending(static version => version, StringComparer.Ordinal)];
+                    .Where(version => MigrationVersionComparer.Instance.Compare(version, target) > 0)
+                    .OrderByDescending(static version => version, MigrationVersionComparer.Instance)];
                 if (toRevert.Count == 0)
                     return reverted;
                 List<string> missing = [.. toRevert.Where(version => !down.ContainsKey(version))];

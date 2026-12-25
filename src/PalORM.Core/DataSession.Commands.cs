@@ -184,8 +184,37 @@ public sealed partial class DataSession<TProvider>
 
     // ── 五个内核：所有 SQL 执行的唯一实现点 ─────────────────────────────
 
+    /// <summary>F08（2026-12-25）：执行内核异常的统一归一与判死——D4 解包 / D7 越线归一，
+    /// 用原异常判毒（判死看驱动异常形态），返回调用方应抛出的最终异常（同一引用 = 保留原栈重抛）。
+    /// 各内核 catch 以此收口，外层不再重复包装。</summary>
+    private Exception NormalizeKernelFailure(Exception exception, long timeoutStart)
+    {
+        Exception finalException = CommandTimeoutNormalizer.NormalizeOnce(
+            exception, timeoutStart, _commandTimeoutSeconds) ?? exception;
+        MarkConnectionPoisoned(exception);
+        return finalException;
+    }
+
+    /// <summary>F08（2026-12-25）：失败收尾——OnFailed 与观测收到与调用方一致的归一异常，
+    /// 再以 ExceptionDispatchInfo 保留原栈抛出最终异常。标注 <c>[DoesNotReturn]</c>。</summary>
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowKernelFailure(
+        Exception finalException, List<ICommandInterceptor>? interceptors,
+        in CommandContext context, QueryObservation? observation, CancellationToken ct)
+    {
+        FailCommand(interceptors, in context, finalException);
+        observation?.Complete(CommandOutcome(finalException, ct));
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(finalException).Throw();
+    }
+
+    /// <summary>F08：以 ExceptionDispatchInfo 保留原栈抛出（用于内核 catch 的归一后重抛）。</summary>
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void RethrowPreservingStack(Exception exception)
+        => System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception).Throw();
+
     /// <summary>写命令内核（INSERT/UPDATE/DELETE/UPSERT 与批量单语句）：归一 → 拦截 OnExecuting →
-    /// 执行（同步/异步分流）→ 判死 → OnExecuted/OnFailed。返回受影响行数。</summary>
+    /// 执行（同步/异步分流）→ 判死 → OnExecuted/OnFailed。返回受影响行数。
+    /// F08（2026-12-25）：超时归一（D4 解包 / MySQL D7 耗时判定）在本次尝试内核内单点完成。</summary>
     internal async ValueTask<int> ExecuteRowsCoreAsync(
         DbCommand command, CommandContext context, CancellationToken ct)
     {
@@ -196,6 +225,8 @@ public sealed partial class DataSession<TProvider>
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
+        long timeoutStart = CommandTimeoutNormalizer.Begin(
+            CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
         int rows;
         try
         {
@@ -208,13 +239,14 @@ public sealed partial class DataSession<TProvider>
             rows = TProvider.PreferSynchronousIo
                 ? ExecuteNonQuerySync(command, ct)
                 : await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            // F08：MySQL 成功路径的耗时越线判定（驱动超时后可能返回部分结果而非抛异常）
+            rows = CommandTimeoutNormalizer.Complete(rows, timeoutStart, _commandTimeoutSeconds);
         }
         catch (Exception exception)
         {
-            MarkConnectionPoisoned(exception);
-            FailCommand(interceptors, in context, exception);
-            observation?.Complete(CommandOutcome(exception, ct));
-            throw;
+            Exception finalException = NormalizeKernelFailure(exception, timeoutStart);
+            ThrowKernelFailure(finalException, interceptors, in context, observation, ct);
+            return 0;
         }
         // F04：成功通知在 catch 之外——OnExecuted 抛异常不触发 OnFailed、观测不悬挂
         CompleteCommandSuccess(interceptors, in context, observation, startTimestamp, rows);
@@ -223,7 +255,8 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>读命令内核：归一 → 拦截 OnExecuting → 执行（同步/异步分流）→ 判死。
     /// 成功时返回 reader 与完成句柄——调用方物化完成后调 <c>Completion.Complete(行数)</c>，
-    /// 物化异常时调 <c>Completion.Fail(ex)</c>；流式入口在枚举释放时回填已读行数。</summary>
+    /// 物化异常时调 <c>Completion.Fail(ex)</c>；流式入口在枚举释放时回填已读行数。
+    /// F08：打开 reader 阶段同样在本次尝试内核内做超时归一。</summary>
     internal async ValueTask<CommandReader> ExecuteReaderCoreAsync(
         DbCommand command, CommandContext context, CancellationToken ct)
     {
@@ -234,6 +267,8 @@ public sealed partial class DataSession<TProvider>
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
+        long timeoutStart = CommandTimeoutNormalizer.Begin(
+            CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
         CommandCompletion completion = new(interceptors, in context, observation, startTimestamp);
         try
         {
@@ -246,18 +281,31 @@ public sealed partial class DataSession<TProvider>
             DbDataReader reader = TProvider.PreferSynchronousIo
                 ? ExecuteReaderSync(command, ct)
                 : await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            return new CommandReader { Reader = reader, Completion = completion };
+            // F08：MySQL 成功路径的耗时越线判定；越线时释放 reader 后抛超时（失败收尾走 catch）
+            try
+            {
+                _ = CommandTimeoutNormalizer.Complete(0, timeoutStart, _commandTimeoutSeconds);
+            }
+            catch
+            {
+                try { await reader.DisposeAsync().ConfigureAwait(false); }
+                catch { /* 释放失败保留超时异常为主异常 */ }
+                throw;
+            }
+            return new CommandReader { Reader = reader, Completion = completion, TimeoutStartTimestamp = timeoutStart };
         }
         catch (Exception exception)
         {
-            MarkConnectionPoisoned(exception);
-            completion.Fail(exception, cancelled: CommandOutcome(exception, ct) == "cancelled");
-            throw;
+            Exception finalException = NormalizeKernelFailure(exception, timeoutStart);
+            completion.Fail(finalException, cancelled: CommandOutcome(finalException, ct) == "cancelled");
+            RethrowPreservingStack(finalException);
+            throw; // 不可达
         }
     }
 
     /// <summary>标量内核：归一 → 拦截 OnExecuting → 执行（同步/异步分流）→ 判死 → 完成通知。
-    /// 标量可视为"无行物化"的读——完成在返回前触发（Rows = null）。</summary>
+    /// 标量可视为"无行物化"的读——完成在返回前触发（Rows = null）。
+    /// F08：超时归一（D4 解包 / MySQL D7 耗时判定）在本次尝试内核内单点完成。</summary>
     internal async ValueTask<object?> ExecuteScalarCoreAsync(
         DbCommand command, CommandContext context, CancellationToken ct)
     {
@@ -268,6 +316,8 @@ public sealed partial class DataSession<TProvider>
         long startTimestamp = interceptors is not null || observation is not null
             ? Stopwatch.GetTimestamp()
             : 0;
+        long timeoutStart = CommandTimeoutNormalizer.Begin(
+            CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
         try
         {
             if (interceptors is not null)
@@ -278,16 +328,17 @@ public sealed partial class DataSession<TProvider>
             object? value = TProvider.PreferSynchronousIo
                 ? ExecuteScalarSync(command, ct)
                 : await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            // F08：MySQL 成功路径的耗时越线判定（部分结果不得当成功返回）
+            _ = CommandTimeoutNormalizer.Complete(0, timeoutStart, _commandTimeoutSeconds);
             // F04：成功通知在 catch 之外（OnExecuted 异常不触发 OnFailed、观测不悬挂）
             CompleteCommandSuccess(interceptors, in context, observation, startTimestamp, null);
             return value;
         }
         catch (Exception exception)
         {
-            MarkConnectionPoisoned(exception);
-            FailCommand(interceptors, in context, exception);
-            observation?.Complete(CommandOutcome(exception, ct));
-            throw;
+            Exception finalException = NormalizeKernelFailure(exception, timeoutStart);
+            ThrowKernelFailure(finalException, interceptors, in context, observation, ct);
+            return null;
         }
     }
 
@@ -297,7 +348,9 @@ public sealed partial class DataSession<TProvider>
     /// 不触发、观测 Activity 不收尾、连接判死也不置位（同族漏修的历史反复出现）。本方法是
     /// 「打开 reader、物化、Complete 或 Fail」的唯一实现点——入口只提供物化策略。</para>
     /// <para><b>与 OnExecuted 的异常契约</b>：<c>Complete</c> 在 catch 之外——OnExecuted 抛出的
-    /// 异常按契约传播给调用方，不进本方法的失败路径（不触发 OnFailed、不判死；F04 同口径）。</para></summary>
+    /// 异常按契约传播给调用方，不进本方法的失败路径（不触发 OnFailed、不判死；F04 同口径）。</para>
+    /// <para><b>F08（2026-12-25）</b>：读阶段异常与打开阶段同口径归一——计时起点沿用读内核
+    /// 本次尝试的 <see cref="CommandReader.TimeoutStartTimestamp"/>，OnFailed 收到归一异常。</para></summary>
     internal async ValueTask<TResult> ExecuteReaderMaterializeAsync<TMaterializer, TState, TResult>(
         DbCommand command, CommandContext context, TState state, CancellationToken ct)
         where TMaterializer : IReaderMaterializer<TState, TResult>
@@ -308,14 +361,18 @@ public sealed partial class DataSession<TProvider>
         {
             await using DbDataReader reader = execution.Reader;
             result = await TMaterializer.MaterializeAsync(reader, state, ct).ConfigureAwait(false);
+            // F08：读阶段完成后的 MySQL 耗时越线判定（越线按失败走 Fail 后抛出）
+            _ = CommandTimeoutNormalizer.Complete(0, execution.TimeoutStartTimestamp, _commandTimeoutSeconds);
         }
         catch (Exception exception)
         {
             // 读阶段失败与打开失败同口径：连接类故障判死（MarkConnectionPoisoned 内置过滤），
-            // OnFailed 与观测收尾由 Fail 承担（用户取消记 cancelled）。
-            MarkConnectionPoisoned(exception);
-            execution.Completion.Fail(exception, cancelled: CommandOutcome(exception, ct) == "cancelled");
-            throw;
+            // OnFailed 与观测收尾由 Fail 承担（用户取消记 cancelled）；先做超时归一。
+            Exception finalException = NormalizeKernelFailure(
+                exception, execution.TimeoutStartTimestamp);
+            execution.Completion.Fail(finalException, cancelled: CommandOutcome(finalException, ct) == "cancelled");
+            RethrowPreservingStack(finalException);
+            throw; // 不可达
         }
         execution.Completion.Complete(TMaterializer.RowCount(result));
         return result;
@@ -376,6 +433,8 @@ public sealed partial class DataSession<TProvider>
             ? Stopwatch.GetTimestamp()
             : 0;
         DbBatchCommandCollection commands = batch.BatchCommands;
+        long timeoutStart = CommandTimeoutNormalizer.Begin(
+            CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
         int rows;
         try
         {
@@ -392,20 +451,23 @@ public sealed partial class DataSession<TProvider>
             rows = TProvider.PreferSynchronousIo
                 ? ExecuteBatchSync(batch, ct)
                 : await batch.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            // F08：MySQL 成功路径的耗时越线判定
+            rows = CommandTimeoutNormalizer.Complete(rows, timeoutStart, _commandTimeoutSeconds);
         }
         catch (Exception exception)
         {
-            MarkConnectionPoisoned(exception);
+            Exception finalException = NormalizeKernelFailure(exception, timeoutStart);
             if (interceptors is not null)
             {
                 for (int i = 0; i < commands.Count; i++)
                 {
                     CommandContext itemContext = ForBatchCommand(in context, commands[i]);
-                    FailCommand(interceptors, in itemContext, exception);
+                    FailCommand(interceptors, in itemContext, finalException);
                 }
             }
-            observation?.Complete(CommandOutcome(exception, ct));
-            throw;
+            observation?.Complete(CommandOutcome(finalException, ct));
+            RethrowPreservingStack(finalException);
+            throw; // 不可达
         }
         // F04：成功通知在 catch 之外（OnExecuted 异常不触发 OnFailed、观测不悬挂）
         CompleteBatchCommandSuccess(interceptors, in context, commands, observation, startTimestamp, rows);
@@ -426,6 +488,8 @@ public sealed partial class DataSession<TProvider>
             : 0;
         DbBatchCommandCollection commands = batch.BatchCommands;
         CommandCompletion completion = new(interceptors, in context, observation, startTimestamp);
+        long timeoutStart = CommandTimeoutNormalizer.Begin(
+            CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
         try
         {
             // F04：OnExecuting 进 try——其异常使命令失败（契约），观测收尾与 OnFailed 配对
@@ -441,13 +505,25 @@ public sealed partial class DataSession<TProvider>
             DbDataReader reader = TProvider.PreferSynchronousIo
                 ? ExecuteBatchReaderSync(batch, ct)
                 : await batch.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            return new CommandReader { Reader = reader, Completion = completion };
+            // F08：MySQL 成功路径的耗时越线判定；越线时释放 reader 后抛超时
+            try
+            {
+                _ = CommandTimeoutNormalizer.Complete(0, timeoutStart, _commandTimeoutSeconds);
+            }
+            catch
+            {
+                try { await reader.DisposeAsync().ConfigureAwait(false); }
+                catch { /* 释放失败保留超时异常为主异常 */ }
+                throw;
+            }
+            return new CommandReader { Reader = reader, Completion = completion, TimeoutStartTimestamp = timeoutStart };
         }
         catch (Exception exception)
         {
-            MarkConnectionPoisoned(exception);
-            completion.Fail(exception, cancelled: CommandOutcome(exception, ct) == "cancelled");
-            throw;
+            Exception finalException = NormalizeKernelFailure(exception, timeoutStart);
+            completion.Fail(finalException, cancelled: CommandOutcome(finalException, ct) == "cancelled");
+            RethrowPreservingStack(finalException);
+            throw; // 不可达
         }
     }
 
@@ -465,12 +541,16 @@ public sealed partial class DataSession<TProvider>
         {
             await using DbDataReader reader = execution.Reader;
             result = await TMaterializer.MaterializeAsync(reader, state, ct).ConfigureAwait(false);
+            // F08：读阶段完成后的 MySQL 耗时越线判定（越线按失败走 Fail 后抛出）
+            _ = CommandTimeoutNormalizer.Complete(0, execution.TimeoutStartTimestamp, _commandTimeoutSeconds);
         }
         catch (Exception exception)
         {
-            MarkConnectionPoisoned(exception);
-            execution.Completion.Fail(exception, cancelled: CommandOutcome(exception, ct) == "cancelled");
-            throw;
+            Exception finalException = NormalizeKernelFailure(
+                exception, execution.TimeoutStartTimestamp);
+            execution.Completion.Fail(finalException, cancelled: CommandOutcome(finalException, ct) == "cancelled");
+            RethrowPreservingStack(finalException);
+            throw; // 不可达
         }
         execution.Completion.Complete(TMaterializer.RowCount(result));
         return result;

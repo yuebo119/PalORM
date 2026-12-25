@@ -322,7 +322,8 @@ public sealed partial class DataSession<TProvider>
             // T4：提交已确认——本地回填失败属已提交状态，原样抛出并打标记，不折进四态。
             exception.Data[TransactionCleanup.CommittedDataKey] = true;
             owner.ClearVersionJournal();
-            throw exception;
+            // F10（2026-12-25）：EDI 保留原始异常栈（原 throw exception; 重置栈顶到本行）。
+            RethrowPreservingStack(exception);
         }
         // H2：提交失败时按方言裁决是否回滚（服务端已终止事务则跳过）。
         if (completion.ShouldRollback(TProvider.Dialect, exception))
@@ -342,7 +343,7 @@ public sealed partial class DataSession<TProvider>
             owner.RollbackVersions();
         // 调用方取消：保持既有取消语义（OCE 原样传播），不折进业务/提交失败分类。
         if (exception is OperationCanceledException && ct.IsCancellationRequested)
-            throw exception;
+            RethrowPreservingStack(exception);   // F10：EDI 保留原始异常栈
         // 回滚失败优先于回调/提交分类：回调抛出后回滚也可能失败，此时服务端状态未知，
         // 必须归 RolledBack（Error 以回滚失败为主异常），不能报成「事务已回滚」的 CallbackFailed。
         if (completion.RollbackAttempted && !completion.RollbackSucceeded(exception))

@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
 using Npgsql;
 using PalORM.MySql;
@@ -84,6 +85,103 @@ public sealed class ProviderParameterCoverageTests
         var nullTarget = new NpgsqlParameter("p", 1L);
         PostgreSqlProvider.SetParameterValue<string>(nullTarget, null!);
         await Assert.That(nullTarget.Value).IsEqualTo(DBNull.Value);
+    }
+
+    /// <summary>F02（2026-12-25）：泛型强类型参数先写非 null 再写 null 不得抛
+    /// InvalidCastException——null 经 TypedValue 写 default 映射 SQL NULL（Value setter 收
+    /// DBNull 会强转失败）；DateTime? 有值仍归一 UTC。</summary>
+    [Test]
+    public async Task PgSetParameterValue_GenericTypedParameterNull_DoesNotThrowAndSetsSqlNull()
+    {
+        var typedString = new NpgsqlParameter<string>("s", "first");
+        PostgreSqlProvider.SetParameterValue(typedString, "first");
+        PostgreSqlProvider.SetParameterValue<string?>(typedString, null);
+        await Assert.That(typedString.TypedValue).IsNull();
+        PostgreSqlProvider.SetParameterValue(typedString, "second");
+        await Assert.That(typedString.TypedValue).IsEqualTo("second");
+
+        var local = new DateTime(2026, 12, 25, 8, 0, 0, DateTimeKind.Local);
+        var typedNullableDate = new NpgsqlParameter<DateTime?>("d", local);
+        PostgreSqlProvider.SetParameterValue(typedNullableDate, (DateTime?)local);
+        await Assert.That(typedNullableDate.TypedValue!.Value.Kind).IsEqualTo(DateTimeKind.Utc);
+        PostgreSqlProvider.SetParameterValue<DateTime?>(typedNullableDate, null);
+        await Assert.That(typedNullableDate.TypedValue).IsNull();
+        PostgreSqlProvider.SetParameterValue(typedNullableDate, (DateTime?)local);
+        await Assert.That(typedNullableDate.TypedValue!.Value.Kind).IsEqualTo(DateTimeKind.Utc);
+
+        var someGuid = Guid.NewGuid();
+        var typedGuid = new NpgsqlParameter<Guid?>("g", someGuid);
+        PostgreSqlProvider.SetParameterValue(typedGuid, (Guid?)someGuid);
+        PostgreSqlProvider.SetParameterValue<Guid?>(typedGuid, null);
+        await Assert.That(typedGuid.TypedValue).IsNull();
+        PostgreSqlProvider.SetParameterValue(typedGuid, (Guid?)someGuid);
+        await Assert.That(typedGuid.TypedValue).IsEqualTo(someGuid);
+
+        var typedLong = new NpgsqlParameter<long?>("l", 7L);
+        PostgreSqlProvider.SetParameterValue(typedLong, (long?)7L);
+        PostgreSqlProvider.SetParameterValue<long?>(typedLong, null);
+        await Assert.That(typedLong.TypedValue).IsNull();
+        PostgreSqlProvider.SetParameterValue(typedLong, (long?)9L);
+        await Assert.That(typedLong.TypedValue).IsEqualTo(9L);
+    }
+
+    /// <summary>P02（2026-12-25）：PG 参数归一按精确泛型类型分支读写 TypedValue——DateTime 变体
+    /// 归一正确，无关泛型类型不读 .Value（20K 混合泛型参数 0 分配）。</summary>
+    [Test]
+    public async Task PgNormalizeCommandParameters_TypedDateTimeVariants_NormalizesUtcWithoutAllocation()
+    {
+        var local = new DateTime(2026, 12, 25, 8, 0, 0, DateTimeKind.Local);
+        var utc = new DateTime(2026, 12, 25, 8, 0, 0, DateTimeKind.Utc);
+        using var cmd = new NpgsqlCommand();
+        var pDateTime = new NpgsqlParameter<DateTime>("dt", local);
+        var pNullable = new NpgsqlParameter<DateTime?>("ndt", local);
+        var pNullNullable = new NpgsqlParameter<DateTime?>("nndt", (DateTime?)null);
+        var pDateTimeArray = new NpgsqlParameter<DateTime[]>("dta", [local, utc]);
+        var pNullableArray = new NpgsqlParameter<DateTime?[]>("ndta", [local, null]);
+        var pPlain = new NpgsqlParameter("plain", local);
+        var pInt = new NpgsqlParameter<int>("i", 7);
+        var pString = new NpgsqlParameter<string>("s", "x");
+        cmd.Parameters.Add(pDateTime);
+        cmd.Parameters.Add(pNullable);
+        cmd.Parameters.Add(pNullNullable);
+        cmd.Parameters.Add(pDateTimeArray);
+        cmd.Parameters.Add(pNullableArray);
+        cmd.Parameters.Add(pPlain);
+        cmd.Parameters.Add(pInt);
+        cmd.Parameters.Add(pString);
+
+        PostgreSqlProvider.NormalizeCommandParameters(cmd);
+
+        await Assert.That(pDateTime.TypedValue.Kind).IsEqualTo(DateTimeKind.Utc);
+        await Assert.That(pNullable.TypedValue!.Value.Kind).IsEqualTo(DateTimeKind.Utc);
+        await Assert.That(pNullNullable.TypedValue).IsNull();
+        await Assert.That(pDateTimeArray.TypedValue!.All(static v => v.Kind == DateTimeKind.Utc)).IsTrue();
+        await Assert.That(pNullableArray.TypedValue![0]!.Value.Kind).IsEqualTo(DateTimeKind.Utc);
+        await Assert.That(pNullableArray.TypedValue![1]).IsNull();
+        await Assert.That(((DateTime)pPlain.Value!).Kind).IsEqualTo(DateTimeKind.Utc);
+        await Assert.That(pInt.TypedValue).IsEqualTo(7);
+        await Assert.That(pString.TypedValue).IsEqualTo("x");
+
+        await Assert.That(MeasureNormalizeAllocations()).IsEqualTo(0L)
+            .Because("P02：泛型参数归一不得读 .Value（会装箱 TypedValue），循环 1000 次分配增量必须为 0");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long MeasureNormalizeAllocations()
+    {
+        var utc = new DateTime(2026, 12, 25, 8, 0, 0, DateTimeKind.Utc);
+        using var cmd = new NpgsqlCommand();
+        cmd.Parameters.Add(new NpgsqlParameter<DateTime>("dt", utc));
+        cmd.Parameters.Add(new NpgsqlParameter<string>("s", "x"));
+        cmd.Parameters.Add(new NpgsqlParameter<int>("i", 7));
+        cmd.Parameters.Add(new NpgsqlParameter<DateTime?>("ndt", (DateTime?)utc));
+        cmd.Parameters.Add(new NpgsqlParameter<int[]>("arr", [1, 2, 3]));
+        cmd.Parameters.Add(new NpgsqlParameter("plain", utc));
+        PostgreSqlProvider.NormalizeCommandParameters(cmd); // 预热（JIT/首调缓存）
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++)
+            PostgreSqlProvider.NormalizeCommandParameters(cmd);
+        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
     /// <summary>参数复制：Npgsql 对保 NpgsqlDbType；非 Npgsql 源退 DbType；值恒复制。</summary>

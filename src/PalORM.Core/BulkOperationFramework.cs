@@ -137,11 +137,11 @@ public static class BulkOperationFramework
     /// <para><b>为什么需要它</b>：MySQL 批量失败路径此前只依赖驱动 Dispose 的隐式回滚，而隐式回滚
     /// 发生在异常传播路径上且无超时上界——网络黑洞下把一次快速失败拖成永久卡死；回滚失败与未尝试
     /// 回滚在诊断上也不可区分（PalORM.RollbackException / RollbackTimeoutException 永不出现）。</para>
-    /// <para><b>语义</b>与 Core 侧完全一致：<paramref name="rollbackTimeoutSeconds"/> ≤ 0 表示无限等待
-    /// （CommandTimeout Zero 契约同口径）；超时挂 PalORM.RollbackTimeoutException，回滚自身失败挂
+    /// <para><b>语义</b>与 Core 实现（<see cref="TransactionCleanup.RollbackPreservingAsync"/>）逐字一致：
+    /// <paramref name="rollbackTimeoutSeconds"/> ≤ 0 统一归一为默认 30 秒有界等待（S09：回滚不是业务命令，
+    /// 不存在「无限等待」语义）；超时挂 PalORM.RollbackTimeoutException，回滚自身失败挂
     /// PalORM.RollbackException，两者都附加到主异常 Data，不替换原始失败。
-    /// <paramref name="ct"/> 为调用方取消（G25/2026-09-27 补，与 CommitWithTimeoutAsync 同族的
-    /// 双重约束：调用方取消或秒数超时任一首发即中断）。</para></summary>
+    /// <paramref name="ct"/> 为调用方取消（与秒数超时经链接 CTS 共同约束；同步 IO 分支仅查 ct）。</para></summary>
     public static ValueTask RollbackPreservingAsync(
         DbTransaction transaction, Exception primaryException,
         int rollbackTimeoutSeconds = TransactionCleanup.DefaultRollbackTimeoutSeconds,

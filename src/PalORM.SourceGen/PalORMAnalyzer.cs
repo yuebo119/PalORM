@@ -1071,8 +1071,10 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>分类主键声明的合法性。返回 null 表示通过；否则返回诊断 reason（ITM-589）。
-    /// 顺序优先级：setter 可写性 &gt; 类型非 Nullable &gt; AutoIncrement 类型匹配。</summary>
-    private static string? ClassifyKeyValidity(IPropertySymbol key, bool autoIncrementEnabled)
+    /// 顺序优先级：setter 可写性 &gt; 类型非 Nullable &gt; 显式 AutoIncrement=true 的类型匹配。
+    /// F03（2026-12-25）：第三分支只对显式 <c>AutoIncrement = true</c> 生效——裸 [Key] 非整型
+    /// 主键由生成器真源按应用赋值键处理（<see cref="TableModel"/> 的 isAutoIncrement 仅 int/long）。</summary>
+    private static string? ClassifyKeyValidity(IPropertySymbol key, bool explicitlyAutoIncrementTrue)
     {
         if (key.SetMethod is null or { IsInitOnly: true })
             return "has an init-only or missing setter (generated ID backfill requires a writable setter)";
@@ -1080,7 +1082,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         if (key.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T })
             return "is a nullable value type (generated key binding cannot compile)";
 
-        if (autoIncrementEnabled
+        if (explicitlyAutoIncrementTrue
             && key.Type.SpecialType is not (SpecialType.System_Int64 or SpecialType.System_Int32))
         {
             return $"declares [Key(AutoIncrement = true)] but type is '{key.Type.Name}' — "
@@ -1093,7 +1095,9 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
     /// <summary>PALORM001/019/022 主键诊断调度。
     /// ITM-559：计数走基类链——只查声明成员会对"基类声明 [Key]"的实体误报"无 [Key]"。
-    /// ITM-614：reason 链按 init-only → nullable value type → 非 int/long（含 short/byte 窄整型）+默认 AutoIncrement 三分支首中即报。</summary>
+    /// ITM-614：reason 链按 init-only → nullable value type → 显式 AutoIncrement=true 配非 int/long 三分支首中即报。
+    /// F03（2026-12-25）：三态判定——仅显式 <c>AutoIncrement = true</c> 且非 int/long 才报；
+    /// 裸 [Key] 的 Guid/string 主键不报（与生成器 TableModel.isAutoIncrement 真源一致）。</summary>
     private static void AnalyzePrimaryKey(SymbolAnalysisContext ctx, INamedTypeSymbol type)
     {
         List<IPropertySymbol> keyProperties = SourceGenerationValidation
@@ -1117,13 +1121,14 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
 
         // PALORM022（ITM-560/561）: 生成器 CanGenerateEntity 会静默跳过的主键形态在此定位报错。
         IPropertySymbol key = keyProperties[0];
-        // ITM-589: [Key(AutoIncrement = true)] 配合非整型主键（Guid/string 等）时，
-        // TableModel.isAutoIncrement 仅识别 Int64/Int32（TableModel.cs:74），用户意图被静默
-        // 忽略——编译期无诊断，运行时 InsertAsync 会失败或抛奇怪错误。在此显式拒绝。
-        bool autoIncrementEnabled = key.GetAttributes()
-            .FirstOrDefault(static a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key))?
-            .NamedArguments.FirstOrDefault(static na => na.Key == "AutoIncrement").Value.Value is not false;
-        string? reason = ClassifyKeyValidity(key, autoIncrementEnabled);
+        // ITM-589 → F03 三态：AutoIncrement 有「未写 / 显式 false / 显式 true」三态；
+        // 用户显式要求自增（AutoIncrement = true）而类型非 int/long 时，TableModel.isAutoIncrement
+        // 会静默忽略意图——编译期拒绝。未写的裸 [Key] 非整型键是合法应用赋值键，不报。
+        AttributeData? keyAttr = key.GetAttributes()
+            .FirstOrDefault(static a => SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key));
+        bool explicitlyAutoIncrementTrue = keyAttr?.NamedArguments
+            .Any(static na => na.Key == "AutoIncrement" && na.Value.Value is true) is true;
+        string? reason = ClassifyKeyValidity(key, explicitlyAutoIncrementTrue);
         if (reason is not null)
             ctx.ReportDiagnostic(Diagnostic.Create(InvalidKeyDeclaration,
                 key.Locations.FirstOrDefault() ?? type.Locations[0], key.Name, type.Name, reason));
@@ -1726,23 +1731,30 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             member.Name, type.Name, conflict));
     }
 
-    /// <summary>PALORM047 辅助：自增主键判定（[Key] + AutoIncrement 非 false + int/long）。</summary>
+    /// <summary>F03（2026-12-25）：自增候选主键的唯一判据——[Key] 存在、类型为 int/long、
+    /// 且未显式 <c>AutoIncrement = false</c>（与 TableModel.isAutoIncrement 真源一致）。
+    /// 裸 [Key] 的 Guid/string 等非整型主键返回 false（生成器按应用赋值键处理）。</summary>
+    private static bool IsAutoIncrementKeyCandidate(IPropertySymbol key, AttributeData? keyAttr)
+    {
+        if (keyAttr is null) return false;
+        if (key.Type.SpecialType is not (SpecialType.System_Int64 or SpecialType.System_Int32))
+            return false;
+        return keyAttr.NamedArguments.FirstOrDefault(static na => na.Key == "AutoIncrement").Value.Value is not false;
+    }
+
+    /// <summary>PALORM047 辅助：自增主键判定——委托 <see cref="IsAutoIncrementKeyCandidate"/>（单一真源）。</summary>
     private static bool IsAutoIncrementKey(
         IPropertySymbol member, ImmutableArray<AttributeData> attributes)
     {
         var keyAttr = attributes.FirstOrDefault(a =>
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key));
-        if (keyAttr is null) return false;
-        if (keyAttr.NamedArguments.FirstOrDefault(static na => na.Key == "AutoIncrement").Value.Value is false)
-            return false;
-        return member.Type.SpecialType is SpecialType.System_Int64 or SpecialType.System_Int32;
+        return IsAutoIncrementKeyCandidate(member, keyAttr);
     }
 
-    /// <summary>PALORM055（P1-2，2026-11-26）：[Key(PreventIdReuse = true)] 与显式
-    /// <c>AutoIncrement = false</c> 同时出现时报告——应用侧赋值的主键不经 ROWID 分配，
-    /// AUTOINCREMENT 无从生效，配置静默无效。
-    /// <para>只查「两者都显式给出」的形态：<c>PreventIdReuse</c> 单写在 short/byte 主键上
-    /// （类型本就不自增）由 PALORM022 的显式 <c>AutoIncrement = false</c> 要求覆盖，不在此重复报。</para></summary>
+    /// <summary>PALORM055（P1-2，2026-11-26；F03 2026-12-25 扩判据）：[Key(PreventIdReuse = true)]
+    /// 落在非自增候选键上时报告——<c>[Key(AutoIncrement = false)]</c> 或非 int/long 主键
+    /// （Guid/string 等）不经 ROWID 分配，AUTOINCREMENT 无从生效，配置静默无效
+    /// （生成器真源 preventIdReuse = isAutoIncrement &amp;&amp; ... 恒假）。</summary>
     private static void CheckKeyPreventIdReuseConflict(
         SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
         ImmutableArray<AttributeData> attributes)
@@ -1752,7 +1764,7 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
         if (keyAttr is null) return;
         if (keyAttr.NamedArguments.FirstOrDefault(static na => na.Key == "PreventIdReuse").Value.Value is not true)
             return;
-        if (keyAttr.NamedArguments.FirstOrDefault(static na => na.Key == "AutoIncrement").Value.Value is not false)
+        if (IsAutoIncrementKeyCandidate(member, keyAttr))
             return;
         ctx.ReportDiagnostic(Diagnostic.Create(
             KeyPreventIdReuseWithoutAutoIncrement,
@@ -1916,7 +1928,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>PALORM034：[Key] 属性有非默认初始值——SaveAsync 永远走 Update 分支。
-    /// 例外：[Key(AutoIncrement = false)]（雪花 ID/string key）允许任意初值，不报告。</summary>
+    /// 例外：非自增候选键（显式 <c>AutoIncrement = false</c> 或裸 [Key] 的 Guid/string 等
+    /// 非整型键）允许任意初值，不报告（F03 2026-12-25 用统一真源判据）。</summary>
     private static void CheckKeyNonDefaultValue(
         SymbolAnalysisContext ctx, INamedTypeSymbol type, IPropertySymbol member,
         ImmutableArray<AttributeData> attributes)
@@ -1925,10 +1938,8 @@ public sealed class PalORMAnalyzer : DiagnosticAnalyzer
             SourceGenerationValidation.IsPalORMAttribute(a, PalORMAttributeNames.Key));
         if (keyAttr is null) return;
 
-        // AutoIncrement=false 表示用户自定义 ID 生成策略，初值合法
-        bool autoIncrementFalse = keyAttr.NamedArguments
-            .Any(na => na.Key == "AutoIncrement" && na.Value.Value is false);
-        if (autoIncrementFalse) return;
+        // F03：非自增候选键表示用户自定义 ID 生成策略，初值合法
+        if (!IsAutoIncrementKeyCandidate(member, keyAttr)) return;
 
         // 检测属性声明是否有初始化器（= ...;）
         var propertyDecl = member.DeclaringSyntaxReferences

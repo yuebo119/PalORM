@@ -325,13 +325,13 @@ public sealed class AnalyzerDiagnosticsTests
         await Assert.That(compileErrors).IsEmpty();
     }
 
-    // ─── PALORM022：非整型主键 + AutoIncrement（ITM-589）───
+    // ─── PALORM022：非整型主键 + AutoIncrement（ITM-589 → F03 三态判定）───
 
     [Test]
-    public async Task GuidKeyWithDefaultAutoIncrement_ReportsPalorm022()
+    public async Task KeyWithoutExplicitAutoIncrement_GuidOrStringKey_DoesNotReportPALORM022()
     {
-        // ITM-589：Guid 主键 + 默认 AutoIncrement=true（[Key] 无参）静默忽略，
-        // 运行时 InsertAsync 才失败——编译期必须明确拒绝。
+        // F03（2026-12-25）：裸 [Key] 的 Guid/string 主键由生成器按应用赋值键处理
+        //（TableModel.isAutoIncrement 仅 int/long 为自增）——不得误报 PALORM022。
         const string source = """
             using PalORM;
             [Table("guid_default")]
@@ -340,21 +340,33 @@ public sealed class AnalyzerDiagnosticsTests
                 [Key] public System.Guid Id { get; set; }
                 [Column("name")] public string Name { get; set; } = "";
             }
+            [Table("string_default")]
+            public sealed class StringDefault
+            {
+                [Key] public string Id { get; set; } = "";
+                [Column("name")] public string Name { get; set; } = "";
+            }
             """;
 
         (ImmutableArray<Diagnostic> diagnostics, ImmutableArray<Diagnostic> compileErrors) =
             await AnalyzeAsync(source);
 
-        await Assert.That(diagnostics.Any(d => d.Id == "PALORM022")).IsTrue();
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM022")).IsFalse();
         await Assert.That(compileErrors).IsEmpty();
     }
 
     [Test]
-    public async Task StringKeyWithExplicitAutoIncrement_ReportsPalorm022()
+    public async Task KeyWithExplicitAutoIncrementTrue_NonIntegerKey_StillReportsPALORM022()
     {
-        // ITM-589：string 主键 + 显式 [Key(AutoIncrement = true)] 同样拒绝。
+        // 显式 [Key(AutoIncrement = true)] 配非 int/long：用户意图自增却会被生成器静默忽略，仍报 Error。
         const string source = """
             using PalORM;
+            [Table("guid_explicit")]
+            public sealed class GuidExplicit
+            {
+                [Key(AutoIncrement = true)] public System.Guid Id { get; set; }
+                [Column("name")] public string Name { get; set; } = "";
+            }
             [Table("string_explicit")]
             public sealed class StringExplicit
             {
@@ -366,7 +378,35 @@ public sealed class AnalyzerDiagnosticsTests
         (ImmutableArray<Diagnostic> diagnostics, ImmutableArray<Diagnostic> compileErrors) =
             await AnalyzeAsync(source);
 
-        await Assert.That(diagnostics.Any(d => d.Id == "PALORM022")).IsTrue();
+        await Assert.That(diagnostics.Count(d => d.Id == "PALORM022")).IsEqualTo(2);
+        await Assert.That(diagnostics
+            .Where(d => d.Id == "PALORM022")
+            .All(d => d.Severity == DiagnosticSeverity.Error)).IsTrue();
+        await Assert.That(compileErrors).IsEmpty();
+    }
+
+    [Test]
+    public async Task KeyInitOnlyOrNullableValueType_StillReportsPALORM022()
+    {
+        // 其余拦截不因三态判定放宽：init-only 与可空值类型主键对任意键类型一律报 PALORM022。
+        const string source = """
+            using PalORM;
+            [Table("init_only_guid")]
+            public sealed class InitOnlyGuid
+            {
+                [Key] public System.Guid Id { get; init; }
+            }
+            [Table("nullable_long")]
+            public sealed class NullableLong
+            {
+                [Key] public long? Id { get; set; }
+            }
+            """;
+
+        (ImmutableArray<Diagnostic> diagnostics, ImmutableArray<Diagnostic> compileErrors) =
+            await AnalyzeAsync(source);
+
+        await Assert.That(diagnostics.Count(d => d.Id == "PALORM022")).IsEqualTo(2);
         await Assert.That(compileErrors).IsEmpty();
     }
 
@@ -1253,6 +1293,25 @@ public sealed class AnalyzerDiagnosticsTests
             """;
         (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
         await Assert.That(diagnostics.Any(d => d.Id == "PALORM034")).IsFalse();
+    }
+
+    [Test]
+    public async Task KeyWithoutExplicitAutoIncrement_NonIntegerKeyWithInitializer_DoesNotReportPALORM034()
+    {
+        // F03（2026-12-25）：裸 [Key] Guid 主键带 Guid.NewGuid() 初值是合法应用赋值键形态，
+        // 不得再报 PALORM034（原豁免只看显式 AutoIncrement=false）。
+        const string source = """
+            using PalORM;
+            [Table("t")]
+            public sealed class E
+            {
+                [Key] public System.Guid Id { get; set; } = System.Guid.NewGuid();
+                public string Name { get; set; } = "";
+            }
+            """;
+        (ImmutableArray<Diagnostic> diagnostics, _) = await AnalyzeAsync(source);
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM034")).IsFalse();
+        await Assert.That(diagnostics.Any(d => d.Id == "PALORM022")).IsFalse();
     }
 
     [Test]

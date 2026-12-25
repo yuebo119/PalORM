@@ -184,6 +184,47 @@ public sealed class MySqlIntegrationTests
         await Assert.That(drift.Count).IsEqualTo(0);
     }
 
+    /// <summary>F07（2026-12-25）：非自增主键实体带 [Timestamp]（非插入列）时必须走纯 INSERT，
+    /// 不得拼 SELECT LAST_INSERT_ID()——覆盖「会话前一条命令插过自增表（LAST_INSERT_ID 残留非 0）」
+    /// 与「无历史」两种连接状态，两次结果一致且库内恰好 2 行。</summary>
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_InsertAsync_NonAutoKeyWithTimestamp_DoesNotQueryLastInsertId_ReturnsEntity()
+    {
+        await using var db = await DataSession<MySqlProvider>.CreateAsync(Opts);
+        try
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS f07_manual");
+            await db.ExecuteAsync(
+                $"CREATE TABLE f07_manual (id BIGINT PRIMARY KEY, name VARCHAR(64) NOT NULL, created_at DATETIME(6) NULL)");
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS f07_auto_probe");
+            await db.ExecuteAsync($"CREATE TABLE f07_auto_probe (id BIGINT AUTO_INCREMENT PRIMARY KEY)");
+            await db.ExecuteAsync($"INSERT INTO f07_auto_probe VALUES (NULL)");
+
+            F07ManualRow first = await db.InsertAsync(new F07ManualRow { Id = 1001, Name = "hist" });
+            F07ManualRow second = await db.InsertAsync(new F07ManualRow { Id = 1002, Name = "no-hist" });
+
+            await Assert.That(first.Id).IsEqualTo(1001L);
+            await Assert.That(second.Id).IsEqualTo(1002L);
+            long rows = await db.ScalarAsync<long>($"SELECT COUNT(*) FROM f07_manual");
+            await Assert.That(rows).IsEqualTo(2L);
+        }
+        finally
+        {
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS f07_manual");
+            await db.ExecuteAsync($"DROP TABLE IF EXISTS f07_auto_probe");
+        }
+    }
+}
+
+[Table("f07_manual")]
+public sealed partial class F07ManualRow
+{
+    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
+
+    [Column("name")] public string Name { get; set; } = "";
+
+    [Timestamp] [Column("created_at")] public DateTime? CreatedAt { get; set; }
 }
 
 #region Test Entities

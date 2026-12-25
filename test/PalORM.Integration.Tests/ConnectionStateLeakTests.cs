@@ -36,6 +36,70 @@ public sealed class ConnectionStateLeakTests
 
     [Test]
     [Property("Category", "ExternalDatabase")]
+    public async Task PostgreSql_PooledSideEffectSelects_ResetOnNextRent()
+    {
+        // F04（2026-12-25）：SELECT set_config(..., false) 与 SELECT pg_advisory_lock 会改会话态，
+        // 分类器置脏后池归还/再租出必须复位——否则下一租客继承 search_path 与 advisory lock。
+        string connectionString = TestEnvironment.ResolvePostgreSqlConnectionString();
+        const int lockKey = 789123;
+        await using var pool = DataSessionPool<PostgreSqlProvider>.Create(
+            new DbOptions { ConnectionString = connectionString });
+
+        await using (var first = await pool.RentAsync())
+        {
+            _ = await first.ScalarAsync<string>(
+                $"SELECT set_config('search_path', 'pg_catalog', false)");
+            await first.ExecuteAsync($"SELECT pg_advisory_lock({lockKey})");
+        }
+
+        await using (var second = await pool.RentAsync())
+        {
+            string? path = await second.ScalarAsync<string>($"SELECT current_setting('search_path')");
+            await Assert.That(path).IsNotEqualTo("pg_catalog")
+                .Because("F04：池租出复位（RESET ALL）必须恢复 search_path");
+
+            bool acquired = await second.ScalarAsync<bool>(
+                $"SELECT pg_try_advisory_lock({lockKey})");
+            await Assert.That(acquired).IsTrue()
+                .Because("F04：上一租期持有的会话级 advisory lock 必须已随复位释放");
+            await second.ExecuteAsync($"SELECT pg_advisory_unlock({lockKey})");
+        }
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    public async Task MySql_PooledSideEffectSelects_ResetOnNextRent()
+    {
+        // F04（2026-12-25）：SELECT GET_LOCK 与用户变量赋值 @x := 均属会话态改写，
+        // 池租出复位（CloseAndReopen）必须清掉锁与变量。
+        string connectionString = TestEnvironment.ResolveMySqlConnectionString();
+        string lockName = $"palorm_f04_{Guid.NewGuid():N}";
+        await using var pool = DataSessionPool<MySqlProvider>.Create(
+            new DbOptions { ConnectionString = connectionString });
+
+        await using (var first = await pool.RentAsync())
+        {
+            long got = await first.ScalarAsync<long>($"SELECT GET_LOCK({lockName}, 5)");
+            await Assert.That(got).IsEqualTo(1);
+            long assigned = await first.ScalarAsync<long>($"SELECT @palorm_f04 := 1");
+            await Assert.That(assigned).IsEqualTo(1);
+        }
+
+        await using (var second = await pool.RentAsync())
+        {
+            long reacquired = await second.ScalarAsync<long>($"SELECT GET_LOCK({lockName}, 0)");
+            await Assert.That(reacquired).IsEqualTo(1)
+                .Because("F04：上一租期持有的会话级 GET_LOCK 必须已随复位释放");
+            await second.ExecuteAsync($"SELECT RELEASE_LOCK({lockName})");
+
+            long isNull = await second.ScalarAsync<long>($"SELECT @palorm_f04 IS NULL");
+            await Assert.That(isNull).IsEqualTo(1)
+                .Because("F04：上一租期的用户变量 @palorm_f04 不得泄漏到下一租期");
+        }
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
     public async Task MySql_ReleasedSession_DoesNotLeakSqlMode()
     {
         string connectionString = TestEnvironment.ResolveMySqlConnectionString();

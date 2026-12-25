@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.8.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2536 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2577 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -24,7 +24,7 @@
 
 | API | 说明 |
 |------|------|
-| `new MigrationRunner<TProvider>(session)` | 版本化迁移执行器；脚本来自 `[SqlFile("Migrations/…")]` 编译期嵌入清单（版本名取文件名、down 为 `{version}.down.sql`、checksum 编译期 SHA-256 固化） |
+| `new MigrationRunner<TProvider>(session)` | 版本化迁移执行器；脚本来自 `[SqlFile("Migrations/…")]` 编译期嵌入清单（版本名取文件名、down 为 `{version}.down.sql`、checksum 编译期 SHA-256 固化）。版本命名推荐固定宽度补零数字前缀（`0001_init.sql`）；未补零的纯数字前缀按自然序执行（`1` < `2` < `10`，target 过滤同口径）；仅大小写不同的版本名（如 `V1_a` 与 `v1_a`）会在执行任何脚本前被拒绝（MySQL 版本表主键不区分大小写） |
 | `runner.MigrateUpAsync(ct?)` / `MigrateUpAsync(targetVersion, ct?)` | 自举 `__PalORM_Migrations` 版本表（version/name/checksum/applied_at），按版本升序执行 up（已执行版本比对 checksum，篡改/变更拒绝并报版本号；重复执行无副作用）；全程复用迁移锁（SQLite/PG 单事务，SQLite Serializable → BEGIN IMMEDIATE） |
 | `runner.MigrateDownAsync(targetVersion, ct?)` / `MigrateDownAsync(ct?)` | 按版本降序回退已执行且 `version > targetVersion` 的版本（空 = 全部）；缺 down 脚本在预检阶段拒绝并列出缺失版本号；down 只保证结构回退、不保证数据回退 |
 | `new SchemaScriptGenerator<TProvider>(session)` | schema 差异脚本生成器（只产出文本、不执行） |
@@ -265,7 +265,7 @@
 
 | API | 说明 |
 |------|------|
-| `BeginTransactionAsync()` | 创建事务 |
+| `BeginTransactionAsync()` | 创建事务。手动事务回滚后内存实体的自增 ID / 版本号不会自动还原，复用该实例前请重新查询 |
 | `UseTransaction(tran)` | 绑定外部事务 |
 | `IsInTransaction` | 当前是否有活动事务（含自开与外部设入）。事务级语义 API 的前置自查点 |
 | `WithTransaction(action)` / `WithTransaction<T>(func)` | 自动 Commit/Rollback + 异常保留 |

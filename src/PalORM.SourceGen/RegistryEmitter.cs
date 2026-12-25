@@ -615,6 +615,8 @@ internal static class RegistryEmitter
         var upsertMySql = mySqlFamily
             ? CommandFactoryEmitter.BuildUpsertMySqlParts(model, dialect)
             : default;
+        // F07（2026-12-25）：无条件发射的 InsertWithLastInsertId 只在自增主键实体
+        //（info.SetId is not null）可达——非自增主键实体由运行时 InsertCoreAsync 走纯 INSERT。
         string insertLastId = mySqlFamily
             ? CommandFactoryEmitter.BuildInsertWithLastInsertIdSql(model, dialect)
             : string.Empty;

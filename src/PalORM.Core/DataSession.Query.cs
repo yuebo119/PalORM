@@ -334,22 +334,13 @@ public sealed partial class DataSession<TProvider>
         => ExecuteReadScalarAsync(command, GetActiveTransaction(), ct);
 
     /// <summary>刀2：事务由调用方单次取用后传入的重载。S3：首次尝试直接执行，失败后才
-    /// 物化执行器续跑剩余重试（成功路径零 CTS/零委托/零执行器）。</summary>
+    /// 物化执行器续跑剩余重试（成功路径零 CTS/零委托/零执行器）。
+    /// F08（2026-12-25）：超时归一与判死由标量执行内核单点承担，此处不再包 Begin/NormalizeOnce。</summary>
     private async ValueTask<object?> ExecuteReadScalarAsync(DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
     {
-        // M7：Count/Any/聚合标量路径接入 D7 耗时判定——MySQL 驱动超时后可能返回部分结果而不抛，
-        // 不判定会让 Count/Any 静默返回错误值。
-        long startTimestamp = CommandTimeoutNormalizer.Begin(
-            CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
         try
         {
-            object? result = await ExecuteReadScalarCoreAsync(command, activeTransaction, ct).ConfigureAwait(false);
-            return CommandTimeoutNormalizer.Complete(result, startTimestamp, _commandTimeoutSeconds);
-        }
-        catch (Exception ex) when (CommandTimeoutNormalizer.NormalizeOnce(ex, startTimestamp, _commandTimeoutSeconds) is { } mapped)
-        {
-            MarkConnectionPoisoned(ex);
-            throw mapped;
+            return await ExecuteReadScalarCoreAsync(command, activeTransaction, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -360,13 +351,13 @@ public sealed partial class DataSession<TProvider>
 
     private async ValueTask<object?> ExecuteReadScalarCoreAsync(
         DbCommand command, DbTransaction? activeTransaction, CancellationToken ct)
-        // B05：与 GetByKey / GetAll / GetByKeyMany 共用弹性编排单点；直调路径的驱动超时
-        // 解包（D4/Q04）由 unwrapTimeout 注入，执行器路径仍由执行器出口解包。
+        // B05：与 GetByKey / GetAll / GetByKeyMany 共用弹性编排单点；F08 起超时归一
+        // 在标量内核内完成（原 unwrapTimeout 注入的 D4 解包已并入内核）。
         => await ExecuteReadWithResilienceAsync(
             static (state, token) => state.Session.ExecuteScalarWithPoisonAsync(
                 state.Command, CommandKind.Aggregate, token).AsTask(),
             (Session: this, Command: command),
-            activeTransaction, ct, unwrapTimeout: true).ConfigureAwait(false);
+            activeTransaction, ct).ConfigureAwait(false);
 
     /// <summary>标量值到 CLR 类型的归一转换——解包可空泛型后统一走 Convert.ChangeType。
     /// ITM-533：InvariantCulture 避免线程区域性影响数值/日期解析。
@@ -470,6 +461,7 @@ public sealed partial class DataSession<TProvider>
         ReadCommandLease lease = default;
         DbDataReader? reader = null;
         CommandCompletion completion = default;
+        long timeoutStart = 0;
         int streamed = 0;
         Exception? failure = null;
         bool bodyFailed = false;
@@ -506,6 +498,7 @@ public sealed partial class DataSession<TProvider>
                 MarkConnectionPoisoned(ex);
                 throw;
             }
+            timeoutStart = execution.TimeoutStartTimestamp;
 
             // R2（2026-12-15）：一个打开成功的读取器只产生一个终态——读取/列序校验/转换/取消
             // 失败走 Fail；正常读完与提前 break（枚举器 DisposeAsync）按已交付行数走 Complete。
@@ -592,10 +585,15 @@ public sealed partial class DataSession<TProvider>
                 }
                 else
                 {
-                    completion.Fail(failure, cancelled: IsCancelled(failure, ct));
-                    // 主异常来自正文捕获时由它继续向上传播；仅清理失败时在此抛出。
-                    if (!bodyFailed)
-                        ExceptionDispatchInfo.Capture(failure).Throw();
+                    // F08（2026-12-25）：读取/物化阶段异常先做超时归一（D4/D7），OnFailed 与
+                    // 调用方看到同一归一异常。
+                    Exception finalFailure = CommandTimeoutNormalizer.NormalizeOnce(
+                        failure, timeoutStart, _commandTimeoutSeconds) ?? failure;
+                    completion.Fail(finalFailure, cancelled: IsCancelled(finalFailure, ct));
+                    // 主异常来自正文捕获时由它继续向上传播；仅清理失败或发生归一时在此抛出。
+                    bool normalized = !ReferenceEquals(finalFailure, failure);
+                    if (!bodyFailed || normalized)
+                        ExceptionDispatchInfo.Capture(finalFailure).Throw();
                 }
             }
         }
@@ -717,8 +715,8 @@ public sealed partial class DataSession<TProvider>
                     catch (Exception ex)
                     {
                         // R2（2026-12-15）：物化/列序校验失败回填 Fail（一个读取器唯一终态）。
-                        reusedExecution.Completion.Fail(ex, cancelled: IsCancelled(ex, ct));
-                        throw;
+                        FailRawReadCommand(ex, in reusedExecution, ct);
+                        throw; // 不可达（FailRawReadCommand 总是抛出）
                     }
                 }
                 reusedExecution.Completion.Complete(reusedList.Count);
@@ -750,8 +748,8 @@ public sealed partial class DataSession<TProvider>
                 }
                 catch (Exception ex)
                 {
-                    execution.Completion.Fail(ex, cancelled: IsCancelled(ex, ct));
-                    throw;
+                    FailRawReadCommand(ex, in execution, ct);
+                    throw; // 不可达
                 }
             }
             execution.Completion.Complete(list.Count);
@@ -818,8 +816,8 @@ public sealed partial class DataSession<TProvider>
                     }
                     catch (Exception ex)
                     {
-                        reusedExecution.Completion.Fail(ex, cancelled: IsCancelled(ex, ct));
-                        throw;
+                        FailRawReadCommand(ex, in reusedExecution, ct);
+                        throw; // 不可达（FailRawReadCommand 总是抛出）
                     }
                 }
                 reusedExecution.Completion.Complete(structRows.Count);
@@ -847,8 +845,8 @@ public sealed partial class DataSession<TProvider>
                 }
                 catch (Exception ex)
                 {
-                    execution.Completion.Fail(ex, cancelled: IsCancelled(ex, ct));
-                    throw;
+                    FailRawReadCommand(ex, in execution, ct);
+                    throw; // 不可达
                 }
             }
             execution.Completion.Complete(list.Count);
@@ -871,6 +869,18 @@ public sealed partial class DataSession<TProvider>
     /// <summary>R2：失败归类——仅当调用方取消令牌已置位才记 cancelled（与内核 CommandOutcome 同口径）。</summary>
     private static bool IsCancelled(Exception exception, CancellationToken ct)
         => exception is OperationCanceledException && ct.IsCancellationRequested;
+
+    /// <summary>F08（2026-12-25）：Raw SQL 读入口物化异常的统一收尾——按读内核同一计时窗口
+    /// 做超时归一（D4 解包 / MySQL D7 越线），回填 <see cref="CommandCompletion.Fail"/>，
+    /// 再以原栈抛出最终异常（避免调用方看到驱动原生异常）。</summary>
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private void FailRawReadCommand(Exception exception, in CommandReader execution, CancellationToken ct)
+    {
+        Exception finalException = CommandTimeoutNormalizer.NormalizeOnce(
+            exception, execution.TimeoutStartTimestamp, _commandTimeoutSeconds) ?? exception;
+        execution.Completion.Fail(finalException, cancelled: IsCancelled(finalException, ct));
+        RethrowPreservingStack(finalException);
+    }
 
     /// <summary>原始 SQL 入口，<b>不应用默认过滤</b>（[SoftDelete]/[TenantAware] 不适用）：直查首行，无结果抛 InvalidOperationException。
     /// <para>review R4：流式读取首行后立即释放 reader，不物化全表（大结果集场景省分配）。</para></summary>
@@ -922,9 +932,6 @@ public sealed partial class DataSession<TProvider>
 
     private async ValueTask<T?> ScalarEntryAsync<T>(FormattableString sql, bool readFromReplica, CancellationToken ct)
     {
-        // D4/D7 内联（2026-11-01）：起点早于 EnterReadOnly，判定覆盖连接获取与执行全程。
-        long startTimestamp = CommandTimeoutNormalizer.Begin(
-            CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
         try
         {
             using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
@@ -944,8 +951,7 @@ public sealed partial class DataSession<TProvider>
                 if (_querySlot is { } scalarSlot)
                     await scalarSlot.EnsurePreparedAsync(ct).ConfigureAwait(false);
                 object? reusedResult = await ExecuteScalarWithPoisonAsync(reusedScalar, CommandKind.Select, ct).ConfigureAwait(false);
-                return CommandTimeoutNormalizer.Complete(
-                    NormalizeScalarResult<T>(reusedResult), startTimestamp, _commandTimeoutSeconds);
+                return NormalizeScalarResult<T>(reusedResult);
             }
 
             await using ReadCommandLease lease = await CreateReadRoutedCommandAsync(readFromReplica, scalarTransaction, ct).ConfigureAwait(false);
@@ -955,19 +961,11 @@ public sealed partial class DataSession<TProvider>
             BindFormattableParameters(cmd, scalarFormatted);
             object? result = await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Select, ct).ConfigureAwait(false);
             lease.MarkHealthy();
-            return CommandTimeoutNormalizer.Complete(
-                NormalizeScalarResult<T>(result), startTimestamp, _commandTimeoutSeconds);
-        }
-        catch (Exception ex) when (CommandTimeoutNormalizer.NormalizeOnce(ex, startTimestamp, _commandTimeoutSeconds) is { } mapped)
-        {
-            // H18②（2026-12-03）：超时分支同样须检查连接判死
-            MarkConnectionPoisoned(ex);
-            throw mapped;
+            return NormalizeScalarResult<T>(result);
         }
         catch (Exception ex)
         {
-            // 连接判死（FLT-4）：ScalarEntryAsync 直接调 ExecuteScalarCoreAsync，不经
-            // ExecuteReadScalarAsync 包装，所以在这里补一次判定
+            // F08（2026-12-25）：超时归一与判死由标量执行内核承担；此处兜非内核异常（绑定/转换）。
             MarkConnectionPoisoned(ex);
             throw;
         }

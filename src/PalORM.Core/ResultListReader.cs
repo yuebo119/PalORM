@@ -115,8 +115,13 @@ internal static class ResultListReader
             list.CopyTo(buffer);
             count = list.Count;
             buffer[count++] = factory(reader);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            while (true)
             {
+                // P05（2026-12-25）：溢出循环入口补显式取消检查——与同步版 ReadAllSync
+                //（:46,:74）的取消时机对齐，先于下一次 ReadAsync 投递（拒绝读取器吞掉取消）。
+                ct.ThrowIfCancellationRequested();
+                if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                    break;
                 if (count == buffer.Length)
                     buffer = GrowOverflowBuffer(buffer, count);
                 buffer[count++] = factory(reader);

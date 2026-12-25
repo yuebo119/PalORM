@@ -285,7 +285,9 @@ public sealed partial class DataSession<TProvider>
             cmd.Parameters.Add(TProvider.CreateParameter(
                 ArrayParameterName, BuildJsonKeyArrayText(keys, 0, keys.Count, convertKey, typeof(T).Name)));
             BindDefaultFilterParameters(cmd, info.Features);
-            return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
+            List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, token).ConfigureAwait(false);
+            lease.MarkHealthy();
+            return rows;
         }
 
         var combined = new List<T>();
@@ -302,7 +304,8 @@ public sealed partial class DataSession<TProvider>
             cmd.Parameters.Add(TProvider.CreateParameter(
                 ArrayParameterName, BuildJsonKeyArrayText(keys, offset, count, convertKey, typeof(T).Name)));
             BindDefaultFilterParameters(cmd, info.Features);
-            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, lease, token).ConfigureAwait(false);
+            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, token).ConfigureAwait(false);
+            lease.MarkHealthy();
         }
         return combined;
     }
@@ -341,15 +344,12 @@ public sealed partial class DataSession<TProvider>
             }
 
             string jsonTableSql = GetGetByKeyManyJsonTableSql<T>(info, columnType);
-            long startTimestamp = CommandTimeoutNormalizer.Begin(
-                CommandTimeoutNormalizer.RequiresElapsedCheck(TProvider.Dialect, _commandTimeoutSeconds));
-            return await CommandTimeoutNormalizer.RunAsync(
-                ExecuteReadWithResilienceAsync(
-                    static (state, token) => state.Session.GetByKeyManyTypedJsonTableCoreAsync<T, TKey>(
-                        state.Info, state.Sql, state.Tx, state.Keys, token).AsTask(),
-                    (Session: this, Info: info, Sql: jsonTableSql, Tx: activeTransaction, Keys: keys),
-                    activeTransaction, ct),
-                startTimestamp, _commandTimeoutSeconds).ConfigureAwait(false);
+            // F08（2026-12-25）：超时归一由执行内核在单次尝试内完成，本入口不再包 RunAsync。
+            return await ExecuteReadWithResilienceAsync(
+                static (state, token) => state.Session.GetByKeyManyTypedJsonTableCoreAsync<T, TKey>(
+                    state.Info, state.Sql, state.Tx, state.Keys, token).AsTask(),
+                (Session: this, Info: info, Sql: jsonTableSql, Tx: activeTransaction, Keys: keys),
+                activeTransaction, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -375,7 +375,9 @@ public sealed partial class DataSession<TProvider>
             cmd.Parameters.Add(TProvider.CreateParameter(
                 ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, 0, keys.Count)));
             BindDefaultFilterParameters(cmd, info.Features);
-            return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
+            List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, ct).ConfigureAwait(false);
+            lease.MarkHealthy();
+            return rows;
         }
 
         var combined = new List<T>();
@@ -391,7 +393,8 @@ public sealed partial class DataSession<TProvider>
             cmd.Parameters.Add(TProvider.CreateParameter(
                 ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, offset, count)));
             BindDefaultFilterParameters(cmd, info.Features);
-            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, lease, ct).ConfigureAwait(false);
+            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, ct).ConfigureAwait(false);
+            lease.MarkHealthy();
         }
         return combined;
     }

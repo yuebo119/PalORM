@@ -1,5 +1,8 @@
 using System.Data.Common;
 using Microsoft.Data.Sqlite;
+using Npgsql;
+using NpgsqlTypes;
+using PalORM.PostgreSql;
 using PalORM.Sqlite;
 
 namespace PalORM.Core.Tests;
@@ -474,6 +477,60 @@ internal sealed class BulkUpdateArrayFormTests
         await Assert.That(Shapes[0].Sql).DoesNotContain("UNNEST");
         // 回退形态每行 3 个参数（列数）× 5 行
         await Assert.That(Shapes[0].ParameterCount).IsEqualTo(15);
+    }
+
+    /// <summary>P04（2026-12-25）：多批 UNNEST UPDATE 的每列持久参数跨批保持同一对象引用
+    /// （非 byte 列直接引用赋值，不再每批每列新建临时参数）；真实 PG 参数工厂显式设置
+    /// Array | element 类型提示并在改值后保留（非 Unknown）。</summary>
+    [Test]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell",
+        "S3265:Non-flags enums should not be used in bitwise operations",
+        Justification = "NpgsqlDbType.Array 须按位或组合（Npgsql 官方 XML 文档要求），枚举未标 [Flags] 是驱动侧标注疏漏。")]
+    public async Task PgUnnestParameters_AcrossBatches_KeepSingleParameterInstancesAndExplicitType()
+    {
+        // ① 真实 PG 参数工厂：显式类型提示一次设好并随 Value 改赋保持
+        var longParam = (NpgsqlParameter)PostgreSqlProvider.CreateTypedArrayParameter(
+            "u0", new long[] { 1, 2 }, typeof(long))!;
+        await Assert.That(longParam.NpgsqlDbType).IsEqualTo(NpgsqlDbType.Array | NpgsqlDbType.Bigint);
+        longParam.Value = new long[] { 3 };
+        await Assert.That(longParam.NpgsqlDbType).IsEqualTo(NpgsqlDbType.Array | NpgsqlDbType.Bigint);
+
+        var dateParam = (NpgsqlParameter)PostgreSqlProvider.CreateTypedArrayParameter(
+            "u1", new DateTime?[] { null, DateTime.UtcNow }, typeof(DateTime?))!;
+        await Assert.That(dateParam.NpgsqlDbType).IsEqualTo(NpgsqlDbType.Array | NpgsqlDbType.TimestampTz);
+
+        var byteParam = (NpgsqlParameter)PostgreSqlProvider.CreateTypedArrayParameter(
+            "u2", new byte[] { 1, 2 }, typeof(byte))!;
+        await Assert.That(byteParam.NpgsqlDbType).IsEqualTo(NpgsqlDbType.Array | NpgsqlDbType.Smallint);
+        await Assert.That(byteParam.Value).IsAssignableTo<short[]>();
+
+        // ② 多批执行：同一参数对象实例跨批不变（3 批 × 3 列）
+        await using DataSession<ArrayFormDialectProvider> session = await CreateSessionAsync();
+        await SeedAsync(session, 6);
+        List<UnnestRow> rows = await session.From<UnnestRow>().OrderBy(r => r.Id).ToListAsync();
+        foreach (UnnestRow row in rows)
+        {
+            row.Name = $"p{row.Id}";
+            row.Qty = 5;
+        }
+        var parameterSets = new List<DbParameter[]>();
+        ArrayAnySqliteCommand.SetParameterRecorder(parameters => parameterSets.Add(parameters));
+        try
+        {
+            long affected = await session.BulkUpdateAsync(rows, batchSize: 2);
+            await Assert.That(affected).IsEqualTo(6);
+        }
+        finally
+        {
+            ArrayAnySqliteCommand.SetParameterRecorder(null);
+        }
+
+        await Assert.That(parameterSets.Count).IsEqualTo(3);
+        for (int c = 0; c < 3; c++)
+        {
+            await Assert.That(ReferenceEquals(parameterSets[0][c], parameterSets[1][c])).IsTrue();
+            await Assert.That(ReferenceEquals(parameterSets[0][c], parameterSets[2][c])).IsTrue();
+        }
     }
 }
 

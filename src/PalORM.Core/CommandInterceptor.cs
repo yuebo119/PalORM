@@ -207,4 +207,7 @@ internal readonly struct CommandReader
 {
     internal DbDataReader Reader { get; init; }
     internal CommandCompletion Completion { get; init; }
+    /// <summary>F08（2026-12-25）：读内核本次尝试的超时计时起点（0 = 未启用 D7 耗时判定），
+    /// 供物化阶段 catch 与内核使用同一窗口归一。</summary>
+    internal long TimeoutStartTimestamp { get; init; }
 }

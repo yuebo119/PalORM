@@ -599,6 +599,21 @@ internal sealed class ArrayAnySqliteCommand(SqliteCommand inner) : DbCommand
     internal static void SetReaderRecorder(Action<string, int> recorder)
         => _onReader = recorder;
 
+    /// <summary>P04（2026-12-25）：执行前参数对象快照钩子——断言跨批持久参数保持同一实例。</summary>
+    private static Action<DbParameter[]>? _onParameters;
+
+    internal static void SetParameterRecorder(Action<DbParameter[]>? recorder)
+        => _onParameters = recorder;
+
+    private void InvokeParameterRecorder()
+    {
+        if (_onParameters is null) return;
+        var snapshot = new DbParameter[inner.Parameters.Count];
+        for (int i = 0; i < snapshot.Length; i++)
+            snapshot[i] = inner.Parameters[i];
+        _onParameters(snapshot);
+    }
+
     [System.Diagnostics.CodeAnalysis.AllowNull]
     public override string CommandText
     {
@@ -655,7 +670,21 @@ internal sealed class ArrayAnySqliteCommand(SqliteCommand inner) : DbCommand
     public override int ExecuteNonQuery()
     {
         _onStatement?.Invoke(_originalSql, inner.Parameters.Count);
+        InvokeParameterRecorder();
+        NormalizeArrayParameterValues();
         return inner.ExecuteNonQuery();
+    }
+
+    /// <summary>P04（2026-12-25）夹具适配：真实 PG 路径把数组对象直接存放于持久参数（Npgsql 支持
+    /// 数组值），SQLite 夹具需在绑定前把 Array 值转成 JSON 文本（原夹具经 CreateTypedArrayParameter
+    /// 建参时即编码；P04 起非 byte 列改为直接引用赋值，故在执行入口统一转换）。</summary>
+    private void NormalizeArrayParameterValues()
+    {
+        foreach (DbParameter parameter in inner.Parameters)
+        {
+            if (parameter.Value is Array array)
+                parameter.Value = ArrayFormDialectProvider.ToJsonArray(array);
+        }
     }
 
     public override object? ExecuteScalar() => inner.ExecuteScalar();
@@ -684,6 +713,8 @@ internal sealed class ArrayAnySqliteCommand(SqliteCommand inner) : DbCommand
     public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
     {
         _onStatement?.Invoke(_originalSql, inner.Parameters.Count);
+        InvokeParameterRecorder();
+        NormalizeArrayParameterValues();
         return inner.ExecuteNonQueryAsync(cancellationToken);
     }
 

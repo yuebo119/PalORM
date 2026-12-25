@@ -5,8 +5,8 @@ using PalORM.Sqlite;
 
 namespace PalORM.Core.Tests;
 
-/// <summary>P1-1（2026-12-14）：SQL 槽代际广播必须覆盖 <c>SqlSlots&lt;T&gt;</c> 的全部 22 个
-/// SQL 文本槽。<c>DataSessionCache.ClearForTesting</c> 后重注册同名不同列集的实体时，未清的
+/// <summary>P1-1（2026-12-14）：SQL 槽代际广播必须覆盖 <c>SqlSlots&lt;T&gt;</c> 的全部 23 个
+/// SQL 文本槽（F10 2026-12-25：GetByKey 4 槽并入）。<c>DataSessionCache.ClearForTesting</c> 后重注册同名不同列集的实体时，未清的
 /// 槽会复用按旧列集构建的语句（生产不可达，测试隔离必须成立）。</summary>
 [NotInParallel("SqlSlotsGeneration")]
 [SuppressMessage("Major Code Smell", "S3011",
@@ -16,7 +16,7 @@ internal sealed class SqlSlotsGenerationTests
     /// <summary>SQL 文本槽清单（与 <c>SqlSlots&lt;T&gt;.SlotClearers</c> 一一对应）。</summary>
     private static readonly string[] SlotFieldNames =
     [
-        "GetAll", "SoftDeleteUpdate", "RestoreUpdate", "AnyBase", "AnyBareLimit", "AnyComposed",
+        "GetAll", "GetByKey", "SoftDeleteUpdate", "RestoreUpdate", "AnyBase", "AnyBareLimit", "AnyComposed",
         "UpdateWithFilters", "DeleteWithTenant", "SoftDeleteFilter", "TenantFilter", "CountBase",
         "CountComposed", "AggregateSuffix", "AggregateFilteredSuffix", "CommandSqls",
         "GetByKeyManyJsonEach", "GetByKeyManyArray", "GetByKeyManyJsonTable",
@@ -65,7 +65,7 @@ internal sealed class SqlSlotsGenerationTests
             .ToArray();
 
         await Assert.That(string.Join(", ", stale)).IsEmpty()
-            .Because("代际切换后全部 22 个 SQL 文本槽必须清空");
+            .Because("代际切换后全部 23 个 SQL 文本槽必须清空");
     }
 
     [Test]

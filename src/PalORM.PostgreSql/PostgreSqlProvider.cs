@@ -621,7 +621,12 @@ public sealed class PostgreSqlProvider : IDbProvider
         return new NpgsqlParameter<T>(name, value);
     }
 
-    /// <summary>OPT-9（2026-12-03）：PG 零装箱强类型参数就地更新。</summary>
+    /// <summary>OPT-9（2026-12-03）：PG 零装箱强类型参数就地更新。
+    /// <para><b>F02（2026-12-25）</b>：泛型参数分支自洽覆盖 null 与非 null——<c>NpgsqlParameter&lt;T&gt;</c>
+    /// 的 <c>TypedValue</c> 接受 null（映射 SQL NULL），其基类 <c>Value</c> 拒绝 <c>DBNull.Value</c>
+    ///（InvalidCastException，D03 已记录）。此前 null 落入 <c>Value = DBNull.Value</c>，编译查询
+    /// 首次传非 null 建出泛型参数、第二次传 null 必崩。补 <c>DateTime?</c> 对称归一分支
+    ///（非空归一为 UTC、null 写 TypedValue = null），泛型参数无条件写 <c>TypedValue</c>。</para></summary>
     public static void SetParameterValue<T>(DbParameter parameter, T value)
     {
         ArgumentNullException.ThrowIfNull(parameter);
@@ -634,7 +639,17 @@ public sealed class PostgreSqlProvider : IDbProvider
                 parameter.Value = dt;
             return;
         }
-        if (parameter is NpgsqlParameter<T> typed && value is not null)
+        if (typeof(T) == typeof(DateTime?))
+        {
+            DateTime? ndt = System.Runtime.CompilerServices.Unsafe.As<T, DateTime?>(ref value);
+            DateTime? normalized = ndt.HasValue ? NormalizeDateTimeValue(ndt.Value) : null;
+            if (parameter is NpgsqlParameter<DateTime?> typedNd)
+                typedNd.TypedValue = normalized;
+            else
+                parameter.Value = normalized.HasValue ? normalized.Value : DBNull.Value;
+            return;
+        }
+        if (parameter is NpgsqlParameter<T> typed)
         {
             typed.TypedValue = value;
             return;
@@ -665,34 +680,79 @@ public sealed class PostgreSqlProvider : IDbProvider
         NormalizeParameterCollection(command.Parameters);
     }
 
-    /// <summary>归一的核心实现——两种宿主（DbCommand / DbBatchCommand）共用。</summary>
+    /// <summary>归一的核心实现——两种宿主（DbCommand / DbBatchCommand）共用。
+    /// P02（2026-12-25）：对 <c>NpgsqlParameter&lt;T&gt;</c> 按精确泛型类型分支直接读写
+    /// <c>TypedValue</c>，不读 <c>.Value</c>（泛型参数读 <c>.Value</c> 会把 TypedValue 装箱为
+    /// object——20K 混合泛型参数实测 241,200 B/op，改后 0 B/op）。非泛型
+    /// <see cref="NpgsqlParameter"/> 内部本就缓存 object，走原 switch 零装箱；其余泛型参数
+    /// （int/string 等不可能命中日期分支）直接跳过，不读任何推断 getter。</summary>
     private static void NormalizeParameterCollection(DbParameterCollection parameters)
     {
         int count = parameters.Count;
         if (count == 0)
             return;
         for (int i = 0; i < count; i++)
+            NormalizeOneParameter(parameters[i]);
+    }
+
+    /// <summary>P02：单个参数的日期归一——泛型参数优先走 <see cref="TryNormalizeTypedDateParameter"/>；
+    /// 其余 <see cref="NpgsqlParameter"/>（非日期泛型）跳过不读 .Value；非泛型参数走原 switch。</summary>
+    private static void NormalizeOneParameter(DbParameter parameter)
+    {
+        if (TryNormalizeTypedDateParameter(parameter))
+            return;
+        if (parameter is NpgsqlParameter && parameter.GetType() != typeof(NpgsqlParameter))
+            return;   // 其余泛型类型不涉及日期归一，不读 .Value（避免装箱）
+        switch (parameter.Value)
         {
-            DbParameter parameter = parameters[i];
-            switch (parameter.Value)
-            {
-                case DateTime value when value.Kind != DateTimeKind.Utc:
-                    parameter.Value = NormalizeDateTime(value);
-                    break;
-                case DateTime[] array:
-                    parameter.Value = NormalizeDateTimeArray(array);
-                    break;
-                // 2026-11-24 补救：可空元素数组（DateTime?[]）是**独立运行时类型**——
-                // C# 的 `is DateTime[]` 对它返回 false（实测），故必须单列一支。生成物对
-                // 可空 DateTime 列发射的正是 DateTime?[]（CommandFactoryEmitter.ArrayElementTypeFor
-                // 对 IsNullable 的值类型加 `?`），遗漏该支会让整类可空时间列绕过归一。
-                case DateTime?[] nullableArray:
-                    parameter.Value = NormalizeNullableDateTimeArray(nullableArray);
-                    break;
-                default:
-                    break;
-            }
+            case DateTime value when value.Kind != DateTimeKind.Utc:
+                parameter.Value = NormalizeDateTime(value);
+                break;
+            case DateTime[] array:
+                parameter.Value = NormalizeDateTimeArray(array);
+                break;
+            // 2026-11-24 补救：可空元素数组（DateTime?[]）是**独立运行时类型**——
+            // C# 的 `is DateTime[]` 对它返回 false（实测），故必须单列一支。生成物对
+            // 可空 DateTime 列发射的正是 DateTime?[]（CommandFactoryEmitter.ArrayElementTypeFor
+            // 对 IsNullable 的值类型加 `?`），遗漏该支会让整类可空时间列绕过归一。
+            case DateTime?[] nullableArray:
+                parameter.Value = NormalizeNullableDateTimeArray(nullableArray);
+                break;
+            default:
+                break;
         }
+    }
+
+    /// <summary>P02：精确泛型日期类型分支——直接读写 TypedValue（零装箱，不碰 .Value）。
+    /// 返回 true 表示参数是这四类泛型之一并已处理。</summary>
+    private static bool TryNormalizeTypedDateParameter(DbParameter parameter)
+    {
+        if (parameter is NpgsqlParameter<DateTime> typedDateTime)
+        {
+            DateTime value = typedDateTime.TypedValue;
+            if (value.Kind != DateTimeKind.Utc)
+                typedDateTime.TypedValue = NormalizeDateTimeValue(value);
+            return true;
+        }
+        if (parameter is NpgsqlParameter<DateTime?> typedNullableDateTime)
+        {
+            if (typedNullableDateTime.TypedValue is { Kind: not DateTimeKind.Utc } value)
+                typedNullableDateTime.TypedValue = NormalizeDateTimeValue(value);
+            return true;
+        }
+        if (parameter is NpgsqlParameter<DateTime[]> typedDateTimeArray)
+        {
+            if (typedDateTimeArray.TypedValue is { } array)
+                typedDateTimeArray.TypedValue = NormalizeDateTimeArray(array);
+            return true;
+        }
+        if (parameter is NpgsqlParameter<DateTime?[]> typedNullableDateTimeArray)
+        {
+            if (typedNullableDateTimeArray.TypedValue is { } nullableArray)
+                typedNullableDateTimeArray.TypedValue = NormalizeNullableDateTimeArray(nullableArray);
+            return true;
+        }
+        return false;
     }
 
     /// <summary>逐元归一 DateTime 数组；全 Utc 时返回原实例（不复制）。</summary>

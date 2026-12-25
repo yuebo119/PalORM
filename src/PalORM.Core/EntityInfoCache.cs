@@ -81,12 +81,10 @@ internal static class EntityInfoCache
         internal sealed class FactoryEntry(
             System.Func<System.Data.Common.DbDataReader, T> factory,
             IReadOnlyList<string>? expectedColumns,
-            IReadOnlyDictionary<string, string>? propertyToColumn,
             int generation)
         {
             public readonly System.Func<System.Data.Common.DbDataReader, T> Factory = factory;
             public readonly IReadOnlyList<string>? ExpectedColumns = expectedColumns;
-            public readonly IReadOnlyDictionary<string, string>? PropertyToColumn = propertyToColumn;
             public readonly int Generation = generation;
         }
     }
@@ -113,27 +111,36 @@ internal static class EntityInfoCache
         return false;
     }
 
-    /// <summary>OPT-1：从统一槽直接读属性→列映射（MemberResolver 共用）。</summary>
+    /// <summary>F10/P01-4（2026-12-25）：属性→列映射的唯一读取点——优先统一槽
+    /// <see cref="Per{T}.Current"/>（From&lt;T&gt;/CRUD 入口 Store 时一次发布，与代际原子），
+    /// 槽空时（测试手工构造 builder 未经过 From&lt;T&gt;）回退当前注册表读一次。
+    /// 原实现另有 MemberResolver.ColumnMapPer 第三份缓存与 FactoryPer.PropertyToColumn 副本，
+    /// 三处冗余已收敛到本方法。</summary>
     internal static bool TryGetPropertyToColumn<T>(out IReadOnlyDictionary<string, string>? mapping)
+        where T : class
     {
-        if (FactoryPer<T>.Current is { } entry && entry.Generation == PalORM_Runtime.RegistryGeneration
+        if (Per<T>.Current is { } entry && entry.Generation == PalORM_Runtime.RegistryGeneration
             && entry.PropertyToColumn is not null)
         {
             mapping = entry.PropertyToColumn;
+            return true;
+        }
+        if (PalORM_Runtime.PropertyToColumn.TryGetValue(typeof(T), out var loaded))
+        {
+            mapping = loaded;
             return true;
         }
         mapping = null;
         return false;
     }
 
-    /// <summary>行工厂缓存写入（同时固化预期列序与属性映射）。</summary>
+    /// <summary>行工厂缓存写入（同时固化预期列序）。</summary>
     internal static System.Func<System.Data.Common.DbDataReader, T> StoreFactory<T>(object factory)
     {
         int gen = PalORM_Runtime.RegistryGeneration;
         var typed = (System.Func<System.Data.Common.DbDataReader, T>)factory;
         PalORM_Runtime.ColumnNames.TryGetValue(typeof(T), out IReadOnlyList<string>? cols);
-        PalORM_Runtime.PropertyToColumn.TryGetValue(typeof(T), out var propMap);
-        FactoryPer<T>.Current = new FactoryPer<T>.FactoryEntry(typed, cols, propMap, gen);
+        FactoryPer<T>.Current = new FactoryPer<T>.FactoryEntry(typed, cols, gen);
         return typed;
     }
 }

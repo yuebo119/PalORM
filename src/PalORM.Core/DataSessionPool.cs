@@ -116,7 +116,12 @@ public sealed class DataSessionPool<TProvider> : IDataSessionFactory<TProvider>,
         DataSession<TProvider> rented, CancellationToken ct)
     {
         try { await rented.TearDownFromPoolAsync().ConfigureAwait(false); }
-        catch (Exception cleanupException) { _ = cleanupException; }
+        catch (Exception cleanupException)
+        {
+            // F10（2026-12-25）：与 FinishRentedPrepareAsync 同口径——池清理失败不得静默
+            //（C12 裁决）；记录后继续（清理失败不改变租出语义：丢弃该会话并换新）。
+            LogCleanupFailed(cleanupException);
+        }
         return await CreateFreshSessionAsync(ct).ConfigureAwait(false);
     }
 

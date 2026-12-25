@@ -155,21 +155,11 @@ public sealed partial class DataSession<TProvider>
             }
             BindDefaultFilterParameters(cmd, info.Features);
 
-            CommandReader execution = await ExecuteReaderWithPoisonAsync(
-                cmd, CommandKind.Select, ct).ConfigureAwait(false);
-            int read = 0;
-            await using (DbDataReader reader = execution.Reader)
-            {
-                while (await reader.ReadAsync(ct).ConfigureAwait(false))
-                {
-                    int pos = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
-                    long version = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
-                    if ((uint)pos < (uint)batchLen)
-                        versions[start + pos] = version;
-                    read++;
-                }
-            }
-            execution.Completion.Complete(read);
+            // F05（2026-12-25）：物化与收尾迁入统一内核（物化异常 OnFailed/观测收尾/判死）。
+            _ = await ExecuteReaderMaterializeWithPoisonAsync<
+                OrdinalVersionMaterializer, OrdinalVersionState, int>(
+                cmd, CommandKind.Select,
+                new OrdinalVersionState(versions, start, batchLen), ct).ConfigureAwait(false);
             lease.MarkHealthy();
         }
         return versions;
@@ -243,20 +233,10 @@ public sealed partial class DataSession<TProvider>
             }
             BindDefaultFilterParameters(cmd, info.Features);
 
-            CommandReader execution = await ExecuteReaderWithPoisonAsync(
-                cmd, CommandKind.Select, ct).ConfigureAwait(false);
-            int read = 0;
-            await using (DbDataReader reader = execution.Reader)
-            {
-                while (await reader.ReadAsync(ct).ConfigureAwait(false))
-                {
-                    TKey key = ReadDiagnosisKey<TKey>(reader.GetValue(0));
-                    long version = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
-                    current[key] = version;
-                    read++;
-                }
-            }
-            execution.Completion.Complete(read);
+            // F05（2026-12-25）：物化与收尾迁入统一内核（物化异常 OnFailed/观测收尾/判死）。
+            _ = await ExecuteReaderMaterializeWithPoisonAsync<
+                KeyedVersionMaterializer<TKey>, Dictionary<TKey, long>, int>(
+                cmd, CommandKind.Select, current, ct).ConfigureAwait(false);
             lease.MarkHealthy();
         }
         return current;
@@ -320,5 +300,52 @@ public sealed partial class DataSession<TProvider>
             return (TKey)(object)Convert.ToString(raw, CultureInfo.InvariantCulture)!;
         throw new NotSupportedException(
             $"Primary key type '{typeof(TKey).Name}' is not supported by bulk update diagnosis.");
+    }
+
+    /// <summary>F05：序号映射版诊断物化状态（目标版本数组 + 批内起始下标 + 批长）。</summary>
+    private readonly record struct OrdinalVersionState(long?[] Versions, int Start, int BatchLen);
+
+    /// <summary>F05：序号映射版诊断物化策略——按 pos 把库内版本写回输入位置，返回读取行数。</summary>
+    private readonly struct OrdinalVersionMaterializer :
+        IReaderMaterializer<OrdinalVersionState, int>
+    {
+        public static async ValueTask<int> MaterializeAsync(
+            DbDataReader reader, OrdinalVersionState state, CancellationToken ct)
+        {
+            int read = 0;
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                int pos = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
+                long version = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
+                if ((uint)pos < (uint)state.BatchLen)
+                    state.Versions[state.Start + pos] = version;
+                read++;
+            }
+            return read;
+        }
+
+        public static int RowCount(int result) => result;
+    }
+
+    /// <summary>F05：按键诊断物化策略——读 key/version 写入字典，返回读取行数。</summary>
+    private readonly struct KeyedVersionMaterializer<TKey> :
+        IReaderMaterializer<Dictionary<TKey, long>, int>
+        where TKey : notnull
+    {
+        public static async ValueTask<int> MaterializeAsync(
+            DbDataReader reader, Dictionary<TKey, long> state, CancellationToken ct)
+        {
+            int read = 0;
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                TKey key = ReadDiagnosisKey<TKey>(reader.GetValue(0));
+                long version = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
+                state[key] = version;
+                read++;
+            }
+            return read;
+        }
+
+        public static int RowCount(int result) => result;
     }
 }

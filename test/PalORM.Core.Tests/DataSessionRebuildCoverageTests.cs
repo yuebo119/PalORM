@@ -112,6 +112,7 @@ internal sealed class RebuildTestProvider : IDbProvider
         _failInitializeSyncOrdinal = 0;
         _failInitializeAsyncOrdinal = 0;
         _blockOpens = false;
+        RebuildTestConnection.DisposeFailure = null;
         _secondOpenStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         SecondOpenGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -153,6 +154,9 @@ internal sealed class RebuildTestProvider : IDbProvider
         _failInitializeAsyncOrdinal = asyncOrdinal ?? 0;
     }
 
+    /// <summary>F10：池清理（连接 DisposeAsync）失败注入。</summary>
+    internal static void FailCleanup(Exception? failure) => RebuildTestConnection.DisposeFailure = failure;
+
     public static Task InitializeConnectionAsync(DbConnection connection, CancellationToken ct)
     {
         _ = ct;
@@ -182,6 +186,9 @@ internal sealed class RebuildTestProvider : IDbProvider
 
 internal sealed class RebuildTestConnection : DbConnection
 {
+    /// <summary>F10（2026-12-25）：池清理失败路径测试注入——非 null 时 DisposeAsync 抛出该异常。</summary>
+    internal static Exception? DisposeFailure { get; set; }
+
     private readonly SqliteConnection _inner;
 
     internal RebuildTestConnection(string connectionString)
@@ -239,6 +246,8 @@ internal sealed class RebuildTestConnection : DbConnection
 
     public override async ValueTask DisposeAsync()
     {
+        if (DisposeFailure is { } failure)
+            throw failure;
         await _inner.DisposeAsync().ConfigureAwait(false);
         await base.DisposeAsync().ConfigureAwait(false);
     }

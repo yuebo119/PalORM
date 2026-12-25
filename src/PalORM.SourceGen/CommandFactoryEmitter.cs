@@ -1022,7 +1022,11 @@ internal static class CommandFactoryEmitter
     ///   该类列的行值由 DB 决定，省读返回会让调用方实体与行值不一致）；
     /// ③ 无转换器列、无 OwnedJson——值经 f→g 往返不保证恒等。
     /// 全满足时插入值即行值，纯 INSERT 即完成语义（拆账 .ai/perf-probe/TxPathDiag.cs：
-    /// 读返回+物化段约占 InsertAsync 路径 3.1 µs/条）。任一不满足 → 保持既有读返回契约。</summary>
+    /// 读返回+物化段约占 InsertAsync 路径 3.1 µs/条）。任一不满足 → 保持既有读返回契约。
+    /// <para>F07（2026-12-25）：本判定与 emit 保持不变——运行时 <c>InsertCoreAsync</c> 以
+    /// <c>info.SetId is not null</c> 作为是否需要数据库生成键回读的唯一判据，非自增主键实体
+    /// 恒走纯 INSERT，故 <c>InsertWithLastInsertId</c> 只对 <c>info.SetId is not null</c>
+    /// （自增主键）实体可达。</para></summary>
     internal static bool SupportsInsertWithoutReturning(TableModel model)
     {
         var columns = model.Columns.AsSpan().ToArray();
@@ -1221,7 +1225,9 @@ internal static class CommandFactoryEmitter
     private static bool NeedsPoolDbTypeHint(ColumnModel col)
         => col.IsNullable || col.IsNullabilityUnknown || IsBinaryColumn(col);
 
-    // v4.1：MySQL INSERT + SELECT LAST_INSERT_ID() 预构建，消除运行时 string 拼接
+    // v4.1：MySQL INSERT + SELECT LAST_INSERT_ID() 预构建，消除运行时 string 拼接。
+    // F07（2026-12-25）：仅对自增主键实体（info.SetId is not null）可达——非自增主键实体由
+    // InsertCoreAsync 路由到纯 INSERT，不会消费本 SQL。
     internal static string BuildInsertWithLastInsertIdSql(
         TableModel model, SqlGenerationDialect dialect)
         => BuildInsertSql(model, dialect) + "; SELECT LAST_INSERT_ID()";
