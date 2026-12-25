@@ -928,6 +928,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     {
         DbConnection old = _conn;
         bool ownedOld = _ownsConnection;
+        // F04（2026-12-25）：CloseAndReopen 必须真正销毁旧物理连接。Provider 归一关闭了
+        // 驱动自动复位（MySQL ConnectionReset=false），仅 Dispose 会把仍持会话态（GET_LOCK
+        // 等服务端全局锁、会话变量）的物理会话归还驱动池，后续逻辑会话取用该锁名仍被旧
+        // 会话占用。先清池旧连接所属池（其活跃连接在关闭时销毁而非归池，已在用空闲连接
+        // 立即关闭），再开新连接避免新连接落入被清理代际。
+        if (ownedOld)
+        {
+            try { TProvider.ClearPool(old); }
+            catch { /* 清池失败不覆盖新连接接管；旧连接释放仍走安全释放 */ }
+        }
         DbConnection created = await OpenReplacementConnectionAsync(ct).ConfigureAwait(false);
         lock (_rebuildLock)
         {
