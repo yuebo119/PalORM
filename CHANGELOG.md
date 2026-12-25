@@ -3,6 +3,39 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [Unreleased]
+
+本轮按 2026-12-25 全量审计方案（F01-F10 / P01-P06）实施。
+
+### 破坏性/行为变更
+
+- **MySQL 非自增主键实体插入语义修正（F07）**：非自增主键实体（含 `[IgnoreOnInsert]`/`[Timestamp]`/`[Converter]` 等非插入列）在 MySQL 上改为纯 INSERT 并校验恰 1 行，不再拼 `INSERT ...; SELECT LAST_INSERT_ID()`（MySQL 对非自增 INSERT 返回 0 或会话残留旧表自增值，原行为会抛 `INSERT failed` 或依赖前一条 SQL 误报成功/失败）。PostgreSQL/SQLite 仍走 RETURNING 整行物化，DB 默认值列照常按库内真源回读。升级动作：无需改动（原行为属缺陷）。
+- **超时归一收口执行内核（F08）**：Insert/Save 与原始 SQL 入口（`QueryAsync`/`QueryStructsAsync`/`QueryAsyncEnumerable`/`QueryMultiple`/`ExecuteAsync`）补齐 PG 驱动超时解包（D4）与 MySQL 耗时越线判定（D7）；PG/MySQL 命令超时在全部入口统一抛带 `PalORM.InfrastructureTimeout` 标记的 `TimeoutException`，`ICommandInterceptor.OnFailed` 与调用方收到同一异常；MySQL 成功返回但越过截止线时按失败收尾（触发 `OnFailed`，不触发 `OnExecuted`）。升级动作：原按驱动原生异常类型捕获超时的调用方可统一按 `TimeoutException` + 标记判定。
+- **编译期主键诊断口径修正（F03）**：裸 `[Key]` 的 Guid/string 主键不再误报 `PALORM022` Error（与生成器「仅 int/long 自增」真源一致）；仅显式 `[Key(AutoIncrement = true)]` 配非 int/long 报 Error；非自增候选键带初值不再报 `PALORM034` Warning；`PreventIdReuse = true` 落在非自增主键上报 `PALORM055` Error。升级动作：依赖旧误报屏蔽问题主键的工程可清理原 `[Key(AutoIncrement = false)]` 冗余写法（非必需）。
+- **迁移版本自然序与大小写碰撞前置拒绝（F09）**：`MigrationRunner` 版本排序与 `targetVersion` 过滤改为自然序（`1_init` < `2_add` < `10_idx`，未补零存量项目继续可用）；仅大小写不同的版本名（如 `V1_a` 与 `v1_a`）在执行任何脚本前抛 `InvalidOperationException`（MySQL 版本表主键大小写不敏感）。升级动作：推荐 `0001_init.sql` 补零命名；存在大小写碰撞时重命名其一。
+- **`DbOptions` `with` 保留迁移锁配置（F01）**：删除私有 `_validated` 缓存与手写 copy ctor，`with` 表达式不再静默丢失 `EnableMigrationLock`（原会变 false）与 `MigrationLockTimeout`（原归零），record 相等性不再受 `Validate()` 调用状态影响；`Validate()` 改为无状态纯函数（约 250 ns/次，仅会话/池创建路径调用）。
+
+### 修复
+
+- **PG 泛型参数传 null 崩溃（F02）**：`PostgreSqlProvider.SetParameterValue<T>` 对 `NpgsqlParameter<T>` 的 null 写 `TypedValue`（映射 SQL NULL）而非 `DBNull.Value`，补 `DateTime?` 对称 UTC 归一；修复 `Compile` 计划首次非 null、第二次 null 抛 `InvalidCastException`。
+- **只读 SELECT 的会话副作用置脏（F04）**：`RawSqlClassifier` 词法扫描只读语句中的 `set_config`/`pg_advisory_lock(_shared)`/`GET_LOCK`/`RELEASE_LOCK`/`RELEASE_ALL_LOCKS` 函数调用与 MySQL 用户变量赋值 `:=`，置脏使池化归还/再租出复位；普通 `SELECT` 保持不置脏。
+- **CRUD 物化异常收口（F05）**：11 处手写物化路径迁入统一物化内核（`ExecuteReaderMaterializeWithPoisonAsync`）——物化阶段抛异常时触发 `OnFailed` 一次、观测/判死收尾一致；`Upsert ... RETURNING` 物化先于 `Complete`，不再物化失败却先记成功。
+- **并行读连接被错误销毁（F06）**：`ReadManyRowsAsync`/`AppendRowsAsync` 删除 `ReadCommandLease` 形参（async 方法不可 `ref`），14 处调用方在 `await` 成功后 `lease.MarkHealthy()`，`GetByKeyManyAsync` 并行读的池连接正常归还复用。
+- **池清理日志、异常栈与 JOIN 列名（F10）**：`DataSessionPool.RentAfterPrepareFailureAsync` 清理失败走 `LogCleanupFailed`；提交后本地失败与取消路径用 `ExceptionDispatchInfo` 保留原始异常栈；JOIN 默认过滤的软删/租户列名改取被连接实体 `TJoin` 映射（原错用主表 `T`）；收敛 `EntityInfoCache`/`MemberResolver` 属性→列冗余缓存；`GetByKeySqlSlot` 并入 `SqlSlots<T>` 第 23 槽；合并 `CountAsync` 重复初始化检查。`docs/API参考.md` 补手动事务回滚不回滚内存 ID/版本号的提醒。
+
+### 性能
+
+- **多租户 CRUD 命令复用（P01）**：解除 `tenantFiltered` 一刀切排除——Upsert/Update/GetByKey/Delete/SoftDelete 五槽支持「行/键参数 + 末位 `@__tenant0`」固定布局复用，`WithTenant` 切换租户或租户值类型时 Dispose 并清空全部 CRUD 槽。
+- **PG 参数归一零装箱（P02）**：按精确泛型类型读写 `TypedValue`（`NpgsqlParameter<DateTime>`/`<DateTime?>`/`<DateTime[]>`/`<DateTime?[]>`），不再读 `.Value` 装箱；本机 Release 实测 20K 混合泛型参数 241,200 B/op → 0 B/op、0.253 ms → 0.092 ms。
+- **PG UNNEST 批量写持久参数（P04）**：循环外以 `CreateTypedArrayParameter` 建持久参数（`Array | element` 类型提示保留），循环内非 byte 列直接引用赋值、byte/byte? 列保留每批拓宽；每批每列临时参数对象消除。
+- **多键读追加读取同步/异步分流（P05）**：`AppendRows` 按 `PreferSynchronousRowRead` 分流 `Read`/`IsDBNull`，两条路径共用同一去重规则（一致性收口，未单列性能指标）；`ResultListReader` 异步溢出循环入口补显式取消检查。
+- **SourceGen 建模单次物化（P06）不实施**：本机 Release 200 实体基准（生成器 ~55 ms / 41 MB，分析器 ~45 ms；重复 `EnumerateMappedProperties` 10 次仅 3.8 ms / 768 KB）显示收益上限 <10%，按条件门槛不实施，仅留结论。
+
+### 内部
+
+- **测试计数**：Core `passed` 1383→1432、SourceGen 490→493（均为本机全量实测）；Integration 855→859（+4 条真库用例，本机 wslc 端口转发失效未执行，待 CI Verify 据实验证）；声明口径 `[Test]` 标记 2536→2554。
+- **未验证边界**：本机 `wslc` 端口转发失效（127.0.0.1:5432/3306 SYN 超时），PG/MySQL 真库端到端用例（F02 真库读写、F04 池化复位闭环、F07 MySQL 插入、F08 真库超时、P02/P04 真库执行）未本机执行，全部已入 CI 需验证。
+
 ## [7.9.0] - 2026-12-24
 
 原生 SQL 按列名映射与参数增强，会话租期与迁移边界收紧。
